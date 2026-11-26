@@ -125,6 +125,8 @@ MORE_WAITS = [
     ("check karta hoon", "busy_looking"), ("let me check", "busy_looking"),
     ("I'm just opening the app", "busy_looking"),
     ("abhi batata hoon", "will_tell"),
+    ("ഒന്ന് നിൽക്കൂ", "duration"), ("கொஞ்சம் இருங்க", "duration"), ("பொறுங்க", "duration"),
+    ("konjam irunga", "duration"), ("onnu nikku", "duration"),
 ]
 
 
@@ -464,3 +466,30 @@ def test_explicit_wait_request_kinds():
     for text in ("एक मिनट", "let me check", "abhi batata hoon", "payment ke liye thoda time chahiye",
                  "kaun sa time doge", "I need some time to pay"):
         assert explicit_wait_request(text) is None, text
+
+
+# The command lexicon: every common form of "wait / hold on" in Hindi, Hinglish
+# and English is a hold by itself (no model needed). 2026-11-26 sweep.
+COMMANDS = [
+    "थोड़ा time ruko", "थोड़ा time रुको", "थोड़ा टाइम रुकिए", "thoda time ruko",
+    "wait kar", "wait karo", "wait kijiye", "wait kariye", "thoda wait karo",
+    "वेट कर", "वेट करो", "वेट कीजिए", "वेट करिए", "थोड़ा वेट करो",
+    "please wait", "wait please", "wait a sec", "one moment", "just a moment",
+    "hang on", "hold on", "hold on a sec", "hold karo", "होल्ड कीजिए", "होल्ड करो",
+    "ruko", "ruko zara", "zara ruko", "rukiye", "ruk jaiye", "ruk jao", "thoda ruk jao",
+    "थोड़ा रुको", "थोड़ा रुकिए", "ज़रा रुकिए", "रुको ना", "ek minute ruko", "do minute rukiye",
+    "ek sec", "ek second", "ek minute", "एक मिनट", "एक सेकंड", "बस एक मिनट",
+    "thahro", "thahriye", "thehro", "ठहरिए", "ज़रा ठहरिए",
+    "line par rahiye", "line pe raho", "don't hang up", "phone mat kaatna", "call mat kaato",
+]
+
+
+@pytest.mark.parametrize("text", COMMANDS)
+def test_wait_commands_are_a_hold_without_the_model(text):
+    assert classify_user_signal(text) == "hold"
+
+
+@pytest.mark.parametrize("text", ["there", "their", "three", "the river", "thoda theek hai",
+                                  "Tharun bol raha hoon"])
+def test_thahro_does_not_catch_english_words_or_names(text):
+    assert classify_user_signal(text) != "hold"

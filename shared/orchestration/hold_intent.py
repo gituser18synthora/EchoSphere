@@ -98,6 +98,11 @@ _EVIDENCE: tuple[tuple[str, re.Pattern], ...] = tuple(
          r"|\bjust\s+a\s+(?:sec|second|moment|minute|min)\b"
          r"|ഒരു\s*(?:മിനിറ്റ്|മിനിട്ട്|നിമിഷം|സെക്കൻഡ്|സെക്കന്റ്)"
          r"|ஒரு\s*(?:நிமிஷம்|நிமிடம்|செகண்ட்|நொடி)"
+         # "wait a bit" without a unit: ഒന്ന് നിൽക്കൂ, கொஞ்சம் இருங்க / பொறுங்க.
+         r"|(?:ഒന്ന്|ഒരു\s*നിമിഷം|കുറച്ച്)\s*(?:നിൽക്കൂ|നിൽക്ക്|നിൽക്കണേ|നിക്ക്|നിക്കൂ|wait\s*ചെയ്യ്\S*)"
+         r"|(?:கொஞ்சம்|ஒரு\s*நிமிஷம்|ஒரு\s*நிமிடம்|ஒரு\s*செகண்ட்)\s*(?:இருங்க\S*|இரு|பொறுங்க\S*|பொறு)"
+         r"|பொறுங்க(?:ள்)?|\b(?:konjam|oru\s+nimisham)\s+(?:irunga|porunga|iru|poru)\b"
+         r"|\b(?:onnu|oru\s+nimisham)\s+(?:nikku|nilkku|nikkoo|nilkkoo)\b"
          r"|\b(?:oru|ore)\s+(?:nimisham|nimidam|minute|second|nodi)\b"),
         # "stay on the line", "लाइन पर रहिए", "bear with me", "കാത്തിരിക്കൂ".
         ("stay_on_line",
