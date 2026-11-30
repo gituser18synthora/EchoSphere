@@ -223,7 +223,7 @@ class TestSessionAnnouncement:
         brain._pipeline_started = True
         said = []
 
-        async def _say(text):
+        async def _say(text, **kwargs):
             said.append(text)
 
         brain._say = _say
