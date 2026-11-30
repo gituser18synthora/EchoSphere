@@ -39,6 +39,15 @@ or an import of a tenant extension.
 * Adding a behaviour change = new version number in `behavior.py`, new defaults
   under that number, goldens re-recorded ONLY for definitions that opt in.
 
+**Accepted baseline exception — 2026-11-30:** commit `d08d9f22`
+(`17-11-2026`) added inferred identifier confirmation to version 1 without a
+behaviour-version gate. Captured identifiers now remain private until the
+caller confirms them before a lookup or other action. The owner accepted
+this behaviour for all bots on 2026-11-30 and approved migrating the affected
+golden caller scripts to answer the new confirmation question while retaining
+their original business journeys. This records that specific exception;
+future behaviour changes still follow the versioning rule above.
+
 ## Release pinning
 
 * Every workflow save writes a `workflow_revisions` snapshot (once migration

@@ -13,6 +13,9 @@
      "text": "601011"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "yes, the booking will be honoured"
     }
    ],
@@ -45,6 +48,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO stock validation journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO stock validation journey",
@@ -103,6 +127,9 @@
      "text": "601004"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "no, we cannot confirm, no inventory"
     }
    ],
@@ -135,6 +162,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO stock validation journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, four सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO stock validation journey",

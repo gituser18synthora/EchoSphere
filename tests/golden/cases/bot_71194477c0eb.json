@@ -13,6 +13,9 @@
      "text": "7001002"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "when will it arrive?"
     }
    ],
@@ -45,6 +48,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -103,6 +127,9 @@
      "text": "7001003"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "where is my order right now?"
     }
    ],
@@ -135,6 +162,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, three सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -193,6 +241,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "what was the order amount?"
     },
     {
@@ -228,6 +279,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -311,6 +383,9 @@
      "text": "7001006"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "where is my refund?"
     }
    ],
@@ -343,6 +418,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, six सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -401,6 +497,9 @@
      "text": "7001007"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "where is my refund?"
     }
    ],
@@ -433,6 +532,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -491,6 +611,9 @@
      "text": "7001002"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "send me the tracking link"
     },
     {
@@ -526,6 +649,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -609,6 +753,9 @@
      "text": "7001004"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "send me the tracking link"
     }
    ],
@@ -641,6 +788,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, four सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -700,6 +868,9 @@
      "text": "7001004"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "when will it be delivered?"
     }
    ],
@@ -732,6 +903,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, four सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -788,6 +980,9 @@
     },
     {
      "text": "my registered number is 9876501003"
+    },
+    {
+     "text": "yes"
     }
    ],
    "expected": [
@@ -826,6 +1021,27 @@
       "action": null
      },
      "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID nine, eight, seven, six, five, zero, one, zero, zero, three सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
       "n_ask_order",
       "n_api_lookup",
       "n_hub"
@@ -850,6 +1066,9 @@
     },
     {
      "text": "9876509999"
+    },
+    {
+     "text": "yes"
     },
     {
      "text": "what is the status?"
@@ -884,6 +1103,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID nine, eight, seven, six, five, zero, nine, nine, nine, nine सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -942,6 +1182,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "I just don't need it anymore"
     },
     {
@@ -980,6 +1223,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1090,6 +1354,9 @@
      "text": "7001005"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "I don't need it anymore"
     },
     {
@@ -1125,6 +1392,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, five सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1209,6 +1497,9 @@
      "text": "7001008"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "can I return this product?"
     },
     {
@@ -1244,6 +1535,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, eight सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1328,6 +1640,9 @@
      "text": "7001007"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "can I return this?"
     },
     {
@@ -1363,6 +1678,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1447,6 +1783,9 @@
      "text": "7001011"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "the face wash arrived damaged"
     },
     {
@@ -1485,6 +1824,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, one, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1594,6 +1954,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "the hair oil bottle is broken"
     },
     {
@@ -1632,6 +1995,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1741,6 +2125,9 @@
      "text": "7001011"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "you sent me the wrong item"
     },
     {
@@ -1779,6 +2166,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, one, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -1888,6 +2296,9 @@
      "text": "7001012"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "one item is missing from the box"
     },
     {
@@ -1926,6 +2337,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, one, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2035,6 +2467,9 @@
      "text": "7001007"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "the product is past its expiry date"
     },
     {
@@ -2073,6 +2508,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2182,6 +2638,9 @@
      "text": "7001005"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "it arrived damaged"
     },
     {
@@ -2223,6 +2682,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, five सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2356,6 +2836,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "I want to return it"
     },
     {
@@ -2394,6 +2877,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2502,6 +3006,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "I don't need it anymore"
     },
     {
@@ -2540,6 +3047,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2648,6 +3176,9 @@
      "text": "1234567"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "sorry, it is 7001003"
     }
    ],
@@ -2680,6 +3211,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID one, two, three, four, five, six, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2736,6 +3288,9 @@
      "text": "1234567"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "9999999"
     },
     {
@@ -2771,6 +3326,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID one, two, three, four, five, six, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -2850,6 +3426,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "when was it delivered?"
     },
     {
@@ -2891,6 +3470,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -3024,6 +3624,9 @@
      "text": "7001011"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "the face wash is damaged"
     },
     {
@@ -3065,6 +3668,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, one, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -3198,6 +3822,9 @@
      "text": "7001001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "what is my order amount?"
     },
     {
@@ -3233,6 +3860,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -3314,6 +3962,9 @@
     },
     {
      "text": "seven zero zero one zero zero two"
+    },
+    {
+     "text": "yes"
     }
    ],
    "expected": [
@@ -3352,6 +4003,27 @@
       "action": null
      },
      "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
       "n_ask_order",
       "n_api_lookup",
       "n_hub"
@@ -3376,6 +4048,9 @@
     },
     {
      "text": "7001002, when will it arrive?"
+    },
+    {
+     "text": "yes"
     },
     {
      "text": "when will it arrive?"
@@ -3410,6 +4085,27 @@
      "question_shape": true,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -3466,6 +4162,9 @@
     },
     {
      "text": "7001003"
+    },
+    {
+     "text": "हाँ"
     }
    ],
    "expected": [
@@ -3497,6 +4196,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, three सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "हाँ",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:Honasa order support journey",
@@ -3717,6 +4437,436 @@
      "reply": "Sure — please share the exact seven-digit order ID slowly, one digit at a time, or the ten-digit mobile number registered with the order.",
      "done": false,
      "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    }
+   ]
+  },
+  {
+   "runner": "hand",
+   "name": "37 identifier rejected then repeated",
+   "bot": "bot_71194477c0eb",
+   "turns": [
+    {
+     "text": "where is my order?"
+    },
+    {
+     "text": "7001002"
+    },
+    {
+     "text": "no"
+    },
+    {
+     "text": "7001002"
+    },
+    {
+     "text": "yes"
+    },
+    {
+     "text": "when will it arrive?"
+    }
+   ],
+   "expected": [
+    {
+     "text": "where is my order?",
+     "signal": "question",
+     "question_shape": true,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "intent_workflow",
+      "intent": "order_information",
+      "action": "wf_c449f1421055"
+     },
+     "trace": [
+      "n_start",
+      "n_ask_order"
+     ],
+     "reply": "Sure — please share the exact seven-digit order ID slowly, one digit at a time, or the ten-digit mobile number registered with the order.",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "7001002",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "no",
+     "signal": "refusal",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "ठीक है। कृपया अपनी पूरी ID, उसमें आने वाले letters के साथ दोबारा धीरे-धीरे बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "7001002",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order",
+      "n_api_lookup",
+      "n_hub"
+     ],
+     "reply": "Thank you! Give me a moment while I pull up your order. I've found your order. Would you like the order status and delivery details, or help with a return or replacement?",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {
+      "order_ref": "7001002"
+     }
+    },
+    {
+     "text": "when will it arrive?",
+     "signal": "question",
+     "question_shape": true,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_hub",
+      "n_msg_order_answer",
+      "n_hub_more"
+     ],
+     "reply": "I have your order details here — please tell me which detail you need: the status, delivery, amount, or refund. Is there anything else I can help you with — your order, or a return or replacement?",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {
+      "order_ref": "7001002"
+     }
+    }
+   ]
+  },
+  {
+   "runner": "hand",
+   "name": "38 identifier corrected inside confirmation",
+   "bot": "bot_71194477c0eb",
+   "turns": [
+    {
+     "text": "where is my order?"
+    },
+    {
+     "text": "7001001"
+    },
+    {
+     "text": "no, 7001002"
+    },
+    {
+     "text": "yes"
+    },
+    {
+     "text": "when will it arrive?"
+    }
+   ],
+   "expected": [
+    {
+     "text": "where is my order?",
+     "signal": "question",
+     "question_shape": true,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "intent_workflow",
+      "intent": "order_information",
+      "action": "wf_c449f1421055"
+     },
+     "trace": [
+      "n_start",
+      "n_ask_order"
+     ],
+     "reply": "Sure — please share the exact seven-digit order ID slowly, one digit at a time, or the ten-digit mobile number registered with the order.",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "7001001",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "no, 7001002",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order",
+      "n_api_lookup",
+      "n_hub"
+     ],
+     "reply": "Thank you! Give me a moment while I pull up your order. I've found your order. Would you like the order status and delivery details, or help with a return or replacement?",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {
+      "order_ref": "7001002"
+     }
+    },
+    {
+     "text": "when will it arrive?",
+     "signal": "question",
+     "question_shape": true,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_hub",
+      "n_msg_order_answer",
+      "n_hub_more"
+     ],
+     "reply": "I have your order details here — please tell me which detail you need: the status, delivery, amount, or refund. Is there anything else I can help you with — your order, or a return or replacement?",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {
+      "order_ref": "7001002"
+     }
+    }
+   ]
+  },
+  {
+   "runner": "hand",
+   "name": "39 identifier never confirmed",
+   "bot": "bot_71194477c0eb",
+   "turns": [
+    {
+     "text": "where is my order?"
+    },
+    {
+     "text": "7001002"
+    },
+    {
+     "text": "maybe"
+    },
+    {
+     "text": "maybe"
+    },
+    {
+     "text": "maybe"
+    }
+   ],
+   "expected": [
+    {
+     "text": "where is my order?",
+     "signal": "question",
+     "question_shape": true,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "intent_workflow",
+      "intent": "order_information",
+      "action": "wf_c449f1421055"
+     },
+     "trace": [
+      "n_start",
+      "n_ask_order"
+     ],
+     "reply": "Sure — please share the exact seven-digit order ID slowly, one digit at a time, or the ten-digit mobile number registered with the order.",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "7001002",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "maybe",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "maybe",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "मैंने आपका ID seven, zero, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "maybe",
+     "signal": null,
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:Honasa order support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_order"
+     ],
+     "reply": "माफ़ कीजिए, बात समझ नहीं पा रहे हैं। आपको हमारे एजेंट से जोड़ा जा रहा है।",
+     "done": true,
+     "status": "handoff",
      "offScript": false,
      "slots": {}
     }

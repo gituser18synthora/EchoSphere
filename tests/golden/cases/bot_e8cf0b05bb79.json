@@ -13,6 +13,9 @@
      "text": "my booking id is 601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     },
     {
@@ -48,6 +51,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -136,6 +160,9 @@
      "text": "601002"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Priya Verma"
     },
     {
@@ -171,6 +198,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -259,6 +307,9 @@
      "text": "601013"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Nisha Reddy"
     },
     {
@@ -294,6 +345,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, three सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -382,6 +454,9 @@
      "text": "601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     },
     {
@@ -417,6 +492,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -502,6 +598,9 @@
      "text": "601003"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Arjun Mehta"
     },
     {
@@ -537,6 +636,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, three सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -625,6 +745,9 @@
      "text": "601004"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Sneha Iyer"
     },
     {
@@ -666,6 +789,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, four सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -809,6 +953,9 @@
      "text": "601005"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Vikram Singh"
     },
     {
@@ -844,6 +991,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, five सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -929,6 +1097,9 @@
      "text": "601006"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Ananya Das"
     },
     {
@@ -964,6 +1135,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, six सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1049,6 +1241,9 @@
      "text": "601007"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rohan Kapoor"
     },
     {
@@ -1087,6 +1282,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1199,6 +1415,9 @@
      "text": "601008"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Meera Nair"
     },
     {
@@ -1234,6 +1453,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, eight सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1319,6 +1559,9 @@
      "text": "601009"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Aditya Rao"
     },
     {
@@ -1354,6 +1597,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, nine सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1439,6 +1703,9 @@
      "text": "601010"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Kavita Joshi"
     },
     {
@@ -1480,6 +1747,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, zero सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1623,6 +1911,9 @@
      "text": "601011"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Sanjay Gupta"
     },
     {
@@ -1664,6 +1955,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1807,6 +2119,9 @@
      "text": "601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     },
     {
@@ -1848,6 +2163,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -1994,6 +2330,9 @@
      "text": "601012"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Farhan Ali"
     },
     {
@@ -2035,6 +2374,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -2178,6 +2538,9 @@
      "text": "601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     },
     {
@@ -2216,6 +2579,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -2328,6 +2712,9 @@
      "text": "601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     },
     {
@@ -2363,6 +2750,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -2485,6 +2893,9 @@
      "text": "601001"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Amit Kumar"
     }
    ],
@@ -2517,6 +2928,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, one सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",
@@ -2578,6 +3010,9 @@
      "text": "999999"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "Rahul Sharma"
     }
    ],
@@ -2610,6 +3045,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO booking support journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_booking"
+     ],
+     "reply": "मैंने आपका ID nine, nine, nine, nine, nine, nine सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO booking support journey",

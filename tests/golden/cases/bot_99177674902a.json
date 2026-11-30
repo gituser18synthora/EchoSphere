@@ -13,6 +13,9 @@
      "text": "601012"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "yes, the booking is confirmed"
     }
    ],
@@ -45,6 +48,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, two सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -103,6 +127,9 @@
      "text": "601005"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "we cannot honor this booking"
     },
     {
@@ -141,6 +168,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, five सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -254,6 +302,9 @@
      "text": "601004"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "no, we are overbooked"
     }
    ],
@@ -286,6 +337,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, four सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -346,6 +418,9 @@
      "text": "601007"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "we cannot honor it"
     },
     {
@@ -384,6 +459,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, seven सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -496,6 +592,9 @@
      "text": "601006"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "cannot honor, maintenance work is going on"
     },
     {
@@ -531,6 +630,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, six सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -613,6 +733,9 @@
      "text": "601008"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "no, the booking price is too low"
     },
     {
@@ -648,6 +771,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, eight सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -734,6 +878,9 @@
      "text": "601009"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "we cannot accommodate, price is very low"
     },
     {
@@ -772,6 +919,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, zero, nine सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
@@ -891,6 +1059,9 @@
      "text": "601010"
     },
     {
+     "text": "yes"
+    },
+    {
      "text": "no, we cannot take this booking"
     },
     {
@@ -929,6 +1100,27 @@
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
+     "route": {
+      "kind": "workflow",
+      "reason": "active_workflow:OYO property verification journey",
+      "intent": null,
+      "action": null
+     },
+     "trace": [
+      "n_ask_bid"
+     ],
+     "reply": "मैंने आपका ID six, zero, one, zero, one, zero सुना है। क्या यह सही है? कृपया हाँ या ना में बताइए।",
+     "done": false,
+     "status": "collecting",
+     "offScript": false,
+     "slots": {}
+    },
+    {
+     "text": "yes",
+     "signal": "affirm",
+     "question_shape": false,
+     "hangup": false,
+     "leading_affirm": true,
      "route": {
       "kind": "workflow",
       "reason": "active_workflow:OYO property verification journey",
