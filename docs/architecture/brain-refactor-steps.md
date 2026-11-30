@@ -55,7 +55,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 
 | Step | Title | Status | Commits | Reviewed |
 |---|---|---|---|---|
-| 0 | Baseline and golden triage | IN PROGRESS | | |
+| 0 | Baseline and golden triage | READY FOR REVIEW | 9faa9481 | |
 | 1 | Goldens green again (OWNER INPUT) | TODO | | |
 | 2 | Ratchet guards | TODO | | |
 | 3 | CI | TODO | | |
@@ -173,6 +173,19 @@ Unsure about: <anything the reviewer should look at first>
 **Done when:** the triage file accounts for every failing golden case and every failing unit test.
 
 **Codex report:**
+
+```text
+Commits: 9faa9481 docs: record brain refactor baseline and golden triage
+Files touched: docs/architecture/golden-triage.md; docs/architecture/brain-refactor-steps.md
+Commands run: env/bin/python -m pytest tests/unit tests/golden -q --junitxml=<tmp>/baseline.xml -> 9689 passed / 62 failed / 0 errors / 4 skipped; 848.36s pytest, 855.58s wall.
+Commands run: env/bin/python -m pytest tests/golden -q --junitxml=<tmp>/main-golden.xml -> 1375 passed / 61 failed / 0 errors; 16.44s. Detached HEAD matches all failing IDs/messages.
+Commands run: env/bin/python -m pytest <the five fast-check unit files above> -q --junitxml=<tmp>/fast-unit.xml -> 217 passed / 0 failed; 12.60s.
+Commands run: env/bin/python -m pytest tests/unit/test_brain_language.py::TestSessionAnnouncement::test_session_config_precedes_greeting -q -> 0 passed / 1 failed; 1.47s. Existing _say test stub rejects authored=.
+Commands run: git bisect run <temporary group driver> identifier-confirmation -> 59/59 pass at ea6ca1da, 59/59 fail first at d08d9f22.
+Commands run: git bisect run <temporary group driver> affirm-pakka -> 2/2 pass at 63c87aa1, 2/2 fail first at 1b6cbaac. Recording base eca32368: 1436/1436 pass.
+Tests edited: none. No runtime code, caller scripts, or golden recordings changed. Investigation worktree removed.
+Unsure about: owner decisions for G1 v1 compatibility/migration and G2 vocabulary acceptance remain empty. U1 needs a reviewer/owner disposition outside Step 0; Step 1 does not assign it.
+```
 
 **Review:**
 
