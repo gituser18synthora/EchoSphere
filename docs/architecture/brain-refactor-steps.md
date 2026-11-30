@@ -59,7 +59,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | Step | Title | Status | Commits | Reviewed |
 |---|---|---|---|---|
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
-| 1 | Goldens green again (OWNER INPUT) | READY FOR REVIEW | 471e7a33, a9d77a2b, e924bd52 | |
+| 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | TODO | | |
 | 3 | CI | TODO | | |
 | 4 | Characterization harness for turn understanding | TODO | | |
@@ -297,7 +297,42 @@ Commands run: throwaway migration/comparison and semantic-check scripts verified
 Unsure about: no remaining migration differences. F1 passed in this full run; its assigned Step 3 investigation remains unchanged.
 ```
 
-**Review:**
+**Review:** Claude, 2026-11-30. **APPROVED.**
+
+Full check rerun by the reviewer: 9,753 passed, 1 failed, 4 skipped in 848 s. The one failure is
+the known intermittent F1, same assertion as before (line 404, one `hmm` write at or after
+`interrupted_at`). F1 has now failed in 2 of 2 reviewer full runs and passed in 2 of 2 Codex full
+runs and 6 of 6 isolated runs. In both failing runs other pytest processes were running beside
+the suite during its first minutes, so it looks load-dependent. Step 3 item 4 settles it.
+The baseline from here on is 0 failures, F1 excepted.
+
+Checked independently:
+
+- Scope: 9 files since `3edd3f55`: five golden case files, `router_signals.json`, one line of
+  `tests/unit/test_brain_language.py`, `orchestration-layering.md` and this file. No runtime code,
+  harness, definition or tenant folder changed. Tree clean, on `brain-refactor`.
+- U1: the diff is exactly `_say(text)` to `_say(text, **kwargs)`.
+- G2: one `signal` field in one replay case and row 802 (`pakka`) of the 1,253-row router corpus.
+  Nothing else differs in either file.
+- G1, with the reviewer's own comparison script against `3edd3f55`:
+  - exactly the 59 cases of Appendix A changed; 28 other cases in those files are byte-identical;
+    no case removed or reordered;
+  - 59 turns inserted (58 `yes`, 1 Hindi affirmation), each directly after an original turn; all
+    245 original turns are kept in order;
+  - each inserted entry has the trace, slots and reply of the old capture entry and differs from
+    it only in `text`, `signal` and `leading_affirm` (plus `question_shape` once);
+  - each capture entry now differs only in `reply`, `slots` and `trace`, showing the confirmation
+    question with no slot and no lookup;
+  - all 186 remaining entries are identical in every field.
+- New cases 37 to 39 (Honasa): rejected then repeated, corrected inside the reply, never confirmed.
+  In all three, `n_api_lookup` appears only on the turn where the caller confirms, and case 39
+  ends in `handoff` without a lookup.
+- `tests/golden`: 1,439 passed (1,436 + 3 new). Fast check with `test_brain_language.py`: 254 passed.
+
+Observation O1, older than this step and not caused by it: cases 23 ("wrong then correct order
+id") and 24 ("unknown order id twice") do not exercise what their names say. The harness's fake
+executor finds every id, so the second id is spoken at the hub and gets an empty reply. Kept as
+recorded; to be revisited when the harness is extended in Step 4.
 
 ### Step 2: Ratchet guards
 
