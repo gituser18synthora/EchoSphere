@@ -1,0 +1,550 @@
+# Brain refactor: step plan with review gates
+
+Created 2026-11-30 at commit `d113a9cb` (branch `voice-improvements`).
+
+- **Executor:** Codex. Does one step, writes its report here, stops.
+- **Reviewer:** Claude. Checks the step, writes the review here, approves or asks for changes.
+- **Owner:** decides the items marked **OWNER INPUT**, pushes and deploys. Nobody else pushes or deploys.
+
+## Why this plan exists
+
+Measured on 2026-11-30:
+
+| Fact | Value |
+|---|---|
+| `voice_runtime/brain.py` | 11,978 lines; `ConversationBrain` has 254 methods and 214 instance attributes |
+| `ConversationBrain._handle_turn` | 1,125 lines, 98 `if`/`elif` branches |
+| Growth of `brain.py` | 706 lines (28 Jul) → 4,889 (1 Sep) → 7,687 (22 Oct) → 11,978 (26 Nov) |
+| Churn | 105 of 258 commits touch `brain.py` |
+| Meaning of a caller turn | decided in about 10 places inside `_handle_turn`, which overrule each other |
+| `tests/golden` | red: 61 failed / 1,375 passed; data last updated 2026-09-21, 66 commits to `shared/orchestration` since |
+| `tests/golden` coverage | router and workflow engine only; nothing in it imports `voice_runtime` |
+| Full `tests/unit` + `tests/golden` | about 20 minutes; baseline not confirmed |
+| CI | none |
+
+The plan is **not a rewrite**. It first repairs the safety net, then moves code out of
+`ConversationBrain` one seam at a time with no behaviour change, and only then changes behaviour,
+behind an opt-in flag and with evidence from real calls.
+
+Target, not a gate: `brain.py` under about 2,500 lines and `_handle_turn` under about 150 lines,
+with `ConversationBrain` left as the coordinator between four parts: turn assembly, turn
+understanding, dialog control, and reply generation.
+
+## How this file is used
+
+1. The owner tells Codex: **"Read docs/architecture/brain-refactor-steps.md and do the next step."**
+2. Codex takes the first step on the status board that is `TODO` or `CHANGES REQUESTED`.
+   It may start only if every earlier step is `APPROVED`. It sets the step to `IN PROGRESS`.
+3. Codex does that one step, fills in the step's **Codex report**, sets the status to
+   `READY FOR REVIEW`, and stops. The status change is the last thing it does, in its own final commit.
+4. Claude reviews, fills in the step's **Review**, and sets `APPROVED` or `CHANGES REQUESTED`.
+5. Repeat from 1.
+
+Status values:
+
+- `TODO`: not started.
+- `IN PROGRESS`: Codex is working on it.
+- `READY FOR REVIEW`: Codex is done and has stopped.
+- `BLOCKED`: Codex cannot continue as written; the reason is in the Codex report.
+- `CHANGES REQUESTED`: the review found problems; Codex fixes exactly what the review lists.
+- `APPROVED`: the next step may start.
+
+## Status board
+
+Keep exactly this row shape. The reviewer's watcher reads the third column.
+
+| Step | Title | Status | Commits | Reviewed |
+|---|---|---|---|---|
+| 0 | Baseline and golden triage | TODO | | |
+| 1 | Goldens green again (OWNER INPUT) | TODO | | |
+| 2 | Ratchet guards | TODO | | |
+| 3 | CI | TODO | | |
+| 4 | Characterization harness for turn understanding | TODO | | |
+| 5 | Extract turn understanding | TODO | | |
+| 6 | Named stages and one trace event | TODO | | |
+| 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
+| 8 | Turn assembly: freeze and extract | TODO | | |
+| 9 | Reply generation: proposal | TODO | | |
+| 10 | Reply generation: freeze and extract | TODO | | |
+| 11 | Dialog control: proposal | TODO | | |
+| 12 | Dialog control: freeze and extract | TODO | | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
+| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
+| 15 | Collections policy as a workflow extension: design only | TODO | | |
+| 16 | Bot config promotion path: design only | TODO | | |
+
+Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step before is approved.
+
+## Common rules (every step)
+
+1. Follow `AGENTS.md`. Work only in the local workspace on branch `voice-improvements`.
+   No push, no deploy, no database writes, no service restarts, no SSH changes.
+2. Before starting: `git status` and `git log -3`. If the tree has changes you did not make, do not
+   commit them. Stage only the files you changed, by name. Never `git add -A`.
+3. One logical change = one commit. The tree must be shippable after every commit, because the
+   owner deploys the whole tree.
+4. Do not change runtime behaviour unless the step says so. No new features and no extra cleanups.
+5. Do not edit or delete an existing test to make it pass. Mechanical edits only, such as an import
+   path. List every edited test in the report.
+6. Do not touch tenant folders: `haier/ zepto/ oyo/ honasa/ zee5/ frankfinn/ au_bank/ jeeves/ tenant/`.
+7. Do one step, then stop. Do not edit a **Review** section and do not set `APPROVED`.
+8. If the step is wrong or impossible as written, do not improvise. Set `BLOCKED`, explain, stop.
+9. If something fails that your change did not cause, stop and report it.
+
+Checks:
+
+```bash
+# Fast check, about 30 seconds
+env/bin/python -m pytest tests/golden -q
+env/bin/python -m pytest tests/unit/test_brain_workflow_routing.py \
+  tests/unit/test_hold_wait_handling.py tests/unit/test_pending_ask.py \
+  tests/unit/test_brain_hybrid_intents.py tests/unit/test_core_purity.py -q
+
+# Full check, about 20 minutes. Run it in the background and wait. Never cut it short.
+env/bin/python -m pytest tests/unit tests/golden -q
+```
+
+"Green" means no new failures compared with the Step 0 baseline.
+
+Codex report format, at most 25 lines per step:
+
+```
+Commits: <hash> <subject> (one per line)
+Files touched: <list or count per folder>
+Commands run: <command> -> <passed>/<failed>/<duration>
+Tests edited: <none, or file + why>
+Unsure about: <anything the reviewer should look at first>
+```
+
+## What the reviewer checks at every gate
+
+- The commits contain only the step's scope, and no tenant folder or unrelated file.
+- The fast check and the step's own tests, rerun by the reviewer, match the report.
+- For a "no behaviour change" step: recorded golden files are unchanged.
+- No test was edited beyond a mechanical change.
+- The tree is clean and shippable; no leftover worktree, temp file or debug code.
+
+---
+
+## Extraction recipe (used by Steps 5, 8, 10, 12)
+
+1. **Freeze.** A replay harness under `tests/golden/brain/` records today's behaviour of the code to
+   be moved. It is deterministic: no network, no real clock, and three runs give identical output.
+2. **Move.** The code goes to a new module under `voice_runtime/`. The module does not import
+   `voice_runtime.brain` and does not read or write `ConversationBrain` attributes. It receives
+   per-turn state as an explicit input object, its collaborators at construction, and reaches the
+   brain's side effects through one narrow port object.
+3. **Keep the names.** Tests reference about 237 distinct private members as `brain._...`.
+   Every one keeps working unchanged. A method may move only if a same-named delegating method stays
+   on `ConversationBrain`. An attribute may move only if a same-named property stays.
+4. **Keep the patches.** Before moving a module constant, grep `tests/` for `monkeypatch` and `patch`
+   of `voice_runtime.brain` names. A patched constant must still take effect after the move.
+5. **Do not improve.** Move code. Do not rewrite conditions, reorder checks, rename events or
+   simplify. Comments move with their code.
+6. **Prove.** The recorded goldens pass with no re-record, the fast and full checks are green, and
+   the ratchet baseline for `brain.py` is lowered.
+
+---
+
+## Phase A: safety net
+
+### Step 0: Baseline and golden triage
+
+**Goal:** record the true state of the test suites at HEAD. Change no code.
+
+**Do:**
+
+1. Run the full check. Record total, passed, failed, errors, duration and every failing test id.
+2. For the failing `tests/golden` cases:
+   - show expected against observed (`tests/golden/harness.py` has `diff_turns`);
+   - group the failures by root cause;
+   - find the first bad commit of each group with `git bisect run`. Do this in a separate
+     `git worktree`, never in the main working tree. The worktree has no `.env` (git-ignored): copy
+     it in if needed, and first confirm that the worktree at HEAD gives the same golden result as
+     the main tree;
+   - classify each group: (a) intended behaviour change, golden is stale; (b) regression;
+     (c) cannot tell.
+3. Do not re-record any golden and do not fix anything.
+4. Write `docs/architecture/golden-triage.md`: the baseline numbers, then one table row per group
+   with: cases, first bad commit and subject, expected against observed in one line,
+   classification, reasoning, and an empty **Owner decision** column.
+5. Remove the worktree. Commit only the triage file and this file.
+
+**Done when:** the triage file accounts for every failing golden case and every failing unit test.
+
+**Codex report:**
+
+**Review:**
+
+### Step 1: Goldens green again (OWNER INPUT)
+
+**Depends on:** the owner has filled the **Owner decision** column in
+`docs/architecture/golden-triage.md` with `stale, re-record` or `regression, fix` for every group.
+If a row is empty, set `BLOCKED`.
+
+**Do:**
+
+- `stale` groups: re-record only those cases. Read `tests/golden/README.md`; the command is
+  `env/bin/python -m tests.golden.record`. The committed diff under `tests/golden` contains only
+  cases from approved groups. Revert anything else the recorder rewrote.
+- `regression` groups: fix the code under `shared/orchestration`, following the decision rule in
+  `docs/architecture/orchestration-layering.md`. One commit and one new unit test per fix. The
+  commit message names the bots affected. These commits change runtime behaviour on purpose.
+
+**Done when:** `tests/golden` is fully green and the full check is green.
+
+**Codex report:**
+
+**Review:**
+
+### Step 2: Ratchet guards
+
+**Goal:** stop the core getting worse during the refactor. Tests only.
+
+**Do:**
+
+1. Add `tests/unit/test_core_ratchet.py` with a checked-in baseline
+   `tests/unit/core_ratchet_baseline.json`. For `voice_runtime/brain.py` and
+   `voice_runtime/call_policy.py`, record today's numbers and fail when one goes up:
+   - total lines of the file;
+   - for `brain.py`: lines of `ConversationBrain._handle_turn` and the number of methods on
+     `ConversationBrain` (use `ast`);
+   - string literals containing Devanagari, Tamil or Malayalam characters, and tenant tokens.
+     Reuse the helper and regexes of `tests/unit/test_core_purity.py`, which skips docstrings, and
+     add `haier`, `jeeves`, `wordline`, `pristyn`, `zee5` to the token list for this test only.
+2. A number that goes down passes. The failure message explains how to lower the baseline.
+   A number is raised only by hand-editing the JSON in the same commit as the code that needs it.
+3. Add a test that fails if `voice_runtime/` imports `backend`, or `shared/` imports `backend` or
+   `voice_runtime`. Today there are 0 violations.
+
+**Done when:** the new tests pass and the full check is green.
+
+**Codex report:**
+
+**Review:**
+
+### Step 3: CI
+
+**Goal:** the suites run on every push without anyone remembering to run them.
+
+**Do:**
+
+1. Add `.github/workflows/tests.yml`: on `push` and `pull_request`; the Python version of
+   `env/bin/python`; `pip install -r requirements.txt`; then
+   `python -m pytest tests/unit tests/golden -q`. No secrets, no services, no deploy job.
+2. If the tests need settings from the root `.env`, report which ones. Do not commit any value.
+3. Replace the stale counts and commands in `docs/TESTING.md` with the Step 0 numbers.
+
+**Done when:** the workflow file is valid YAML, and the same commands pass locally in a fresh
+virtualenv built from `requirements.txt` alone (use a temporary directory outside the repo).
+
+**Codex report:**
+
+**Review:**
+
+---
+
+## Phase B: turn understanding
+
+"Understanding" is the section of `ConversationBrain._handle_turn` from the `self._router.decide(`
+call down to and including the `self._router.apply_entry_fallback(` call. It decides the route,
+the signal, and whether the decision LLM or the fallback classifier is used.
+
+Measured on 2026-11-30 (re-derive before relying on it; line numbers drift):
+
+- It reads 8 per-turn state values: `_active_workflow`, `_conversation_language`, `_history`,
+  `_hold_trust_decision`, `_last_turn_detected_language`, `_pending_context_clarification`,
+  `_time_context_enabled`, `_workflow_ever_routed`.
+- It uses 9 collaborators: `_router`, `_guardrails`, `_goal_engine`, `_intent_pipeline`, `_policy`,
+  `_identity`, `_naturalness`, `_recorder`, `_runtime_context`.
+- It assigns 3 attributes: `_open_turn_text`, `_open_turn_record`, `_pending_context_clarification`.
+  It also mutates `_history` in place in the guardrail branch, and calls the stateful
+  `_guardrails.begin_turn()` and `_naturalness.set_turn_criticality(...)`.
+- It calls 18 brain methods: `_apply_classification`, `_classify_turn`, `_deterministic_answer`,
+  `_deterministic_answer_decision`, `_deterministic_fast_path`, `_discard_decision_prefetch`,
+  `_hmm_affirm`, `_identifier_confirmation_answer`, `_identifier_payload`,
+  `_identity_rule_decision`, `_pending_ask`, `_presence_check_only`, `_say`,
+  `_snapshot_context_clarification`, `_start_extraction_ahead`, `_start_kb_prefetch`,
+  `_start_speculative_reply`, `_take_decision`.
+- It has 3 awaits, 1 early return (the guardrail block) and 13 recorder calls.
+
+### Step 4: Characterization harness for turn understanding
+
+**Goal:** freeze today's behaviour of the understanding section. Tests only.
+
+**Do:**
+
+1. Build `tests/golden/brain/` with a harness, recorded JSON and one parametrised test. Model it
+   on `tests/golden/harness.py` and on the brain builders in
+   `tests/unit/test_brain_workflow_routing.py`, `tests/unit/test_hold_wait_handling.py` and
+   `tests/unit/test_pending_ask.py`: scripted LLM, stub recorder, no network, no real clock.
+2. Per case, run one caller utterance through `brain._handle_turn` from a fixed starting state and
+   record:
+   - the ordered recorder events, with their fields, named `deterministic_fast_path`,
+     `decision_skipped_deterministic`, `identity_rule`, `intent_classified`,
+     `hold_label_corroborated`, `hold_label_rejected`,
+     `context_clarification_return_to_business`, `workflow_answer_needs_clarification`,
+     `guardrail_blocked_turn`;
+   - whether the decision LLM was called, and whether the fallback classifier was called;
+   - the route and signal recorded for the caller's turn;
+   - the text the bot spoke.
+3. Cases: at least 150, generated from a table, covering:
+   - utterance type: yes/no, short answer, digits or identifier, question, hold or wait wording,
+     hang-up, do-not-call, agent request, off-topic, knowledge question, question about the
+     caller's own facts, date or time question, guardrail-blocked text; each in English, Roman
+     Hinglish and Devanagari Hindi;
+   - every pending-ask kind `_pending_ask()` can return, and none;
+   - active workflow yes and no; collections policy (`self._policy`) present and absent;
+   - decision engine: returns a decision (vary signal, scope, and confidence just below and above
+     the hold thresholds), fails, disabled.
+4. Add, as named cases, every caller utterance quoted in the comments of the section.
+5. Provide a record command: `env/bin/python -m tests.golden.brain.record`.
+
+**Done when:** three consecutive runs are identical, the new test takes under 60 seconds, every
+branch of the section is hit by at least one case (show the coverage of those lines), and the full
+check is green.
+
+**Codex report:**
+
+**Review:**
+
+### Step 5: Extract turn understanding
+
+**Goal:** move the section out of `ConversationBrain` with zero behaviour change. Follow the
+extraction recipe.
+
+**Do:**
+
+1. New module `voice_runtime/turn_understanding.py`:
+   - `UnderstandingInput`: frozen dataclass with the text and the per-turn state values;
+   - `UnderstandingResult`: route decision, classification, orchestrated decision, signal,
+     `fast_path`, the new value of `_pending_context_clarification`, and a `handled` flag for the
+     guardrail early return;
+   - `TurnUnderstanding`: the logic, as small named methods in today's order. Collaborators are
+     passed to its constructor.
+2. Side effects stay in the brain and are reached through one port object: say, record event,
+   start KB prefetch, start extraction-ahead, start speculative reply, discard decision prefetch,
+   take decision, classify turn.
+3. In `_handle_turn` the section becomes: build the input, `await understanding.run(input, ports)`,
+   apply the result.
+
+**Done when:** `tests/golden/brain` passes with no re-record (`git diff` on its JSON is empty), the
+fast and full checks are green, and `brain.py` is shorter (lower the ratchet baseline).
+
+**Codex report:**
+
+**Review:**
+
+### Step 6: Named stages and one trace event
+
+**Goal:** make the order of precedence readable in code and visible on every call. The only
+permitted behaviour change is one new recorder event per turn.
+
+**Do:**
+
+1. In `TurnUnderstanding`, express the logic as an ordered list of stages. Each stage returns a
+   small typed outcome: decided or passed, with source and reason. Today's order, to be confirmed
+   against the code: platform commands (call control, handoff, safety) → guardrail → identifier
+   capture → deterministic fast path → deterministic answer → decision engine → fallback
+   classifier → regex signal fallback → hold reconciliation → context-clarification return.
+   Same order and same conditions as today.
+2. Emit one event `turn_understanding` per turn: the stage that decided, the stages that ran, any
+   result that was overruled and by which stage (for example a model `hold` label rejected for
+   lack of wording), and the decision and classifier latency.
+3. Add a section "Turn understanding: order of precedence" to
+   `docs/architecture/orchestration-layering.md`.
+
+**Done when:** `tests/golden/brain` differs only by the added `turn_understanding` event
+(re-record, and show that the diff contains nothing else), and the checks are green.
+
+**Codex report:**
+
+**Review:**
+
+---
+
+## Phase C: split the rest of the brain
+
+Each seam takes two steps: a proposal with no code change, then the extraction.
+
+### Step 7: Seam map of the whole class; turn assembly proposal
+
+**Goal:** know exactly what is shared between the parts before moving anything. No runtime change.
+
+**Do:**
+
+1. Add `scripts/brain_seam_map.py` (uses `ast`). For every method of `ConversationBrain` it prints:
+   name, line count, the attributes it reads, the attributes it writes, and the methods it calls.
+2. Write `docs/architecture/brain-seams.md`:
+   - every method assigned to one group: turn assembly, turn understanding, dialog control, reply
+     generation and speech, call lifecycle, other;
+   - for every attribute: which groups read it and which write it; list the attributes shared by
+     more than one group;
+   - every `asyncio` task attribute, who creates it and who cancels it (today: 18 `create_task`
+     sites, 8 task attributes, no locks).
+3. Turn assembly is everything that turns frames and transcripts into one completed caller turn:
+   `process_frame`, `_settle_transcription`, held and merged segments, late finals, rollback
+   (`_rollback_open_turn`), up to the hand-off in `_consume_pending_turn`
+   (`self.create_task(self._handle_turn(text))`, the only caller of `_handle_turn`). Propose:
+   - the module, class, input, output and port API;
+   - the attributes that cross the boundary in each direction and how each will cross after the move;
+   - the tests that touch these members, and the module constants tests patch (known:
+     `_SMART_TURN_FINAL_WAIT_S`, `_LATE_FINAL_WINDOW_S`, `_SEEN_FINALS_REPLAY_WINDOW`,
+     `_HELD_CONTINUATION_WINDOW_S`);
+   - the risks: timers, task cancellation, ordering between a late final and a running reply.
+
+**Done when:** the script and the document are committed, and the document's numbers are
+reproducible by running the script.
+
+**Codex report:**
+
+**Review:**
+
+### Step 8: Turn assembly: freeze and extract
+
+**Depends on:** the Step 7 proposal as amended in its Review.
+
+**Do:** follow the extraction recipe. The freeze harness feeds scripted frame sequences with a fake
+clock and records: each completed turn handed to `_handle_turn` (text and timing flags), each
+rollback or retraction, each rejected segment with its reason, and each client notification.
+Include the sequences already used by the turn-taking, held-segment, late-merge and barge-in unit
+tests.
+
+**Done when:** as in the recipe. In addition, run the turn-taking, held-segment, late-merge,
+barge-in and filler-interruption test files three times each with identical results.
+
+**Codex report:**
+
+**Review:**
+
+### Step 9: Reply generation: proposal
+
+**Goal:** a proposal, no code change, for moving reply generation and speech delivery:
+`_generate_reply`, `_stream_llm_tokens`, `_stream_grounded_rewrite`,
+`_deliver_grounded_workflow_reply`, `_reply_prompt`, `_say`, and their helpers, as grouped in
+`docs/architecture/brain-seams.md`.
+
+**Do:** add a section to `docs/architecture/brain-seams.md` with the same contents as the Step 7
+proposal: API, crossing attributes, tests and patched constants, risks (barge-in cancelling a
+stream, unheard replies removed from history, guardrail output checks).
+
+**Codex report:**
+
+**Review:**
+
+### Step 10: Reply generation: freeze and extract
+
+**Depends on:** the Step 9 proposal as amended in its Review.
+
+**Do:** follow the extraction recipe. The freeze harness uses scripted LLM token streams and
+records: the frames pushed toward TTS in order, the changes to `_history`, guardrail blocks, and
+what remains in history after a barge-in at each of several cut points.
+
+**Codex report:**
+
+**Review:**
+
+### Step 11: Dialog control: proposal
+
+**Goal:** a proposal, no code change, for moving what happens after understanding and before the
+reply: `_handle_workflow`, `_orchestration_state`, the `self._policy` blocks of `_handle_turn`
+(plan, validate, completion, disposition), tool runs (`_run_intent_tool`,
+`_verify_payment_reference`), and the call-closing decisions.
+
+**Do:** add a section to `docs/architecture/brain-seams.md`, same contents as the Step 7 proposal.
+State clearly which parts are generic and which exist only for the collections policy.
+
+**Codex report:**
+
+**Review:**
+
+### Step 12: Dialog control: freeze and extract
+
+**Depends on:** the Step 11 proposal as amended in its Review.
+
+**Do:** follow the extraction recipe. The freeze harness replays multi-turn conversations per bot
+type (workflow bot, collections-policy bot, bot with neither) and records per turn: the workflow
+node before and after, the policy plan, tool calls with arguments, the reply text, and whether the
+call closed and why.
+
+**Done when:** as in the recipe, and `_handle_turn` is under 150 lines or the report explains what
+is left and why.
+
+**Codex report:**
+
+**Review:**
+
+---
+
+## Phase D: behaviour and platform
+
+These steps change behaviour or reach beyond the code. Each needs an owner decision.
+
+### Step 13: Precedence: evidence report and proposal (OWNER INPUT)
+
+**Depends on:** Step 6 has been deployed by the owner, and the owner has placed an export of
+`turn_understanding` events from real calls (path given by the owner) in the workspace. If there is
+no export, set `BLOCKED`.
+
+**Goal:** decide with numbers whether the model's reading should be the single source of meaning,
+with wording lists as a fallback only when the model fails.
+
+**Do:** no runtime change. Write `docs/architecture/precedence-evidence.md`:
+
+- per stage: how often it decided, and how often it overruled another stage;
+- for each kind of override, a sample of turns with the text, both readings and what the caller
+  said next, so the owner can judge which reading was right;
+- a proposal: which overrides to remove, which to keep and why, and the expected effect per bot.
+
+**Codex report:**
+
+**Review:**
+
+### Step 14: Precedence change behind an opt-in flag (OWNER INPUT)
+
+**Depends on:** the owner has marked which proposals of Step 13 are approved.
+
+**Do:**
+
+1. Implement only the approved proposals in `TurnUnderstanding`.
+2. Put them behind a per-tenant setting that is **off by default**, following the pattern of the
+   existing `_hold_trust_decision` toggle. With the flag off, `tests/golden/brain` passes with no
+   re-record.
+3. Record a second golden set with the flag on, and add unit tests for every changed rule.
+
+**Done when:** flag off is byte-identical, flag on is covered, and the checks are green.
+
+**Codex report:**
+
+**Review:**
+
+### Step 15: Collections policy as a workflow extension: design only
+
+**Goal:** a design, no code change. Today `voice_runtime/call_policy.py` (`CollectionCallPolicy`,
+2,623 lines) is a second conversation controller beside the workflow engine, with about 92
+references in `brain.py`.
+
+**Do:** write `docs/architecture/collections-policy-design.md`: what the policy does that the
+workflow engine cannot do today, what would have to be added to the engine or to
+`shared/orchestration/extensions`, a migration path in which both run side by side and are
+compared on replayed calls, and the risks for the bots that use it.
+
+**Codex report:**
+
+**Review:**
+
+### Step 16: Bot config promotion path: design only
+
+**Goal:** a design, no code change, no database access beyond reading the local dev database.
+Today bot configuration is applied per environment by per-tenant setup scripts, and the
+environments drift apart.
+
+**Do:** write `docs/architecture/bot-config-promotion-design.md`: where the source of truth for a
+bot's prompts, workflow, intents and voice settings lives today, how a change travels from local
+to demo to production, where it can drift, and a proposal for one versioned export that is
+promoted unchanged between environments using the existing export/import and release features.
+All production actions stay with the owner, as `AGENTS.md` requires.
+
+**Codex report:**
+
+**Review:**
