@@ -1,6 +1,9 @@
 # Brain refactor: step plan with review gates
 
 Created 2026-11-30 at commit `d113a9cb` (branch `voice-improvements`).
+From Step 1 on, all work happens on branch **`brain-refactor`**, created by the owner's request on
+2026-11-30 from `voice-improvements` at `c6d0d726`. Nothing in this plan is committed to
+`voice-improvements`, and nobody but the owner merges.
 
 - **Executor:** Codex. Does one step, writes its report here, stops.
 - **Reviewer:** Claude. Checks the step, writes the review here, approves or asks for changes.
@@ -55,7 +58,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 
 | Step | Title | Status | Commits | Reviewed |
 |---|---|---|---|---|
-| 0 | Baseline and golden triage | READY FOR REVIEW | 9faa9481 | |
+| 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | TODO | | |
 | 2 | Ratchet guards | TODO | | |
 | 3 | CI | TODO | | |
@@ -77,7 +80,9 @@ Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step bef
 
 ## Common rules (every step)
 
-1. Follow `AGENTS.md`. Work only in the local workspace on branch `voice-improvements`.
+1. Follow `AGENTS.md`. Work only in the local workspace on branch `brain-refactor`.
+   If `git branch --show-current` prints anything else, stop and tell the owner; do not switch,
+   merge or rebase branches yourself.
    No push, no deploy, no database writes, no service restarts, no SSH changes.
 2. Before starting: `git status` and `git log -3`. If the tree has changes you did not make, do not
    commit them. Stage only the files you changed, by name. Never `git add -A`.
@@ -100,11 +105,19 @@ env/bin/python -m pytest tests/unit/test_brain_workflow_routing.py \
   tests/unit/test_hold_wait_handling.py tests/unit/test_pending_ask.py \
   tests/unit/test_brain_hybrid_intents.py tests/unit/test_core_purity.py -q
 
-# Full check, about 20 minutes. Run it in the background and wait. Never cut it short.
+# Full check, about 15 minutes. Run it in the background and wait. Never cut it short.
 env/bin/python -m pytest tests/unit tests/golden -q
 ```
 
-"Green" means no new failures compared with the Step 0 baseline.
+"Green" means no new failures compared with the Step 0 baseline. The baseline is 9,755 tests:
+9,689 passed, 62 failed, 4 skipped. The 62 failing ids are listed in
+`docs/architecture/golden-triage.md` (59 in G1, 2 in G2, 1 unit test U1). After Step 1 is approved
+the baseline is 0 failures.
+
+Known intermittent test (F1 in the Step 0 review):
+`tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]`.
+If it fails in a full check, rerun its file alone three times and report all results. Do not change
+the test or the filler code outside Step 3.
 
 Codex report format, at most 25 lines per step:
 
@@ -187,24 +200,80 @@ Tests edited: none. No runtime code, caller scripts, or golden recordings change
 Unsure about: owner decisions for G1 v1 compatibility/migration and G2 vocabulary acceptance remain empty. U1 needs a reviewer/owner disposition outside Step 0; Step 1 does not assign it.
 ```
 
-**Review:**
+**Review:** Claude, 2026-11-30. **APPROVED.**
+
+Checked independently:
+
+- Scope: `9faa9481` and `c6d0d726` touch only `docs/architecture/golden-triage.md` and this file.
+  No runtime code, test or golden changed. Tree clean, no bisect state, investigation worktree gone.
+- Golden failures: the 61 ids in the appendices are exactly the 61 recorded by the reviewer before
+  Step 0 started.
+- Bisect boundaries, rerun by the reviewer in a temporary worktree: a G1 sample of 4 cases (one per
+  bot) passes at `ea6ca1da` and fails at its child `d08d9f22`; both G2 cases pass at `63c87aa1`
+  and fail at its child `1b6cbaac`.
+- U1: confirmed by reading the code. The stub `async def _say(text)` in the test predates
+  `4ac6db53` (2026-11-24), which added `authored=` to the greeting path. Not a runtime defect.
+- The Hindi confirmation prompt in the G1 evidence comes from the harness default
+  (`case.get("language") or "hi-IN"`), not from a runtime language bug.
+- Full check rerun by the reviewer: 9,688 passed, 63 failed, 4 skipped in 875 s. That is the 62
+  reported failures plus one the report does not have, F1 below.
+
+Finding F1, intermittent:
+`tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]`
+failed once in the reviewer's full run and passed in Codex's full run and in 6 of 6 isolated runs.
+The failing assertion is at line 404 (turn 6, barge-in: "nothing of the filler is written after the
+interruption"); one `hmm` write was stamped at or after `interrupted_at`. Not yet known whether
+this is a test tolerance problem or a real one-frame filler leak after barge-in. Assigned to Step 3.
+
+Owner decisions, recorded in `docs/architecture/golden-triage.md`: G1 `stale, migrate scripts`
+(identifier confirmation stays for all bots); G2 `stale, re-record`.
+
+Changes to later steps made by this review: Step 1 gained the `stale, migrate scripts` procedure
+and the U1 fix; Step 2 now ratchets every core file; Step 3 gained F1; the baseline numbers are in
+"Checks"; all work moved to branch `brain-refactor`.
 
 ### Step 1: Goldens green again (OWNER INPUT)
 
+Amended by the Step 0 review on 2026-11-30: a third decision value, and the unit failure U1.
+
 **Depends on:** the owner has filled the **Owner decision** column in
-`docs/architecture/golden-triage.md` with `stale, re-record` or `regression, fix` for every group.
-If a row is empty, set `BLOCKED`.
+`docs/architecture/golden-triage.md` for every group with one of `stale, re-record`,
+`stale, migrate scripts` or `regression, fix`. If a row is empty, set `BLOCKED`.
 
 **Do:**
 
-- `stale` groups: re-record only those cases. Read `tests/golden/README.md`; the command is
-  `env/bin/python -m tests.golden.record`. The committed diff under `tests/golden` contains only
-  cases from approved groups. Revert anything else the recorder rewrote.
-- `regression` groups: fix the code under `shared/orchestration`, following the decision rule in
-  `docs/architecture/orchestration-layering.md`. One commit and one new unit test per fix. The
+- `stale, re-record` groups: re-record only those cases with
+  `env/bin/python -m tests.golden.record --only <bot>`, and the router corpus through
+  `tests/golden/build_router_corpus.py`. The committed diff under `tests/golden` contains only the
+  cases of approved groups and, inside them, only the fields the triage names. For G2 that is one
+  `signal` field in one replay case and the one `pakka` row of `router_signals.json`. Revert
+  anything else the recorder rewrote.
+- `stale, migrate scripts` groups. The new behaviour is accepted, but the recorded caller scripts
+  no longer walk their original journey, so a plain re-record would lose that coverage.
+  1. In each affected case, insert the caller's reply to the new question directly after the turn
+     that triggers it: a plain affirmation in the language of the script. Change nothing else in
+     `turns`. Cases with several identifier turns need one inserted reply per question.
+  2. Re-record those cases.
+  3. Prove the journeys are preserved. With a throwaway script that is not committed, compare old
+     against new `expected` for every migrated case. The entry of the turn that now gets the
+     question and the inserted entry are expected to differ, and the inserted entry should carry
+     the trace and slots the earlier turn had before. Every other entry should be identical. List
+     every other difference in the report, grouped by kind, with one example of each kind.
+  4. Add three new cases to one bot for the new question itself: the caller says no and repeats
+     the value; the caller corrects the value inside the reply; the caller never confirms.
+  5. Add a dated note to `docs/architecture/orchestration-layering.md` under "Behaviour
+     versioning": which behaviour entered the version 1 baseline without a version gate, in which
+     commit, and that the owner accepted it on this date.
+- `regression, fix` groups: fix the code under `shared/orchestration`, following the decision rule
+  in `docs/architecture/orchestration-layering.md`. One commit and one new unit test per fix. The
   commit message names the bots affected. These commits change runtime behaviour on purpose.
+- Unit failure U1, `tests/unit/test_brain_language.py::TestSessionAnnouncement::test_session_config_precedes_greeting`:
+  the test's `_say` stub predates the `authored=` argument added by `4ac6db53`. This test edit is
+  approved by the reviewer: make the stub accept keyword arguments
+  (`async def _say(text, **kwargs)`) and change nothing else. Its own commit.
 
-**Done when:** `tests/golden` is fully green and the full check is green.
+**Done when:** `tests/golden` is fully green, the full check has 0 failures, and the report
+contains the comparison from item 3 when a group was migrated.
 
 **Codex report:**
 
@@ -225,9 +294,15 @@ If a row is empty, set `BLOCKED`.
    - string literals containing Devanagari, Tamil or Malayalam characters, and tenant tokens.
      Reuse the helper and regexes of `tests/unit/test_core_purity.py`, which skips docstrings, and
      add `haier`, `jeeves`, `wordline`, `pristyn`, `zee5` to the token list for this test only.
-2. A number that goes down passes. The failure message explains how to lower the baseline.
+2. Amended by the Step 0 review: record the same two counts (Indic-script literals, tenant tokens)
+   per file for every other Python file under `voice_runtime/` and `shared/orchestration/`,
+   excluding `shared/orchestration/lang/`, `signals/` and `extensions/`. Example of what this
+   catches: `shared/orchestration/identifier_confirmation.py` carries Hindi, Tamil and Malayalam
+   word lists outside the language packs and is not in the list of `test_core_purity.py`.
+   A new file starts with a baseline of 0.
+3. A number that goes down passes. The failure message explains how to lower the baseline.
    A number is raised only by hand-editing the JSON in the same commit as the code that needs it.
-3. Add a test that fails if `voice_runtime/` imports `backend`, or `shared/` imports `backend` or
+4. Add a test that fails if `voice_runtime/` imports `backend`, or `shared/` imports `backend` or
    `voice_runtime`. Today there are 0 violations.
 
 **Done when:** the new tests pass and the full check is green.
@@ -247,6 +322,12 @@ If a row is empty, set `BLOCKED`.
    `python -m pytest tests/unit tests/golden -q`. No secrets, no services, no deploy job.
 2. If the tests need settings from the root `.env`, report which ones. Do not commit any value.
 3. Replace the stale counts and commands in `docs/TESTING.md` with the Step 0 numbers.
+4. Investigate F1 from the Step 0 review; a suite that fails at random makes CI useless. Run
+   `tests/unit/test_breathing_filler_matrix.py` 20 times while the full check runs beside it, and
+   report the failure rate and, for each failure, the offset of the offending write relative to
+   `interrupted_at`. State whether the cause is the test's time comparison or filler audio really
+   written after a barge-in. Change neither the test nor the runtime; propose the fix in the
+   report and wait for the review.
 
 **Done when:** the workflow file is valid YAML, and the same commands pass locally in a fresh
 virtualenv built from `requirements.txt` alone (use a temporary directory outside the repo).
