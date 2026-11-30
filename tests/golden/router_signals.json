@@ -8021,7 +8021,7 @@
 },
 {
 "text": "pakka",
-"signal": null,
+"signal": "affirm",
 "question": false,
 "hangup": false,
 "dnc": false,

@@ -2163,7 +2163,7 @@
     },
     {
      "text": "pakka",
-     "signal": null,
+     "signal": "affirm",
      "question_shape": false,
      "hangup": false,
      "leading_affirm": false,
