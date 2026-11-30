@@ -55,7 +55,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 
 | Step | Title | Status | Commits | Reviewed |
 |---|---|---|---|---|
-| 0 | Baseline and golden triage | TODO | | |
+| 0 | Baseline and golden triage | IN PROGRESS | | |
 | 1 | Goldens green again (OWNER INPUT) | TODO | | |
 | 2 | Ratchet guards | TODO | | |
 | 3 | CI | TODO | | |
