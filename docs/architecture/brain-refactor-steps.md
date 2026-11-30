@@ -59,7 +59,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | Step | Title | Status | Commits | Reviewed |
 |---|---|---|---|---|
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
-| 1 | Goldens green again (OWNER INPUT) | TODO | | |
+| 1 | Goldens green again (OWNER INPUT) | READY FOR REVIEW | 471e7a33, a9d77a2b, e924bd52 | |
 | 2 | Ratchet guards | TODO | | |
 | 3 | CI | TODO | | |
 | 4 | Characterization harness for turn understanding | TODO | | |
@@ -276,6 +276,26 @@ Amended by the Step 0 review on 2026-11-30: a third decision value, and the unit
 contains the comparison from item 3 when a group was migrated.
 
 **Codex report:**
+
+```text
+Commits: 471e7a33 test: accept greeting keywords in session announcement stub
+Commits: a9d77a2b test: refresh approved pakka affirmation goldens
+Commits: e924bd52 test: migrate approved identifier confirmation golden journeys
+Files touched: 5 golden case JSON files; router_signals.json; test_brain_language.py; orchestration-layering.md; this plan.
+Commands run: env/bin/python -m tests.golden.record --only <bot> for the four G1 bots and bot_059e49443c76; env/bin/python -m tests.golden.build_router_corpus. Unapproved recorder changes restored/structurally excluded.
+Commands run: env/bin/python -m pytest tests/golden -q -> 1439 passed / 0 failed / 37.30s.
+Commands run: env/bin/python -m pytest <the five fast-check unit files above> -q -> 217 passed / 0 failed / 17.64s.
+Commands run: env/bin/python -m pytest tests/unit/test_brain_language.py::TestSessionAnnouncement::test_session_config_precedes_greeting -q -> 1 passed / 0 failed / 1.93s.
+Commands run: env/bin/python -m pytest <G2 replay ID> tests/golden/test_golden_router_signals.py -q -> 1254 passed / 0 failed / 3.69s.
+Commands run: env/bin/python -m pytest tests/unit tests/golden -q --junitxml=<tmp>/full.xml -> 9754 passed / 0 failed / 0 errors / 4 skipped; 848.13s pytest, 863.39s wall.
+Tests edited: U1 only changes _say(text) to _say(text, **kwargs), in its own commit. No other existing test code, runtime code, harness, definitions, or tenant folder changed.
+Tests edited: G1 migrates exactly 59 approved cases with 59 inserted affirmations (58 yes, 1 Hindi affirmation); all 245 original script turn dictionaries are preserved in order.
+Comparison vs 3edd3f55: each of the 59 inserted expected entries has exactly the old capture entry's trace and slots; every other original expected entry (186 total) is identical in all fields. Other differences: none.
+Comparison: 122 other existing cases are unchanged. G2 changes only signal null -> affirm at replay turn 6 and in the pakka corpus row; all 1253 corpus rows retain their order and all other fields.
+New cases: Honasa 37 rejects/repeats/confirms before one lookup; 38 corrects 7001001 to 7001002, then only 7001002 reaches lookup; 39 never confirms, reaches bounded handoff, and performs no lookup.
+Commands run: throwaway migration/comparison and semantic-check scripts verified every mapped entry, private candidates, and tool-call ordering; scripts are not committed.
+Unsure about: no remaining migration differences. F1 passed in this full run; its assigned Step 3 investigation remains unchanged.
+```
 
 **Review:**
 
