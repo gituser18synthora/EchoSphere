@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | CHANGES REQUESTED | 868126ee, a1b36307 | |
+| 4 | Characterization harness for turn understanding | IN PROGRESS | 868126ee, a1b36307 | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -670,22 +670,25 @@ described in the review, and the full check is green.
 **Codex report:**
 
 ```
-Commits: 868126ee test: characterize turn understanding with 228 golden cases
-Files touched: tests/golden/brain/ (7 new files); this plan.
-Commands run: env/bin/python -m pytest tests/golden -q -> 1667 passed / 0 failed / 42.48s.
-  Common focused-unit fast command above -> 217 passed / 0 failed / 15.97s.
-  env/bin/python -m pytest tests/unit tests/golden -q -> 9984 passed / 0 failed / 4 skipped / 1224.35s.
-  Full run emitted 1060 warnings; all 228 new cases ran. No existing test/runtime edits.
-  Coverage.py 7.18.0, branch mode, tests/golden/brain -q -> 228 passed / 0 failed / 5.75s.
-  env/bin/python -m tests.golden.brain.record --check, three consecutive runs -> identical 228-case JSON.
-  SHA-256 eedaf8201f3454cb6e2ca448f3ab504c42be414a01e3c86145b5c823b830c6ca; 6.890/7.365/6.757s.
-  CI-like archived checkout, no .env, six generated startup values -> 228 passed / 0 failed / 5.87s.
-Tests edited: none existing; one new parametrized test. Real understanding; fake external boundaries; fixed clocks.
-Coverage: brain.py 7500-7869: 99/101 statements, 50/52 branch outcomes; every reachable outcome exercised.
-Missing: confidence-conversion handler 7730-7731; classification-is-None arcs 7758->7783 and 7863->7865.
-BLOCKED: the literal every-branch gate cannot be met through valid production collaborator contracts.
-Proof and case/branch map: tests/golden/brain/README.md. No corrupt collaborator mocks or runtime changes used.
-Unsure about: reviewer disposition on the unreachable-path gate; no exception inferred. Step 5 remains gated.
+Commits: 10a726c1 test: capture understanding side effects and catch 44 mutations
+Files touched (revision): tests/golden/brain/ (6 modified files); this plan.
+Commands run: env/bin/python -m pytest tests/golden -q -> 1673 passed / 0 failed / 23.27s.
+  Common focused-unit fast command above -> 217 passed / 0 failed / 13.61s.
+  env/bin/python -m pytest tests/unit tests/golden -q -> 9990 passed / 0 failed / 4 skipped / 886.62s.
+  Full run included all 234 revised cases and emitted 1060 warnings.
+  Coverage.py 7.18.0, branch mode, tests/golden/brain -q -> 234 passed / 0 failed / 4.12s.
+  env/bin/python -m tests.golden.brain.record --check x3 -> identical schema-2 JSON; 5.829/5.676/5.412s.
+  SHA-256 2e2ed9e228aa0029e41e33022c9bc96c33a7efe3960de95607360ae84ae05914.
+  CI-like archived checkout, no .env, six generated startup values -> 234 passed / 0 failed / 4.52s.
+  env/bin/python tests/golden/brain/mutation_check.py <isolated linked worktree> -> 44 caught / 0 missed / 0 skipped.
+  Mutation baseline -> 234 passed / 3.22s; original 28 preserved; 16 additions touch different source lines.
+Tests edited: no existing test functions; harness, input table, recording and mutation tool expanded per review.
+Coverage: brain.py 7500-7869: 99/101 statements, 50/52 outcomes; all reachable outcomes, accepted exclusions unchanged.
+Observations: ordered side-effect calls, downstream inputs, persisted caller/history/merge markers and clarification state.
+Cases: 234 cases / 235 caller turns; six added cases cover hmm, .84/.86, prior workflow, and blocked-turn/tool reset.
+All 228 earlier inputs and their original recorded fields preserved. No runtime, tenant or production changes.
+Evidence and mutation map: tests/golden/brain/README.md. Owned temporary worktree removed; runtime restored byte for byte.
+Unsure about: no known issue. FakeExecutor records guardrail reset arguments; it does not enforce tool permissions.
 ```
 
 **Review:** Claude, 2026-12-01. **CHANGES REQUESTED.** The `BLOCKED` question is settled, and a
