@@ -61,7 +61,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
-| 3 | CI | TODO | | |
+| 3 | CI | BLOCKED | bcdeda10 | |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
@@ -118,13 +118,17 @@ env/bin/python -m pytest tests/unit tests/golden -q
 `docs/architecture/golden-triage.md` (59 in G1, 2 in G2, 1 unit test U1). After Step 1 is approved
 the baseline is 0 failures.
 
-Intermittent tests. Both assert on real elapsed time and break when the machine is busy:
+Intermittent tests. These assert on real elapsed time and can break when the machine is busy:
 
 - F1 `tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]`,
   line 404: one `hmm` write at or after `interrupted_at`. Cause not yet known.
 - F2 `tests/unit/test_latency_filler.py::TestEscalationLadder::test_rearm_after_the_early_ack_skips_the_breath_and_holds_the_cue`,
   line 845: `['hmm', 'wait']` instead of `['hmm']`. Test tolerance: the test sleeps 0.18 s of real
   time and the `wait` rung is due at 0.4 s, so a run that is 0.22 s late sees both.
+- F3 `tests/unit/test_background_ambience.py::TestTransportOn::test_browser_reply_starts_at_once_over_queued_room_audio`,
+  line 865: reply latency 52.036 ms against `< 30 ms` in the Step 3 full/stress run.
+  Passed all three isolated reruns after the load experiment. This step changes only CI/docs;
+  the test and transport code are unchanged. The timing failure's cause remains unconfirmed.
 
 Do not change these tests or the filler code outside Step 3.
 
@@ -454,6 +458,30 @@ For later steps: the most Indic-script literals outside the language packs are i
 virtualenv built from `requirements.txt` alone (use a temporary directory outside the repo).
 
 **Codex report:**
+
+```
+Commits: bcdeda10 ci: add test workflow and document fresh-environment blockers
+Files touched: `.github/workflows/tests.yml`, `docs/TESTING.md`, this plan, `docs/architecture/filler-timing-investigation.md`.
+Commands run: fresh Python 3.14.4 venv outside the repo; `python -m pip install -r requirements.txt` and `pip check` passed.
+Collection: without startup settings, 9,747 collected / 2 import errors / 42.61 s; with generated settings, 9,760 collected / 0 errors / 17.02 s.
+Workflow validation: YAML structure and temporary-setting generator passed locally; no GitHub-hosted run or push.
+Startup names: `MYSQL_USER`, `MYSQL_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `SUPERADMIN_PASSWORD`; disposable values only, no root `.env` values read or committed.
+Commands run: `python -m pytest tests/unit tests/golden -q --junitxml=<temporary file> -p timing_observer` (observer outside repo, reads completed failure locals).
+Full result: 9,687 passed / 45 failed / 0 errors / 28 skipped, 1,228.06 s pytest / 1,236.934 s wall; completed uncut.
+Failures: 43 real MySQL connection-metadata reads despite mocked tools (1045); one Sarvam v3 expectation versus v4 default; one F3 ambience assertion (52.036 ms versus <30 ms).
+Full-run subsets: all 1,439 goldens, both core ratchet checks and all four matrix cases passed; these were not separate fast runs.
+Commands run: entire matrix file 20 times while full check remained running throughout; 19/20 files passed, 79 cases passed / 1 failed / 0 skipped.
+F1: iteration 7, True-True, line 404; one actual `hmm` write +1.847100 ms after interruption enqueue, owner uncancelled at write; no cancelled-owner invariant violation.
+Isolated reruns after load: F1 passed 3/3; F3 passed 3/3 and is now listed under Intermittent tests above.
+Persistent representative: `test_identifier_confirmation.py::test_all_letter_ids_correct_and_reconfirm_without_treating_yes_as_a_new_id` failed 3/3 alone with the same MySQL 1045.
+Skips: 20 absent private recordings, four optional PostgreSQL checkpoints, three opt-in model tests, one local model asset; recorded-evidence replay still runs.
+Timing inventory: all 65 candidate latency-filler methods accounted for (62 narrow budgets, two settling-only, one broad); all three active matrix cases and assertion boundaries listed.
+Tests edited: none. Runtime, dependencies, goldens and tenant folders unchanged; temporary checkout, venv, observer and logs removed after recording evidence.
+BLOCKED: fresh full check is not green; persistent isolated failure triggers rule 9. Remaining isolated cases and separate fast checks stopped at that blocker.
+Proposal only: coherent scheduler/clock and event barriers; preserve ownership invariant and define interruption boundary before changing F1. No test/runtime fix implemented, as Step 3 requires review first.
+Unsure about: F1 propagation versus owner-registration ordering; review database isolation and Sarvam expectation/default conflict. No dependency-version regression established.
+Detailed results, all failed IDs, skip reasons, timing offsets and proposed fixes: docs/architecture/filler-timing-investigation.md.
+```
 
 **Review:**
 
