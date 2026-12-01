@@ -18,27 +18,66 @@ env/bin/python -m pytest tests/unit/test_brain_workflow_routing.py \
 env/bin/python -m pytest tests/unit tests/golden -q
 ```
 
-CI runs on pushes and pull requests, installs `requirements.txt`, then runs
-`python -m pytest tests/unit tests/golden -q`.
+CI runs on pull requests and pushes to `main`, `voice-improvements` and
+`brain-refactor`. It installs `requirements.txt` with pip caching. A newer run
+cancels an older run for the same workflow/ref; the job timeout is 45 minutes.
+Two sequential phases gate the job. The equivalent shell commands are:
+
+```bash
+set -e
+
+# Phase 1: every unit/golden case without the timing marker must pass
+python -m pytest tests/unit tests/golden -m "not timing" -q
+
+# Phase 2: retry the complete timing suite at most three times
+for attempt in 1 2 3; do
+  echo "Timing test attempt ${attempt}/3"
+  if python -m pytest tests/unit tests/golden -m timing -q; then
+    exit 0
+  else
+    status=$?
+  fi
+done
+exit "$status"
+```
+
+These are separate workflow steps: phase two runs only after phase one passes.
+The first completely passing timing attempt ends phase two successfully; three
+failed attempts fail the job. The ordinary local full check above remains
+unfiltered and does not retry automatically.
+
+The `timing` marker means "asserts on real elapsed time; can fail on a busy
+machine". It applies to all cases in `tests/unit/test_latency_filler.py` and
+`tests/unit/test_breathing_filler_matrix.py`, plus
+`TestTransportOn.test_browser_reply_starts_at_once_over_queued_room_audio` in
+`tests/unit/test_background_ambience.py`. Two additional cases passed the
+refactor plan's three-isolated-rerun procedure and carry parameter-level marks:
+`TestForkReplyStart.test_no_dead_air_in_the_first_packets_of_a_reply[True]` in
+`tests/unit/test_call_recording_wire.py`, and
+`test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]` in
+`tests/unit/test_latency_filler_readiness.py`. Their `[False]` variants remain in
+the ordinary phase. This selects 124 timing and 9,636 ordinary cases at Step 3.
+Test assertions keep their existing limits. Follow the refactor plan's rule 9
+procedure before marking another intermittent test, and list the marker edit
+in the step report.
+
+Unit tests use an autouse fixture in `tests/unit/conftest.py` that returns no tool
+connection from `_load_connection_sync`, so mocked tools do not read MySQL
+connection metadata. Tests can supply their own scoped loader monkeypatch.
+`real_tool_connection_loader` opts out of that default only to exercise the
+actual connection cache with synthetic sessions; the existing cache tests carry
+this marker. It does not enable a real database for the CI job.
 
 Collection imports the API and voice-worker startup validators. They require
 nonempty `MYSQL_USER`, `MYSQL_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`,
 `JWT_SECRET` and `SUPERADMIN_PASSWORD`. The workflow generates disposable values
 for those names at runtime. No root `.env` value or provider credential is
-committed or supplied to the job.
+committed or supplied to the job. The initial Step 3 evidence and its resolution
+are recorded in the [timing investigation](architecture/filler-timing-investigation.md).
 
-**Step 3 validation is blocked.** A clean, requirements-only environment completed
-with 9,687 passed, 45 failed and 28 skipped. Forty-three unit cases attempted real
-MySQL connection-metadata reads despite mocked tool results. One Sarvam test
-expected a v3 default while the checked-in default is v4, and one 30 ms ambience
-timing assertion failed under load. The MySQL failure also failed all three
-isolated reruns. This workflow has not passed a fresh run or executed on GitHub;
-see the [validation evidence](architecture/filler-timing-investigation.md).
-
-For a fresh local environment outside the repository:
-
-The following setup reproduces the current blocker; disposable startup values
-satisfy collection validation and do not provide database access.
+For the requirements-only check, use a clean tracked-file checkout without a
+root `.env`. Create its virtual environment outside the repository. The example
+supplies only the six generated application settings to both gating phases:
 
 ```bash
 python3.14 -m venv /tmp/echosphere-test-env
@@ -49,14 +88,26 @@ import secrets
 import subprocess
 import sys
 
+env = {
+    key: os.environ[key]
+    for key in ("HOME", "PATH", "LANG", "LC_ALL", "TZ", "TMPDIR")
+    if key in os.environ
+}
 for name in (
     "MYSQL_USER", "MYSQL_PASSWORD", "POSTGRES_USER", "POSTGRES_PASSWORD",
     "JWT_SECRET", "SUPERADMIN_PASSWORD",
 ):
-    os.environ[name] = secrets.token_hex(16)
-raise SystemExit(subprocess.call([
-    sys.executable, "-m", "pytest", "tests/unit", "tests/golden", "-q",
-]))
+    env[name] = secrets.token_hex(16)
+command = [sys.executable, "-m", "pytest", "tests/unit", "tests/golden"]
+status = subprocess.call(command + ["-m", "not timing", "-q"], env=env)
+if status:
+    raise SystemExit(status)
+for attempt in range(1, 4):
+    print(f"Timing test attempt {attempt}/3", flush=True)
+    status = subprocess.call(command + ["-m", "timing", "-q"], env=env)
+    if status == 0:
+        break
+raise SystemExit(status)
 PY
 ```
 
@@ -98,12 +149,14 @@ Integration and performance commands require local test datastore configuration.
 They are separate from the unit and golden CI job.
 
 `pytest.ini` sets `asyncio_mode = auto`, session-scoped default fixture and test
-event loops, and the `integration` and `perf` markers. `requirements.txt` includes
+event loops, and the `integration`, `perf`, `timing` and
+`real_tool_connection_loader` markers. `requirements.txt` includes
 pytest 9.1.1 and pytest-asyncio 1.4.0.
 
 The [filler timing investigation](architecture/filler-timing-investigation.md)
-records the wall-clock assertions and proposed fixes awaiting review. Follow the
-refactor plan's isolated-rerun procedure when an unrelated intermittent test fails.
+preserves the original wall-clock evidence and records the Step 3 resolution.
+An injected scheduler/clock remains deferred in the refactor plan. Follow its
+isolated-rerun procedure when an unrelated intermittent test fails.
 
 ## Philosophy
 

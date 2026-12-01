@@ -389,3 +389,303 @@ watchdogs (4/8/40 s) likewise do not supply a cancellation latency contract.
    hidden by broadening a wall-clock tolerance.
 
 No proposed fix is implemented in this step; the plan requires review first.
+
+
+## Resolution — Step 3 review, 2026-12-01
+
+The review authorized decisions A–F as separate commits. This section records
+that follow-up; the original investigation and its blocked outcome above are
+preserved as historical evidence. Runtime code, dependencies, golden recordings
+and tenant folders are unchanged.
+
+### A. Tool-connection isolation and neutrality proof
+
+Before adding the fixture, the complete normal-workspace unit suite ran with
+an external throwaway spy on the original `_load_connection_sync`. It returned
+the original result unchanged, recording the test node, input triple and result.
+It distinguished a replaced MySQL session factory from the actual factory;
+this keeps the deliberate fake-session cache tests separate from database-backed
+calls. No real SQL result was substituted in this proof.
+
+Command: `env/bin/python -m pytest tests/unit -q -p connection_spy
+--junitxml=<temporary file>`.
+Result: **8,317 passed, 0 failed, 0 errors, 4 skipped** in **1,076.687 s pytest /
+1,085.265 s wall**. There were **56 actual MySQL-backed loader calls from 43
+distinct tests, using five input triples; every result was `None`**. No lookup
+returned a database connection row. The spy's completed-call count matched its
+recorded log. Every actual call is listed below in original call order; sequence
+gaps are the separate synthetic calls.
+
+| Call | Test node ID | Tenant / bot / tool | Result |
+|---:|---|---|---|
+| 1 | `tests/unit/test_identifier_confirmation.py::test_candidate_is_private_and_no_action_runs_until_yes` | `tenant` / `bot` / `lookup` | `None` |
+| 2 | `tests/unit/test_identifier_confirmation.py::test_no_then_replacement_requires_new_confirmation` | `tenant` / `bot` / `lookup` | `None` |
+| 3 | `tests/unit/test_identifier_confirmation.py::test_inline_correction_never_approves_old_candidate[no, 1132986A]` | `tenant` / `bot` / `lookup` | `None` |
+| 4 | `tests/unit/test_identifier_confirmation.py::test_inline_correction_never_approves_old_candidate[yes, actually 1132986A]` | `tenant` / `bot` / `lookup` | `None` |
+| 5 | `tests/unit/test_identifier_confirmation.py::test_inline_correction_never_approves_old_candidate[1132986A]` | `tenant` / `bot` / `lookup` | `None` |
+| 6 | `tests/unit/test_identifier_confirmation.py::test_masked_phone_readback_does_not_export_raw_value` | `tenant` / `bot` / `lookup` | `None` |
+| 7 | `tests/unit/test_identifier_confirmation.py::test_secondary_phone_capture_cannot_skip_confirmation` | `tenant` / `bot` / `lookup` | `None` |
+| 8 | `tests/unit/test_identifier_confirmation.py::test_rollback_restores_pending_candidate_and_reset_discards_it` | `tenant` / `bot` / `lookup` | `None` |
+| 9 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[bookingId-metadata0]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 10 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[bookingId-metadata0]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 11 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[complaintID-metadata1]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 12 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[complaintID-metadata1]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 13 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[customerReferenceNumber-metadata2]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 14 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[customerReferenceNumber-metadata2]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 15 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[ticketNo-metadata3]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 16 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[ticketNo-metadata3]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 17 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[shipment-number-metadata4]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 18 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[shipment-number-metadata4]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 19 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[shipping_id-metadata5]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 20 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[shipping_id-metadata5]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 21 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[order_ref2-metadata6]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 22 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[order_ref2-metadata6]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 23 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[registrationReference-metadata7]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 24 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[registrationReference-metadata7]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 25 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[serialNumber-metadata8]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 26 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[serialNumber-metadata8]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 27 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[customValue-metadata9]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 28 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[customValue-metadata9]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 29 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[opaque-metadata10]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 30 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[opaque-metadata10]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 31 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[opaque-metadata11]` | `booking_tenant` / `bot` / `lookup` | `None` |
+| 32 | `tests/unit/test_identifier_confirmation.py::test_any_tenant_reference_uses_the_common_gate[opaque-metadata11]` | `complaint_tenant` / `bot` / `lookup` | `None` |
+| 33 | `tests/unit/test_identifier_confirmation.py::test_all_letter_ids_correct_and_reconfirm_without_treating_yes_as_a_new_id` | `tenant` / `bot` / `lookup` | `None` |
+| 34 | `tests/unit/test_identifier_confirmation.py::test_unavailable_outcomes_are_distinct_from_valid_all_letter_ids` | `tenant` / `bot` / `lookup` | `None` |
+| 35 | `tests/unit/test_identifier_confirmation.py::test_configured_unavailable_values_do_not_depend_on_digit_content` | `tenant` / `bot` / `lookup` | `None` |
+| 36 | `tests/unit/test_identifier_confirmation.py::test_control_like_prefix_is_preserved_inside_a_reference[NO-5678]` | `tenant` / `bot` / `lookup` | `None` |
+| 37 | `tests/unit/test_identifier_confirmation.py::test_control_like_prefix_is_preserved_inside_a_reference[LAST-5678]` | `tenant` / `bot` / `lookup` | `None` |
+| 38 | `tests/unit/test_identifier_confirmation.py::test_control_like_prefix_is_preserved_inside_a_reference[NOT-5678]` | `tenant` / `bot` / `lookup` | `None` |
+| 39 | `tests/unit/test_identifier_confirmation.py::test_valid_letter_ids_are_not_rewritten_as_number_words_or_unavailability[ONE]` | `tenant` / `bot` / `lookup` | `None` |
+| 40 | `tests/unit/test_identifier_confirmation.py::test_valid_letter_ids_are_not_rewritten_as_number_words_or_unavailability[DO]` | `tenant` / `bot` / `lookup` | `None` |
+| 41 | `tests/unit/test_identifier_confirmation.py::test_valid_letter_ids_are_not_rewritten_as_number_words_or_unavailability[NA]` | `tenant` / `bot` / `lookup` | `None` |
+| 42 | `tests/unit/test_identifier_confirmation.py::test_valid_letter_ids_are_not_rewritten_as_number_words_or_unavailability[NONE]` | `tenant` / `bot` / `lookup` | `None` |
+| 43 | `tests/unit/test_identifier_confirmation.py::test_corrected_reference_at_an_intent_hub_cannot_bypass_confirmation` | `tenant` / `bot` / `lookup` | `None` |
+| 44 | `tests/unit/test_identifier_confirmation.py::test_natural_confirmation_commits_original_candidate_once[Okay yes it's correct]` | `tenant` / `bot` / `lookup` | `None` |
+| 45 | `tests/unit/test_identifier_confirmation.py::test_natural_confirmation_commits_original_candidate_once[It's correct]` | `tenant` / `bot` / `lookup` | `None` |
+| 46 | `tests/unit/test_identifier_confirmation.py::test_natural_confirmation_commits_original_candidate_once[that's right]` | `tenant` / `bot` / `lookup` | `None` |
+| 47 | `tests/unit/test_identifier_confirmation.py::test_suffix_continuation_amends_private_candidate_then_reconfirms[1132986-and B, B for boy-1132986B]` | `tenant` / `bot` / `lookup` | `None` |
+| 48 | `tests/unit/test_identifier_confirmation.py::test_suffix_continuation_amends_private_candidate_then_reconfirms[4166725A-MM for mango-4166725M]` | `tenant` / `bot` / `lookup` | `None` |
+| 49 | `tests/unit/test_identifier_confirmation.py::test_suffix_continuation_amends_private_candidate_then_reconfirms[1132986-\u092c\u0940 \u092b\u094b\u0930 \u092c\u0949\u092f-1132986B]` | `tenant` / `bot` / `lookup` | `None` |
+| 50 | `tests/unit/test_identifier_partial_recovery.py::test_valid_chunk_accumulation_wins_when_both_fresh_and_combined_lengths_are_allowed` | `tenant` / `bot` / `lookup` | `None` |
+| 51 | `tests/unit/test_identifier_partial_recovery.py::test_custom_structured_id_prefix_remains_appendable_when_not_yet_a_full_match` | `tenant` / `bot` / `lookup` | `None` |
+| 60 | `tests/unit/test_zepto_mdnd_definition.py::test_cv_3fc5b4c31fe0_question_at_grounded_verify_hub_reaches_the_llm` | `tn_x` / `bot_x` / `Zepto Register MDND Concern` | `None` |
+| 61 | `tests/unit/test_zepto_mdnd_definition.py::test_cv_ee8fe14ab6d3_replay_correction_after_registration_is_applied` | `tn_x` / `bot_x` / `Zepto Register MDND Concern` | `None` |
+| 62 | `tests/unit/test_zepto_mdnd_definition.py::test_correction_after_registration_wins_over_the_decline_edge` | `tn_x` / `bot_x` / `Zepto Register MDND Concern` | `None` |
+| 63 | `tests/unit/test_zepto_mdnd_definition.py::test_correction_after_registration_wins_over_the_decline_edge` | `tn_x` / `bot_x` / `Zepto Register MDND Concern` | `None` |
+| 64 | `tests/unit/test_zepto_ob_deduction_definition.py::TestCorrections::test_new_deduction_mentioned_at_the_end_is_a_new_concern` | `tn_04250683f1b3` / `bot_ob` / `Zepto Register OB Fee Verification` | `None` |
+
+The four `TestConnectionCache` tests intentionally exercise the implementation
+with `_FakeConnectionSession` and clear the cache before and after each test.
+Their eight calls are not actual MySQL results: six return the known synthetic
+connection dictionary and two return `None`. All eight are listed here rather
+than being omitted from the implementation-call count.
+
+| Call | Test node ID | Tool | Synthetic result |
+|---:|---|---|---|
+| 52 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_second_resolution_within_ttl_never_hits_the_db` | `check_payment_status` | `synthetic connection dictionary` |
+| 53 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_second_resolution_within_ttl_never_hits_the_db` | `check_payment_status` | `synthetic connection dictionary` |
+| 54 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_cached_entry_is_a_copy_not_a_shared_dict` | `check_payment_status` | `synthetic connection dictionary` |
+| 55 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_cached_entry_is_a_copy_not_a_shared_dict` | `check_payment_status` | `synthetic connection dictionary` |
+| 56 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_miss_is_not_cached` | `ghost` | `None` |
+| 57 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_miss_is_not_cached` | `ghost` | `None` |
+| 58 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_expired_entry_requeries` | `check_payment_status` | `synthetic connection dictionary` |
+| 59 | `tests/unit/test_tool_executor.py::TestConnectionCache::test_expired_entry_requeries` | `check_payment_status` | `synthetic connection dictionary` |
+
+The new `tests/unit/conftest.py` autouse fixture supplies `None` by default.
+Per-test scoped monkeypatches still override this default. Only the existing
+four cache tests carry the registered `real_tool_connection_loader` opt-out;
+their bodies, assertions, fake session factories and cleanup are unchanged.
+`test_workflow_definitions.py` is unchanged. The six affected focused files
+passed **467/467 in 47.56 s** with the fixture.
+
+### B. Explicit Sarvam platform-default assertion
+
+`test_default_model_is_still_saaras_v3` is renamed to
+`test_empty_bot_model_falls_back_to_platform_default`. It explicitly sets the
+cached platform `stt_model` to `saaras:v3` with `monkeypatch`, and restores it at
+teardown. The original model assertions are unchanged. The test file plus the
+platform-v4-default regression passed **26/26 in 2.77 s**. The checked-in v4
+platform default is unchanged.
+
+### C and E. CI gates and workflow settings
+
+The initial approved-marker collection contained **9,760 unique cases**:
+**122 timing cases** from the two complete modules plus F3, and **9,638 ordinary
+cases**. The additional rule-9 markers and final selection are recorded below.
+No case is removed. AST comparisons confirmed that the marker-only edits change
+no existing test body or assertion.
+
+CI first requires every case without `timing` to pass, then runs the entire
+`timing` selection up to three times, stopping at the first completely passing
+attempt. Three failures propagate the final pytest exit status. A temporary
+fake-command harness checked first-, second- and third-attempt success, plus
+three-attempt failures with exit codes 1, 2 and 5; call counts and exit statuses
+were preserved in all six scenarios. Both phases gate; neither
+uses `continue-on-error`.
+
+The workflow is valid YAML. It triggers on pull requests and pushes to `main`,
+`voice-improvements` and `brain-refactor`; runs share a concurrency group per
+workflow/ref with cancellation; the job timeout is 45 minutes. Python remains
+3.14.4 and setup-python caches pip against `requirements.txt`. The six generated
+startup values remain disposable; no application credential is supplied and no
+backing service or deployment job is added. No GitHub-hosted run was performed.
+
+### D. Output-receipt interruption boundary
+
+Only the turn-6 interruption path records the exact `InterruptionFrame` entering
+this output instance's `queue_frame`, immediately before delegating to the
+original output mixin. No await occurs before the timestamp. This is the first
+boundary where that output can cancel owners, earlier than `process_frame`.
+The temporary wrapper remains installed until both exact-frame receipt and the
+existing processing-completion condition hold. The worker-enqueue timestamp is
+retained separately, and the test asserts receipt is not earlier than enqueue.
+
+The post-interruption write assertion uses that output-receipt timestamp with
+**zero grace**. The cancelled-owner invariant and the original prerequisite
+that filler had started before worker enqueue remain unchanged. The focused
+True-True case passed in **11.55 s**. No filler or transport runtime code changed.
+
+### Repeated matrix and full-workspace verification
+
+The complete matrix file ran twenty times while the normal full check was
+running. All twenty started and finished before that full process exited:
+**20/20 files and 80/80 cases passed, 0 failed, 0 skipped**. There were no
+post-output-receipt filler writes and no cancelled-owner assertion failures.
+The full check's separate four matrix cases also passed with zero post-receipt
+filler writes, for 84 observed cases including the control cases.
+
+The external observer wraps only the test's `run_conversation` helper: it awaits
+the original helper, reads its existing records after the worker/feeder finish,
+then returns the same result. It changes no frame, runtime method, clock,
+assertion, sleep or scheduling task. It writes accumulated snapshots at session
+finish. Case counts and outcomes below come from pytest/JUnit, not the observer.
+
+| Run | Passed / failed | Wall seconds | Full overlap throughout | Post-receipt filler writes |
+|---:|---|---:|---|---:|
+| 1 | 4 / 0 | 41.899 | yes | 0 |
+| 2 | 4 / 0 | 41.355 | yes | 0 |
+| 3 | 4 / 0 | 41.091 | yes | 0 |
+| 4 | 4 / 0 | 41.006 | yes | 0 |
+| 5 | 4 / 0 | 41.458 | yes | 0 |
+| 6 | 4 / 0 | 41.857 | yes | 0 |
+| 7 | 4 / 0 | 41.070 | yes | 0 |
+| 8 | 4 / 0 | 41.259 | yes | 0 |
+| 9 | 4 / 0 | 40.883 | yes | 0 |
+| 10 | 4 / 0 | 40.790 | yes | 0 |
+| 11 | 4 / 0 | 40.965 | yes | 0 |
+| 12 | 4 / 0 | 42.043 | yes | 0 |
+| 13 | 4 / 0 | 43.802 | yes | 0 |
+| 14 | 4 / 0 | 42.044 | yes | 0 |
+| 15 | 4 / 0 | 41.527 | yes | 0 |
+| 16 | 4 / 0 | 41.292 | yes | 0 |
+| 17 | 4 / 0 | 41.586 | yes | 0 |
+| 18 | 4 / 0 | 40.888 | yes | 0 |
+| 19 | 4 / 0 | 40.898 | yes | 0 |
+| 20 | 4 / 0 | 41.096 | yes | 0 |
+
+One stress case did write filler after the worker-enqueue marker but before
+output receipt. These are observations inside the measured propagation window,
+not violations of the reviewed output-boundary assertion:
+
+| Run | Case | Label | From enqueue (ms) | From output receipt (ms) | Cancelled at write | Mixed |
+|---:|---|---|---:|---:|---|---|
+| 9 | `tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]` | `hmm` | +2.125500 | -4.087600 | false | false |
+
+This records an actual post-enqueue write before this output could act on the
+interruption. It demonstrates a propagation window in this run; it does not
+establish that every historical F1 failure had the same cause. No grace period
+was introduced to obtain the passing result.
+
+The normal unfiltered full check, with the external connection spy and matrix
+observer, completed uncut: **9,756 passed, 0 failed, 0 errors, 4 skipped**, in
+**900.783 s pytest / 908.040 s wall**. All 1,439 goldens and both core ratchet
+checks passed within it. Separate fast checks also passed: **1,439 goldens in
+16.91 s**, and **217 fast unit cases in 12.29 s**.
+
+With the fixture active, the full-run connection spy recorded **zero actual
+MySQL-backed loader calls**. It recorded only the **same eight synthetic cache
+implementation calls** listed above, with matching test/input/result tuples:
+six synthetic dictionaries and two `None` results. Its completion count was
+eight, exit status zero. The fixture removes the demonstrated metadata lookup
+dependency without suppressing the loader's own fake-session cache tests.
+
+### Additional intermittent cases found by the clean CI gate
+
+The initial fresh ordinary phase (the initial 122-case marker selection)
+completed with **9,608 passed, 2 failed, 0 errors, 28 skipped, 122 deselected**,
+in **851.533 s pytest / 860.166 s wall**. The timing phase correctly did not
+start after that failed gate. Its two failures were:
+
+- F4: `tests/unit/test_call_recording_wire.py::TestForkReplyStart::test_no_dead_air_in_the_first_packets_of_a_reply[True]`,
+  line 565: audible gaps `[0.0703]` instead of `[]`.
+- F5: `tests/unit/test_latency_filler_readiness.py::test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]`,
+  line 249: `filler_start_ms` was 664.878 against `495 <= onset < 600`, in
+  `slow_tts_turn_6` with acknowledgements enabled.
+
+After both full/stress and initial fresh processes finished, each failed node
+ran alone three times in that same requirements-only environment and clean
+tracked snapshot, without an observer or any concurrent test process. Only the
+six generated startup settings were supplied. Both passed all three runs:
+
+| Case | Isolated attempt | Result | Pytest seconds | Wall seconds |
+|---|---:|---|---:|---:|
+| reply_gap | 1 | pass | 3.717 | 6.552 |
+| reply_gap | 2 | pass | 3.586 | 6.523 |
+| reply_gap | 3 | pass | 3.819 | 6.621 |
+| readiness | 1 | pass | 16.975 | 19.600 |
+| readiness | 2 | pass | 16.905 | 19.736 |
+| readiness | 3 | pass | 16.781 | 19.506 |
+
+Their test bodies and runtime code were unchanged by this step. They therefore
+meet rule 9's intermittent procedure, and the review's decision C explicitly
+authorizes the mechanical `timing` marker after that procedure. Commit
+`d8f04857` marks **only the two failed `[True]` parameters**, leaving both
+`[False]` variants ordinary. No assertion, tolerance, parameter value or test
+body changes. Their specific causes remain unconfirmed; no runtime fix is
+claimed. Both are recorded as F4/F5 in the plan.
+
+AST normalization proved each file identical after stripping only its added
+True-parameter marker. Final collection preserves all 9,760 existing node IDs:
+**124 timing / 9,636 ordinary**. The timing set differs from the original
+122-case set by exactly F4 and F5, with no other additions or removals. The
+unfiltered normal full result above covers those same case IDs and bodies.
+The clean tracked-file snapshot was then rebuilt from this marker commit for
+both CI phases to run again; the fresh venv and requirements are unchanged.
+
+### Final requirements-only CI verification
+
+A new tracked-file snapshot at `d8f04857` (the final test/CI code) contained no
+`.env` or `.git`. It used the external Python 3.14.4 venv created and installed
+from `requirements.txt` alone; `pip check` passed and system site-packages were
+disabled. Each child inherited only basic OS settings plus the six independently
+generated startup values. No root application settings, private recordings,
+provider credentials or backing service configuration were supplied.
+
+Both actual CI phase commands then passed:
+
+| Phase | Command selection | Passed | Failed / errors | Skipped | Deselected | JUnit suite seconds | Wall seconds |
+|---|---|---:|---|---:|---:|---:|---:|
+| Ordinary | `python -m pytest tests/unit tests/golden -m "not timing" -q` | 9,608 | 0 / 0 | 28 | 124 | 976.584 | 987.827 |
+| Timing, attempt 1 | `python -m pytest tests/unit tests/golden -m timing -q` | 124 | 0 / 0 | 0 | 9,636 | 97.068 | 106.758 |
+
+The first complete timing attempt passed, so attempts 2 and 3 were not run.
+JUnit node IDs were checked against collection: the 9,636 ordinary and 124
+timing cases are disjoint and their union is exactly all 9,760 existing cases.
+The fresh union is **9,732 passed, 0 failed, 0 errors, 28 skipped**. Its skips
+have the same documented categories: 20 private recordings, four optional
+PostgreSQL checkpoint cases, three opt-in model cases and one local model asset.
+The normal full check skipped the same three opt-in model tests and the
+speaker-consistency case; its skip reason was absent emulator clips.
+
+`docs/TESTING.md` now describes both gating phases, their exact marker scope,
+startup settings and fresh-checkout procedure; its blocked-validation paragraph
+is removed. Initial failed outcomes above remain visible, along with the exact
+rule-9 procedure that led to the two approved parameter markers.
+
+Step 3's local verification is complete. The workflow has not been pushed or
+executed on GitHub. An injected scheduler/clock remains deferred. No numerical
+timing tolerance was widened; the interruption assertion uses the reviewed
+output-receipt boundary. Runtime behavior is unchanged. F4/F5's specific causes
+remain unconfirmed. Temporary snapshots, venv, observers, fixtures and raw logs
+are removed after the evidence is recorded; no debug artifact is committed.
