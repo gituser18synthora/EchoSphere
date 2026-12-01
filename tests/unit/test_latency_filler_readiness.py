@@ -228,7 +228,7 @@ async def run_readiness_scenarios(acknowledgements, *, threshold_ms=500, adaptiv
     return observations
 
 
-@pytest.mark.parametrize("acknowledgements", [False, True])
+@pytest.mark.parametrize("acknowledgements", [False, pytest.param(True, marks=pytest.mark.timing)])
 async def test_playable_readiness_across_slow_tts_turns_and_threshold_edges(acknowledgements):
     observations = await run_readiness_scenarios(acknowledgements)
     for row in observations:

@@ -554,7 +554,7 @@ class TestForkReplyStart:
     """mod_audio_fork plays packets from the moment they arrive; audio held
     back for a bigger packet is dead air at the far end."""
 
-    @pytest.mark.parametrize("ambience", [True, False])
+    @pytest.mark.parametrize("ambience", [pytest.param(True, marks=pytest.mark.timing), False])
     async def test_no_dead_air_in_the_first_packets_of_a_reply(self, ambience):
         async with harness.Call("fork", ambience=ambience) as call:
             await asyncio.sleep(0.5)
