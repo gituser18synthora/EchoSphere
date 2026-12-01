@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | IN PROGRESS | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66 | |
+| 4 | Characterization harness for turn understanding | READY FOR REVIEW | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
