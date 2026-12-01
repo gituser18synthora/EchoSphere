@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | READY FOR REVIEW | 868126ee, a1b36307, 10a726c1, bec83e78 | |
+| 4 | Characterization harness for turn understanding | CHANGES REQUESTED | 868126ee, a1b36307, 10a726c1, bec83e78 | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -166,9 +166,11 @@ Unsure about: <anything the reviewer should look at first>
 1. **Freeze.** A replay harness under `tests/golden/brain/` records today's behaviour of the code to
    be moved. It is deterministic: no network, no real clock, and three runs give identical output.
    A harness is accepted on a mutation check, not on coverage: small behaviour changes made to the
-   code in a temporary worktree must make the goldens fail (see
-   `tests/golden/brain/mutation_check.py`). Full branch coverage caught 13 of 28 such changes in
-   Step 4.
+   code in a temporary worktree must make the goldens fail. The gate is
+   `tests/golden/brain/auto_mutations.py`, which derives its mutations from the code itself, with
+   no mutation left MISSED; `tests/golden/brain/mutation_check.py` holds hand-written ones. In
+   Step 4, full branch coverage caught 13 of 28 hand-written changes, and a harness tuned to pass
+   44 listed changes still missed 77 of 252 generated ones.
 2. **Move.** The code goes to a new module under `voice_runtime/`. The module does not import
    `voice_runtime.brain` and does not read or write `ConversationBrain` attributes. It receives
    per-turn state and its collaborators with every call, and reaches the brain's side effects
@@ -746,6 +748,53 @@ F. Update `tests/golden/brain/README.md`: the coverage section no longer says th
    blocked, and a new section describes the mutation check and its result.
 
 At the next review the reviewer will also run mutations that are not in the tool.
+
+**Review, second round:** Claude, 2026-12-01. **CHANGES REQUESTED**, one item (G).
+
+Everything asked in round one is done and checked independently:
+
+- `mutation_check.py`: 44 caught, 0 missed in the reviewer's own run. None of the reviewer's
+  lines in the tool were changed; 16 mutations were added.
+- The 228 earlier cases are all present with every originally recorded field unchanged; 6 cases
+  were added; the recording now also has `calls`, `downstream` and `state`.
+- Three recording checks give the same SHA-256 (`2e2ed9e2...`). The brain goldens followed by four
+  brain unit-test files in one process: 451 passed, so the harness's patches do not leak.
+  `tests/golden`: 1,673 passed. No frame inspection in the harness. No runtime change.
+
+What is still open. The reviewer ran 40 hold-out mutations that are not in the tool: 24 caught,
+16 missed. All 16 are one kind: a single clause of a long condition, or one element of an
+`in (...)` list, with no case in which that clause decides the outcome. To make this objective
+rather than a list that can be tuned to, the reviewer added
+`tests/golden/brain/auto_mutations.py`. It generates 252 mutations from the section's own code:
+
+| Kind | Caught | Missed |
+|---|---:|---:|
+| clause (one operand of `and`/`or` made neutral) | 44 | 48 |
+| member (one element removed from an `in` list) | 11 | 21 |
+| drop-assign | 41 | 6 |
+| negate | 32 | 1 |
+| text | 14 | 1 |
+| drop-call, drop-return, flag, bound | 33 | 0 |
+| **total** | **175** | **77** |
+
+Statements, flags and bounds are fully covered. The misses sit in the conditions of three blocks:
+hold reconciliation, the return from a context clarification, and the clarification follow-up.
+One example of what is unprotected: the wording-only wait recovery must not apply when a
+collections policy is present ("thoda time dijiye" there asks for time to pay), and no case
+distinguishes the two.
+
+G. **Reach 0 MISSED in `auto_mutations.py`.** For each survivor, add a case in which that clause
+   or element decides the outcome. Where that is impossible, add the mutation's id and a reason
+   to `tests/golden/brain/accepted_survivors.json`; the tool's docstring says what a reason must
+   contain. Rules:
+   - Cases are added, never changed or removed; the 234 existing recordings stay byte-identical
+     in their existing fields.
+   - Do not change how either tool generates, applies or judges mutations. Adding options is fine.
+   - `mutation_check.py` stays at 44 of 44. Three identical runs, under 60 s, passes with no `.env`.
+   - A full run takes about 17 minutes; use `--ids` or `--kinds` while iterating, then one full run.
+   - Report: the final table by kind, and the accepted list with its reasons. The reviewer reads
+     every reason and rejects any that says only "defensive" or "cannot happen" without naming
+     the clause or contract that makes it so.
 
 ### Step 5: Extract turn understanding
 
