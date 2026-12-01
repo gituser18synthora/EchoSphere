@@ -60,7 +60,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 |---|---|---|---|---|
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
-| 2 | Ratchet guards | BLOCKED | b696a4a8 | |
+| 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | TODO | | |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
@@ -94,7 +94,11 @@ Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step bef
 6. Do not touch tenant folders: `haier/ zepto/ oyo/ honasa/ zee5/ frankfinn/ au_bank/ jeeves/ tenant/`.
 7. Do one step, then stop. Do not edit a **Review** section and do not set `APPROVED`.
 8. If the step is wrong or impossible as written, do not improvise. Set `BLOCKED`, explain, stop.
-9. If something fails that your change did not cause, stop and report it.
+9. If something fails that your change did not cause, rerun the failing test alone three times.
+   - It passes all three times and your change does not touch the code it exercises: it is
+     intermittent. Add it to "Intermittent tests" below with the failing assertion, mention it in
+     your report, and continue. This is not a reason for `BLOCKED`.
+   - It fails even once alone, or you are not sure your change is unrelated: stop and report it.
 
 Checks:
 
@@ -105,7 +109,7 @@ env/bin/python -m pytest tests/unit/test_brain_workflow_routing.py \
   tests/unit/test_hold_wait_handling.py tests/unit/test_pending_ask.py \
   tests/unit/test_brain_hybrid_intents.py tests/unit/test_core_purity.py -q
 
-# Full check, about 15 minutes. Run it in the background and wait. Never cut it short.
+# Full check, 15 to 22 minutes. Run it in the background and wait. Never cut it short.
 env/bin/python -m pytest tests/unit tests/golden -q
 ```
 
@@ -114,10 +118,15 @@ env/bin/python -m pytest tests/unit tests/golden -q
 `docs/architecture/golden-triage.md` (59 in G1, 2 in G2, 1 unit test U1). After Step 1 is approved
 the baseline is 0 failures.
 
-Known intermittent test (F1 in the Step 0 review):
-`tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]`.
-If it fails in a full check, rerun its file alone three times and report all results. Do not change
-the test or the filler code outside Step 3.
+Intermittent tests. Both assert on real elapsed time and break when the machine is busy:
+
+- F1 `tests/unit/test_breathing_filler_matrix.py::test_each_family_sounds_only_when_its_own_switch_is_on[True-True]`,
+  line 404: one `hmm` write at or after `interrupted_at`. Cause not yet known.
+- F2 `tests/unit/test_latency_filler.py::TestEscalationLadder::test_rearm_after_the_early_ack_skips_the_breath_and_holds_the_cue`,
+  line 845: `['hmm', 'wait']` instead of `['hmm']`. Test tolerance: the test sleeps 0.18 s of real
+  time and the `wait` rung is due at 0.4 s, so a run that is 0.22 s late sees both.
+
+Do not change these tests or the filler code outside Step 3.
 
 Codex report format, at most 25 lines per step:
 
@@ -155,7 +164,9 @@ Unsure about: <anything the reviewer should look at first>
 5. **Do not improve.** Move code. Do not rewrite conditions, reorder checks, rename events or
    simplify. Comments move with their code.
 6. **Prove.** The recorded goldens pass with no re-record, the fast and full checks are green, and
-   the ratchet baseline for `brain.py` is lowered.
+   the ratchet baseline for `brain.py` is lowered. When code moves to a new file, its ratchet
+   allowance moves with it: lower the old file's numbers and set the new file's numbers by hand in
+   the same commit, so that the totals over all files do not grow.
 
 ---
 
@@ -382,7 +393,40 @@ Blocked: the full check is not green, and this failure is not the known-F1 excep
 Unsure about: the latency-filler failure's cause is unconfirmed. Its test and runtime are unchanged by this step; reviewer guidance is needed before treating it as a baseline exception or authorizing a fix.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-01. **APPROVED.** The `BLOCKED` status is resolved below.
+
+Full check rerun by the reviewer with nothing else running: 9,756 passed, 0 failed, 4 skipped in
+1,289 s. F1 and F2 both passed.
+
+Checked independently:
+
+- Scope: `b696a4a8` adds `tests/unit/test_core_ratchet.py` and
+  `tests/unit/core_ratchet_baseline.json`; `ae551e5e` edits this file. Nothing else changed.
+- Baseline: recounted with the reviewer's own script over the 80 git-tracked files in scope, with
+  0 mismatches. `brain.py`: 11,978 lines, 254 methods, `_handle_turn` 1,125 lines, 96
+  Indic-script literals. `call_policy.py`: 2,623 lines. All files: 1,285 Indic-script literals,
+  0 tenant-token literals.
+- Mutation checks on a temporary copy, 10 of 10 as intended. Caught: one more line, one more
+  method, one more Indic-script literal, one tenant token, a new core file with a literal, a lazy
+  `backend` import inside `voice_runtime/`, a `voice_runtime` import inside `shared/`. Allowed: a
+  new language-pack file with a literal, and the unchanged copy.
+
+The blocker. F2,
+`tests/unit/test_latency_filler.py::TestEscalationLadder::test_rearm_after_the_early_ack_skips_the_breath_and_holds_the_cue`,
+is a test tolerance problem and was not caused by this step. The test sleeps 0.18 s of real time
+and then expects only the `hmm` rung, while the `wait` rung is due at 0.4 s, so one stall of
+0.22 s is enough to fail it. It passed 8 of 8 times alone, with its whole file, and in the
+reviewer's full run. Total run time does not predict it: the reviewer's full run was as slow as
+Codex's (1,289 s against 1,273 s) and had no failure. Codex was right to stop under the old
+rule 9. Rule 9 now says what to do, so the next intermittent failure does not block a step.
+
+Changes to later steps made by this review: rule 9 has a procedure for intermittent failures; F2
+is listed with F1 under "Checks"; Step 3 item 4 covers the whole family of wall-clock filler
+tests; the extraction recipe says how the ratchet allowance moves with moved code.
+
+For later steps: the most Indic-script literals outside the language packs are in
+`visit_datetime.py` (206), `spoken_numbers.py` (172), `identifier_confirmation.py` (136),
+`phrases.py` (115), `voice_identity.py` (108) and `brain.py` (96).
 
 ### Step 3: CI
 
@@ -395,12 +439,16 @@ Unsure about: the latency-filler failure's cause is unconfirmed. Its test and ru
    `python -m pytest tests/unit tests/golden -q`. No secrets, no services, no deploy job.
 2. If the tests need settings from the root `.env`, report which ones. Do not commit any value.
 3. Replace the stale counts and commands in `docs/TESTING.md` with the Step 0 numbers.
-4. Investigate F1 from the Step 0 review; a suite that fails at random makes CI useless. Run
-   `tests/unit/test_breathing_filler_matrix.py` 20 times while the full check runs beside it, and
-   report the failure rate and, for each failure, the offset of the offending write relative to
-   `interrupted_at`. State whether the cause is the test's time comparison or filler audio really
-   written after a barge-in. Change neither the test nor the runtime; propose the fix in the
-   report and wait for the review.
+4. Investigate the intermittent filler tests; a suite that fails at random makes CI useless.
+   - F1: run `tests/unit/test_breathing_filler_matrix.py` 20 times while the full check runs
+     beside it. Report the failure rate and, for each failure, the offset of the offending write
+     relative to `interrupted_at`. State whether the cause is the test's time comparison or filler
+     audio really written after a barge-in.
+   - F2 and the rest of the family: list every test in `tests/unit/test_latency_filler.py` and
+     `tests/unit/test_breathing_filler_matrix.py` whose assertion depends on real elapsed time
+     with less than 0.5 s of margin.
+   - Change neither the tests nor the runtime. Propose the fix in the report, for example an
+     injected clock or margins derived from the configured delays, and wait for the review.
 
 **Done when:** the workflow file is valid YAML, and the same commands pass locally in a fresh
 virtualenv built from `requirements.txt` alone (use a temporary directory outside the repo).
