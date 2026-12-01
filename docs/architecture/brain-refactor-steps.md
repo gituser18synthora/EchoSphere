@@ -61,7 +61,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
-| 3 | CI | BLOCKED | bcdeda10 | |
+| 3 | CI | CHANGES REQUESTED | bcdeda10, 8e68e2fa | |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
@@ -130,7 +130,8 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   Passed all three isolated reruns after the load experiment. This step changes only CI/docs;
   the test and transport code are unchanged. The timing failure's cause remains unconfirmed.
 
-Do not change these tests or the filler code outside Step 3.
+Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
+described in the Step 3 review.
 
 Codex report format, at most 25 lines per step:
 
@@ -483,7 +484,67 @@ Unsure about: F1 propagation versus owner-registration ordering; review database
 Detailed results, all failed IDs, skip reasons, timing offsets and proposed fixes: docs/architecture/filler-timing-investigation.md.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-01. **CHANGES REQUESTED.** The investigation is accepted as written;
+the `BLOCKED` status is resolved by the decisions below.
+
+Checked independently:
+
+- Scope: `bcdeda10` adds the workflow, rewrites `docs/TESTING.md` and adds
+  `docs/architecture/filler-timing-investigation.md`; `8e68e2fa` edits this file. No test, runtime
+  code, dependency or tenant folder changed.
+- `actions/checkout@v7` and `actions/setup-python@v7` exist (checked against the public tags).
+- The MySQL finding, traced by the reviewer with a spy on `_load_connection_sync` over the four
+  affected files in the normal workspace: exactly 43 distinct tests reach MySQL, with 56 calls for
+  5 (tenant, bot, tool) triples, and every call returns `None`. So these tests do not depend on
+  database content, only on a reachable MySQL answering "no such connection". By design
+  `ToolExecutor.execute` loads the connection before it looks at `mock_results`.
+- The Sarvam finding: `shared/config.py` has defaulted `STT_MODEL` to `saaras:v4` since
+  `9942c085` (2026-10-23) and `.env.example` agrees; the local `.env` pins `saaras:v3`, which is
+  the only reason `test_default_model_is_still_saaras_v3` passes in the workspace.
+- F1: accepted that one `hmm` write began 1.85 ms after the test's enqueue marker while its owner
+  was not yet cancelled, and that the cancelled-owner invariant held.
+
+Decisions. Do exactly these, one commit each, then set `READY FOR REVIEW`:
+
+A. **Unit tests stop reaching MySQL for tool connections.** Add `tests/unit/conftest.py` with an
+   autouse fixture that replaces `shared.orchestration.tool_executor._load_connection_sync` with a
+   function returning `None`. The two files that already patch or test the loader
+   (`tests/unit/test_tool_executor.py`, `tests/unit/test_workflow_definitions.py`) must keep
+   working unchanged; give the fixture an opt-out marker if one of their tests needs the real
+   function. Prove it is neutral: first, with a throwaway spy and without the fixture, run all of
+   `tests/unit` in the normal workspace and list every real call and its result. Every result
+   must be `None`; if one returns a row, stop and report, because that test depends on database
+   content. Then, with the fixture, show that no test reaches the real function.
+B. **The Sarvam test sets what it asserts.** In `test_default_model_is_still_saaras_v3`, set the
+   platform default to `saaras:v3` inside the test (the way other tests in that file or suite
+   override settings) and rename the test to say what it checks: an empty bot model falls back to
+   the platform default. Change nothing else. This test edit is approved.
+C. **A `timing` marker and a two-phase CI run.** Register `timing` in `pytest.ini` ("asserts on
+   real elapsed time; can fail on a busy machine"). Mark `tests/unit/test_latency_filler.py` and
+   `tests/unit/test_breathing_filler_matrix.py` at module level and F3 at test level. These
+   marker edits are approved. In the workflow, run
+   `python -m pytest tests/unit tests/golden -m "not timing" -q` first, then the `timing` tests in
+   a loop of at most three attempts that succeeds as soon as one attempt passes completely. Both
+   phases gate. From now on, adding the `timing` marker to a test that met the rule 9 procedure
+   is an approved mechanical edit; list it in the report.
+D. **F1 measures from where the runtime can act.** In the turn-6 block of the matrix test only,
+   record the moment the test's output stage receives the interruption, and assert that no filler
+   write begins after that moment. Keep the cancelled-owner assertion. No grace period by chunk
+   size. Then run the file 20 times beside a full check again. If a filler write begins after the
+   output stage has received the interruption, stop and report: that would be a runtime defect.
+E. **Workflow settings.** Trigger on `pull_request` and on pushes to `main`,
+   `voice-improvements` and `brain-refactor` only; add a `concurrency` group per ref with
+   `cancel-in-progress: true`; `timeout-minutes: 45`; pip caching in `setup-python`.
+F. **Documents.** Remove the "validation is blocked" paragraph from `docs/TESTING.md`, describe
+   the two phases and the marker there, and append a "Resolution" section to the investigation
+   document. Do not rewrite its evidence.
+
+Not in this step: the injected scheduler and clock for the latency filler (proposals 1 to 3 of
+the investigation). It changes runtime code and 65 tests; it is listed under "Deferred work".
+
+**Done when:** in a fresh virtualenv built from `requirements.txt` alone, with only the six
+generated startup values, phase one has 0 failures and phase two passes within three attempts;
+the full check in the normal workspace is green under rule 9; the proof for A is in the report.
 
 ---
 
@@ -791,3 +852,24 @@ All production actions stay with the owner, as `AGENTS.md` requires.
 **Codex report:**
 
 **Review:**
+
+---
+
+## Deferred work
+
+Found during the steps above, deliberately not scheduled yet. The reviewer turns an item into a
+step when its turn comes.
+
+- **Deterministic clock for the latency filler.** 62 tests in `tests/unit/test_latency_filler.py`
+  and three matrix cases assert on real elapsed time with less than 0.5 s of margin. The fix
+  proposed in `docs/architecture/filler-timing-investigation.md` (one injected scheduler and
+  clock, event barriers instead of sleeps) changes `voice_runtime/latency_filler.py` and those
+  tests. Until then the `timing` marker and the three-attempt CI phase contain the problem.
+- **Pinned transitive dependencies.** A fresh install from `requirements.txt` resolved other
+  versions than the workspace (for example langgraph-checkpoint 4.2.0 against 4.3.2 and
+  langchain-core 1.6.6 against 1.8.5). A constraints file would make CI, the workspace and the
+  servers install the same versions.
+- **Golden cases 23 and 24** do not exercise the retry and escalation their names describe
+  (observation O1 in the Step 1 review).
+- **Language content outside the language packs.** 1,285 Indic-script literals in core files, led
+  by `visit_datetime.py`, `spoken_numbers.py` and `identifier_confirmation.py` (Step 2 review).
