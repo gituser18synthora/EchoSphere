@@ -60,7 +60,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 |---|---|---|---|---|
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
-| 2 | Ratchet guards | TODO | | |
+| 2 | Ratchet guards | BLOCKED | b696a4a8 | |
 | 3 | CI | TODO | | |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
@@ -363,6 +363,24 @@ recorded; to be revisited when the harness is extended in Step 4.
 **Done when:** the new tests pass and the full check is green.
 
 **Codex report:**
+
+```text
+Commits: b696a4a8 test: add core ratchet baselines and import guards
+Files touched: new tests/unit/test_core_ratchet.py; new tests/unit/core_ratchet_baseline.json; this plan.
+Commands run: env/bin/python -m pytest tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q -> 5 passed / 0 failed / 6.85s.
+Commands run: env/bin/python -m pytest tests/golden -q -> 1439 passed / 0 failed / 46.39s.
+Commands run: env/bin/python -m pytest <the five fast-check unit files above> -q -> 217 passed / 0 failed / 17.45s.
+Commands run: env/bin/python -m pytest tests/unit tests/golden -q --junitxml=<tmp>/full.xml -> 9755 passed / 1 failed / 0 errors / 4 skipped; 1273.11s pytest, 1285.79s wall. Run completed without interruption.
+Failure: tests/unit/test_latency_filler.py::TestEscalationLadder::test_rearm_after_the_early_ack_skips_the_breath_and_holds_the_cue, line 845: expected ['hmm'], observed ['hmm', 'wait'] after the test's timed waits.
+Full-run evidence: both new guard tests passed. Known F1 passed; its three isolated reruns were therefore not required.
+Commands run: throwaway synthetic fixtures outside the repo -> 59 checks passed, covering growth of every metric, decreases, new-file zero limits, pack exclusions, docstrings, tokens and static import directions/relative imports. Fixtures and logs removed after reporting.
+Commands run: independent git-tracked inventory and snapshot comparison -> all 80 scoped Python files represented, exact current metrics, only the three specified pack trees excluded.
+Baseline: brain.py 11978 lines / 254 direct methods / 1125 _handle_turn lines; call_policy.py 2623 lines. Across 80 files: 1285 Indic-script literals / 0 tenant-token literals; 0 forbidden static imports.
+Tests edited: none existing. Added two readonly AST/source guards; runtime code, golden data, harnesses and tenant folders unchanged.
+Coverage: one count per matching literal, excluding docstrings; new files default to zero; reductions pass. Failure text explains manual lowering and same-commit deliberate increases. Import checks cover static statements, including nested scopes.
+Blocked: the full check is not green, and this failure is not the known-F1 exception. Common rule 9 requires stopping and reporting failures outside this change; no filler/test fix or later step was attempted.
+Unsure about: the latency-filler failure's cause is unconfirmed. Its test and runtime are unchanged by this step; reviewer guidance is needed before treating it as a baseline exception or authorizing a fix.
+```
 
 **Review:**
 
