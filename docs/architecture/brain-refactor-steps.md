@@ -61,7 +61,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
-| 3 | CI | CHANGES REQUESTED | bcdeda10, 8e68e2fa | |
+| 3 | CI | READY FOR REVIEW | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
@@ -127,8 +127,16 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   time and the `wait` rung is due at 0.4 s, so a run that is 0.22 s late sees both.
 - F3 `tests/unit/test_background_ambience.py::TestTransportOn::test_browser_reply_starts_at_once_over_queued_room_audio`,
   line 865: reply latency 52.036 ms against `< 30 ms` in the Step 3 full/stress run.
-  Passed all three isolated reruns after the load experiment. This step changes only CI/docs;
-  the test and transport code are unchanged. The timing failure's cause remains unconfirmed.
+  Passed all three isolated reruns after the load experiment. That initial run changed only CI/docs;
+  its test and transport code were unchanged. The timing failure's cause remains unconfirmed.
+- F4 `tests/unit/test_call_recording_wire.py::TestForkReplyStart::test_no_dead_air_in_the_first_packets_of_a_reply[True]`,
+  line 565: audible gap `[0.0703]` instead of `[]` in the Step 3 revision's initial fresh ordinary phase.
+  Passed all three isolated fresh reruns after the full/stress load ended; test body and runtime
+  unchanged. Only this `[True]` case received a `timing` parameter marker. Cause unconfirmed.
+- F5 `tests/unit/test_latency_filler_readiness.py::test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]`,
+  line 249: filler onset 664.878 ms against `495 <= onset < 600` in that same fresh phase.
+  Passed all three isolated fresh reruns after the load ended; test body and runtime unchanged.
+  Only this `[True]` case received a `timing` parameter marker. Cause unconfirmed.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -461,27 +469,28 @@ virtualenv built from `requirements.txt` alone (use a temporary directory outsid
 **Codex report:**
 
 ```
-Commits: bcdeda10 ci: add test workflow and document fresh-environment blockers
-Files touched: `.github/workflows/tests.yml`, `docs/TESTING.md`, this plan, `docs/architecture/filler-timing-investigation.md`.
-Commands run: fresh Python 3.14.4 venv outside the repo; `python -m pip install -r requirements.txt` and `pip check` passed.
-Collection: without startup settings, 9,747 collected / 2 import errors / 42.61 s; with generated settings, 9,760 collected / 0 errors / 17.02 s.
-Workflow validation: YAML structure and temporary-setting generator passed locally; no GitHub-hosted run or push.
-Startup names: `MYSQL_USER`, `MYSQL_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `SUPERADMIN_PASSWORD`; disposable values only, no root `.env` values read or committed.
-Commands run: `python -m pytest tests/unit tests/golden -q --junitxml=<temporary file> -p timing_observer` (observer outside repo, reads completed failure locals).
-Full result: 9,687 passed / 45 failed / 0 errors / 28 skipped, 1,228.06 s pytest / 1,236.934 s wall; completed uncut.
-Failures: 43 real MySQL connection-metadata reads despite mocked tools (1045); one Sarvam v3 expectation versus v4 default; one F3 ambience assertion (52.036 ms versus <30 ms).
-Full-run subsets: all 1,439 goldens, both core ratchet checks and all four matrix cases passed; these were not separate fast runs.
-Commands run: entire matrix file 20 times while full check remained running throughout; 19/20 files passed, 79 cases passed / 1 failed / 0 skipped.
-F1: iteration 7, True-True, line 404; one actual `hmm` write +1.847100 ms after interruption enqueue, owner uncancelled at write; no cancelled-owner invariant violation.
-Isolated reruns after load: F1 passed 3/3; F3 passed 3/3 and is now listed under Intermittent tests above.
-Persistent representative: `test_identifier_confirmation.py::test_all_letter_ids_correct_and_reconfirm_without_treating_yes_as_a_new_id` failed 3/3 alone with the same MySQL 1045.
-Skips: 20 absent private recordings, four optional PostgreSQL checkpoints, three opt-in model tests, one local model asset; recorded-evidence replay still runs.
-Timing inventory: all 65 candidate latency-filler methods accounted for (62 narrow budgets, two settling-only, one broad); all three active matrix cases and assertion boundaries listed.
-Tests edited: none. Runtime, dependencies, goldens and tenant folders unchanged; temporary checkout, venv, observer and logs removed after recording evidence.
-BLOCKED: fresh full check is not green; persistent isolated failure triggers rule 9. Remaining isolated cases and separate fast checks stopped at that blocker.
-Proposal only: coherent scheduler/clock and event barriers; preserve ownership invariant and define interruption boundary before changing F1. No test/runtime fix implemented, as Step 3 requires review first.
-Unsure about: F1 propagation versus owner-registration ordering; review database isolation and Sarvam expectation/default conflict. No dependency-version regression established.
-Detailed results, all failed IDs, skip reasons, timing offsets and proposed fixes: docs/architecture/filler-timing-investigation.md.
+Commits: 33e176d2 test: isolate unit tool connection lookups from MySQL
+Commits: af4f9076 test: make Sarvam fallback assertion set platform default
+Commits: 8f486c7e ci: gate ordinary and retried timing tests separately
+Commits: af654b07 test: measure filler interruption at output receipt
+Commits: 42038989 ci: constrain test triggers and runner resources
+Commits: d8f04857 test: mark two verified intermittent timing cases
+Commits: 86a7608a docs: record step 3 review resolutions and validation
+Files touched: 13 scoped files: 8 under tests/unit (one new fixture), pytest.ini, workflow, three docs.
+Commands run: fresh Python 3.14.4 venv; requirements-only install and pip check passed. YAML and six retry-loop scenarios passed; only six generated startup settings, no .env.
+Commands run: pre-fixture normal tests/unit with connection_spy -> 8317 passed / 0 failed / 0 errors / 4 skipped, 1076.687 s JUnit / 1085.265 s wall.
+Neutrality proof: all 56 actual loader calls from 43 tests / 5 triples returned None; post-fixture full recorded 0 actual MySQL-backed calls and the same 8 synthetic cache calls (6 dictionaries, 2 None).
+Commands run: normal tests/unit tests/golden -q with connection_spy, matrix_observer and JUnit -> 9756 passed / 0 failed / 0 errors / 4 skipped, 900.783 s JUnit / 908.040 s wall; uncut.
+Commands run: complete matrix file 20 times alongside full -> 20/20 files, 80/80 cases passed, 0 skipped; all overlapped throughout; full's 4 cases also passed; 0 post-output-receipt filler writes.
+Observation: one stress hmm write +2.125500 ms from worker enqueue / -4.087600 ms from output receipt, owner uncancelled; cancelled-owner assertion and pre-enqueue prerequisite preserved, zero grace.
+Focused checks: A 467 passed (47.56 s), B 26 (2.77 s), D 1 (11.55 s); separate fast goldens 1439 (16.91 s), fast unit 217 (12.29 s).
+Initial fresh ordinary gate: 9608 passed / 2 failed / 28 skipped; no timing phase after failure. F4/F5 each passed 3/3 alone after load ended, then only their True parameters received approved timing marks.
+Final fresh gate: python -m pytest tests/unit tests/golden -m "not timing" -q -> 9608 passed / 0 failed / 28 skipped, 976.584 s JUnit / 987.827 s wall.
+Final fresh timing gate: -m timing -q -> 124 passed / 0 failed / 0 skipped on attempt 1, 97.068 s JUnit / 106.758 s wall; no further attempts.
+Coverage: final ordinary/timing JUnit IDs are disjoint and cover all 9760 cases (9636 + 124); fresh skips: 20 recordings, 4 PG checkpoints, 3 opt-in models, 1 local model asset.
+Tests edited (tests/unit): test_tool_executor.py (cache marker); test_sarvam_saaras_v4_keyterms.py (default/rename); test_latency_filler.py, test_background_ambience.py (markers); test_breathing_filler_matrix.py (marker/turn-6 receipt); test_call_recording_wire.py, test_latency_filler_readiness.py (True-only markers). Added conftest.py.
+Scope: runtime, dependencies, golden recordings and tenant folders unchanged; temporary snapshots, venv, spies and logs removed. Workflow not pushed or executed on GitHub.
+Unsure about: F4/F5 causes remain unconfirmed; scheduler/clock remains deferred. Complete proof, initial failures and resolution: docs/architecture/filler-timing-investigation.md.
 ```
 
 **Review:** Claude, 2026-12-01. **CHANGES REQUESTED.** The investigation is accepted as written;
