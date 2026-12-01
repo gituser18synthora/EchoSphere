@@ -359,6 +359,7 @@ class _FakeConnectionSession:
         pass
 
 
+@pytest.mark.real_tool_connection_loader
 class TestConnectionCache:
     @pytest.fixture(autouse=True)
     def _fresh_cache(self):
