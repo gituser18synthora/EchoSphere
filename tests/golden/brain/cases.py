@@ -8,6 +8,12 @@ No expected behavior is derived here: it lives in the recorded JSON.
 
 from copy import deepcopy
 
+from tests.golden.brain.context_followup_cases import build_cases as followup_cases
+from tests.golden.brain.context_return_cases import build_cases as return_cases
+from tests.golden.brain.hold_clause_cases import build_cases as hold_cases
+from tests.golden.brain.identifier_rollback_cases import build_cases as rollback_cases
+from tests.golden.brain.misc_clause_cases import build_cases as misc_cases
+
 
 SCRIPTS = ("english", "roman_hinglish", "devanagari")
 PENDING_KINDS = (
@@ -363,7 +369,8 @@ def _review_regressions() -> list[dict]:
 
 
 CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
-         + _review_regressions())
+         + _review_regressions() + hold_cases(_case) + return_cases(_case)
+         + followup_cases(_case) + misc_cases(_case) + rollback_cases(_case))
 
 
 def cases() -> list[dict]:

@@ -118,8 +118,8 @@ pass the existing recording without running the write command.
 
 ## Case matrix
 
-The corpus contains 234 cases and 235 caller turns. Each case starts with a
-fresh brain; the final review case preserves that brain across its two turns.
+The corpus contains 288 cases and 289 caller turns. Each case starts with a
+fresh brain; the guardrail-reset case preserves that brain across its two turns.
 
 | Table | Construction | Cases |
 |---|---|---:|
@@ -128,6 +128,11 @@ fresh brain; the final review case preserves that brain across its two turns.
 | Hold boundaries | Label evidence and trust boundaries in each script | 24 |
 | Focused branches | Identifier, identity, deterministic answer, clarification, and priority cases | 23 |
 | Review regressions | Failed-engine affirmation, clarification confidence, routed-workflow entry, and two-turn guardrail reset | 6 |
+| Hold clauses | Independent evidence, counter-evidence, source, policy, and question boundaries | 10 |
+| Clarification return clauses | Scope, action, signals, tool requests, policy, and workflow state | 11 |
+| Clarification follow-up clauses | Control priorities, tool exclusions, ambiguity, and presence checks | 19 |
+| Early understanding clauses | Missing context, language fallback, policy ownership, identifier precedence, and telemetry | 13 |
+| Identifier rollback | Capture retained after a newly opened workflow is rewound | 1 |
 
 The main matrix covers yes, no, short answer, identifier, question, hold,
 hang-up, do-not-call, agent request, off-topic, knowledge, caller's own facts,
@@ -138,9 +143,9 @@ decision profile varying confidence and scope. Scope includes `in_scope`,
 `out_of_scope`, and `injection_attempt`.
 
 Workflow and collections-policy state vary across rows. The recorded corpus
-contains 199 active-workflow and 35 inactive-workflow cases, with collections
-policy present in 84 and absent in 150. Engine state is successful in 142,
-failed in 44, and disabled in 48 cases. These are input states; deterministic
+contains 240 active-workflow and 48 inactive-workflow cases, with collections
+policy present in 91 and absent in 197. Engine state is successful in 182,
+failed in 48, and disabled in 58 cases. These are input states; deterministic
 and platform paths can skip the configured engine entirely.
 
 The six review cases add an `hmm` affirmation with a failed engine and no
@@ -149,6 +154,18 @@ unlabelled affirmations after a workflow was routed, with no active workflow;
 and a card-number guardrail block followed by a configured booking-status
 tool request. The latter has two turns and checks that the previous turn's
 block does not survive into the next tool request.
+
+The second review adds 54 rows without changing any field of the original
+234 inputs or outcomes. Five small case-builder modules keep the independent
+hold, return, follow-up, early-understanding, and rollback witnesses readable. Optional
+`policy_state` input initializes real collections-policy state. Optional
+`extra_events` records additional events only for the new case requesting
+them: the deterministic-answer telemetry case includes `orchestration_turn`
+so a lost interpretation stamp is observable. Neither option changes the
+original cases' observations, and no internal collaborator is replaced. An optional
+`identifier_capture` input initializes the real capture dataclass with a fixed
+start time, reproducing state that real late-transcript rollback can retain
+after restoring the prior inactive workflow.
 
 All supported pending-ask kinds are observed: `none`, `yes_no`, `choice`,
 `number`, `date`, `time`, and `free_text`. The corpus also includes workflow
@@ -184,19 +201,25 @@ and the full unit/golden suite with 9,984 passes and 4 skips. Those are
 historical results for the original recording, not validation of this
 expanded corpus.
 
-Three consecutive schema-2 recording checks passed with SHA-256
-`2e2ed9e228aa0029e41e33022c9bc96c33a7efe3960de95607360ae84ae05914`.
-Their command durations were 5.829, 5.676, and 5.412 seconds. The focused
-234-case run with branch coverage passed in 4.12 seconds, below the 60-second
-gate. A separate archived checkout without `.env`, using only six generated
-startup values, passed all 234 cases in 4.52 seconds. Socket access remained
-blocked by the harness in both environments.
+Three consecutive checks of the current schema-2, 288-case recording passed
+with SHA-256
+`e7a5e43d53ef62f8f63b5963e5012659b69b9dc0c3adbd2fe8a05636772e31c6`.
+Their command durations were 6.382, 6.252, and 6.270 seconds. The focused
+288-case test passed in 4.94 seconds, below the 60-second gate, while the
+independent worktree mutation checks were also running. A separate checkout
+without `.env`, with six generated startup values, passed all 288 cases in
+3.47 seconds (6.349 seconds including command startup). Socket access stayed
+blocked by the harness.
 
-The common fast checks passed: 1,673 goldens in 23.27 seconds and 217 focused
-unit tests in 13.61 seconds. The full unit/golden suite passed 9,990 tests,
-with 4 skips and 0 failures, in 886.62 seconds, including all 234 revised
-golden cases. It emitted 1,060 warnings. The Step 4 Codex report in
-`docs/architecture/brain-refactor-steps.md` records the completed validation.
+The common fast checks passed: 1,727 goldens in 32.85 seconds and 217 focused
+unit tests in 12.98 seconds. The final full-suite and mutation results below
+refer to this same expanded corpus.
+
+The required full command, `env/bin/python -m pytest tests/unit tests/golden -q`,
+finished with **10,044 passed, 4 skipped, 0 failed**, and 1,060 warnings in
+885.98 seconds. It ran after both mutation tools finished, included all 288
+brain cases in the same process as the unit suite, and required no isolated
+reruns or changes to existing test functions.
 
 ## Mutation check
 
@@ -219,12 +242,12 @@ exit. A mutation-check failure must be investigated; recordings must never
 be regenerated from mutated code. The reviewer may also check mutations
 outside this list.
 
-The revised harness caught **44 mutations, missed 0, and skipped 0**: all 28
-reviewer mutations and all 16 additions. The unmodified 234-case baseline
-passed in 3.22 seconds in the disposable worktree, which had no `.env`.
-The tool restored its runtime target byte for byte, and the primary workspace's
-runtime remained unchanged. The original 228 inputs and their earlier recorded
-outcomes are unchanged; new call and state observations extend those outcomes.
+The current harness caught **44 mutations, missed 0, and skipped 0**: all 28
+reviewer mutations and all 16 additions. The unmodified 288-case baseline
+passed in 7.86 seconds while the independent automatic mutation run was also
+running. The tool restored its runtime target byte for byte; neither tool's
+generation, application, or judgment was changed. All original 234 inputs
+and outcomes are unchanged, including their existing serialized fields.
 
 The tool's docstring gives the committed-checkout command:
 
@@ -237,11 +260,59 @@ git worktree remove --force /tmp/brain-mut
 Use a fresh, unused local path. To check only selected mutations, add
 `--only M20,M26` to the tool command. When validating an uncommitted harness
 revision, create the linked worktree first, then copy only the owned fixture
-files (`cases.py`, `harness.py`, `record.py`, `understanding.json`, and
-`mutation_check.py`) from `tests/golden/brain/` into the matching directory
+files (`cases.py`, `harness.py`, `understanding.json`, and the five
+`*_cases.py` builders added in this revision) from `tests/golden/brain/` into the matching directory
 before running the tool. That copies the frozen revision into the disposable
 checkout; only the tool mutates its local runtime file. No production files
 or services are involved.
+
+## Automatic mutation gate
+
+`auto_mutations.py` derives 252 mutations from the section's AST and runs each
+in a fresh pytest process in an isolated linked worktree. It is unchanged,
+as is the 44-mutation handwritten tool. Use `--ids` or `--kinds` for focused
+iteration; the release gate is one unfiltered run:
+
+```bash
+git worktree add --detach /tmp/brain-auto HEAD
+env/bin/python tests/golden/brain/auto_mutations.py /tmp/brain-auto
+git worktree remove --force /tmp/brain-auto
+```
+
+The final unfiltered run passed with no missed or invalid mutation and no
+stale accepted ID:
+
+| Kind | Caught | Accepted proofs | MISSED | Invalid |
+|---|---:|---:|---:|---:|
+| bound | 3 | 0 | 0 | 0 |
+| clause | 83 | 9 | 0 | 0 |
+| drop-assign | 44 | 3 | 0 | 0 |
+| drop-call | 24 | 0 | 0 | 0 |
+| drop-return | 1 | 0 | 0 | 0 |
+| flag | 5 | 0 | 0 | 0 |
+| member | 22 | 10 | 0 | 0 |
+| negate | 32 | 1 | 0 | 0 |
+| text | 14 | 1 | 0 | 0 |
+| **Total** | **228** | **24** | **0** | **0** |
+
+The official targeted iteration (`--ids` on the 11 early-section survivors)
+caught nine and identified two candidates for equivalence. The subsequent
+source audit disproved one candidate with a real rollback state; its new
+case catches that mutation in the final unfiltered run. Compared with the
+reviewer's 175-caught/77-missed baseline, the added cases catch 53 more
+observable mutations, leaving the 24 explicit proofs below.
+
+The proposed equivalent/unreachable mutations and every detailed reason are
+listed by exact ID in [accepted_survivors.json](accepted_survivors.json).
+The reviewer decides whether each proof is acceptable. They identify schema
+normalization, an implied sibling clause, an unreachable classifier source,
+a router/workflow invariant, or all later readers of a dead assignment.
+
+The active-workflow check in identifier capture is deliberately **not** in
+that list. Real `_rollback_open_turn` can restore an inactive workflow while
+retaining capture created by its rewound first turn. The added rollback case
+replays that state: normal code consults the decision engine, while removing
+the active-workflow clause incorrectly takes identifier capture's fast path.
 
 ## Coverage and reachable branches
 

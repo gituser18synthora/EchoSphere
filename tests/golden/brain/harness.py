@@ -225,6 +225,19 @@ async def replay_case(case):
                 brain._identity.mode = value
             else:
                 setattr(brain, "_" + key, value)
+        for key, value in case.get("policy_state", {}).items():
+            assert brain._policy is not None, "policy_state requires a collections policy"
+            setattr(brain._policy, key, value)
+        if capture := case.get("identifier_capture"):
+            awaiting = capture["awaiting"]
+            brain._identifier_capture = brain_module.IdentifierCapture(
+                workflow=capture["workflow"], node=str(awaiting.get("node") or ""),
+                variable=str(awaiting.get("variable") or ""),
+                entity=dict(awaiting.get("entity") or {}),
+                held_digits=str(awaiting.get("held_digits") or ""),
+                pause_window=brain._identifier_pause_window,
+                started_at=1000.0,
+            )
         called = {"decision_llm": False, "fallback_classifier": False}
         original_decide = brain._goal_engine.decide
         original_classify = brain._classify_turn
@@ -289,7 +302,8 @@ async def replay_case(case):
                 observed_turns.append(normalized({
                     "pending_kind": pending.kind,
                     "events": [{"event": kind, **normalized(data)}
-                               for kind, data in turn_events if kind in EVENTS],
+                               for kind, data in turn_events
+                               if kind in EVENTS or kind in case.get("extra_events", [])],
                     **called,
                     "understanding": seam,
                     "caller_route": user_turns[0].route,
