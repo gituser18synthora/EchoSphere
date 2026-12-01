@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | TODO | | |
+| 4 | Characterization harness for turn understanding | IN PROGRESS | | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -660,6 +660,25 @@ branch of the section is hit by at least one case (show the coverage of those li
 check is green.
 
 **Codex report:**
+
+```
+Commits: 868126ee test: characterize turn understanding with 228 golden cases
+Files touched: tests/golden/brain/ (7 new files); this plan.
+Commands run: env/bin/python -m pytest tests/golden -q -> 1667 passed / 0 failed / 42.48s.
+  Common focused-unit fast command above -> 217 passed / 0 failed / 15.97s.
+  env/bin/python -m pytest tests/unit tests/golden -q -> 9984 passed / 0 failed / 4 skipped / 1224.35s.
+  Full run emitted 1060 warnings; all 228 new cases ran. No existing test/runtime edits.
+  Coverage.py 7.18.0, branch mode, tests/golden/brain -q -> 228 passed / 0 failed / 5.75s.
+  env/bin/python -m tests.golden.brain.record --check, three consecutive runs -> identical 228-case JSON.
+  SHA-256 eedaf8201f3454cb6e2ca448f3ab504c42be414a01e3c86145b5c823b830c6ca; 6.890/7.365/6.757s.
+  CI-like archived checkout, no .env, six generated startup values -> 228 passed / 0 failed / 5.87s.
+Tests edited: none existing; one new parametrized test. Real understanding; fake external boundaries; fixed clocks.
+Coverage: brain.py 7500-7869: 99/101 statements, 50/52 branch outcomes; every reachable outcome exercised.
+Missing: confidence-conversion handler 7730-7731; classification-is-None arcs 7758->7783 and 7863->7865.
+BLOCKED: the literal every-branch gate cannot be met through valid production collaborator contracts.
+Proof and case/branch map: tests/golden/brain/README.md. No corrupt collaborator mocks or runtime changes used.
+Unsure about: reviewer disposition on the unreachable-path gate; no exception inferred. Step 5 remains gated.
+```
 
 **Review:**
 
