@@ -172,8 +172,11 @@ class TestRealtimeAdapter:
         assert v4.default_language == v3.default_language == "unknown"
         assert "saarika:v2.5" not in MODEL_CONFIGS  # removed upstream in 1.12
 
-    async def test_default_model_is_still_saaras_v3(self, monkeypatch):
+    async def test_empty_bot_model_falls_back_to_platform_default(self, monkeypatch):
+        from voice_runtime.pipeline import get_settings
+
         monkeypatch.setenv("TEST_SARVAM_API_KEY", "k")
+        monkeypatch.setattr(get_settings(), "stt_model", "saaras:v3")
         config = _config("", {"keyterms": ["Zepto"]})
         config.stt["model"] = ""
         service = build_stt_service(config)
