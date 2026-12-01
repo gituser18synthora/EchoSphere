@@ -11,7 +11,7 @@ from tests.golden.brain.harness import RECORDING, replay_case
 
 
 async def recording():
-    return {"schema_version": 1, "cases": [
+    return {"schema_version": 2, "cases": [
         {"input": case, "expected": await replay_case(case)} for case in cases()
     ]}
 

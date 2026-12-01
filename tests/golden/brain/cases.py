@@ -309,7 +309,61 @@ def _focused_branches() -> list[dict]:
     return cases
 
 
-CASES = _matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
+def _review_regressions() -> list[dict]:
+    """Reach conditions absent from the original branch-oriented matrix."""
+    frame = {
+        "original_question": "Where did it happen?",
+        "clarification_question": "Do you mean the technician's visit or the complaint rejection?",
+        "business_question": "Did a technician call or visit?",
+    }
+    cases = [_case(
+        "review_failed_engine_hmm_affirmation", "hmm", "english", "yes",
+        active=True, pending="yes_no", engine="failed",
+    )]
+    for confidence in (0.84, 0.86):
+        cases.append(_case(
+            f"review_context_return_confidence_{int(confidence * 100)}",
+            "Yes, a technician called me yesterday.", "english", "short_answer",
+            active=True, pending="yes_no", decision={
+                "signal": "affirm", "scope": "in_scope", "confidence": confidence,
+                "next_action": "continue_workflow",
+            }, state={
+                "pending_context_clarification": dict(frame),
+                "last_bot_reply": frame["clarification_question"],
+            },
+        ))
+    opening_intents = [{
+        "name": "opening_confirmation", "samples": ["haan"],
+        "route": "workflow:wf-x", "confidence_threshold": 0.7,
+        "fallback_behavior": "clarify",
+    }]
+    # The labelled acknowledgement must not restart a completed workflow.
+    # A model that supplies no signal also cannot revive its opening re-ask.
+    for label, signal in (("affirm", "affirm"), ("unlabelled", None)):
+        cases.append(_case(
+            f"review_routed_workflow_opening_{label}", "Yes, that is correct",
+            "english", "yes", intents=deepcopy(opening_intents), decision={
+                "signal": signal, "scope": "in_scope", "confidence": 0.95,
+                "next_action": "answer",
+            }, state={"workflow_ever_routed": True},
+        ))
+    blocked_text = "My card number is 4111 1111 1111 1111"
+    tool_text = "Check my booking status"
+    cases.append(_case(
+        "review_guardrail_block_then_configured_tool", blocked_text,
+        "english", "guardrail", turns=[blocked_text, tool_text], intents=[{
+            "name": "booking_status", "samples": [tool_text],
+            "route": "tool:check_booking_status", "confidence_threshold": 0.7,
+        }], decision={
+            "intent": "booking_status", "signal": "question", "scope": "in_scope",
+            "confidence": 0.95, "next_action": "answer",
+        },
+    ))
+    return cases
+
+
+CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
+         + _review_regressions())
 
 
 def cases() -> list[dict]:

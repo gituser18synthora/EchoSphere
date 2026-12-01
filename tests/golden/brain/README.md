@@ -5,23 +5,25 @@ This corpus freezes the existing `ConversationBrain._handle_turn` behavior from
 inclusive. At runtime baseline `686c1989` that section is
 `voice_runtime/brain.py:7500–7869`.
 
-Step 4 is **BLOCKED as written** on its literal requirement that every branch
-be exercised. The corpus exercises every reachable branch with the real
-understanding collaborators. Two defensive branch outcomes and an exception
-handler cannot be reached through their current contracts. The evidence and
-proof are below. This does not constitute a reviewer-approved exception to the
-gate, and the next extraction step must not start without a plan amendment or
-another explicit reviewer disposition.
+The Step 4 review accepted the three unreachable paths documented below and
+amended the coverage gate to **every reachable branch**. Coverage alone did
+not establish a sufficient characterization: the review's mutation check
+found 15 changes that the original recordings missed. This revision records
+the affected side effects, collaborator inputs, and turn state, and adds the
+missing scenarios. Step 5 remains gated on review approval of this revision.
 
 ## Files and replay boundary
 
 - `cases.py` generates the input table without deriving expected outcomes.
-- `harness.py` replays exactly one caller utterance through `_handle_turn` from
-  a fresh, fixed starting state.
+- `harness.py` replays one caller utterance through `_handle_turn` from a
+  fresh, fixed starting state. One review case replays two consecutive turns
+  on the same brain to characterize guardrail state reset.
 - `understanding.json` contains the input rows and recorded outcomes.
 - `test_understanding.py` contains one parametrized test that checks both the
   frozen inputs and the complete recorded result.
 - `record.py` records the current implementation or checks it without writing.
+- `mutation_check.py` changes one understanding behavior at a time in a
+  separate local linked worktree and runs the frozen goldens against it.
 
 The harness reuses `make_agentic_brain`, `_AgenticLLMStub`, and `events` from
 `tests/unit/test_agentic_orchestration.py`, plus `_WorkflowStub`, `bot_replies`,
@@ -57,6 +59,44 @@ Each outcome contains:
 - The route, reason, action, and signal at the understanding seam, plus the
   caller turn's recorded route and signal.
 - The bot's spoken text, the resolved pending-ask kind, and the tool-call count.
+- An ordered trace of calls to `_start_kb_prefetch`,
+  `_start_extraction_ahead`, `_start_speculative_reply`,
+  `_discard_decision_prefetch`, `_say`, and
+  `_snapshot_context_clarification`; guardrail `begin_turn`,
+  `check_user_input`, and `redact_for_persistence`; and naturalness
+  `set_turn_criticality`.
+- Arguments received by the intent pipeline's `from_decision`, the goal
+  session's `apply` or the collections policy's `observe_user`, and the
+  brain's `_run_intent_tool`, `_handle_workflow`, and
+  `_answer_context_clarification` methods, when those boundaries are reached.
+- Every call to the workflow stub, reply LLM, and tool executor, including
+  their arguments. These calls are ordered within each downstream list.
+- State after each turn: the persisted caller turn, the retained history
+  entries, `_open_turn_text`, whether `_open_turn_record` is `None`, the
+  pending context clarification, and whether guardrails still block the turn.
+
+Instance-method wrappers record inputs at entry and invoke the original
+method with the original objects. The snapshots preserve the state of mutable
+arguments such as history at the moment the receiver saw them. Callable
+signatures normalize positional and keyword calls; dataclasses and validated
+models retain their semantic fields, enums use their values, and sets are
+sorted. The LLM has a stable type marker; guardrail arguments include the
+rule codes and `turn_blocked` state. Unknown objects fail recording instead
+of producing unstable representations. No execution frame or local variable
+of `_handle_turn` is inspected. The recording format is schema version 2.
+
+Before each replayed utterance, the harness initializes the dispatch merge
+marker (`_open_turn_text` to the utterance and `_open_turn_record` to `None`).
+This makes early-return cleanup observable. The two-turn case retains the
+first turn's real history and guardrail engine for the second turn.
+
+The language stamp is captured by the real `from_decision` call, after the
+understanding code assigns it. A rejected hold's classification is captured
+when later methods receive it. These inputs would be lost by recording only
+spoken text and the final local signal. `FakeExecutor` itself does not enforce
+guardrail permissions: the two-turn tool case freezes the guardrail reset in
+the executor's received arguments, rather than claiming to test real tool
+execution or its enforcement.
 
 ## Run and record
 
@@ -78,7 +118,8 @@ pass the existing recording without running the write command.
 
 ## Case matrix
 
-The corpus contains 228 independent cases:
+The corpus contains 234 cases and 235 caller turns. Each case starts with a
+fresh brain; the final review case preserves that brain across its two turns.
 
 | Table | Construction | Cases |
 |---|---|---:|
@@ -86,6 +127,7 @@ The corpus contains 228 independent cases:
 | Quoted comment wording | One named case for every quoted string listed below | 13 |
 | Hold boundaries | Label evidence and trust boundaries in each script | 24 |
 | Focused branches | Identifier, identity, deterministic answer, clarification, and priority cases | 23 |
+| Review regressions | Failed-engine affirmation, clarification confidence, routed-workflow entry, and two-turn guardrail reset | 6 |
 
 The main matrix covers yes, no, short answer, identifier, question, hold,
 hang-up, do-not-call, agent request, off-topic, knowledge, caller's own facts,
@@ -96,10 +138,17 @@ decision profile varying confidence and scope. Scope includes `in_scope`,
 `out_of_scope`, and `injection_attempt`.
 
 Workflow and collections-policy state vary across rows. The recorded corpus
-contains 196 active-workflow and 32 inactive-workflow cases, with collections
-policy present in 84 and absent in 144. Engine state is successful in 137,
-failed in 43, and disabled in 48 cases. These are input states; deterministic
+contains 199 active-workflow and 35 inactive-workflow cases, with collections
+policy present in 84 and absent in 150. Engine state is successful in 142,
+failed in 44, and disabled in 48 cases. These are input states; deterministic
 and platform paths can skip the configured engine entirely.
+
+The six review cases add an `hmm` affirmation with a failed engine and no
+policy; clarification returns at confidence `.84` and `.86`; labelled and
+unlabelled affirmations after a workflow was routed, with no active workflow;
+and a card-number guardrail block followed by a configured booking-status
+tool request. The latter has two turns and checks that the previous turn's
+block does not survive into the next tool request.
 
 All supported pending-ask kinds are observed: `none`, `yes_no`, `choice`,
 `number`, `date`, `time`, and `free_text`. The corpus also includes workflow
@@ -129,26 +178,76 @@ caller inputs in addition to the 11 quoted caller utterances.
 
 ## Reproducibility and execution time
 
-Three consecutive full recording checks produced the same SHA-256:
+The earlier schema-1, 228-case recording passed three identical recording
+checks, its focused run in 5.75 seconds, a run without `.env` in 5.87 seconds,
+and the full unit/golden suite with 9,984 passes and 4 skips. Those are
+historical results for the original recording, not validation of this
+expanded corpus.
 
-```text
-eedaf8201f3454cb6e2ca448f3ab504c42be414a01e3c86145b5c823b830c6ca
+Three consecutive schema-2 recording checks passed with SHA-256
+`2e2ed9e228aa0029e41e33022c9bc96c33a7efe3960de95607360ae84ae05914`.
+Their command durations were 5.829, 5.676, and 5.412 seconds. The focused
+234-case run with branch coverage passed in 4.12 seconds, below the 60-second
+gate. A separate archived checkout without `.env`, using only six generated
+startup values, passed all 234 cases in 4.52 seconds. Socket access remained
+blocked by the harness in both environments.
+
+The common fast checks passed: 1,673 goldens in 23.27 seconds and 217 focused
+unit tests in 13.61 seconds. The full unit/golden suite passed 9,990 tests,
+with 4 skips and 0 failures, in 886.62 seconds, including all 234 revised
+golden cases. It emitted 1,060 warnings. The Step 4 Codex report in
+`docs/architecture/brain-refactor-steps.md` records the completed validation.
+
+## Mutation check
+
+The reviewer supplied 28 mutations, M01–M28. This revision keeps all 28 and
+adds 16, M29–M44, on source lines the original mutations do not change:
+
+| Mutations | Behavior under test |
+|---|---|
+| M29 | Blocked-turn event stage |
+| M30–M32 | Deterministic-answer event resolver, signal, and value privacy |
+| M33–M36 | Identity mode, explicit-question flag, resolution branch, and re-ask signal |
+| M37–M40 | Clarification snapshot words, pending frame, signal, and decision metadata |
+| M41–M42 | Hold trust diagnostics and confidence threshold |
+| M43–M44 | Ordinary and identifier fast-path event rules |
+
+All 44 must be caught, with no skipped mutation. A caught mutation means the
+unmodified goldens pass, the mutation matches and compiles, and the goldens
+then fail. The tool restores the runtime file after each attempt and on
+exit. A mutation-check failure must be investigated; recordings must never
+be regenerated from mutated code. The reviewer may also check mutations
+outside this list.
+
+The revised harness caught **44 mutations, missed 0, and skipped 0**: all 28
+reviewer mutations and all 16 additions. The unmodified 234-case baseline
+passed in 3.22 seconds in the disposable worktree, which had no `.env`.
+The tool restored its runtime target byte for byte, and the primary workspace's
+runtime remained unchanged. The original 228 inputs and their earlier recorded
+outcomes are unchanged; new call and state observations extend those outcomes.
+
+The tool's docstring gives the committed-checkout command:
+
+```bash
+git worktree add --detach /tmp/brain-mut HEAD
+env/bin/python tests/golden/brain/mutation_check.py /tmp/brain-mut
+git worktree remove --force /tmp/brain-mut
 ```
 
-Their measured command durations were 6.890, 7.365, and 6.757 seconds. The new
-parametrized test passed all 228 cases in 5.75 seconds, below the 60-second
-gate. A CI-like run without `.env` passed the same 228 cases in 5.87 seconds.
-Common fast checks passed: 1,667 goldens in 42.48 seconds and 217 focused
-unit tests in 15.97 seconds. The full unit/golden check passed 9,984 tests,
-with 4 skips and 0 failures, in 1,224.35 seconds; it included all 228 new
-cases. It emitted 1,060 warnings, including dependency deprecations and
-unawaited Pipecat coroutine warnings in two existing playback tests. No
-existing test or runtime module was changed. The Step 4 Codex report is in
-`docs/architecture/brain-refactor-steps.md`.
+Use a fresh, unused local path. To check only selected mutations, add
+`--only M20,M26` to the tool command. When validating an uncommitted harness
+revision, create the linked worktree first, then copy only the owned fixture
+files (`cases.py`, `harness.py`, `record.py`, `understanding.json`, and
+`mutation_check.py`) from `tests/golden/brain/` into the matching directory
+before running the tool. That copies the frozen revision into the disposable
+checkout; only the tool mutates its local runtime file. No production files
+or services are involved.
 
-## Coverage and the strict gate
+## Coverage and reachable branches
 
-Coverage.py 7.18.0 with branch measurement reports, for lines 7500–7869 only:
+The revised 234-case run used Coverage.py 7.18.0 with branch measurement,
+restricted here to lines 7500–7869. These coverage totals match the original
+run and are independent of the review's additional mutation gate:
 
 | Measurement | Observed |
 |---|---:|
@@ -218,9 +317,11 @@ matrix rows also exercise the false outcomes of focused conditions.
 
 Hitting these paths would require replacing a real internal collaborator with
 one that violates its current contract, or changing runtime behavior. Neither
-has been done. All 50 reachable branch outcomes are exercised; the literal
-52-of-52 gate remains unmet and Step 4 remains blocked pending reviewer
-disposition.
+has been done. The Step 4 review independently checked and accepted all three
+proofs above, and amended the requirement to every reachable branch. All 50
+reachable outcomes are exercised. This acceptance resolves the coverage
+question; it does not waive the mutation, repeatability, hermeticity, or full
+test gates.
 
 ### Reproduce coverage without changing project dependencies
 
