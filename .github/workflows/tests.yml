@@ -1,0 +1,33 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14.4'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Generate temporary test settings
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+
+          names = (
+              "MYSQL_USER", "MYSQL_PASSWORD", "POSTGRES_USER", "POSTGRES_PASSWORD",
+              "JWT_SECRET", "SUPERADMIN_PASSWORD",
+          )
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              for name in names:
+                  output.write(f"{name}={secrets.token_hex(16)}\n")
+          PY
+      - name: Run unit and golden tests
+        run: python -m pytest tests/unit tests/golden -q
