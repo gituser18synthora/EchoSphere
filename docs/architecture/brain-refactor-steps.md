@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | BLOCKED | 868126ee, a1b36307 | |
+| 4 | Characterization harness for turn understanding | CHANGES REQUESTED | 868126ee, a1b36307 | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -165,10 +165,18 @@ Unsure about: <anything the reviewer should look at first>
 
 1. **Freeze.** A replay harness under `tests/golden/brain/` records today's behaviour of the code to
    be moved. It is deterministic: no network, no real clock, and three runs give identical output.
+   A harness is accepted on a mutation check, not on coverage: small behaviour changes made to the
+   code in a temporary worktree must make the goldens fail (see
+   `tests/golden/brain/mutation_check.py`). Full branch coverage caught 13 of 28 such changes in
+   Step 4.
 2. **Move.** The code goes to a new module under `voice_runtime/`. The module does not import
    `voice_runtime.brain` and does not read or write `ConversationBrain` attributes. It receives
-   per-turn state as an explicit input object, its collaborators at construction, and reaches the
-   brain's side effects through one narrow port object.
+   per-turn state and its collaborators with every call, and reaches the brain's side effects
+   through one narrow port object. Nothing is captured at construction: tests replace
+   `brain._workflows`, `brain._naturalness`, `brain._policy`, `brain._router` and others after the
+   brain is built, and replace methods such as `brain._take_decision`, `brain._say` and
+   `brain._classify_turn` on the instance. The brain therefore reads its collaborators at the
+   start of each turn, and the port looks each brain method up at the moment it is called.
 3. **Keep the names.** Tests reference about 237 distinct private members as `brain._...`.
    Every one keeps working unchanged. A method may move only if a same-named delegating method stays
    on `ConversationBrain`. An attribute may move only if a same-named property stays.
@@ -655,9 +663,9 @@ Measured on 2026-11-30 (re-derive before relying on it; line numbers drift):
 4. Add, as named cases, every caller utterance quoted in the comments of the section.
 5. Provide a record command: `env/bin/python -m tests.golden.brain.record`.
 
-**Done when:** three consecutive runs are identical, the new test takes under 60 seconds, every
-branch of the section is hit by at least one case (show the coverage of those lines), and the full
-check is green.
+**Done when (amended by the review below):** three consecutive runs are identical, the new test
+takes under 60 seconds, every reachable branch of the section is hit, the mutation check passes as
+described in the review, and the full check is green.
 
 **Codex report:**
 
@@ -680,7 +688,61 @@ Proof and case/branch map: tests/golden/brain/README.md. No corrupt collaborator
 Unsure about: reviewer disposition on the unreachable-path gate; no exception inferred. Step 5 remains gated.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-01. **CHANGES REQUESTED.** The `BLOCKED` question is settled, and a
+larger gap was found.
+
+Checked independently:
+
+- Scope: seven new files under `tests/golden/brain/` and this file. No runtime code or existing
+  test changed. `requirements.txt` is unchanged and the coverage package is not in the project
+  environment.
+- The 228 cases pass in about 5 s, also in a worktree with no `.env`.
+- The three uncovered items are accepted as unreachable. Checked in the code: the decision's
+  confidence is clamped to a float by its validator; the router's signal comes from
+  `classify_user_signal` on the same text, so a hold from the router cannot disagree with the
+  check at the top of the hold block; `from_decision` always returns a classification. The gate
+  now says "every reachable branch".
+- Mutation check by the reviewer: 28 small behaviour changes to the section, one at a time, in a
+  temporary worktree. **The goldens caught 13 and missed 15.** The tool is committed with this
+  review as `tests/golden/brain/mutation_check.py`. Step 5 cannot rely on the harness as it is.
+
+Why 15 changes went unnoticed:
+
+| Kind of hole | Missed mutations |
+|---|---|
+| A side effect is not recorded | M04 and M01 (knowledge prefetch), M05 (extraction-ahead), M06 (prefetch discard), M09 (speculative reply), M23 (criticality), M25 (guardrail turn begin) |
+| State after the turn is not recorded | M21 (redaction of a blocked utterance), M22 (LLM history), M24 (open-turn markers), M20 (response language), M26 (classification signal) |
+| No case reaches the condition | M11 (hmm-affirm), M16 (the .85 floor), M27 (affirm entry after a workflow was routed) |
+
+Do exactly these, then set `READY FOR REVIEW`:
+
+A. **Record more per case**, by wrapping instance attributes in the harness, with no runtime change:
+   1. the calls the turn makes, in order, with normalised arguments, to
+      `_start_kb_prefetch`, `_start_extraction_ahead`, `_start_speculative_reply`,
+      `_discard_decision_prefetch`, `_say`, `_snapshot_context_clarification`, to the guardrail
+      engine's `begin_turn`, `check_user_input` and `redact_for_persistence`, and to
+      `_naturalness.set_turn_criticality`;
+   2. what later stages received: every call to the workflow stub, the messages given to the
+      reply LLM, and the tool executor calls with their arguments, not only their count;
+   3. state after the turn: the persisted caller turn (text and route), the last entries of
+      `_history`, `_open_turn_text`, whether `_open_turn_record` is `None`, and
+      `_pending_context_clarification`.
+   Do not read local variables of `_handle_turn` through frame inspection; Step 5 renames them.
+B. **Add cases** for the three unreached conditions: an "hmm"-style affirmation with the engine
+   failed and no policy; the clarification return with confidence .84 and .86; an affirmation
+   with `_workflow_ever_routed` true and no active workflow. Add one two-turn case in which turn
+   one is guardrail-blocked and turn two asks for a tool, for M25.
+C. **Gate.** Run the tool as its docstring says. Every one of the 28 mutations is caught. If one
+   cannot be caught, prove it is unobservable: name every later reader of that value in
+   `_handle_turn`, or show there is none. The reviewer decides on each such case.
+D. **Add at least 12 mutations of your own** to the tool, on lines the 28 do not touch (for
+   example the identity and fast-path event fields, the context-clarification block, and the
+   arguments of the recorder events). Each is caught or explained as in C.
+E. Keep the earlier requirements: three identical runs, under 60 s, passes with no `.env`.
+F. Update `tests/golden/brain/README.md`: the coverage section no longer says the step is
+   blocked, and a new section describes the mutation check and its result.
+
+At the next review the reviewer will also run mutations that are not in the tool.
 
 ### Step 5: Extract turn understanding
 
@@ -695,7 +757,10 @@ extraction recipe.
      `fast_path`, the new value of `_pending_context_clarification`, and a `handled` flag for the
      guardrail early return;
    - `TurnUnderstanding`: the logic, as small named methods in today's order. Collaborators are
-     passed to its constructor.
+     passed with each call, never captured at construction (see the extraction recipe, item 2).
+   Amended by the Step 4 review: move the mutation list too. Point
+   `tests/golden/brain/mutation_check.py` at the new module, keep every mutation, and show that
+   all of them are still caught after the move.
 2. Side effects stay in the brain and are reached through one port object: say, record event,
    start KB prefetch, start extraction-ahead, start speculative reply, discard decision prefetch,
    take decision, classify turn.
