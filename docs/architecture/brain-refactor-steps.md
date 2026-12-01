@@ -61,7 +61,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 0 | Baseline and golden triage | APPROVED | 9faa9481, c6d0d726 | Claude 2026-11-30 |
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
-| 3 | CI | READY FOR REVIEW | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | |
+| 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | TODO | | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
@@ -555,6 +555,39 @@ the investigation). It changes runtime code and 65 tests; it is listed under "De
 generated startup values, phase one has 0 failures and phase two passes within three attempts;
 the full check in the normal workspace is green under rule 9; the proof for A is in the report.
 
+**Review, second round:** Claude, 2026-12-01. **APPROVED.**
+
+Checked independently:
+
+- Scope since `fa4cbb83`: 13 files, namely eight under `tests/unit` (one new `conftest.py`),
+  `pytest.ini`, the workflow and three documents. No file under `voice_runtime/`, `shared/`,
+  `backend/` or `src/` changed.
+- CI-like run by the reviewer in a temporary worktree with no `.env`, only six generated startup
+  values and the workspace interpreter. Phase one, `-m "not timing"`: 9,608 passed, 0 failed,
+  28 skipped in 1,115 s. Phase two, `-m timing`: 124 passed on the first attempt in 91 s. Both
+  match the report. 9,636 + 124 = 9,760 collected.
+- A: the fixture returns `None` unless a test carries `real_tool_connection_loader`; that marker
+  is on `TestConnectionCache`, which patches the database itself. The report's 56 calls from 43
+  tests over 5 triples, all `None`, are the numbers the reviewer's own spy gave in round one.
+- B: the test sets `stt_model` on the settings object through `monkeypatch` and was renamed.
+- C and E: the workflow parses; triggers, concurrency, timeout, pip cache and both gating phases
+  are as requested. The retry loop exits 0 on the first passing attempt, else with the last status.
+- D: the turn-6 block records the time at entry of the output's `queue_frame` for that
+  interruption frame and asserts no filler write from that moment on, with no grace. Under load
+  it passed 20 of 20; the one late `hmm` write began 2.1 ms after the worker enqueue and 4.1 ms
+  before the output received the interruption. F1 was a test measuring from the wrong point, not
+  filler audio escaping a barge-in.
+- F4 and F5 were marked `timing` on their `True` parameter only, after three isolated passes each,
+  as decision C allows.
+
+Limits of this proof: the workflow has not run on GitHub, because nothing is pushed. A local
+"fresh" environment still has this machine's Redis, MongoDB and PostgreSQL within reach, so a
+test that quietly uses one of them would pass here and fail there. The first GitHub run after
+the owner pushes is the real check; if it fails, record it here as a new finding.
+
+Five wall-clock tests are now known (F1 to F5). That is the symptom of the first item under
+"Deferred work", not five separate problems.
+
 ---
 
 ## Phase B: turn understanding
@@ -591,6 +624,15 @@ Measured on 2026-11-30 (re-derive before relying on it; line numbers drift):
    on `tests/golden/harness.py` and on the brain builders in
    `tests/unit/test_brain_workflow_routing.py`, `tests/unit/test_hold_wait_handling.py` and
    `tests/unit/test_pending_ask.py`: scripted LLM, stub recorder, no network, no real clock.
+   Added by the Step 3 review:
+   - Reuse the existing helpers instead of writing new ones: `make_agentic_brain`,
+     `_AgenticLLMStub` and `events` in `tests/unit/test_agentic_orchestration.py`, and
+     `_WorkflowStub`, `bot_replies` and `turn` in `tests/unit/test_brain_collection_policy.py`.
+   - The harness is hermetic: no MySQL, PostgreSQL, Redis or MongoDB. The fixture in
+     `tests/unit/conftest.py` does not apply under `tests/golden/`, so stub the tool executor the
+     way `tests/golden/harness.py` does. The cases must pass in the CI-like run (no `.env`).
+   - No case may depend on real elapsed time, and none may need the `timing` marker. Drop or
+     normalise every measured duration and timestamp before recording.
 2. Per case, run one caller utterance through `brain._handle_turn` from a fixed starting state and
    record:
    - the ordered recorder events, with their fields, named `deterministic_fast_path`,
