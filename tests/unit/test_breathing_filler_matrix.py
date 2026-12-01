@@ -257,11 +257,24 @@ async def run_conversation(*, breathing: bool, words: bool, monkeypatch):
         record = {"text": text, "stopped": stopped, "interrupted_at": None}
         if barge_in_after is not None:
             await asyncio.sleep(barge_in_after)
-            record["interrupted_at"] = time.monotonic()
-            await worker.queue_frame(InterruptionFrame())
-            tracker.mark_speech_started()
-            await worker.queue_frame(UserStartedSpeakingFrame())
-            await until(lambda: output.interrupts == sum(1 for t in turns if t["interrupted_at"]) + 1)
+            interruption = InterruptionFrame()
+            record["output_interrupted_at"] = None
+            receive_frame = output.queue_frame
+
+            async def record_interruption_receipt(frame, *args, **kwargs):
+                if frame is interruption and record["output_interrupted_at"] is None:
+                    # The output can cancel owners as soon as queue_frame begins.
+                    record["output_interrupted_at"] = time.monotonic()
+                await receive_frame(frame, *args, **kwargs)
+
+            with monkeypatch.context() as receipt_patch:
+                receipt_patch.setattr(output, "queue_frame", record_interruption_receipt)
+                record["interrupted_at"] = time.monotonic()
+                await worker.queue_frame(interruption)
+                tracker.mark_speech_started()
+                await worker.queue_frame(UserStartedSpeakingFrame())
+                await until(lambda: record["output_interrupted_at"] is not None
+                            and output.interrupts == sum(1 for t in turns if t["interrupted_at"]) + 1)
             # The caller finishes a new thought right away.
             await asyncio.sleep(0.05)
             record["end"] = time.monotonic()
@@ -400,10 +413,12 @@ async def test_each_family_sounds_only_when_its_own_switch_is_on(breathing, word
     cuts = [c for c in run["recorder"].data("latency_filler_cut") if c["reason"] == "tts_audio"]
     assert cuts, "reply audio never cut a running filler"
     # Turn 6 — barge-in: nothing of the filler is written after the
-    # interruption, and the armed turn is gone.
+    # output receives the interruption, and the armed turn is gone.
     sixth = turns[5]
+    received_at = sixth["output_interrupted_at"]
+    assert received_at is not None and received_at >= sixth["interrupted_at"]
     after = [label for at, label, *_ in writes
-             if at >= sixth["interrupted_at"] and at < sixth["end"] and label != "silence"]
+             if received_at <= at < sixth["end"] and label != "silence"]
     assert "reply" not in after and not any(label in ("breath", "ack", "hmm", "wait") for label in after), after
     before = [label for at, label, *_ in writes
               if sixth["stopped"] <= at < sixth["interrupted_at"] and label != "silence"]
