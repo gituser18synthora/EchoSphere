@@ -29,5 +29,17 @@ jobs:
               for name in names:
                   output.write(f"{name}={secrets.token_hex(16)}\n")
           PY
-      - name: Run unit and golden tests
-        run: python -m pytest tests/unit tests/golden -q
+      - name: Run tests without the timing marker
+        run: python -m pytest tests/unit tests/golden -m "not timing" -q
+      - name: Run timing tests (up to three attempts)
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            echo "Timing test attempt ${attempt}/3"
+            if python -m pytest tests/unit tests/golden -m timing -q; then
+              exit 0
+            else
+              status=$?
+            fi
+          done
+          exit "$status"

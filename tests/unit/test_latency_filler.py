@@ -49,6 +49,8 @@ from voice_runtime.frames import AUDIO_FLUSH_MESSAGE_TYPE, FillerAudioRawFrame, 
 from voice_runtime.pipeline import build_latency_filler
 from voice_runtime.voiced_cues import VoicedCueLibrary, trim_silence
 
+pytestmark = pytest.mark.timing
+
 DOWN = FrameDirection.DOWNSTREAM
 UP = FrameDirection.UPSTREAM
 RATE = 16000

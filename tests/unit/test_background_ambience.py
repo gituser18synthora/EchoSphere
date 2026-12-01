@@ -853,6 +853,7 @@ class TestTransportOn:
         assert recorded == bytes(call.echo.pcm)
         assert {name for name, _ in call.downstream.audio} == {"TTSAudioRawFrame"}
 
+    @pytest.mark.timing
     async def test_browser_reply_starts_at_once_over_queued_room_audio(self):
         async with Call("browser") as call:
             await asyncio.sleep(0.5)

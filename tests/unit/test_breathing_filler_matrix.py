@@ -45,6 +45,9 @@ from tests.unit.test_tts_router_flush_finals import FakeProvider
 from tests.unit.test_turn_endpointing import transcript
 
 
+pytestmark = pytest.mark.timing
+
+
 async def _run_worker(worker):
     """pipecat >= 1.3: register the worker, then run (run(worker) is deprecated)."""
     from pipecat.workers.runner import WorkerRunner
