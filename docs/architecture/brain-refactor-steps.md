@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | CHANGES REQUESTED | 868126ee, a1b36307, 10a726c1, bec83e78 | |
+| 4 | Characterization harness for turn understanding | IN PROGRESS | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66 | |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -672,25 +672,29 @@ described in the review, and the full check is green.
 **Codex report:**
 
 ```
-Commits: 10a726c1 test: capture understanding side effects and catch 44 mutations
-Files touched (revision): tests/golden/brain/ (6 modified files); this plan.
-Commands run: env/bin/python -m pytest tests/golden -q -> 1673 passed / 0 failed / 23.27s.
-  Common focused-unit fast command above -> 217 passed / 0 failed / 13.61s.
-  env/bin/python -m pytest tests/unit tests/golden -q -> 9990 passed / 0 failed / 4 skipped / 886.62s.
-  Full run included all 234 revised cases and emitted 1060 warnings.
-  Coverage.py 7.18.0, branch mode, tests/golden/brain -q -> 234 passed / 0 failed / 4.12s.
-  env/bin/python -m tests.golden.brain.record --check x3 -> identical schema-2 JSON; 5.829/5.676/5.412s.
-  SHA-256 2e2ed9e228aa0029e41e33022c9bc96c33a7efe3960de95607360ae84ae05914.
-  CI-like archived checkout, no .env, six generated startup values -> 234 passed / 0 failed / 4.52s.
-  env/bin/python tests/golden/brain/mutation_check.py <isolated linked worktree> -> 44 caught / 0 missed / 0 skipped.
-  Mutation baseline -> 234 passed / 3.22s; original 28 preserved; 16 additions touch different source lines.
-Tests edited: no existing test functions; harness, input table, recording and mutation tool expanded per review.
-Coverage: brain.py 7500-7869: 99/101 statements, 50/52 outcomes; all reachable outcomes, accepted exclusions unchanged.
-Observations: ordered side-effect calls, downstream inputs, persisted caller/history/merge markers and clarification state.
-Cases: 234 cases / 235 caller turns; six added cases cover hmm, .84/.86, prior workflow, and blocked-turn/tool reset.
-All 228 earlier inputs and their original recorded fields preserved. No runtime, tenant or production changes.
-Evidence and mutation map: tests/golden/brain/README.md. Owned temporary worktree removed; runtime restored byte for byte.
-Unsure about: no known issue. FakeExecutor records guardrail reset arguments; it does not enforce tool permissions.
+Commits: e03bbd66 test: cover understanding clauses and document equivalent mutations
+Files touched: tests/golden/brain/ (10 files); this plan.
+Commands run: auto_mutations.py <isolated worktree> -> 228 caught / 24 proofs / 0 MISSED / 0 invalid; exit 0, no stale IDs.
+  Kind          caught  accepted  MISSED  invalid
+  bound              3         0       0        0
+  clause            83         9       0        0
+  drop-assign       44         3       0        0
+  drop-call         24         0       0        0
+  drop-return        1         0       0        0
+  flag               5         0       0        0
+  member            22        10       0        0
+  negate            32         1       0        0
+  text              14         1       0        0
+  mutation_check.py <isolated worktree> -> 44 caught / 0 missed / 0 skipped; baseline 288 passed / 7.86s.
+  pytest tests/golden/brain -q -> 288 passed / 4.94s; tests/golden -> 1727 passed / 32.85s; common focused units -> 217 passed / 12.98s.
+  pytest tests/unit tests/golden -q -> 10044 passed / 0 failed / 4 skipped / 1060 warnings / 885.98s; no isolated reruns needed.
+  record --check x3 -> identical JSON; command durations 6.382/6.252/6.270s.
+  SHA-256 e7a5e43d53ef62f8f63b5963e5012659b69b9dc0c3adbd2fe8a05636772e31c6.
+  Separate checkout without .env, six generated startup values -> 288 passed / 3.47s.
+Cases: 54 added; 288 cases / 289 caller turns. All 234 original inputs/outcomes retain identical serialized fields.
+Tests edited: no existing test functions; additive case builders, recording, and optional harness state/event inputs only.
+Proofs: all 24 exact IDs and detailed reasons in tests/golden/brain/accepted_survivors.json; final table and evidence in README.md.
+Unsure about: reviewer must judge the 24 equivalence proofs. Both mutation tools, runtime, tenant and production code unchanged.
 ```
 
 **Review:** Claude, 2026-12-01. **CHANGES REQUESTED.** The `BLOCKED` question is settled, and a
