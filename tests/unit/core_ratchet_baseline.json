@@ -1,0 +1,326 @@
+{
+  "shared/orchestration/__init__.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/ask_resolution.py": {
+    "indic_literals": 20,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/async_tools.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/behavior.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/context_questions.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/decision_schema.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/delivery.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/deterministic_answers.py": {
+    "indic_literals": 35,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/entity_extractor.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/generated_questions.py": {
+    "indic_literals": 2,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/goal_engine.py": {
+    "indic_literals": 3,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/hold_intent.py": {
+    "indic_literals": 30,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/identifier_confirmation.py": {
+    "indic_literals": 136,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/identity_confirmation.py": {
+    "indic_literals": 1,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/intent_classifier.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/mdnd_slots.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/mdnd_state.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/naturalness.py": {
+    "indic_literals": 84,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/phrases.py": {
+    "indic_literals": 115,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/placeholders.py": {
+    "indic_literals": 1,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/prompt_compiler.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/response_modes.py": {
+    "indic_literals": 2,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/router.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/speech_style.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/spoken_numbers.py": {
+    "indic_literals": 172,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/time_context.py": {
+    "indic_literals": 1,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/tool_executor.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/value_readback.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/visit_datetime.py": {
+    "indic_literals": 206,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/voice_identity.py": {
+    "indic_literals": 108,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/workflow_corrections.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/workflow_engine.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "shared/orchestration/workflow_state.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/__init__.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/aggregator.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/ambience.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/announcements.py": {
+    "indic_literals": 4,
+    "tenant_literals": 0
+  },
+  "voice_runtime/app.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/audio_gate.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/barge_in.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/brain.py": {
+    "handle_turn_lines": 1125,
+    "indic_literals": 96,
+    "method_count": 254,
+    "tenant_literals": 0,
+    "total_lines": 11978
+  },
+  "voice_runtime/call_policy.py": {
+    "indic_literals": 65,
+    "tenant_literals": 0,
+    "total_lines": 2623
+  },
+  "voice_runtime/caller_level.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/closing.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/deepgram_stt.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/echo_reference.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/endpointing.py": {
+    "indic_literals": 20,
+    "tenant_literals": 0
+  },
+  "voice_runtime/filler_transport.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/frames.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/freeswitch.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/gateway.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/identifier_capture.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/identity_confirmation.py": {
+    "indic_literals": 82,
+    "tenant_literals": 0
+  },
+  "voice_runtime/language_evidence.py": {
+    "indic_literals": 17,
+    "tenant_literals": 0
+  },
+  "voice_runtime/latency_breakdown.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/latency_filler.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/pipeline.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/playback_duck.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/provider_health.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/recording.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/sarvam_realtime_stt.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/sarvam_stt.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/serializer.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/services.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/silence_policy.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/smart_turn.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/speaker_consistency.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/speculative_reply.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/spoken_text.py": {
+    "indic_literals": 80,
+    "tenant_literals": 0
+  },
+  "voice_runtime/stt_events.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/stt_recovery.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/telephony.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/transcript_gate.py": {
+    "indic_literals": 3,
+    "tenant_literals": 0
+  },
+  "voice_runtime/transcript_playout.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/transcript_timing.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/tts_router.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/turn_metrics.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/turn_stop.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/vad_confidence.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0
+  },
+  "voice_runtime/voiced_cues.py": {
+    "indic_literals": 2,
+    "tenant_literals": 0
+  }
+}
