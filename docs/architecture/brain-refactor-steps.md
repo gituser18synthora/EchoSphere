@@ -62,7 +62,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 1 | Goldens green again (OWNER INPUT) | APPROVED | 471e7a33, a9d77a2b, e924bd52 | Claude 2026-11-30 |
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
-| 4 | Characterization harness for turn understanding | READY FOR REVIEW | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | |
+| 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | TODO | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
@@ -800,31 +800,102 @@ G. **Reach 0 MISSED in `auto_mutations.py`.** For each survivor, add a case in w
      every reason and rejects any that says only "defensive" or "cannot happen" without naming
      the clause or contract that makes it so.
 
+**Review, third round:** Claude, 2026-12-02. **APPROVED**, with one item carried into Step 5.
+
+Checked independently:
+
+- `auto_mutations.py`, the reviewer's own full run: 228 caught, 24 accepted, 0 MISSED, 0 invalid.
+  `mutation_check.py`: 44 of 44. Neither tool was changed by Codex.
+- The reviewer's 40 hold-out mutations: 38 caught (24 in round two). The two survivors are H09,
+  which is accepted entry `clause-c80f7899`, and H08, carried below.
+- All 234 earlier cases are byte-identical; 54 were added (288 cases). Three recording checks give
+  the same SHA-256 (`e7a5e43d...`). Brain goldens plus four brain unit-test files in one process:
+  505 passed. `tests/golden`: 1,727 passed. The harness gained three optional case inputs
+  (`policy_state`, `identifier_capture`, `extra_events`) and no frame inspection.
+- All 24 accepted reasons were checked against the code and hold. The premises, as verified:
+  1. Confidence is always a float for a model reading (`_clamp_confidence`, `_from_llm` line 347,
+     numeric constants on the phrase and regex paths): 4 entries.
+  2. With an active workflow `TurnRouter.decide` returns only `WORKFLOW`, `CALL_CONTROL`,
+     `HANDOFF` or `SAFETY`, with no action on the workflow route, and `_apply_classification`
+     returns a `WORKFLOW` decision unchanged or re-targets it at the same workflow: 11 entries.
+  3. No producer emits a signal named `stop`; it is not in `PLATFORM_SIGNALS` nor in any signal
+     pack: 2 entries.
+  4. A decision always yields a classification with source `goal_engine`: 1 entry.
+  5. `would_trust` cannot become newly true without the earlier corroboration branch taking the
+     turn first: 1 entry.
+  6. `context_question` survives validation only with signal `question`, which the same condition
+     already excludes: 1 entry.
+  7. After the ambiguity branch nothing reads `classification.signal`: both tool paths test
+     `decision.reason != "workflow_answer_ambiguous"` first, and workflow dispatch needs a
+     `WORKFLOW` route: 2 entries.
+  8. Classifier source `none` only arises for empty input: 1 entry.
+  9. An unknown `next_action` is clamped to `answer`: 1 entry.
+
+Carried into Step 5: hold-out H08. Removing `del self._history[:-_HISTORY_MAX_TURNS]` from the
+guardrail block goes unnoticed, because no blocked turn starts with a long history. The generator
+had no operator for `del`; the reviewer added `drop-delete`, so `auto_mutations.py` now lists 253
+mutations and reports this one as MISSED until Step 5 item 1 adds the case.
+
+What the accepted list says about the code, recorded under "Deferred work": the section contains
+conditions that can never decide anything.
+
 ### Step 5: Extract turn understanding
 
-**Goal:** move the section out of `ConversationBrain` with zero behaviour change. Follow the
-extraction recipe.
+Rewritten by the Step 4 review on 2026-12-02. This is the first step that changes runtime code.
 
-**Do:**
+**Goal:** move the understanding section out of `ConversationBrain` with zero behaviour change.
+Follow the extraction recipe.
 
-1. New module `voice_runtime/turn_understanding.py`:
+**Do, in this order, one commit per item:**
+
+1. **Close the carried gap, tests only.** Add a case in which a guardrail-blocked turn starts with
+   more than `_HISTORY_MAX_TURNS` history entries, so that mutation `drop-delete-902704c2` is
+   caught. Run `auto_mutations.py --ids drop-delete-902704c2`. Existing recordings stay
+   byte-identical.
+2. **Make the two tools retargetable, tools only.** Give `mutation_check.py` and
+   `auto_mutations.py` options for the target file and for the line range or markers, with today's
+   values as defaults. Do not change how mutations are generated, applied or judged. Before the
+   move, record the baseline: one full `auto_mutations.py` run and its table by kind.
+3. **Move the code.** New module `voice_runtime/turn_understanding.py`:
    - `UnderstandingInput`: frozen dataclass with the text and the per-turn state values;
    - `UnderstandingResult`: route decision, classification, orchestrated decision, signal,
      `fast_path`, the new value of `_pending_context_clarification`, and a `handled` flag for the
      guardrail early return;
-   - `TurnUnderstanding`: the logic, as small named methods in today's order. Collaborators are
-     passed with each call, never captured at construction (see the extraction recipe, item 2).
-   Amended by the Step 4 review: move the mutation list too. Point
-   `tests/golden/brain/mutation_check.py` at the new module, keep every mutation, and show that
-   all of them are still caught after the move.
-2. Side effects stay in the brain and are reached through one port object: say, record event,
-   start KB prefetch, start extraction-ahead, start speculative reply, discard decision prefetch,
-   take decision, classify turn.
-3. In `_handle_turn` the section becomes: build the input, `await understanding.run(input, ports)`,
-   apply the result.
+   - `TurnUnderstanding`: the logic, as small named methods in today's order.
+   Collaborators come with each call and the port looks brain methods up when it calls them
+   (extraction recipe, item 2). Side effects stay in the brain behind one port object: say,
+   record event, start KB prefetch, start extraction-ahead, start speculative reply, discard
+   decision prefetch, take decision, classify turn. In `_handle_turn` the section becomes: build
+   the input, `await understanding.run(input, ports)`, apply the result.
+   The new module must not import `voice_runtime.brain`. Constants the section uses move with it
+   and stay importable from `voice_runtime.brain` under their old names.
+4. **Re-point the mutation tools** at the moved code and at the new glue in `_handle_turn` (the
+   lines that build the input and apply the result).
+   - `mutation_check.py`: all 44 mutations keep their id and description; re-spell their text
+     for the new code; 44 of 44 caught.
+   - `auto_mutations.py`: one full run on the new module plus the glue. Report the table by kind
+     next to the baseline of item 2. The number of generated mutations per kind should match the
+     baseline apart from the glue; explain any other difference.
+   - The survivors must be the same 24 clauses as in `accepted_survivors.json`, in their new
+     spelling. Rewrite the ids, keep each reason, and correct any name in a reason that the move
+     changed. A survivor that is not one of those 24 means the move or the harness lost something:
+     stop and report it.
 
-**Done when:** `tests/golden/brain` passes with no re-record (`git diff` on its JSON is empty), the
-fast and full checks are green, and `brain.py` is shorter (lower the ratchet baseline).
+**Not allowed in this step:**
+
+- Re-recording. `git diff` on `tests/golden/brain/understanding.json` shows only the case added
+  in item 1.
+- Changing `tests/golden/brain/harness.py`, with one exception: if the moved code reads a clock,
+  add the new module to the list of modules whose clock the harness freezes. If anything else in
+  the harness has to change for the goldens to pass, the move changed behaviour that tests can
+  see: stop and report it.
+- Rewriting, reordering or simplifying conditions, including the 24 clauses that can never
+  decide anything. They move as they are.
+
+**Done when:** `tests/golden/brain` passes with no re-record; both tools are green on the new
+code as described in item 4; the fast check, the full check and the two-phase run with no `.env`
+are green; `brain.py` is shorter and the ratchet baseline is lowered, with the new module's
+allowance set by hand so that the totals do not grow.
 
 **Codex report:**
 
@@ -1062,5 +1133,13 @@ step when its turn comes.
   servers install the same versions.
 - **Golden cases 23 and 24** do not exercise the retry and escalation their names describe
   (observation O1 in the Step 1 review).
+- **Conditions that can never decide anything.** The mutation check of Step 4 found 24 clauses,
+  list members and assignments in the understanding section whose removal changes nothing; they
+  are listed with reasons in `tests/golden/brain/accepted_survivors.json`. Most are harmless
+  redundancy. Two deserve a decision: both clarification conditions test for a signal named
+  `stop`, which nothing in the system produces, so that check has never run; and eleven entries
+  exist only because the router cannot return a knowledge or tool route while a workflow is
+  active. Removing or correcting them is a behaviour-neutral clean-up for after Step 6, each
+  removal proven by the same tools.
 - **Language content outside the language packs.** 1,285 Indic-script literals in core files, led
   by `visit_datetime.py`, `spoken_numbers.py` and `identifier_confirmation.py` (Step 2 review).

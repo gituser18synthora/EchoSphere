@@ -26,6 +26,7 @@ Kinds:
   drop-call    a call statement becomes ``pass``
   drop-assign  an assignment becomes ``pass``
   drop-return  a ``return`` becomes ``pass``
+  drop-delete  a ``del`` statement becomes ``pass``
 
 A mutation that the goldens do not notice is MISSED unless its id is listed in
 ``accepted_survivors.json`` next to this file, as ``{"<id>": "<reason>"}``. A
@@ -121,6 +122,8 @@ def generate(source: str) -> list[dict]:
             add("drop-assign", node, "pass")
         if isinstance(node, ast.Return):
             add("drop-return", node, "pass")
+        if isinstance(node, ast.Delete):
+            add("drop-delete", node, "pass")
 
     found.sort(key=lambda m: (m["start"], m["end"], m["kind"], m["new"]))
     seen: dict[str, int] = {}
