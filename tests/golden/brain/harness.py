@@ -245,10 +245,15 @@ async def replay_case(case):
             before = len(llm.generate_calls)
             result = await original_decide(*args, **kwargs)
             called["decision_llm"] = len(llm.generate_calls) > before
+            for attribute, value in case.get("decision_wait_state", {}).items():
+                setattr(brain, attribute, value)
             return result
         async def classify(*args, **kwargs):
             called["fallback_classifier"] = True
-            return await original_classify(*args, **kwargs)
+            result = await original_classify(*args, **kwargs)
+            for attribute, value in case.get("classifier_wait_state", {}).items():
+                setattr(brain, attribute, value)
+            return result
         brain._goal_engine.decide = decide
         brain._classify_turn = classify
         seam = None
@@ -261,6 +266,18 @@ async def replay_case(case):
             return decision
         brain._router.apply_entry_fallback = entry_fallback
         calls = []
+        say_entries = []
+        if case.get("record_say_entry"):
+            original_say = brain._say
+            @wraps(original_say)
+            async def say(*args, **kwargs):
+                say_entries.append(normalized({
+                    "open_turn_text": brain._open_turn_text,
+                    "open_turn_record_is_none": brain._open_turn_record is None,
+                    "history_tail": brain._history[-brain_module._HISTORY_MAX_TURNS:],
+                }))
+                return await original_say(*args, **kwargs)
+            brain._say = say
         for name in ("_start_kb_prefetch", "_start_extraction_ahead",
                      "_start_speculative_reply", "_discard_decision_prefetch",
                      "_say", "_snapshot_context_clarification",
@@ -293,6 +310,7 @@ async def replay_case(case):
                 route_start = len(events(brain, "route_decision"))
                 user_start = len([turn for turn in brain._recorder.turns if turn.role == "user"])
                 reply_start = len(bot_replies(brain))
+                say_start = len(say_entries)
                 starts = [len(items) for items in (calls, workflow_calls, reply_calls, tool_calls)]
                 await brain._handle_turn(text)
                 user_turns = [turn for turn in brain._recorder.turns if turn.role == "user"][user_start:]
@@ -311,6 +329,8 @@ async def replay_case(case):
                     "bot_text": bot_replies(brain)[reply_start:],
                     "tool_calls": len(tool_calls) - starts[3],
                     "calls": calls[starts[0]:],
+                    **({"say_entries": say_entries[say_start:]}
+                       if case.get("record_say_entry") else {}),
                     "downstream": {
                         "workflow": workflow_calls[starts[1]:],
                         "reply_llm": reply_calls[starts[2]:],

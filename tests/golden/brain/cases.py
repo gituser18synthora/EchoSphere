@@ -13,6 +13,7 @@ from tests.golden.brain.context_return_cases import build_cases as return_cases
 from tests.golden.brain.hold_clause_cases import build_cases as hold_cases
 from tests.golden.brain.identifier_rollback_cases import build_cases as rollback_cases
 from tests.golden.brain.misc_clause_cases import build_cases as misc_cases
+from tests.golden.brain.wait_cases import build_cases as wait_cases
 
 
 SCRIPTS = ("english", "roman_hinglish", "devanagari")
@@ -379,7 +380,7 @@ CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
                   "content": f"Earlier conversation turn {index}"}
                  for index in range(40)
              ]},
-         )])
+         )] + wait_cases(_case))
 
 
 def cases() -> list[dict]:

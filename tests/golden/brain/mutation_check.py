@@ -15,6 +15,9 @@ It never touches the main working tree. Give it a separate linked worktree::
 Exit status 0 when every mutation is caught, 1 otherwise. ``--only M04,M09``
 runs a subset. Each entry is (id and description, exact text to replace, new
 text); the exact text must occur once inside the section.
+An entry with a callable replacement receives the selected section and returns
+its changed text. Exactly one selected section must change; unchanged output
+counts as SKIPPED.
 
 ``--target FILE`` changes the file (a path relative to the worktree).
 ``--lines FIRST:LAST`` selects an inclusive line range, or use
@@ -30,6 +33,7 @@ import argparse
 from dataclasses import dataclass
 import os
 import pathlib
+import re
 import secrets
 import subprocess
 import sys
@@ -39,6 +43,30 @@ SECTION_START = "decision = self._router.decide("
 SECTION_END = "decision = self._router.apply_entry_fallback("
 STARTUP_NAMES = ("MYSQL_USER", "MYSQL_PASSWORD", "POSTGRES_USER", "POSTGRES_PASSWORD",
                  "JWT_SECRET", "SUPERADMIN_PASSWORD")
+
+
+def copied_at_start(attribute: str):
+    """Every read of ``self.<attribute>`` sees the value from the section's first line."""
+    def mutate(section: str) -> str:
+        indent = section[:len(section) - len(section.lstrip(" "))]
+        reads = re.compile(r"self\." + re.escape(attribute) + r"\b(?! = )")
+        write = "self." + attribute + " = "
+        body = reads.sub("_copied", section).replace(write, write + "_copied = ")
+        return indent + "_copied = self." + attribute + "\n" + body
+    return mutate
+
+
+def several(*pairs: tuple[str, str]):
+    """Apply every (exact text, new text) pair; each text must occur once."""
+    def mutate(section: str) -> str:
+        changed = section
+        for old, new in pairs:
+            if changed.count(old) != 1:
+                return section
+            changed = changed.replace(old, new)
+        return changed
+    return mutate
+
 
 MUTATIONS = [
     ("M01 own-fact question no longer leaves the knowledge route",
@@ -149,6 +177,24 @@ MUTATIONS = [
     ("M44 identifier fast paths report the wrong rule",
      '\n                    "deterministic_fast_path", rule=fast_path,',
      '\n                    "deterministic_fast_path", rule="deterministic_answer",'),
+    # entries, after M44; a function that changes nothing counts as SKIPPED
+    ("M45 a workflow change during a wait is not seen: the active workflow is copied at the start",
+     None, copied_at_start("_active_workflow")),
+    ("M46 a language switch during a wait is not seen: the conversation language is copied at the start",
+     None, copied_at_start("_conversation_language")),
+    ("M47 the language detected for the turn is copied at the start",
+     None, copied_at_start("_last_turn_detected_language")),
+    ("M48 a clarification that ends during a wait is still followed up: it is copied at the start",
+     None, copied_at_start("_pending_context_clarification")),
+    ("M49 a workflow routed during a wait still allows an affirmation to enter: the flag is copied",
+     None, copied_at_start("_workflow_ever_routed")),
+    ("M50 the open-turn markers of a blocked turn are cleared only after the safe reply was spoken",
+     None, several(
+         ("self._open_turn_text = self._open_turn_record = None", "pass"),
+         ("guardrail_exempt=True,\n            )\n            return",
+          "guardrail_exempt=True,\n            )\n"
+          "            self._open_turn_text = self._open_turn_record = None\n            return"),
+     )),
 ]
 
 
@@ -286,14 +332,24 @@ def main(argv: list[str]) -> int:
         for name, old, new in MUTATIONS:
             if only and name.split()[0] not in only:
                 continue
-            count = sum(section.count(old) for _, _, section, _ in sections)
-            if count != 1:
-                skipped += 1
-                print(f"SKIPPED  {name}: text found {count} times in the section")
-                continue
-            target, head, section, tail = next(
-                entry for entry in sections if old in entry[2])
-            mutated = head + "\n" + section.replace(old, new) + "\n" + tail
+            if callable(new):
+                changed = [(*entry, new(entry[2])) for entry in sections]
+                changed = [entry for entry in changed if entry[4] != entry[2]]
+                if len(changed) != 1:
+                    skipped += 1
+                    print(f"SKIPPED  {name}: function changed {len(changed)} selected sections")
+                    continue
+                target, head, section, tail, replacement = changed[0]
+            else:
+                count = sum(section.count(old) for _, _, section, _ in sections)
+                if count != 1:
+                    skipped += 1
+                    print(f"SKIPPED  {name}: text found {count} times in the section")
+                    continue
+                target, head, section, tail = next(
+                    entry for entry in sections if old in entry[2])
+                replacement = section.replace(old, new)
+            mutated = head + "\n" + replacement + "\n" + tail
             try:
                 compile(mutated, str(target.path), "exec")
             except SyntaxError as error:
