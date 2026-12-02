@@ -13,3 +13,89 @@ env/bin/python -m pytest tests/golden/assembly -q
 ```
 
 Each JSONL case starts with its name. Each following row gives virtual milliseconds, the operation, and its arguments. Method names come from Python's method-entry monitor. Task labels identify coroutine functions. The task and timer ordinals start over in every case. Dispatch includes the ContextVar audio anchor, endpoint owner, pending flags and recorder/history state. Workflow requests and responses capture that state on opposite sides of the wait. The final two snapshots bracket application cleanup.
+
+## Mutation and method map
+
+The method selection comes from the 50-method manifest in `docs/architecture/brain-seams.md`. The seed check also targets two lifecycle callbacks that assembly calls. Run the mutation tools from the main checkout with a separate linked worktree as their positional argument.
+
+```bash
+methods=$(python3 - <<'PY'
+from pathlib import Path
+import re
+text = Path("docs/architecture/brain-seams.md").read_text()
+manifest = text.split("<!-- assembly-methods:start -->")[1].split("<!-- assembly-methods:end -->")[0]
+print("ConversationBrain:" + ",".join(re.findall(r'^\| `(\w+)` \|', manifest, re.M)))
+PY
+)
+suite=tests/golden/assembly
+target=voice_runtime/brain.py
+tree=$(mktemp -d)
+git worktree add --detach "$tree" HEAD
+env/bin/python tests/golden/brain/mutation_check.py "$tree" --tests "$suite" --target "$target" \
+  --methods "$methods,_cancel_generation,_arm_silence_timer"
+env/bin/python tests/golden/brain/auto_mutations.py "$tree" --tests "$suite" --target "$target" \
+  --methods "$methods" --verbose
+git worktree remove "$tree"
+```
+
+For shards, run the same automatic command with `--list`, retain the first word of each line containing ` line NUMBER:`, and distribute those IDs into disjoint comma-separated lists. Pass one list with `--ids` to each worker and give it its own worktree. Each valid variant must run after an unmutated baseline passes. An automatic run exits 1 when it finds a survivor.
+
+The table counts distinct generated mutations by the original statement's enclosing method. Caught means that pytest failed on the variant. MISSED means that the assembly goldens still passed. Invalid counts generated replacements Python could not compile. The example column comes from actual method entries in the saved trace.
+
+| Method | Example replay that enters the method | Generated | Caught | MISSED | Invalid |
+|---|---|---:|---:|---:|---:|
+| `_append_segment` | `orphan_final` | 32 | 24 | 8 | 0 |
+| `_attach_local_evidence` | `orphan_final` | 14 | 8 | 6 | 0 |
+| `_cancel_finalize` | `orphan_final` | 5 | 4 | 1 | 0 |
+| `_cancel_held_continuation_timer` | `hangup_during_bot_audio` | 5 | 4 | 1 | 0 |
+| `_captured_during_bot_audio` | `orphan_final` | 6 | 6 | 0 | 0 |
+| `_claim_open_turn` | `new_turn_cancels_generation` | 19 | 10 | 9 | 0 |
+| `_confirmed_buffer_continuation` | `orphan_final` | 24 | 14 | 10 | 0 |
+| `_consume_pending_turn` | `orphan_final` | 90 | 40 | 50 | 0 |
+| `_discard_held_multiword` | `held_expires` | 7 | 5 | 2 | 0 |
+| `_drop_filler_only_held_text` | `authoritative_during_reply` | 23 | 13 | 10 | 0 |
+| `_drop_stale_held_short_text` | `authoritative_during_reply` | 49 | 22 | 27 | 0 |
+| `_episode_final_in` | `adaptive_resume` | 16 | 9 | 7 | 0 |
+| `_final_is_late` | `orphan_final` | 24 | 17 | 7 | 0 |
+| `_final_provenance` | `orphan_final` | 18 | 15 | 3 | 0 |
+| `_finalize_after_grace` | `orphan_final` | 21 | 13 | 8 | 0 |
+| `_finalize_pending` | `orphan_final` | 4 | 3 | 1 | 0 |
+| `_finish_interrupted_segment` | `reread_unsupported_cancel` | 12 | 8 | 4 | 0 |
+| `_held_answer_window` | `held_short_question_age_400` | 12 | 7 | 5 | 0 |
+| `_held_continuation_watch` | `held_expires` | 5 | 4 | 1 | 0 |
+| `_hold_multiword_segment` | `held_expires` | 12 | 8 | 4 | 0 |
+| `_interim_agreement` | `orphan_final` | 10 | 2 | 8 | 0 |
+| `_is_duplicate_final` | `orphan_final` | 13 | 9 | 4 | 0 |
+| `_maybe_recover_identifier` | `orphan_final` | 45 | 4 | 41 | 0 |
+| `_merge_clarified_fragment` | `orphan_final` | 27 | 3 | 24 | 0 |
+| `_on_physical_speech_resumed` | `adaptive_resume` | 18 | 15 | 3 | 0 |
+| `_on_transcription` | `orphan_final` | 22 | 18 | 4 | 0 |
+| `_plan_short_mislabel_reread` | `orphan_final` | 57 | 29 | 28 | 0 |
+| `_plan_unsupported_reread` | `reread_unsupported_success` | 41 | 19 | 22 | 0 |
+| `_proven_cumulative` | `cumulative_same_open_segment` | 23 | 12 | 11 | 0 |
+| `_reclaim_held_for_confirmed_barge_in` | `late_held_reclaim_same` | 32 | 20 | 12 | 0 |
+| `_recognizable_reply` | `recognizable_two_word_language_switch` | 9 | 5 | 4 | 0 |
+| `_reject_segment` | `reread_unsupported_failure` | 33 | 13 | 20 | 0 |
+| `_reread_short_mislabel` | `reread_mislabel_success` | 24 | 12 | 12 | 0 |
+| `_reread_unsupported` | `reread_unsupported_success` | 22 | 13 | 9 | 0 |
+| `_rescue_language` | `reread_unsupported_success` | 27 | 3 | 24 | 0 |
+| `_retranscribe_short_mislabel` | Compatibility wrapper with no production call site. Frames enter the planner and reread coroutine directly. | 3 | 0 | 3 | 0 |
+| `_retranscribe_unsupported` | Compatibility wrapper with no production call site. Frames enter the planner and reread coroutine directly. | 3 | 0 | 3 | 0 |
+| `_rollback_open_turn` | `new_turn_cancels_generation` | 74 | 32 | 42 | 0 |
+| `_schedule_finalize` | `orphan_final` | 7 | 7 | 0 | 0 |
+| `_settle_transcription` | `orphan_final` | 133 | 86 | 47 | 0 |
+| `_settled_grace` | `open_turn_mid_sentence_pause` | 6 | 3 | 3 | 0 |
+| `_should_hold_multiword` | `orphan_final` | 10 | 9 | 1 | 0 |
+| `_smart_turn_says_complete` | `empty_turn_then_late_final` | 17 | 8 | 9 | 0 |
+| `_smart_turn_short_circuit` | `final_inside_vad_stop_window` | 26 | 11 | 15 | 0 |
+| `_start_held_continuation_timer` | `held_expires` | 4 | 3 | 1 | 0 |
+| `_strip_answered_prefix` | `orphan_final` | 21 | 18 | 3 | 0 |
+| `_supersede_held_multiword` | `orphan_final` | 8 | 7 | 1 | 0 |
+| `_tokens_casefold` | `open_turn_mid_sentence_pause` | 3 | 2 | 1 | 0 |
+| `_unrecognized_latin_fragment` | `reread_mislabel_success` | 18 | 10 | 8 | 0 |
+| `process_frame` | `orphan_final` | 360 | 223 | 137 | 0 |
+| **Total** | **48 of 50 entered** | **1494** | **830** | **664** | **0** |
+
+Eleven recordings still have a held-continuation watcher after the brain's own cleanup. The `held_cleanup` case shows its timer deadline, the pending task in the cleanup snapshot and the driver's subsequent cancellation. Every replay checks for zero remaining tasks and active deadlines after the final drain.
+
+The largest groups of surviving changes are in `process_frame` (137), `_consume_pending_turn` (50), `_settle_transcription` (47), `_rollback_open_turn` (42) and `_maybe_recover_identifier` (41). In the identifier recovery method, four of 45 generated changes affected the recorded cases.

@@ -59,7 +59,7 @@ machine". It applies to all cases in `tests/unit/test_latency_filler.py`,
 `tests/unit/test_latency_filler_readiness.py` remains; its `[False]` variant stays
 in the ordinary phase. Step 7 moves the complete recording file and adaptive
 deadline scenario to the timing phase after the review of F10–F12.
-This selects 192 timing and 9,913 ordinary cases (10,105 total).
+This selects 192 timing and 10,032 ordinary cases (10,224 total).
 Test assertions keep their existing limits. Follow the refactor plan's rule 9
 procedure before marking another intermittent test, and list the marker edit
 in the step report.
