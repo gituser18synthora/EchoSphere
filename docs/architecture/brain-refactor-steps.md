@@ -64,7 +64,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
-| 6 | Named stages and one trace event | IN PROGRESS | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | Claude 2026-12-02 |
+| 6 | Named stages and one trace event | READY FOR REVIEW | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |
@@ -156,6 +156,20 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   audio assets are unchanged from `c8875d34`; the ambience file's sole edit marks a different
   test parameter as timing-sensitive. Causes remain unconfirmed; no assertions or filler code
   were changed.
+- F10 `tests/unit/test_adaptive_latency_cues.py::test_adaptive_deadline_through_brain_tts_and_paced_output`,
+  line 189: `filler_start_ms` 2371.671 against `1990 <= onset < 2150` for
+  `audio_after_filler_start` in the Step 6 rework's fresh ordinary phase under mutation load.
+- F11 `tests/unit/test_call_recording_wire.py::TestRecordingIsTheFarEndPlayout::test_a_delayed_caller_burst_leaves_the_recording_untouched[fork]`,
+  line 536: reply `zero_runs` returned `[(1.36, 102.5)]` instead of `[]` (a 102.5 ms gap).
+  Both passed all three isolated subprocess reruns in the same fresh environment after all
+  heavy gate jobs ended, and both also passed the combined full check without concurrent
+  heavy gate jobs. F10 runs understanding, but that trace had finished before the LLM
+  started at 26.246 ms; the unchanged filler/provider timers due at 2000/2025 ms resumed near
+  2372 ms. The rework adds no await, task, timer or callback; its trace has no work left during
+  that deadline interval. F11's direct recording/transport pipeline never calls understanding.
+  The failing tests, deadline scheduling, provider/output/recording paths, helpers, fixtures,
+  requirements and assets are unchanged from `e7fdab52`. Causes remain unconfirmed; no
+  assertions, timing limits or additional markers were changed.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -1397,6 +1411,34 @@ may read `decision.kind`, `decision.action`, `decision.reason`, `decision.signal
 
 Add a second report block below this review, headed "Codex report (rework)". Leave the first
 report as it is.
+
+**Codex report (rework):**
+
+```text
+Commits: e6de1a5a test: group transport wall-clock checks in timing phase
+Commits: dd9bb7fe test: freeze unclear opening replies before trace rework
+Commits: e26dc80f fix: distinguish route and understanding trace ownership
+Commits: cf8ac88b fix: report only replaced or discarded trace results
+Commits: b095410b fix: distinguish each understanding trace outcome
+Commits: acf7b23a fix: round understanding trace latencies consistently
+Commits: a935b9dd test: verify reviewed trace ownership and precedence contracts
+Files touched: docs (3), tests/golden/brain (4), tests/unit (3), voice_runtime (1); no tenant/live changes.
+Tests edited: test_background_ambience.py/test_filler_websocket_cleanup.py markers only; test_understanding_trace.py schema/rounding +19 contracts; cases.py +3; other existing bodies unchanged.
+Preservation: exact Step 5 AST after removing trace instrumentation; 5 awaits before/after; brain.py, harness and both mutation tools unchanged from review.
+First 297 without trace SHA-256: 32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17 (Step 5).
+All 300 without trace SHA-256: R1 dd9bb7fe = final a935b9dd = 0409e889a8081eec1a187b6679bbf8885c0cae206e0f504b8f89d177186180ce.
+Reference: route_decided_by/understood_by histograms, all 12 case rows and every overrule count match; 67 entries on 62 of the first 298 turns; all reason arms covered.
+Ratchet: understanding 650→706 (+56 rework, +135 from Step 5); brain 11735, core Indic allowance 1285 and tenant debt 0 unchanged.
+Commands (generated startup settings): fast goldens+5 focused units+ratchets → 2003 passed/0 failed/35.30s; trace contracts 35 passed/1.53s; record --check matches 300 cases.
+mutation_check.py → 50 caught/0 missed/0 skipped, 454.630s wall; baseline 345 passed/8.30s; entry-fallback False hold-out caught/9.233s wall.
+auto_mutations.py exhaustive 219+225 shards → 444 total: 420 caught, same 24 accepted, 0 MISSED/invalid (2135.979/2153.478s wall); all 100 trace mutations caught; proof texts unchanged, ID .5→.6 only.
+Differential: a146dd63 twice then a935b9dd; 6000 turns/seed 20261204/first 297/drop turn_understanding → identical, 0 exceptions (53.410/56.602/55.765s wall).
+Full pytest tests/unit tests/golden -q → 10097 passed/8 skipped/0 failed/1418.26s (1429.844s wall), uninterrupted and without concurrent heavy gate jobs.
+Fresh ordinary (Python 3.14.4, requirements only, no .env/copied dependencies) → 9918 passed/28 skipped/157 deselected/2 intermittent F10–F11/914.72s (926.637s wall).
+Fresh timing → 157 passed/0 failed/0 skipped/9948 deselected/239.36s, attempt 1 (249.957s wall); install exit 0/64.178s; all suites use generated settings without real DB credentials.
+Intermittents: F10 timer onset and F11 recording gap each passed 3/3 exact isolated reruns after load (53.945/53.706/56.015s and 13.877/14.855/13.952s wall); failing deadline/transport paths unchanged.
+Unsure about: F10/F11 clock causes unconfirmed; 28 fresh skips = 20 private assets, 4 PostgreSQL, 3 opt-in model tests, 1 local model; no unresolved trace issue.
+```
 
 ---
 
