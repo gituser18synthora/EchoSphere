@@ -83,9 +83,10 @@ def _assert_schema(event):
     assert event["understood_by"] == (understood[-1] if understood else None)
     assert isinstance(event["overruled"], list)
     for entry in event["overruled"]:
-        assert set(entry) == {"stage", "by"}
+        assert set(entry) == {"stage", "by", "what"}
         assert all(isinstance(value, str) and value for value in entry.values())
-        assert entry["stage"] in decided and entry["by"] in decided
+        assert entry["stage"] in _STAGES and entry["by"] in _STAGES
+        assert entry["what"] in {"route", "signal", "block"}
     for field in ("decision_latency_ms", "classifier_latency_ms"):
         assert event[field] is None or (
             isinstance(event[field], (int, float)) and not isinstance(event[field], bool)
@@ -195,7 +196,9 @@ async def test_rejected_model_hold_identifies_the_overruling_stage(monkeypatch):
     observed = await harness.replay_case(_case("comment_hold_false_positive_no_person"))
     assert observed["decision_llm"] and observed["caller_signal"] != "hold"
     assert len(captured) == 1
-    assert {"stage": "decision_engine", "by": "hold_reconciliation"} in captured[0]["overruled"]
+    assert {
+        "stage": "decision_engine", "by": "hold_reconciliation", "what": "signal",
+    } in captured[0]["overruled"]
     assert captured[0]["route_decided_by"] == "route"
     assert captured[0]["understood_by"] == "decision_engine"
 

@@ -141,7 +141,6 @@ class _UnderstandingTrace:
         self.overruled: list[dict[str, str]] = []
         self.route_decided_by: str = "route"
         self.understood_by: str | None = None
-        self._last_decided: str | None = None
         self.decision_latency_ms: float | None = None
         self.classifier_latency_ms: float | None = None
 
@@ -150,19 +149,19 @@ class _UnderstandingTrace:
             "stage": stage, "outcome": "decided" if decided else "passed",
             "source": source, "reason": reason,
         })
-        if decided:
-            if self._last_decided is not None:
-                self.overruled.append({"stage": self._last_decided, "by": stage})
-            self._last_decided = stage
-            if stage in (
-                "identifier_capture", "deterministic_fast_path", "deterministic_answer",
-                "identity_rule", "decision_engine", "fallback_classifier",
-                "regex_signal_fallback", "wording_only_wait",
-            ):
-                self.understood_by = stage
+        if decided and stage in (
+            "identifier_capture", "deterministic_fast_path", "deterministic_answer",
+            "identity_rule", "decision_engine", "fallback_classifier",
+            "regex_signal_fallback", "wording_only_wait",
+        ):
+            self.understood_by = stage
+
+    def overrule(self, stage: str, by: str, what: str) -> None:
+        self.overruled.append({"stage": stage, "by": by, "what": what})
 
     def route_change(self, before: RouteDecision, after: RouteDecision, stage: str) -> None:
         if (before.kind, before.action, before.reason) != (after.kind, after.action, after.reason):
+            self.overrule(self.route_decided_by, stage, "route")
             self.route_decided_by = stage
 
     def as_event(self) -> dict[str, Any]:
@@ -284,6 +283,7 @@ class TurnUnderstanding:
         if guard_input.blocked and decision.kind not in (
             RouteKind.CALL_CONTROL, RouteKind.HANDOFF,
         ):
+            trace.overrule(trace.route_decided_by, "guardrail", "route")
             trace.route_decided_by = "guardrail"
             trace.add("guardrail", True, "guardrail", "blocked")
             collaborators.naturalness.set_turn_criticality(True, "compliance_route")
@@ -314,6 +314,8 @@ class TurnUnderstanding:
                 guardrail_exempt=True,
             )
             return True
+        if guard_input.blocked:
+            trace.overrule("guardrail", "route", "block")
         trace.add("guardrail", False, "guardrail", "allowed_or_control_exempt")
 
     async def _understand(
@@ -535,6 +537,10 @@ class TurnUnderstanding:
                 ports.add_event(
                     "hold_label_rejected", source=source, evidence=evidence,
                     counter=counter, would_trust=would_trust,
+                )
+                trace.overrule(
+                    trace.understood_by if trace.understood_by is not None else "route",
+                    "hold_reconciliation", "signal",
                 )
                 signal = None
                 if classification is not None:
