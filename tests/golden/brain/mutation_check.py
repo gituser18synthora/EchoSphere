@@ -153,8 +153,9 @@ MUTATIONS = [
     ("M25 the guardrail engine's turn is not begun", "collaborators.guardrails.begin_turn()", "pass"),
     ("M26 a rejected hold keeps its classification signal",
      "signal = None\n                if classification is not None:\n"
-     "                    classification.signal = None\n        elif (",
-     "signal = None\n        elif ("),
+     "                    classification.signal = None\n"
+     '                trace.add("hold_reconciliation", True, "hold_wording", "hold_label_rejected")\n        elif (',
+     'signal = None\n                trace.add("hold_reconciliation", True, "hold_wording", "hold_label_rejected")\n        elif ('),
     ("M27 entry fallback always allows an affirmation to enter a workflow",
      "decision, active_workflow=ports.active_workflow,\n"
      "            allow_affirm_entry=not ports.workflow_ever_routed,",

@@ -197,6 +197,7 @@ class TurnUnderstanding:
             allow_affirm_entry=not ports.workflow_ever_routed,
         )
         trace.add("entry_fallback", decision.reason == "entry_reprompt", "router", "entry_reprompt_or_unchanged")
+        ports.add_event("turn_understanding", **trace.as_event())
         return UnderstandingResult(
             decision=decision, classification=classification, orchestrated=orchestrated,
             signal=signal, fast_path=fast_path,
@@ -287,6 +288,7 @@ class TurnUnderstanding:
                 stage="input",
                 rules=[h.rule.code for h in guard_input.hits],
             )
+            ports.add_event("turn_understanding", **trace.as_event())
             await ports.say(
                 guardrail_reply(guard_input.reply_key, ports.conversation_language),
                 guardrail_exempt=True,

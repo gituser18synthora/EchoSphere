@@ -41,6 +41,7 @@ from tests.unit.test_brain_collection_policy import _WorkflowStub, bot_replies, 
 HERE = Path(__file__).resolve().parent
 RECORDING = HERE / "understanding.json"
 EVENTS = frozenset((
+    "turn_understanding",
     "deterministic_fast_path", "decision_skipped_deterministic", "identity_rule",
     "intent_classified", "hold_label_corroborated", "hold_label_rejected",
     "context_clarification_return_to_business", "workflow_answer_needs_clarification",
