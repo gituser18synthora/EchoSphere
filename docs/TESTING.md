@@ -47,20 +47,19 @@ failed attempts fail the job. The ordinary local full check above remains
 unfiltered and does not retry automatically.
 
 The `timing` marker means "asserts on real elapsed time; can fail on a busy
-machine". It applies to all cases in `tests/unit/test_latency_filler.py` and
-`tests/unit/test_breathing_filler_matrix.py`, all cases in `TestTransportOn` in
+machine". It applies to all cases in `tests/unit/test_latency_filler.py`,
+`tests/unit/test_breathing_filler_matrix.py` and
+`tests/unit/test_call_recording_wire.py`, all cases in `TestTransportOn` in
 `tests/unit/test_background_ambience.py`, and all parameters of
 `test_websocket_reply_priority_without_filler_tail_in_server_queues` in
-`tests/unit/test_filler_websocket_cleanup.py`. Two additional cases passed the
-refactor plan's three-isolated-rerun procedure and carry parameter-level marks:
-`TestForkReplyStart.test_no_dead_air_in_the_first_packets_of_a_reply[True]` in
-`tests/unit/test_call_recording_wire.py`, and
+`tests/unit/test_filler_websocket_cleanup.py`. It also applies to
+`test_adaptive_deadline_through_brain_tts_and_paced_output` in
+`tests/unit/test_adaptive_latency_cues.py`. The parameter-level marker on
 `test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]` in
-`tests/unit/test_latency_filler_readiness.py`. Their `[False]` variants remain in
-the ordinary phase. The Step 6 rework moves the remaining 23 `TestTransportOn`
-cases and all six websocket priority cases to the timing phase, following the
-review of F3 and F6–F9. Including the three R1 golden cases and 19 rework trace
-contracts, this selects 157 timing and 9,948 ordinary cases (10,105 total).
+`tests/unit/test_latency_filler_readiness.py` remains; its `[False]` variant stays
+in the ordinary phase. Step 7 moves the complete recording file and adaptive
+deadline scenario to the timing phase after the review of F10–F12.
+This selects 192 timing and 9,913 ordinary cases (10,105 total).
 Test assertions keep their existing limits. Follow the refactor plan's rule 9
 procedure before marking another intermittent test, and list the marker edit
 in the step report.

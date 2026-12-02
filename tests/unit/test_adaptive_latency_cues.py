@@ -155,6 +155,7 @@ async def test_turns_without_vad_use_dispatch_and_ladder_off_ignores_adaptive():
     await filler.cancel()
 
 
+@pytest.mark.timing
 async def test_adaptive_deadline_through_brain_tts_and_paced_output(tmp_path):
     import json
     from tests.unit.test_latency_filler_readiness import run_readiness_scenarios

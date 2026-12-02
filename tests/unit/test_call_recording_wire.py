@@ -36,6 +36,8 @@ from tests.unit import test_background_ambience as harness
 from voice_runtime.pipeline import AlignedRecordingProcessor
 from voice_runtime.recording import AlignedStereoRecorder
 
+pytestmark = pytest.mark.timing
+
 RATE = 8000
 SPEECH = harness.SPEECH
 ROOM_MAX = harness.ROOM_MAX
@@ -554,7 +556,7 @@ class TestForkReplyStart:
     """mod_audio_fork plays packets from the moment they arrive; audio held
     back for a bigger packet is dead air at the far end."""
 
-    @pytest.mark.parametrize("ambience", [pytest.param(True, marks=pytest.mark.timing), False])
+    @pytest.mark.parametrize("ambience", [True, False])
     async def test_no_dead_air_in_the_first_packets_of_a_reply(self, ambience):
         async with harness.Call("fork", ambience=ambience) as call:
             await asyncio.sleep(0.5)
