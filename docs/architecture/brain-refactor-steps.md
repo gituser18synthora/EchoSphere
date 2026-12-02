@@ -63,7 +63,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
-| 5 | Extract turn understanding | IN PROGRESS | | |
+| 5 | Extract turn understanding | READY FOR REVIEW | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
@@ -137,6 +137,15 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   line 249: filler onset 664.878 ms against `495 <= onset < 600` in that same fresh phase.
   Passed all three isolated fresh reruns after the load ended; test body and runtime unchanged.
   Only this `[True]` case received a `timing` parameter marker. Cause unconfirmed.
+- F6 `tests/unit/test_background_ambience.py::TestTransportOn::test_presets_at_full_volume_on_the_wire[busy_office-fork]`,
+  line 979: pre-reply gaps `[0.0194]` instead of `[]` in the Step 5 combined full run.
+- F7 `tests/unit/test_background_ambience.py::TestTransportOn::test_presets_at_full_volume_on_the_wire[room_tone-fork]`,
+  line 979: pre-reply gaps `[0.1404]` instead of `[]` in that same run.
+  Both F6 and F7 passed all three isolated reruns (3.18–3.53 s each). Their direct transport
+  pipeline does not instantiate or call `ConversationBrain` or `TurnUnderstanding`; their test
+  bodies, transport dependencies, fixtures and ambience assets are unchanged from `d4f06831`.
+  The fresh ordinary phase also passed both cases. Causes remain unconfirmed; no tests or
+  transport/filler code were changed.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -1022,6 +1031,32 @@ are green; `brain.py` is shorter and the ratchet baseline is lowered, with the n
 allowance set by hand so that the totals do not grow.
 
 **Codex report:**
+
+```text
+Commits: bc358d50 test: expose blocked-turn history truncation
+Commits: 9aec288e test: make understanding mutation targets selectable
+Commits: 0994d4b4 test: freeze live state across understanding waits
+Commits: c7fb1780 refactor: extract turn understanding through live ports
+Commits: 011ab767 test: retarget mutation gates to extracted understanding
+Files touched: voice_runtime (2), tests/golden/brain (11), tests/unit (2), this plan (1).
+Tests edited: existing test_core_ratchet.py changes SIZE_TRACKED only; all existing test bodies unchanged.
+New tests: test_history_bound.py, test_wait_state.py (7 counterfactuals), test_understanding_contract.py (2 real-turn contracts).
+Freeze: original 288 recordings byte-identical; 9 appended (297 total); harness/recording unchanged after 0994d4b4.
+Repeatability: three pre-move record.py --check runs identical; final SHA-256 32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17.
+API: frozen 6-field input, exact 7-field result, live reads/in-place writes, per-call collaborators and method lookup; old constants re-exported.
+Ratchets: brain 11978→11735; _handle_turn 1125→776; module 571; combined 12306 (+328 owner-authorized API/port lines); literal allowance 1285 unchanged.
+Commands run (env/bin/python): auto_mutations.py before item 2a and before move → 253 each: 229 caught, 24 accepted, 0 MISSED/invalid.
+auto_mutations.py after move → 344: 320 caught, same 24 accepted, 0 MISSED/invalid; per-kind tables and +91 API/port/glue breakdown: tests/golden/brain/README.md.
+mutation_check.py before/after move → 50/50 caught, 0 missed/skipped; all M45–M50 expressible; tools' generation/application/judgment unchanged.
+pytest tests/golden -q → 1746 passed/0 failed/18.51s; focused units + ratchets → 219 passed/0 failed/14.12s.
+pytest tests/golden/brain -q after move → 307 passed/0 failed/5.70s, with no re-record.
+pytest tests/unit tests/golden -q → 10057 passed/8 skipped/2 intermittent failures F6–F7/994.02s; pytest <each F6/F7 node> -q ×3 → all 6 passed (3.18–3.53s each).
+Fresh requirements-only checkout c7fb1780: no .env; runtime/tests identical to 011ab767; generated startup settings, no real DB credentials.
+Fresh pytest tests/unit tests/golden -q -m 'not timing' → 9915 passed/28 skipped/124 deselected/0 failed/1031.03s.
+Fresh pytest tests/unit tests/golden -q -m timing → 124 passed/0 skipped/0 failed/91.41s, attempt 1; no fresh reruns.
+Skips: 4 PostgreSQL, 3 opt-in model calls, 1 absent model asset; fresh checkout also lacks 20 private recording assets (evidence replay runs).
+Unsure about: F6/F7 timing causes unconfirmed; optional DB/model integrations skipped; no known behavior changes, tenant/live changes, push or deployment.
+```
 
 **Review:**
 
