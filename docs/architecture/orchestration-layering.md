@@ -27,6 +27,61 @@ The guard test `tests/unit/test_core_purity.py` fails the build when a core
 module gains an Indic-script literal, a tenant token, a workflow node/slot id,
 or an import of a tenant extension.
 
+## Turn understanding: order of precedence
+
+`voice_runtime/turn_understanding.py::TurnUnderstanding.run` records the existing
+understanding order. The five methods remain `_route`, `_guardrail`,
+`_understand`, `_reconcile_signal` and `_resolve_clarification`; the trace adds no
+stage objects, new waits or routing rules.
+
+| Order | Trace stage | Existing decision or pass |
+|---|---|---|
+| 1 | `route` | Initial router result, including call control, handoff and safety. Runtime-fact and current-date/time questions can replace a knowledge route within this stage. |
+| 2 | `guardrail` | A blocked input wins and ends understanding before the safe reply. Call control and handoff keep their existing exemption. |
+| 3 | `identifier_capture` | A pending workflow identifier or its confirmation bypasses model understanding. |
+| 4 | `deterministic_fast_path` | The existing policy/parser or identity fast path resolves the pending reply. |
+| 5 | `deterministic_answer` | With no fast path and no pending context clarification, the deterministic answer resolver may supply the decision. |
+| 6 | `identity_rule` | A matching identity fast path supplies confirmation semantics or requests the explicit identity answer again. |
+| 7 | `decision_engine` | The existing decision port returns a structured decision, or passes when unavailable. |
+| 8 | `fallback_classifier` | The existing disabled-engine branch classifies the turn unless the policy preempts it. An enabled engine failure does not start a second model call. |
+| 9 | `regex_signal_fallback` | Without a structured decision, the unchanged short-circuit expression uses the classification, route, regex or contextual affirmation signal. The stage passes when an upstream label already owns the signal. |
+| 10 | `hold_reconciliation` | An uncorroborated hold label is retained for supporting wording/trust or rejected. Other labels pass. |
+| 11 | `wording_only_wait` | With no model decision or domain policy, explicit waiting wording can recover a hold from the regex fallback. |
+| 12 | `context_clarification_return` | A clear, validated answer to the underlying business question can end the pending side-question. |
+| 13 | `context_clarification_followup` | An unresolved side-question can keep ownership of the reply and replace business-answer semantics. |
+| 14 | `ambiguous_workflow_answer` | An ambiguous structured answer cannot advance the workflow. |
+| 15 | `entry_fallback` | The router's existing opening-question fallback may request the pending entry question again. |
+
+This table is an order, not a promise that every stage runs on every turn.
+Platform routes skip business understanding, deterministic results skip the
+decision call, and a blocked turn stops at the guardrail. `stages` contains
+entries only for reached checks; each entry records `stage`, `outcome`
+(`decided` or `passed`), `source` and an authored `reason`. The route stage may
+appear again when the existing runtime/time-context override applies.
+
+Exactly one `turn_understanding` recorder event is appended for a completed
+`run`: after entry fallback on the normal path, or immediately before the
+guardrail's safe-speech await on the blocked path. `decided_by` identifies the
+most recent deciding stage. Each later deciding stage adds an `overruled`
+link `{stage, by}` to the earlier result's stage; its source and reason remain
+in `stages`. For example, a rejected model hold links `decision_engine` to
+`hold_reconciliation`, whose reason is `hold_label_rejected`.
+
+`decision_latency_ms` and `classifier_latency_ms` use the existing result's
+measured latency immediately after their respective awaited calls. They are
+`None` when no measured result was returned, including a deterministic decision
+that did not invoke the model. A later clarification rewrite cannot erase the
+captured measurements. The module reads no clock and introduces no await.
+Mutable conversation state is still read live through the port, and the two
+brain writes remain at their original locations.
+
+The event contains authored stage/source/reason labels, outcome labels and
+latency numbers only. It excludes caller words, identifiers, slot/option values,
+configured workflow/intent/tool names and arbitrary model reasons or sources.
+The [consumer audit](turn-understanding-event-consumers.md) lists every event
+reader and confirms that this diagnostic event is not counted, displayed or
+billed. The trace is persisted with the existing recorder diagnostics.
+
 ## Behaviour versioning
 
 * Undeclared definitions run **version 1** = live semantics as of 2026-09-17.
