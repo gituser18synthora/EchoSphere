@@ -210,7 +210,10 @@ class TurnUnderstanding:
             allow_affirm_entry=not ports.workflow_ever_routed,
         )
         trace.route_change(trace_before, decision, "entry_fallback")
-        trace.add("entry_fallback", decision.reason == "entry_reprompt", "router", "entry_reprompt_or_unchanged")
+        trace.add(
+            "entry_fallback", decision.reason == "entry_reprompt", "router",
+            "entry_reprompt" if decision.reason == "entry_reprompt" else "unchanged",
+        )
         ports.add_event("turn_understanding", **trace.as_event())
         return UnderstandingResult(
             decision=decision, classification=classification, orchestrated=orchestrated,
@@ -316,7 +319,10 @@ class TurnUnderstanding:
             return True
         if guard_input.blocked:
             trace.overrule("guardrail", "route", "block")
-        trace.add("guardrail", False, "guardrail", "allowed_or_control_exempt")
+        trace.add(
+            "guardrail", False, "guardrail",
+            "blocked_control_exempt" if guard_input.blocked else "allowed",
+        )
 
     async def _understand(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
@@ -369,7 +375,10 @@ class TurnUnderstanding:
                 # turns return None here and are judged by the Goal Engine as
                 # before.
                 fast_path = ports.deterministic_fast_path(text, decision)
-                trace.add("deterministic_fast_path", fast_path is not None, "deterministic", "policy_or_identity_rule")
+                trace.add(
+                    "deterministic_fast_path", fast_path is not None, "deterministic",
+                    "fast_path" if fast_path is not None else "no_fast_path",
+                )
             if fast_path is None and (
                 answer := (ports.deterministic_answer(text, decision)
                            if ports.pending_context_clarification is None else None)
@@ -424,7 +433,10 @@ class TurnUnderstanding:
                 ports.start_speculative_reply(text, decision)
                 orchestrated = await ports.take_decision(text)
                 trace.decision_latency_ms = getattr(orchestrated, "latency_ms", None)
-                trace.add("decision_engine", orchestrated is not None, "decision_engine", "decision_or_unavailable")
+                trace.add(
+                    "decision_engine", orchestrated is not None, "decision_engine",
+                    "decision" if orchestrated is not None else "unavailable",
+                )
             if orchestrated is not None:
                 # The decision carries language explicitly: what the caller
                 # spoke this turn and the language the reply MUST be in. The
@@ -481,7 +493,9 @@ class TurnUnderstanding:
             trace.add(
                 "regex_signal_fallback", bool(signal) and not (
                     (classification.signal if classification is not None else None) or decision.signal
-                ), "regex_or_hmm", "signal_fallback_or_upstream_label",
+                ), "regex_or_hmm", "upstream_label" if (
+                    (classification.signal if classification is not None else None) or decision.signal
+                ) else "wording_signal" if signal else "no_signal",
             )
         if signal == "hold" and classify_user_signal(text) != "hold":
             # A model 'hold' is not acted on by itself. Honouring a wrong one
