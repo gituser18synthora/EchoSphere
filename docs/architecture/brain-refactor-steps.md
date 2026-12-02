@@ -65,12 +65,12 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
-| 7 | Seam map of the whole class; turn assembly proposal | READY FOR REVIEW | 36109803, 543ae861, 1610459e, 980e33e9 | |
-| 8 | Turn assembly: freeze and extract | TODO | | |
-| 9 | Reply generation: proposal | TODO | | |
-| 10 | Reply generation: freeze and extract | TODO | | |
-| 11 | Dialog control: proposal | TODO | | |
-| 12 | Dialog control: freeze and extract | TODO | | |
+| 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
+| 8 | Turn assembly: freeze with a virtual clock | TODO | | |
+| 9 | Turn assembly: first structural change (text written in the Step 8 review) | TODO | | |
+| 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
+| 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
+| 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
@@ -113,7 +113,10 @@ env/bin/python -m pytest tests/unit/test_brain_workflow_routing.py \
   tests/unit/test_brain_hybrid_intents.py tests/unit/test_core_purity.py -q
 
 # Full check, 15 to 22 minutes. Run it in the background and wait. Never cut it short.
-env/bin/python -m pytest tests/unit tests/golden -q
+# Since the Step 7 review it is two phases, as in CI. The ordinary phase must have no failure.
+# The timing phase may be run up to three times; one clean run is enough.
+env/bin/python -m pytest tests/unit tests/golden -m "not timing" -q
+env/bin/python -m pytest tests/unit tests/golden -m timing -q
 ```
 
 "Green" means no new failures compared with the Step 0 baseline. The baseline is 9,755 tests:
@@ -1511,7 +1514,9 @@ Notes.
 
 ## Phase C: split the rest of the brain
 
-Each seam takes two steps: a proposal with no code change, then the extraction.
+Planned as "a proposal, then the extraction" for each seam. Step 7 measured the class and that
+plan changed: freeze each part first, then change structure in small pieces where the numbers
+allow it. The extraction recipe above still applies to any code that moves.
 
 ### Step 7: Seam map of the whole class; turn assembly proposal
 
@@ -1582,6 +1587,7 @@ Tightened by the Step 6 review on 2026-12-02 and checked against the code at `be
 
 **Codex report:**
 
+
 ```text
 Commits: 36109803 test: move recording and adaptive deadlines to timing phase
 Commits: 543ae861 tools: map brain seams and live state with AST
@@ -1605,77 +1611,174 @@ F13 exact isolated subprocess reruns → 3/3 passed, 3.57/3.44/3.29s pytest (6.2
 Unsure about: F13 clock cause unconfirmed. Review the conservative 126-field port and first-move scope; Step 8 remains TODO pending this review.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-02. **APPROVED.** The script and the map are accurate, and the proposal
+is honest about its own cost. I accept its freeze design and I do not accept its first move. The
+plan for Steps 8 to 12 changes because of what this step measured.
 
-### Step 8: Turn assembly: freeze and extract
+What holds. Every number is from my own run on `f47f8911`.
 
-**Depends on:** the Step 7 proposal as amended in its Review.
+- **Script.** It imports only `argparse`, `ast`, `collections`, `json` and `pathlib`. Two runs are
+  byte-identical (SHA-256 `a64bd950…`). Against my own syntax-tree count of the class: 254
+  methods, 94 `async`, 333 `await`, the same 214 assigned attributes by name, the same first line
+  and line count for all 254 methods, 18 `create_task` sites, the same clock call counts, 30
+  accesses through `self._brain` in the understanding port, no lock. The two further hits that a
+  text search finds in `pipeline.py` and `stt_events.py` are comments, as the document says.
+- **Document.** Its reproduction command runs and prints the summary numbers.
+- **Item 0.** 192 timing + 9,913 ordinary = 10,105 collected. Three lines changed in two test files.
+- **Scope.** The diff holds only `scripts/`, `docs/` and those two test files.
+- **Suites.** With `.env`, nothing else running: ordinary phase 9,909 passed, 4 skipped, 0
+  failed (577 s); timing phase 192 passed on the first attempt (294 s).
+- **F13** failed in Codex's full check with nothing else running. It is a timing-marked case, and
+  a single combined run gives timing cases no second attempt. The "Checks" block now defines the
+  full check as the two phases that CI runs.
 
-**Do:** follow the extraction recipe. The freeze harness feeds scripted frame sequences with a fake
-clock and records: each completed turn handed to `_handle_turn` (text and timing flags), each
-rollback or retraction, each rejected segment with its reason, and each client notification.
-Include the sequences already used by the turn-taking, held-segment, late-merge and barge-in unit
-tests.
+What I accept from the proposal: the freeze. The virtual clock that drives the loop's own
+deadlines, real tasks and real cancellation, a case as a timed sequence of events, the list of
+what is recorded, the mandatory cases and the thirteen seed mutations are right, and so is the
+list under "Cancellation and race obligations". They are now Step 8, as written.
 
-**Done when:** as in the recipe. In addition, run the turn-taking, held-segment, late-merge,
-barge-in and filler-interruption test files three times each with identical results.
+What I do not accept: the first move. The numbers below are mine, from the script's JSON, with
+`__init__` and `cleanup` left out.
+
+- The 50 methods are 2,351 lines, 22 of them `async`, with 87 `await` expressions.
+- They touch 124 instance attributes. 30 are used by nothing else. 16 are written only by these
+  methods and read elsewhere. 50 are written on both sides. 28 are only read.
+- 16 of the 50 methods (189 lines) touch only state that the corridor owns. The four large ones
+  (`process_frame`, `_settle_transcription`, `_consume_pending_turn`, `_rollback_open_turn`,
+  1,024 lines together) each touch 7 to 24 attributes that other code also writes.
+- The port would have 126 state members and 98 forwarded calls: 52 retained operations, and 46
+  helpers that must leave through the port and come back, because tests replace them on the
+  brain. By my estimate that is about 1,200 lines of adapter for 2,351 lines moved.
+- After such a move the code would read and write the same shared state at the same places,
+  spelled `ports.` instead of `self.`. Nothing would be separated. The most timing-sensitive code
+  of the bot would be retyped, and a stand-in port for a test would need 126 members.
+- This is not special to turn assembly. The class has 214 instance attributes: 86 are touched by
+  one group of methods only, 126 by two or more. Reply generation writes 28 attributes that other
+  groups also write; dialog control writes 50.
+
+So Step 7 measured what holds this class together: shared state, not the place where methods
+live. Step 5 worked because understanding is one function of one turn. Turn assembly is state.
+Moving methods behind a port was my plan for Phase C, and the numbers say it is the wrong tool
+for the rest of the class.
+
+What changes, in this commit:
+
+- **Step 8** is the freeze only. It is the larger and the more useful half: this is the code
+  behind barge-in, late merges and held segments, and many of its tests today are the wall-clock
+  tests that fail under load (F1 to F13).
+- **Step 9** will be the first structural change to turn assembly. I write it in the Step 8
+  review, from the mutation map. The candidates are named under Step 9.
+- **Steps 10 to 12** keep their subjects, lose their old text, and get their text one review
+  ahead. Step 12 becomes the grouping of shared state, which is the actual finding of this step.
+
+### Step 8: Turn assembly: freeze with a virtual clock
+
+Rewritten by the Step 7 review on 2026-12-02. Read that review first: it says why this step no
+longer moves code.
+
+**Goal:** a deterministic replay harness for the frame-to-completed-turn corridor, so that this
+code can be changed later without a phone call and without wall-clock tests. Tests and tools only.
+No file under `voice_runtime/`, `shared/` or `backend/` changes.
+
+"The corridor" below means the 50 methods between the `assembly-methods` markers in
+`docs/architecture/brain-seams.md`. "The design" means the sections "Time sources, timers and
+deterministic driver" and "Step 8 case and recording contract" of that document. They are
+accepted as written, with the additions below.
+
+**Do, one commit per item:**
+
+1. **Driver and clock**, under `tests/golden/assembly/` (new folder, its own `harness.py`,
+   `cases.py`, recording and `README.md`). Follow the six points of "Clock design for Step 8".
+   - Each case runs in its own event loop whose `time()` returns the virtual clock, so that
+     `asyncio.sleep` and `wait_for` keep their real deadlines and their real cancellation.
+   - The driver never waits in real time. It runs the loop until nothing is ready, then moves the
+     clock to the next input event or the next timer, whichever is earlier, and repeats. If the
+     loop would have to block with a timeout above zero, the driver fails the case.
+   - The brain is the real `ConversationBrain`, built with the builders the unit tests already
+     use. Tasks, cancellation and `shield` are real. Network, database, providers and `.env` are
+     not available and an attempt fails the case.
+   - `_handle_turn` is replaced by the controlled task described in the design.
+2. **Cases.** Every scenario family in the design's paragraph "Mandatory cases include", and the
+   input sequences of the existing turn-taking, held-segment, late-merge and barge-in unit tests.
+   Where two events fall on the same instant, record both orders as two cases.
+3. **Recording.** What the design's paragraph "Record:" lists. Virtual times and deadlines stay
+   in the recording; object addresses, task names and transport ids do not. Provide
+   `env/bin/python -m tests.golden.assembly.record` with `--check`, as for the understanding
+   goldens.
+4. **Seed mutations.** The thirteen changes in the design's paragraph "Seed mutation checks for
+   the freeze" become a hand-written list. Give `mutation_check.py` and `auto_mutations.py` two
+   options instead of copying them: `--tests PATH` (default `tests/golden/brain`, so every
+   existing command still works) and a way to select methods of a class by name in place of a
+   line range. All thirteen must be caught by `tests/golden/assembly`.
+5. **Mutation map.** Run `auto_mutations.py` once over the corridor with
+   `--tests tests/golden/assembly`, in shards (rule 10 applies to the gate suites, not to this
+   run). Commit a table to the harness README: per method, mutations generated, caught and
+   MISSED. This step sets no limit on MISSED. The table is the map of how well each method is
+   frozen, and Step 9 uses it.
+
+**Done when:**
+
+- `git diff --stat` for the step shows only `tests/` and `docs/`.
+- Three consecutive runs of the record command give byte-identical files, and `--check` passes.
+- The assembly goldens carry no `timing` marker, contain no real sleep, and the whole folder
+  passes in under 60 seconds.
+- The README lists, for each of the 50 methods, at least one case that enters it, or says why no
+  case can.
+- The thirteen seed mutations are caught, and the mutation map is committed.
+- No existing test changed. The understanding goldens pass with no re-record. The fast check and
+  the full check are green.
 
 **Codex report:**
 
 **Review:**
 
-### Step 9: Reply generation: proposal
+### Steps 9 to 12: re-planned by the Step 7 review
 
-**Goal:** a proposal, no code change, for moving reply generation and speech delivery:
-`_generate_reply`, `_stream_llm_tokens`, `_stream_grounded_rewrite`,
-`_deliver_grounded_workflow_reply`, `_reply_prompt`, `_say`, and their helpers, as grouped in
-`docs/architecture/brain-seams.md`.
+The Step 7 numbers show that moving a group of methods behind a port does not separate anything
+here (see the Step 7 review). So these four steps are not the "proposal, then extract" pairs that
+stood here before. The reviewer writes the full text of each one in the review of the step before
+it, when its evidence exists. **If the step you are about to start has no "Do" list below, set
+`BLOCKED` and stop.** The direction, so that nobody prepares the wrong thing:
 
-**Do:** add a section to `docs/architecture/brain-seams.md` with the same contents as the Step 7
-proposal: API, crossing attributes, tests and patched constants, risks (barge-in cancelling a
-stream, unheard replies removed from history, guardrail output checks).
+### Step 9: Turn assembly: first structural change
 
-**Codex report:**
-
-**Review:**
-
-### Step 10: Reply generation: freeze and extract
-
-**Depends on:** the Step 9 proposal as amended in its Review.
-
-**Do:** follow the extraction recipe. The freeze harness uses scripted LLM token streams and
-records: the frames pushed toward TTS in order, the changes to `_history`, guardrail blocks, and
-what remains in history after a barge-in at each of several cut points.
+Text written in the Step 8 review, from the mutation map. No port with 126 state members. The
+candidates are: a small object that owns the state only the corridor uses (30 attributes, 16
+methods today), and splitting `process_frame` (530 lines, one branch per kind of frame) into one
+handler per kind inside the brain. The methods a change touches must first reach zero MISSED in
+the mutation map.
 
 **Codex report:**
 
 **Review:**
 
-### Step 11: Dialog control: proposal
+### Step 10: Reply generation
 
-**Goal:** a proposal, no code change, for moving what happens after understanding and before the
-reply: `_handle_workflow`, `_orchestration_state`, the `self._policy` blocks of `_handle_turn`
-(plan, validate, completion, disposition), tool runs (`_run_intent_tool`,
-`_verify_payment_reference`), and the call-closing decisions.
-
-**Do:** add a section to `docs/architecture/brain-seams.md`, same contents as the Step 7 proposal.
-State clearly which parts are generic and which exist only for the collections policy.
+Text rewritten in the Step 9 review. Expect a freeze first, as in Step 8: scripted LLM token
+streams; record the frames pushed toward TTS in order, the changes to `_history`, guardrail
+blocks, and what remains in history after a barge-in at each of several cut points.
 
 **Codex report:**
 
 **Review:**
 
-### Step 12: Dialog control: freeze and extract
+### Step 11: Dialog control
 
-**Depends on:** the Step 11 proposal as amended in its Review.
+Text rewritten in the Step 10 review. Expect a freeze first: multi-turn conversations per bot
+type (workflow bot, collections-policy bot, bot with neither); record per turn the workflow node
+before and after, the policy plan, tool calls with arguments, the reply text, and whether the call
+closed and why. The understanding goldens already record part of this.
 
-**Do:** follow the extraction recipe. The freeze harness replays multi-turn conversations per bot
-type (workflow bot, collections-policy bot, bot with neither) and records per turn: the workflow
-node before and after, the policy plan, tool calls with arguments, the reply text, and whether the
-call closed and why.
+**Codex report:**
 
-**Done when:** as in the recipe, and `_handle_turn` is under 150 lines or the report explains what
-is left and why.
+**Review:**
+
+### Step 12: Shared state of the brain
+
+Text written in the Step 11 review. The brain has 214 instance attributes, and 126 of them are
+used by more than one group of methods. This step is expected to group them into a few named
+state objects (the open turn, the pending question, the reply being played, the speech episode),
+starting with one group, with the three freezes as its safety net.
 
 **Codex report:**
 
