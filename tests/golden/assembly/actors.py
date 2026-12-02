@@ -16,6 +16,8 @@ class Actors:
         self.last_speech = None
         scene.gate.last_speech_at = lambda: self.last_speech
         initial = scene.case.initial
+        if initial.get("backchannel"):
+            b._naturalness = type(b._naturalness)({"enabled": True, "backchannels": True})
         if initial.get("identifier"):
             b._identifier_capture = IdentifierCapture("booking", "id", "code",
                 {"type": "regex", "pattern": r"^\d{6}$"}, started_at=self.loop.now)
@@ -82,6 +84,9 @@ class Actors:
         self.loop.note("claim", len(self.scene.claims), claim[0], b._open_turn_text,
                        id(claim) in b._claimed_audio_starts, b._open_turn_audio_start)
 
+    async def rewind_unclaimed(self):
+        await self.b._rollback_open_turn()
+
     async def rewind(self, index):
         await self.b._rollback_open_turn(self.scene.claims[index])
         self.loop.note("restored.onset", self.b._transcript_timing.take_start())
@@ -95,6 +100,17 @@ class Actors:
             setattr(self.b, slot, ("first", self.loop.create_task(pending())))
         self.b._extraction_ahead = ("booking", "first", self.loop.create_task(pending()))
         self.b._decision_warmup_task = self.loop.create_task(pending())
+
+    async def speculate(self):
+        from voice_runtime.speculative_reply import SpeculativeReply
+
+        async def stream(messages, **options):
+            yield "Speculative booking reply"
+            await self.loop.create_future()
+        self.b._speculation = SpeculativeReply(
+            SimpleNamespace(stream=stream), messages=[], system="booking", temperature=0,
+            max_tokens=16, assumed_route="chat", create_task=self.loop.create_task,
+        )
 
     async def inspect(self):
         self.loop.note("observe", self.scene.snapshot())

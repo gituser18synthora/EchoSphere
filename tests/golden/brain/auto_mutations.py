@@ -44,6 +44,9 @@ A mutation that the goldens do not notice is MISSED unless its id is listed in
 reason must say why no caller-visible or recorded behaviour can differ: the
 branch is unreachable, or another clause of the same condition already implies
 it, naming that clause. Exit status 0 only when nothing is MISSED.
+
+Use `--methods CLASS:METHOD,METHOD` instead of a range to select direct class
+methods by name. `--tests PATH` runs that golden suite (default: tests/golden/brain).
 """
 from __future__ import annotations
 
@@ -160,6 +163,7 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     hand.target_arguments(parser)
     parser.add_argument("--list", action="store_true", help="List without mutating or running tests")
+    parser.add_argument("--verbose", action="store_true", help="Report each mutation, including caught and invalid")
     parser.add_argument("--kinds", help="Comma-separated mutation kinds")
     parser.add_argument("--ids", help="Comma-separated mutation IDs")
     args = parser.parse_args(argv)
@@ -186,14 +190,15 @@ def main(argv: list[str]) -> int:
     if not (worktree / ".git").is_file():
         print(f"refusing: {worktree} is not a linked worktree (its .git is not a file).")
         return 2
-    accepted = json.loads(ACCEPTED.read_text(encoding="utf-8")) if ACCEPTED.exists() else {}
+    accepted_path = ACCEPTED if args.tests == "tests/golden/brain" else worktree / args.tests / "accepted_survivors.json"
+    accepted = json.loads(accepted_path.read_text(encoding="utf-8")) if accepted_path.exists() else {}
     env = dict(os.environ)
     for name in hand.STARTUP_NAMES:
         env.setdefault(name, secrets.token_hex(16))
 
     def run_goldens() -> int:
         return subprocess.run(
-            [sys.executable, "-m", "pytest", "tests/golden/brain", "-q", "--no-header",
+            [sys.executable, "-m", "pytest", args.tests, "-q", "--no-header",
              "-p", "no:cacheprovider", "-x"],
             cwd=worktree, env=env, capture_output=True, text=True,
         ).returncode
@@ -216,11 +221,15 @@ def main(argv: list[str]) -> int:
             try:
                 compile(mutated, str(target.path), "exec")
             except SyntaxError:
+                if args.verbose:
+                    print(f"invalid  {describe(mutation)}", flush=True)
                 bucket["invalid"] += 1
                 continue
-            target.path.write_text(mutated, encoding="utf-8")
+            hand.write_variant(target.path, mutated)
             code = run_goldens()
-            target.path.write_text(original, encoding="utf-8")
+            hand.write_variant(target.path, original)
+            if args.tests != "tests/golden/brain" and code not in (0, 1):
+                raise RuntimeError(f"pytest exited {code} for {mutation['id']}")
             if code != 0:
                 outcome = "caught"
             elif mutation["id"] in accepted:
@@ -230,11 +239,11 @@ def main(argv: list[str]) -> int:
                 outcome = "MISSED"
                 missed.append(mutation)
             bucket[outcome] += 1
-            if outcome != "caught":
+            if args.verbose or outcome != "caught":
                 print(f"{outcome:8s} {describe(mutation)}", flush=True)
     finally:
         for target in targets:
-            target.path.write_text(target.source, encoding="utf-8")
+            hand.write_variant(target.path, target.source)
     print("\nkind          caught  accepted  MISSED  invalid")
     for kind in sorted(totals):
         row = totals[kind]

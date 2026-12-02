@@ -17,6 +17,11 @@ from pipecat.frames import frames
 from pipecat.processors.frame_processor import FrameDirection
 from sqlalchemy.pool import Pool
 
+# shared.config normally loads the repository .env as an import side effect.
+# Disable the loader before a standalone recorder imports any application code.
+with patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1"}):
+    import shared.config as config
+
 from tests.unit.test_held_segment_guard import make_brain
 from tests.unit.test_turn_endpointing import transcript
 from voice_runtime import brain as runtime
@@ -55,7 +60,7 @@ def isolated(loop):
         for module in (io, builtins):
             stack.enter_context(patch.object(module, "open", guarded_open(module.open)))
         stack.enter_context(patch.dict(os.environ, {}, clear=True))
-        stack.enter_context(patch("shared.config.get_settings", return_value=SimpleNamespace()))
+        stack.enter_context(patch.object(config, "get_settings", return_value=SimpleNamespace()))
         for name, read in (("monotonic", loop.time), ("perf_counter", lambda: 2048 + loop.now - loop.origin),
                            ("time", loop.wall)):
             stack.enter_context(patch.object(time, name, read))
@@ -65,6 +70,7 @@ def isolated(loop):
 
 
 FRAME_TYPES = {
+    "pipeline_start": frames.StartFrame,
     "start": frames.UserStartedSpeakingFrame, "stop": frames.UserStoppedSpeakingFrame,
     "interrupt": frames.InterruptionFrame, "bot_start": frames.BotStartedSpeakingFrame,
     "bot_stop": frames.BotStoppedSpeakingFrame, "vad_start": frames.VADUserStartedSpeakingFrame,
@@ -187,8 +193,14 @@ class Replay:
 
     async def operate(self, event):
         b, op, data = self.brain, event.op, dict(event.payload)
-        if op in ("gate", "verdict", "claim", "rewind", "preload_tasks", "inspect"):
+        if op in ("gate", "verdict", "claim", "rewind", "preload_tasks", "speculate", "inspect", "rewind_unclaimed"):
             await getattr(self.peers, op)(**data)
+            return
+        if op == "wait_for_opening":
+            async def setup():
+                self.loop.note("opening.setup")
+                await self.barrier("opening")
+            b._ensure_session_setup = setup
             return
         if op == "set":
             for name, value in data.items():

@@ -267,3 +267,12 @@ add("reply_begins_before_trailing_final", final(0, FIRST), frame(75, "bot_start"
     final(80, TAIL), frame(180, "bot_stop"), generation="blocked")
 add("recognizable_two_word_language_switch", final(0, "yes speaking", language="en-IN",
     language_code="en-IN", language_probability=.95), languages=["hi-IN", "en-IN"])
+add("cleanup_during_opening_session_setup", peer(0, "wait_for_opening"), frame(1, "pipeline_start"),
+    peer(20, "cleanup"), state={"_pending_greeting": True})
+add("cleanup_during_backchannel_watch", START, peer(260, "cleanup"),
+    state={"_pipeline_started": True}, backchannel=True)
+add("cleanup_during_speculative_stream", peer(0, "speculate"), peer(20, "cleanup"))
+add("rollback_unclaimed_empty", peer(0, "rewind_unclaimed"))
+add("rollback_unclaimed_workflow", peer(0, "rewind_unclaimed"),
+    peer(10, "release", name="rollback"), generation="workflow",
+    state={"_open_turn_text": FIRST, "_open_turn_workflow": ("booking", None, FIRST)})

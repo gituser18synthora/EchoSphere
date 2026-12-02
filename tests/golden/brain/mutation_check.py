@@ -28,10 +28,16 @@ Providing a custom target, range or markers selects only that target. Repeat
 ``--also-target FILE:FIRST:LAST`` to include other ranges or files in the same
 run. Ranges in one file must not overlap. Each handwritten mutation must match
 exactly once across all selected ranges; one file is changed at a time.
+
+Use `--methods CLASS:METHOD,METHOD` instead of a range to select direct class
+methods by name. `--tests PATH` runs that golden suite (default: tests/golden/brain).
 """
 from __future__ import annotations
 
 import argparse
+import ast
+import importlib.util
+import runpy
 from dataclasses import dataclass
 import os
 import pathlib
@@ -269,6 +275,9 @@ def line_range(value: str) -> tuple[int, int]:
 def target_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("worktree", type=pathlib.Path)
     parser.add_argument("--target", default=TARGET, help="Target path relative to the worktree")
+    parser.add_argument("--tests", default="tests/golden/brain", help="Golden test directory")
+    parser.add_argument("--methods", metavar="CLASS:METHOD,METHOD",
+                        help="Select the named direct methods of one class in --target")
     parser.add_argument("--lines", type=line_range, help="Inclusive FIRST:LAST line range")
     parser.add_argument("--start-marker", help="Start of the selected section")
     parser.add_argument("--end-marker", help="End of the selected section")
@@ -312,8 +321,28 @@ def selected_targets(args, worktree: pathlib.Path) -> list[MutationTarget]:
             raise ValueError(f"overlapping target ranges for {relative}: {first}:{last}")
         entry["ranges"].append((first, last))
 
-    select(args.target, args.lines)
-    if (args.target == TARGET and args.lines is None and args.start_marker is None
+    if args.methods:
+        if args.lines or args.start_marker or args.end_marker or args.end_offset != SECTION_END_OFFSET:
+            raise ValueError("--methods cannot be combined with a line range or markers")
+        class_name, separator, methods = args.methods.partition(":")
+        names = set(methods.split(","))
+        if not separator or not all(name.isidentifier() for name in names):
+            raise ValueError("--methods expects CLASS:METHOD,METHOD")
+        path = (worktree / args.target).resolve()
+        path.relative_to(worktree)
+        module = ast.parse(path.read_bytes())
+        classes = [n for n in module.body if isinstance(n, ast.ClassDef) and n.name == class_name]
+        if len(classes) != 1:
+            raise ValueError(f"expected one top-level class {class_name!r}")
+        for node in classes[0].body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+                select(args.target, (node.lineno, node.end_lineno))
+                names.remove(node.name)
+        if names:
+            raise ValueError(f"unknown methods in {class_name}: {sorted(names)}")
+    else:
+        select(args.target, args.lines)
+    if (not args.methods and args.target == TARGET and args.lines is None and args.start_marker is None
             and args.end_marker is None and args.end_offset == SECTION_END_OFFSET
             and not args.also_target):
         for name, start, end, offset in EXTRA_SECTIONS:
@@ -326,6 +355,13 @@ def selected_targets(args, worktree: pathlib.Path) -> list[MutationTarget]:
         select(name, line_range(first + ":" + last))
     return [MutationTarget(entry["name"], path, entry["source"], tuple(sorted(entry["ranges"])))
             for path, entry in selected.items()]
+
+
+def write_variant(path, source):
+    path.write_text(source, encoding="utf-8")
+    # Timestamp bytecode caches can otherwise reuse a same-size variant
+    # written within the same second.
+    pathlib.Path(importlib.util.cache_from_source(str(path))).unlink(missing_ok=True)
 
 
 def main(argv: list[str]) -> int:
@@ -350,7 +386,7 @@ def main(argv: list[str]) -> int:
 
     def run_goldens() -> tuple[int, str]:
         result = subprocess.run(
-            [sys.executable, "-m", "pytest", "tests/golden/brain", "-q", "--no-header",
+            [sys.executable, "-m", "pytest", args.tests, "-q", "--no-header",
              "-p", "no:cacheprovider", "-x"],
             cwd=worktree, env=env, capture_output=True, text=True,
         )
@@ -363,7 +399,9 @@ def main(argv: list[str]) -> int:
         return 2
     caught = missed = skipped = 0
     try:
-        for name, old, new in MUTATIONS:
+        seeds = worktree / args.tests / "seed_mutations.py"
+        mutations = runpy.run_path(str(seeds))["MUTATIONS"] if seeds.is_file() else MUTATIONS
+        for name, old, new in mutations:
             if only and name.split()[0] not in only:
                 continue
             if callable(new):
@@ -390,9 +428,11 @@ def main(argv: list[str]) -> int:
                 skipped += 1
                 print(f"SKIPPED  {name}: mutation does not compile ({error.msg})")
                 continue
-            target.path.write_text(mutated, encoding="utf-8")
+            write_variant(target.path, mutated)
             code, summary = run_goldens()
-            target.path.write_text(target.source, encoding="utf-8")
+            write_variant(target.path, target.source)
+            if args.tests != "tests/golden/brain" and code not in (0, 1):
+                raise RuntimeError(f"pytest exited {code} for {name}: {summary}")
             if code != 0:
                 caught += 1
                 print(f"caught   {name}")
@@ -401,7 +441,7 @@ def main(argv: list[str]) -> int:
                 print(f"MISSED   {name}")
     finally:
         for target in targets:
-            target.path.write_text(target.source, encoding="utf-8")
+            write_variant(target.path, target.source)
     print(f"\ncaught {caught}, missed {missed}, skipped {skipped}")
     return 0 if missed == 0 and skipped == 0 else 1
 
