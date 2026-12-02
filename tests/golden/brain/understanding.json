@@ -61741,6 +61741,352 @@
           "guardrail_turn_blocked": false
         }
       }
+    },
+    {
+      "input": {
+        "name": "review_guardrail_trims_long_history",
+        "text": "My card number is 4111 1111 1111 1111",
+        "script": "english",
+        "language": "en-IN",
+        "utterance_type": "guardrail",
+        "active": false,
+        "policy": false,
+        "pending": "none",
+        "engine": "decision",
+        "decision": {
+          "signal": null,
+          "scope": "in_scope",
+          "confidence": 0.95,
+          "next_action": "answer",
+          "reason": "Scripted characterization input."
+        },
+        "state": {
+          "history": [
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 0"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 1"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 2"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 3"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 4"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 5"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 6"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 7"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 8"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 9"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 10"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 11"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 12"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 13"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 14"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 15"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 16"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 17"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 18"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 19"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 20"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 21"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 22"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 23"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 24"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 25"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 26"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 27"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 28"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 29"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 30"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 31"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 32"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 33"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 34"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 35"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 36"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 37"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 38"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 39"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "pending_kind": "none",
+        "events": [
+          {
+            "event": "guardrail_blocked_turn",
+            "stage": "input",
+            "rules": [
+              "payment_collection_restriction"
+            ]
+          }
+        ],
+        "decision_llm": false,
+        "fallback_classifier": false,
+        "understanding": null,
+        "caller_route": "guardrail",
+        "caller_signal": null,
+        "bot_text": [
+          "For your security, please never share card numbers, OTPs or passwords on this call — I can't accept them. How else can I help you?"
+        ],
+        "tool_calls": 0,
+        "calls": [
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "guardrails.begin_turn",
+            "arguments": {}
+          },
+          {
+            "method": "guardrails.check_user_input",
+            "arguments": {
+              "text": "My card number is 4111 1111 1111 1111"
+            }
+          },
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": true,
+              "reason": "compliance_route"
+            }
+          },
+          {
+            "method": "guardrails.redact_for_persistence",
+            "arguments": {
+              "text": "My card number is 4111 1111 1111 1111",
+              "record": false
+            }
+          },
+          {
+            "method": "brain._say",
+            "arguments": {
+              "text": "For your security, please never share card numbers, OTPs or passwords on this call — I can't accept them. How else can I help you?",
+              "guardrail_exempt": true,
+              "authored": true
+            }
+          }
+        ],
+        "downstream": {
+          "workflow": [],
+          "reply_llm": [],
+          "tools": []
+        },
+        "state": {
+          "caller_turn": {
+            "role": "user",
+            "text": "My card number is [CARD_NUMBER_MASKED]",
+            "route": "guardrail",
+            "kb_used": false,
+            "kb_sources": []
+          },
+          "history_tail": [
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 22"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 23"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 24"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 25"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 26"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 27"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 28"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 29"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 30"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 31"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 32"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 33"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 34"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 35"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 36"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 37"
+            },
+            {
+              "role": "user",
+              "content": "Earlier conversation turn 38"
+            },
+            {
+              "role": "assistant",
+              "content": "Earlier conversation turn 39"
+            },
+            {
+              "role": "user",
+              "content": "My card number is [CARD_NUMBER_MASKED]"
+            },
+            {
+              "role": "assistant",
+              "content": "For your security, please never share card numbers, OTPs or passwords on this call — I can't accept them. How else can I help you?"
+            }
+          ],
+          "open_turn_text": null,
+          "open_turn_record_is_none": true,
+          "pending_context_clarification": null,
+          "guardrail_turn_blocked": true
+        }
+      }
     }
   ]
 }

@@ -370,7 +370,16 @@ def _review_regressions() -> list[dict]:
 
 CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
          + _review_regressions() + hold_cases(_case) + return_cases(_case)
-         + followup_cases(_case) + misc_cases(_case) + rollback_cases(_case))
+         + followup_cases(_case) + misc_cases(_case) + rollback_cases(_case)
+         + [_case(
+             "review_guardrail_trims_long_history",
+             "My card number is 4111 1111 1111 1111", "english", "guardrail",
+             state={"history": [
+                 {"role": "user" if index % 2 == 0 else "assistant",
+                  "content": f"Earlier conversation turn {index}"}
+                 for index in range(40)
+             ]},
+         )])
 
 
 def cases() -> list[dict]:
