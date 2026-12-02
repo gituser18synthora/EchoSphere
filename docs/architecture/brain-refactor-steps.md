@@ -66,7 +66,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
-| 8 | Turn assembly: freeze with a virtual clock | TODO | | |
+| 8 | Turn assembly: freeze with a virtual clock | IN PROGRESS | | |
 | 9 | Turn assembly: first structural change (text written in the Step 8 review) | TODO | | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
