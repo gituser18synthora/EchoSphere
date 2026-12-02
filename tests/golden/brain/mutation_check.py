@@ -15,9 +15,19 @@ It never touches the main working tree. Give it a separate linked worktree::
 Exit status 0 when every mutation is caught, 1 otherwise. ``--only M04,M09``
 runs a subset. Each entry is (id and description, exact text to replace, new
 text); the exact text must occur once inside the section.
+
+``--target FILE`` changes the file (a path relative to the worktree).
+``--lines FIRST:LAST`` selects an inclusive line range, or use
+``--start-marker TEXT --end-marker TEXT --end-offset N``. The default offset
+of four includes the complete existing entry-fallback call. Repeat
+``--also-target FILE:FIRST:LAST`` to include other ranges or files in the same
+run. Ranges in one file must not overlap. Each handwritten mutation must match
+exactly once across all selected ranges; one file is changed at a time.
 """
 from __future__ import annotations
 
+import argparse
+from dataclasses import dataclass
 import os
 import pathlib
 import secrets
@@ -142,32 +152,118 @@ MUTATIONS = [
 ]
 
 
-def split_section(source: str) -> tuple[str, str, str]:
+def section_span(
+    source: str, *, lines: tuple[int, int] | None = None,
+    start_marker: str = SECTION_START, end_marker: str = SECTION_END,
+    end_offset: int = 4,
+) -> tuple[int, int]:
+    """First and last selected line, 1-based and inclusive."""
+    source_lines = source.split("\n")
+    if lines is not None:
+        first, last = lines
+        if not 1 <= first <= last <= len(source_lines):
+            raise ValueError(f"invalid line range {first}:{last} for {len(source_lines)} lines")
+        return first, last
+    if end_offset < 1:
+        raise ValueError("--end-offset must be at least 1")
+    ends = [i for i, line in enumerate(source_lines) if end_marker in line]
+    assert len(ends) == 1, f"expected one {end_marker!r}, found {len(ends)}"
+    starts = [i for i, line in enumerate(source_lines[:ends[0]]) if start_marker in line]
+    assert starts, f"no {start_marker!r} before the section end"
+    first, last = starts[-1] + 1, ends[0] + end_offset
+    if last > len(source_lines):
+        raise ValueError("end marker and offset extend beyond the source")
+    return first, last
+
+
+def split_section(source: str, lines: tuple[int, int] | None = None) -> tuple[str, str, str]:
+    first, last = section_span(source, lines=lines)
     lines = source.split("\n")
-    ends = [i for i, line in enumerate(lines) if SECTION_END in line]
-    assert len(ends) == 1, f"expected one {SECTION_END!r}, found {len(ends)}"
-    starts = [i for i, line in enumerate(lines[:ends[0]]) if SECTION_START in line]
-    assert starts, f"no {SECTION_START!r} before the section end"
-    start, end = starts[-1], ends[0] + 4
-    return "\n".join(lines[:start]), "\n".join(lines[start:end]), "\n".join(lines[end:])
+    return "\n".join(lines[:first - 1]), "\n".join(lines[first - 1:last]), "\n".join(lines[last:])
+
+
+def line_range(value: str) -> tuple[int, int]:
+    try:
+        first, last = (int(part) for part in value.split(":"))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("expected FIRST:LAST") from error
+    if not 1 <= first <= last:
+        raise argparse.ArgumentTypeError("line numbers must satisfy 1 <= FIRST <= LAST")
+    return first, last
+
+
+def target_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("worktree", type=pathlib.Path)
+    parser.add_argument("--target", default=TARGET, help="Target path relative to the worktree")
+    parser.add_argument("--lines", type=line_range, help="Inclusive FIRST:LAST line range")
+    parser.add_argument("--start-marker", help="Start of the selected section")
+    parser.add_argument("--end-marker", help="End of the selected section")
+    parser.add_argument("--end-offset", type=int, default=4,
+                        help="Lines included from the end marker (default: 4)")
+    parser.add_argument("--also-target", action="append", default=[], metavar="FILE:FIRST:LAST",
+                        help="Include another non-overlapping range; may be repeated")
+
+
+@dataclass(frozen=True)
+class MutationTarget:
+    name: str
+    path: pathlib.Path
+    source: str
+    ranges: tuple[tuple[int, int], ...]
+
+
+def selected_targets(args, worktree: pathlib.Path) -> list[MutationTarget]:
+    if args.lines and (args.start_marker is not None or args.end_marker is not None
+                       or args.end_offset != 4):
+        raise ValueError("--lines cannot be combined with marker options")
+    selected: dict[pathlib.Path, dict] = {}
+
+    def select(name, span=None):
+        path = (worktree / name).resolve()
+        try:
+            relative = path.relative_to(worktree)
+        except ValueError as error:
+            raise ValueError(f"target must be inside the worktree: {name}") from error
+        entry = selected.setdefault(path, {"name": str(relative), "source": None, "ranges": []})
+        if entry["source"] is None:
+            entry["source"] = path.read_text(encoding="utf-8")
+        first, last = section_span(
+            entry["source"], lines=span,
+            start_marker=args.start_marker or SECTION_START,
+            end_marker=args.end_marker or SECTION_END, end_offset=args.end_offset,
+        )
+        if any(first <= other_last and other_first <= last
+               for other_first, other_last in entry["ranges"]):
+            raise ValueError(f"overlapping target ranges for {relative}: {first}:{last}")
+        entry["ranges"].append((first, last))
+
+    select(args.target, args.lines)
+    for specification in args.also_target:
+        try:
+            name, first, last = specification.rsplit(":", 2)
+        except ValueError as error:
+            raise ValueError("--also-target expects FILE:FIRST:LAST") from error
+        select(name, line_range(first + ":" + last))
+    return [MutationTarget(entry["name"], path, entry["source"], tuple(sorted(entry["ranges"])))
+            for path, entry in selected.items()]
 
 
 def main(argv: list[str]) -> int:
-    args = [a for a in argv if not a.startswith("--")]
-    only = None
-    if "--only" in argv:
-        only = set(argv[argv.index("--only") + 1].split(","))
-        args = [a for a in args if a != argv[argv.index("--only") + 1]]
-    if len(args) != 1:
-        print(__doc__)
-        return 2
-    worktree = pathlib.Path(args[0]).resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    target_arguments(parser)
+    parser.add_argument("--only", help="Comma-separated mutation IDs")
+    args = parser.parse_args(argv)
+    only = set(args.only.split(",")) if args.only else None
+    worktree = args.worktree.resolve()
     if not (worktree / ".git").is_file():
         print(f"refusing: {worktree} is not a linked worktree (its .git is not a file).")
         return 2
-    target = worktree / TARGET
-    original = target.read_text(encoding="utf-8")
-    head, section, tail = split_section(original)
+    try:
+        targets = selected_targets(args, worktree)
+    except (ValueError, AssertionError, argparse.ArgumentTypeError) as error:
+        parser.error(str(error))
+    sections = [(target, *split_section(target.source, span))
+                for target in targets for span in target.ranges]
     env = dict(os.environ)
     for name in STARTUP_NAMES:
         env.setdefault(name, secrets.token_hex(16))
@@ -190,21 +286,23 @@ def main(argv: list[str]) -> int:
         for name, old, new in MUTATIONS:
             if only and name.split()[0] not in only:
                 continue
-            count = section.count(old)
+            count = sum(section.count(old) for _, _, section, _ in sections)
             if count != 1:
                 skipped += 1
                 print(f"SKIPPED  {name}: text found {count} times in the section")
                 continue
+            target, head, section, tail = next(
+                entry for entry in sections if old in entry[2])
             mutated = head + "\n" + section.replace(old, new) + "\n" + tail
             try:
-                compile(mutated, str(target), "exec")
+                compile(mutated, str(target.path), "exec")
             except SyntaxError as error:
                 skipped += 1
                 print(f"SKIPPED  {name}: mutation does not compile ({error.msg})")
                 continue
-            target.write_text(mutated, encoding="utf-8")
+            target.path.write_text(mutated, encoding="utf-8")
             code, summary = run_goldens()
-            target.write_text(original, encoding="utf-8")
+            target.path.write_text(target.source, encoding="utf-8")
             if code != 0:
                 caught += 1
                 print(f"caught   {name}")
@@ -212,7 +310,8 @@ def main(argv: list[str]) -> int:
                 missed += 1
                 print(f"MISSED   {name}")
     finally:
-        target.write_text(original, encoding="utf-8")
+        for target in targets:
+            target.path.write_text(target.source, encoding="utf-8")
     print(f"\ncaught {caught}, missed {missed}, skipped {skipped}")
     return 0 if missed == 0 and skipped == 0 else 1
 

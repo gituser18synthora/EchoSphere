@@ -16,6 +16,14 @@ the run, which is the quick way to re-check survivors after adding cases; a
 full run takes about 17 minutes. It never writes to the main working tree: the
 target must be a linked worktree.
 
+Target selection matches ``mutation_check.py``: ``--target FILE`` and either
+``--lines FIRST:LAST`` or ``--start-marker TEXT --end-marker TEXT`` (with
+``--end-offset N``). Repeat ``--also-target FILE:FIRST:LAST`` to cover glue or
+additional ranges in the same run. Ranges in one file share one AST traversal
+and the usual source-order IDs. Additional files prefix their IDs with
+``relative/path.py::`` to keep them unambiguous; the primary file's IDs and
+all default selections remain unchanged.
+
 Kinds:
   clause       one operand of an ``and``/``or`` becomes neutral (``True``/``False``)
   negate       the test of an ``if``/``elif``/conditional expression is negated
@@ -37,6 +45,7 @@ it, naming that clause. Exit status 0 only when nothing is MISSED.
 from __future__ import annotations
 
 import ast
+import argparse
 import hashlib
 import json
 import os
@@ -54,16 +63,11 @@ ACCEPTED = HERE / "accepted_survivors.json"
 
 def section_span(source: str) -> tuple[int, int]:
     """First and last line of the section, 1-based and inclusive."""
-    lines = source.split("\n")
-    ends = [i for i, line in enumerate(lines) if hand.SECTION_END in line]
-    assert len(ends) == 1, f"expected one {hand.SECTION_END!r}, found {len(ends)}"
-    starts = [i for i, line in enumerate(lines[:ends[0]]) if hand.SECTION_START in line]
-    assert starts, f"no {hand.SECTION_START!r} before the section end"
-    return starts[-1] + 1, ends[0] + 4
+    return hand.section_span(source)
 
 
-def generate(source: str) -> list[dict]:
-    first, last = section_span(source)
+def generate(source: str, ranges: tuple[tuple[int, int], ...] | None = None) -> list[dict]:
+    ranges = ranges if ranges is not None else (section_span(source),)
     data = source.encode("utf-8")  # ast column offsets are UTF-8 byte offsets
     line_starts = [0]
     for position, byte in enumerate(data):
@@ -89,7 +93,9 @@ def generate(source: str) -> list[dict]:
 
     for node in ast.walk(ast.parse(source)):
         line, end_line = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
-        if line is None or end_line is None or line < first or end_line > last:
+        if line is None or end_line is None or not any(
+            first <= line and end_line <= last for first, last in ranges
+        ):
             continue
         if isinstance(node, ast.BoolOp):
             neutral = "True" if isinstance(node.op, ast.And) else "False"
@@ -148,27 +154,30 @@ def describe(mutation: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
-    flags = {a for a in argv if a.startswith("--")}
-    kinds = None
-    values = [a for a in argv if not a.startswith("--")]
-    if "--kinds" in argv:
-        kinds = set(argv[argv.index("--kinds") + 1].split(","))
-        values.remove(argv[argv.index("--kinds") + 1])
-    ids = None
-    if "--ids" in argv:
-        ids = set(argv[argv.index("--ids") + 1].split(","))
-        values.remove(argv[argv.index("--ids") + 1])
-    if len(values) != 1:
-        print(__doc__)
-        return 2
-    worktree = pathlib.Path(values[0]).resolve()
-    target = worktree / hand.TARGET
-    original = target.read_text(encoding="utf-8")
-    mutations = [m for m in generate(original)
-                 if (not kinds or m["kind"] in kinds) and (not ids or m["id"] in ids)]
-    if "--list" in flags:
+    parser = argparse.ArgumentParser(description=__doc__)
+    hand.target_arguments(parser)
+    parser.add_argument("--list", action="store_true", help="List without mutating or running tests")
+    parser.add_argument("--kinds", help="Comma-separated mutation kinds")
+    parser.add_argument("--ids", help="Comma-separated mutation IDs")
+    args = parser.parse_args(argv)
+    kinds = set(args.kinds.split(",")) if args.kinds else None
+    ids = set(args.ids.split(",")) if args.ids else None
+    worktree = args.worktree.resolve()
+    try:
+        targets = hand.selected_targets(args, worktree)
+    except (ValueError, AssertionError, argparse.ArgumentTypeError) as error:
+        parser.error(str(error))
+    mutations = []
+    for index, target in enumerate(targets):
+        for mutation in generate(target.source, target.ranges):
+            if index:
+                mutation["id"] = target.name + "::" + mutation["id"]
+            if (not kinds or mutation["kind"] in kinds) and (not ids or mutation["id"] in ids):
+                mutation["target"] = target
+                mutations.append(mutation)
+    if args.list:
         for mutation in mutations:
-            print(describe(mutation))
+            print(describe(mutation), f"[{mutation['target'].name}]")
         print(f"\n{len(mutations)} mutations")
         return 0
     if not (worktree / ".git").is_file():
@@ -189,24 +198,26 @@ def main(argv: list[str]) -> int:
     if run_goldens() != 0:
         print("the goldens do not pass unmutated; fix that first.")
         return 2
-    data = original.encode("utf-8")
     totals: dict[str, dict[str, int]] = {}
     missed: list[dict] = []
     used_accepted: set[str] = set()
     try:
         for mutation in mutations:
+            target = mutation["target"]
+            original = target.source
+            data = original.encode("utf-8")
             mutated = (data[:mutation["start"]] + mutation["new"].encode("utf-8")
                        + data[mutation["end"]:]).decode("utf-8")
             bucket = totals.setdefault(mutation["kind"], {"caught": 0, "accepted": 0,
                                                           "MISSED": 0, "invalid": 0})
             try:
-                compile(mutated, str(target), "exec")
+                compile(mutated, str(target.path), "exec")
             except SyntaxError:
                 bucket["invalid"] += 1
                 continue
-            target.write_text(mutated, encoding="utf-8")
+            target.path.write_text(mutated, encoding="utf-8")
             code = run_goldens()
-            target.write_text(original, encoding="utf-8")
+            target.path.write_text(original, encoding="utf-8")
             if code != 0:
                 outcome = "caught"
             elif mutation["id"] in accepted:
@@ -219,7 +230,8 @@ def main(argv: list[str]) -> int:
             if outcome != "caught":
                 print(f"{outcome:8s} {describe(mutation)}", flush=True)
     finally:
-        target.write_text(original, encoding="utf-8")
+        for target in targets:
+            target.path.write_text(target.source, encoding="utf-8")
     print("\nkind          caught  accepted  MISSED  invalid")
     for kind in sorted(totals):
         row = totals[kind]
