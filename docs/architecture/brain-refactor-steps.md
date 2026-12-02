@@ -64,7 +64,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
-| 6 | Named stages and one trace event | READY FOR REVIEW | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
+| 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |
@@ -99,6 +99,9 @@ Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step bef
      intermittent. Add it to "Intermittent tests" below with the failing assertion, mention it in
      your report, and continue. This is not a reason for `BLOCKED`.
    - It fails even once alone, or you are not sure your change is unrelated: stop and report it.
+10. Run the full check and the two-phase check only when no mutation run and no other heavy job is
+    using the machine. A wall-clock failure under such load says nothing about the code, and each
+    one costs a rule 9 round. (Added by the Step 6 review: F10, F11 and F12 all came from loaded runs.)
 
 Checks:
 
@@ -170,6 +173,10 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   The failing tests, deadline scheduling, provider/output/recording paths, helpers, fixtures,
   requirements and assets are unchanged from `e7fdab52`. Causes remain unconfirmed; no
   assertions, timing limits or additional markers were changed.
+- F12 `tests/unit/test_call_recording_wire.py::TestRecordingIsTheFarEndPlayout::test_a_delayed_caller_burst_leaves_the_recording_untouched[browser]`:
+  the same test as F11 with the other parameter. It failed once in the reviewer's two-phase run of
+  the Step 6 rework, with seven other jobs on eight cores (the log kept only the summary line). It
+  passed three of three alone. F10, F11 and F12 move to the timing phase in Step 7 item 0.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -1440,6 +1447,56 @@ Intermittents: F10 timer onset and F11 recording gap each passed 3/3 exact isola
 Unsure about: F10/F11 clock causes unconfirmed; 28 fresh skips = 20 private assets, 4 PostgreSQL, 3 opt-in model tests, 1 local model; no unresolved trace issue.
 ```
 
+**Review (rework):** Claude, 2026-12-02. **APPROVED.** Every point of the first review is fixed,
+and the event now says what happened. Every number is from my own run on `be491dbf`.
+
+- **Two implementations agree.** Before the rework I wrote my own trace from the rules R2 to R5.
+  Applied to the freeze commit `dd9bb7fe` and recorded, it gives a file that is byte-identical to
+  Codex's recording: all 300 cases, 301 turns, every field of every event. On 10,000 random turns
+  (seed 30977, events kept) the two also give identical results.
+- **Behaviour is still untouched.** Removing every trace statement by syntax tree (the trace class,
+  44 trace calls, 13 assignments, one trace-only `if`, 5 parameters, 5 arguments) leaves the tree
+  of the Step 5 module, exactly. Awaits: 5 and 5. No clock import. `brain.py`, the harness and both
+  mutation tools are not in the diff.
+- **Recordings.** Without the event, the first 297 cases are byte-identical to Step 5 (SHA-256
+  `32f0cdfa…`), and all 300 cases are byte-identical to the freeze commit of R1 (`0409e889…`). The
+  three new cases end with `entry_reprompt`, and `route_decided_by` is `entry_fallback`.
+- **Differential replay.** 10,000 random turns, seed 884213, first 297 cases, event dropped:
+  `a146dd63` twice and `be491dbf` identical. One of the 10,000 turns ends in the harness guard
+  "unexpected brain error" on both sides: the scripted failed model also fails the reply call in
+  `_adapt_scripted_ask`, after understanding. It is the same on the old code and is not a finding.
+- **Mutations.** `mutation_check.py`: 50 of 50. `auto_mutations.py`: 444 generated, 420 caught, 24
+  accepted, 0 MISSED, 0 invalid; the 24 accepted entries name the same clauses as in Step 5, and
+  none is on trace code. My 40 hold-outs: 39 caught, the survivor is the accepted `clause-c80f7899`.
+  My 44 trace hold-outs for the reworked code: 44 caught, the entry-fallback one included.
+- **Tests.** The reason table over every recorded turn, the reason-literal coverage (authored =
+  recorded, both ways), the twelve cases, both SHA proofs, and a test for a hold label that came
+  from the router are all there and do what R6 asks.
+- **R0.** 157 timing + 9,948 ordinary = 10,105 collected; 34 cases in the two groups; three lines
+  changed in two test files.
+- **Suites.** Full check with `.env`, nothing else running: 10,101 passed, 4 skipped, 0 failed
+  (859 s). Two-phase run with no `.env`, started on purpose while seven other jobs used the eight
+  cores: ordinary phase 9,919 passed, 28 skipped, 1 failed (F12, below); timing phase 157 passed
+  on the third attempt (one different `TestTransportOn` case failed in each of the first two). So
+  R0 moved the right tests.
+- **Cost.** The trace takes about 0.04 ms per turn (measured in a loop of 200,000 while the machine
+  was busy) and about 1.3 KB in the transcript document.
+
+Notes.
+
+- **F12**, new, same construction as F11:
+  `tests/unit/test_call_recording_wire.py::TestRecordingIsTheFarEndPlayout::test_a_delayed_caller_burst_leaves_the_recording_untouched[browser]`
+  failed once in my loaded run (my log kept only the summary line, not the assertion values). It
+  passed three of three alone. The file does not import the brain, and neither it nor the
+  recording and pipeline code changed since Step 5.
+- F10, F11 and F12 all appeared while mutation runs were using the machine. Rule 10 below is new.
+  Step 7 item 0 moves the two files to the timing phase.
+- `test_removing_trace_restores_all_300_cases_frozen_before_rework` requires exactly 300 cases. A
+  later step that adds cases to this recording changes that test to take the first 300, as the
+  297-case test already does. That is a mechanical edit.
+- For the owner: the event is recorded only after this branch is deployed. Step 13 needs an export
+  of it from real calls.
+
 ---
 
 ## Phase C: split the rest of the brain
@@ -1450,30 +1507,68 @@ Each seam takes two steps: a proposal with no code change, then the extraction.
 
 **Goal:** know exactly what is shared between the parts before moving anything. No runtime change.
 
-**Do:**
+Tightened by the Step 6 review on 2026-12-02 and checked against the code at `be491dbf`.
 
-1. Add `scripts/brain_seam_map.py` (uses `ast`). For every method of `ConversationBrain` it prints:
-   name, line count, the attributes it reads, the attributes it writes, and the methods it calls.
+**Do, one commit per item:**
+
+0. **Wall-clock tests (F10, F11, F12).** Give the whole file `tests/unit/test_call_recording_wire.py`
+   the `timing` marker (`pytestmark = pytest.mark.timing`) and remove the parameter-level mark in
+   it. Give `test_adaptive_deadline_through_brain_tts_and_paced_output` in
+   `tests/unit/test_adaptive_latency_cues.py` the `timing` marker. Correct the counts in
+   `docs/TESTING.md`. No test body changes.
+1. Add `scripts/brain_seam_map.py` (uses `ast` only, imports nothing from the application). For
+   every method of `ConversationBrain` it prints, sorted, so that two runs give identical output:
+   - name, line count, whether it is `async`, and the number of `await` expressions;
+   - the `self` attributes it reads, the ones it assigns, and the ones it changes in place
+     (subscript assignment or deletion, and calls such as `append`, `extend`, `pop`, `clear`,
+     `update`, `add`, `discard`, `remove` on the attribute). In-place change is listed apart from
+     assignment, because a port must treat the two differently;
+   - for an `async` method, the attributes it reads or writes after its first `await`, by position
+     in the source. These are the live reads and in-place writes of the recipe's rule "Time is
+     part of behaviour";
+   - the methods of the class it calls;
+   - code in a nested function counts for the method that contains it.
+
+   It also prints: the brain attributes that `_BrainUnderstandingPorts` reaches through
+   `self._brain`, and every access of the form `brain._name`, `self.brain._name` or
+   `self._brain._name` in another module under `voice_runtime/` or `shared/` (today at least
+   `pipeline.py` and `stt_events.py`).
 2. Write `docs/architecture/brain-seams.md`:
    - every method assigned to one group: turn assembly, turn understanding, dialog control, reply
      generation and speech, call lifecycle, other;
-   - for every attribute: which groups read it and which write it; list the attributes shared by
-     more than one group;
-   - every `asyncio` task attribute, who creates it and who cancels it (today: 18 `create_task`
-     sites, 8 task attributes, no locks).
+   - for every attribute: which groups read it, assign it and change it in place; list the
+     attributes shared by more than one group, and mark those that a method touches after an
+     `await`;
+   - every attribute that holds an `asyncio` task, who creates the task and who cancels it. Today
+     there are 18 `create_task` sites and no locks; 7 attributes hold a task and 4 more hold one
+     inside a tuple (`_decision_prefetch`, `_classify_prefetch`, `_kb_prefetch`,
+     `_extraction_ahead`); some tasks are kept in no attribute. Take the list from the script, not
+     from this sentence.
 3. Turn assembly is everything that turns frames and transcripts into one completed caller turn:
    `process_frame`, `_settle_transcription`, held and merged segments, late finals, rollback
    (`_rollback_open_turn`), up to the hand-off in `_consume_pending_turn`
    (`self.create_task(self._handle_turn(text))`, the only caller of `_handle_turn`). Propose:
    - the module, class, input, output and port API;
-   - the attributes that cross the boundary in each direction and how each will cross after the move;
+   - the attributes that cross the boundary in each direction and how each will cross after the
+     move: read live through the port, written in place through the port, or passed once because
+     no other task can change it during the call. Say which, and why, for each one;
    - the tests that touch these members, and the module constants tests patch (known:
      `_SMART_TURN_FINAL_WAIT_S`, `_LATE_FINAL_WINDOW_S`, `_SEEN_FINALS_REPLAY_WINDOW`,
      `_HELD_CONTINUATION_WINDOW_S`);
+   - every time source and timer these members use (in `brain.py` today: `time.monotonic` 45
+     times, `time.perf_counter` 14, `time.time` 5, `asyncio.sleep` 9, `wait_for` 6, and timer
+     tasks), and how the fake clock of the Step 8 harness will drive each one with no real sleep;
+   - what a Step 8 case is (a sequence of frames and transcript events with their times) and what
+     is recorded for it;
    - the risks: timers, task cancellation, ordering between a late final and a running reply.
 
-**Done when:** the script and the document are committed, and the document's numbers are
-reproducible by running the script.
+**Done when:**
+
+- The script and the document are committed. Two runs of the script give identical output, and the
+  document quotes the command that produces each of its numbers.
+- `git diff --stat` for the step shows only `scripts/`, `docs/` and the two test files of item 0.
+  No file under `voice_runtime/`, `shared/` or `backend/` changed.
+- The fast check and the full check are green (rule 10 applies).
 
 **Codex report:**
 
@@ -1666,4 +1761,6 @@ step when its turn comes.
   more tests of the same construction as F3, F6 and F7 (real sleeps, gaps measured in the audio
   stream). They belong to the same fix as the latency filler clock above. Step 6 found two more
   (F8, F9); its rework moves the whole class `TestTransportOn` and the websocket priority test to
-  the timing phase. That stops the noise in the ordinary phase. It does not fix the clock.
+  the timing phase. That stops the noise in the ordinary phase. It does not fix the clock. The
+  rework runs found three more (F10 to F12); Step 7 item 0 moves `test_call_recording_wire.py` and
+  one adaptive-cue test as well. In a loaded run the timing phase itself needed all three attempts.
