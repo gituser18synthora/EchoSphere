@@ -56,7 +56,11 @@ refactor plan's three-isolated-rerun procedure and carry parameter-level marks:
 `tests/unit/test_call_recording_wire.py`, and
 `test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]` in
 `tests/unit/test_latency_filler_readiness.py`. Their `[False]` variants remain in
-the ordinary phase. This selects 124 timing and 9,636 ordinary cases at Step 3.
+the ordinary phase. Step 6 also marks the four `fork` cases of
+`TestTransportOn.test_presets_at_full_volume_on_the_wire` in
+`tests/unit/test_background_ambience.py` after F6 and F7 passed that procedure.
+Its `browser` cases remain in the ordinary phase. At the start of Step 6 this
+selects 128 timing and 9,939 ordinary cases (10,067 total).
 Test assertions keep their existing limits. Follow the refactor plan's rule 9
 procedure before marking another intermittent test, and list the marker edit
 in the step report.

@@ -955,7 +955,7 @@ class TestTransportOn:
         tail = call.played(ended - 0.001, ended + 5)
         assert not tail.size or np.abs(tail.astype(np.int32)).max() < ROOM_MAX
 
-    @pytest.mark.parametrize("kind", ["browser", "fork"])
+    @pytest.mark.parametrize("kind", ["browser", pytest.param("fork", marks=pytest.mark.timing)])
     @pytest.mark.parametrize("preset", ["call_center", "busy_office", "room_tone", "echo_ringing"])
     async def test_presets_at_full_volume_on_the_wire(self, kind, preset):
         """A non-default room at volume 100: its level in the pauses, no
