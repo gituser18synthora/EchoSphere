@@ -63,7 +63,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
-| 5 | Extract turn understanding | TODO | | |
+| 5 | Extract turn understanding | IN PROGRESS | | |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
@@ -179,6 +179,12 @@ Unsure about: <anything the reviewer should look at first>
    brain is built, and replace methods such as `brain._take_decision`, `brain._say` and
    `brain._classify_turn` on the instance. The brain therefore reads its collaborators at the
    start of each turn, and the port looks each brain method up at the moment it is called.
+   **Time is part of behaviour.** A turn runs as its own task and other tasks run whenever it
+   waits at an `await`. State that anything else can assign is read through the port at the
+   place where today's code reads it, never copied at the start. A write happens at the place
+   where today's code writes, never later from a result. The freeze of item 1 must include
+   cases that change state during each wait, and mutations that copy a value at the start
+   (Step 5, M45 to M50, shows the pattern).
 3. **Keep the names.** Tests reference about 237 distinct private members as `brain._...`.
    Every one keeps working unchanged. A method may move only if a same-named delegating method stays
    on `ConversationBrain`. An attribute may move only if a same-named property stays.
@@ -843,8 +849,37 @@ conditions that can never decide anything.
 
 Rewritten by the Step 4 review on 2026-12-02. This is the first step that changes runtime code.
 
+Owner clarification, 2026-12-02: measured extraction API/port overhead is allowed in the
+combined physical-line allowance for this step. Track the new module's size explicitly and
+report the exact increase; behavior and literal-debt totals must remain unchanged. This
+overrides the extraction recipe's flat physical-line total for Step 5 only.
+
+**Amended by the reviewer on 2026-12-02, while item 2 was in progress.** Item 2a is new, item 3 is
+changed, item 4 has two more lines. Items 1 and 2 are unchanged. Read the whole step again before
+item 2a.
+
 **Goal:** move the understanding section out of `ConversationBrain` with zero behaviour change.
 Follow the extraction recipe.
+
+**Why the amendment: the section waits, and other tasks run while it waits.** `_handle_turn` runs
+as its own task (`self._generation`). Inside the section it waits at `await self._take_decision`,
+at `await self._classify_turn`, and on a blocked turn at `await self._say`. Two rules follow.
+The goldens of Step 4 replay one task and change nothing during a wait, so they see neither.
+
+- **A value read after a wait is the value at that moment.** `_begin_hangup` runs in the
+  transcript task. It sets `self._active_workflow = None`, then awaits `_cancel_finalize()` and
+  `_cancel_latency_filler()`, and only then cancels the turn's task. If the decision arrives in
+  that gap, today's section goes on with no active workflow. An input object filled once at the
+  start of the turn would go on with the old one.
+- **A value written before a wait is written when the wait starts.** A blocked turn clears
+  `_open_turn_text` and `_open_turn_record` and then awaits `_say`. When a late transcript
+  arrives, `_claim_open_turn` reads those markers from another task. If they were cleared only
+  after the moved code returns, a late transcript during the safe reply would find them set and
+  rewind a turn the guardrail has already answered.
+
+The earlier text of item 3 asked for a frozen input holding "the per-turn state values" and for a
+result carrying the new `_pending_context_clarification`. That invited both mistakes. Mutations
+M45 to M50 below make them; on commit `bc358d50` the goldens miss all six.
 
 **Do, in this order, one commit per item:**
 
@@ -856,23 +891,62 @@ Follow the extraction recipe.
    `auto_mutations.py` options for the target file and for the line range or markers, with today's
    values as defaults. Do not change how mutations are generated, applied or judged. Before the
    move, record the baseline: one full `auto_mutations.py` run and its table by kind.
+2a. **Freeze timing, tests only, before any code moves.** One commit.
+   - Add M45 to M50 to `mutation_check.py` as given under "Mutations M45 to M50" below. An entry
+     whose replacement is a function gets the section's text and returns the changed text.
+   - Harness: three optional case inputs. A case without them records exactly what it records
+     today, so every existing recording stays byte-identical.
+     - assignments to brain attributes made while the decision is awaited: inside the wrapper the
+       harness already puts around `brain._goal_engine.decide`, after the original call returns;
+     - the same while the fallback classifier is awaited: inside the existing wrapper around
+       `brain._classify_turn`;
+     - what `_say` finds when it is entered: `open_turn_text`, whether `open_turn_record` is
+       `None`, and the history tail. Recorded only for a case that asks for it.
+   - Cases. For each of `_active_workflow`, `_conversation_language`,
+     `_last_turn_detected_language`, `_pending_context_clarification` and
+     `_workflow_ever_routed`: at least one case in which the value changes during the decision
+     wait, and whose recording differs from the same case without the change. Also one case that
+     changes `_active_workflow` and one that changes `_pending_context_clarification` during the
+     classifier wait (engine disabled). One blocked-turn case records what `_say` finds.
+   - Done when `mutation_check.py` catches 50 of 50 on today's `brain.py` and the
+     `auto_mutations.py` result is the baseline of item 2.
 3. **Move the code.** New module `voice_runtime/turn_understanding.py`:
-   - `UnderstandingInput`: frozen dataclass with the text and the per-turn state values;
-   - `UnderstandingResult`: route decision, classification, orchestrated decision, signal,
-     `fast_path`, the new value of `_pending_context_clarification`, and a `handled` flag for the
-     guardrail early return;
-   - `TurnUnderstanding`: the logic, as small named methods in today's order.
+   - `UnderstandingInput`: frozen dataclass with what cannot change during a turn: `text`; the
+     three locals the section reads from earlier in `_handle_turn` (`turn_timestamp`,
+     `audio_started_at`, `completed_followup`); and `_hold_trust_decision` and
+     `_time_context_enabled`, which are assigned only in `__init__`.
+   - **Live state is never copied.** `_active_workflow`, `_workflow_ever_routed`,
+     `_conversation_language`, `_last_turn_detected_language` and
+     `_pending_context_clarification` are read through the port, at the place where today's code
+     reads `self._...`, and give the brain's value at that moment. `_history` is handed over as
+     the same list object and is changed in place, at the same places as today.
+   - **Writes stay where they are.** The section assigns two things on the brain: the open-turn
+     markers on a blocked turn, and `_pending_context_clarification = None` on the return to
+     business. Both are assigned through the port at the same place in the sequence. Nothing is
+     applied from the result after `run` returns.
+   - `UnderstandingResult`: exactly what the rest of `_handle_turn` reads after the section:
+     `decision`, `classification`, `orchestrated`, `signal`, `fast_path`,
+     `context_clarification_reply`, and a `handled` flag for the guardrail early return.
+   - `TurnUnderstanding`: the logic, as small named methods in today's order. Every statement
+     keeps its place relative to every `await`, every port call and every other statement.
    Collaborators come with each call and the port looks brain methods up when it calls them
-   (extraction recipe, item 2). Side effects stay in the brain behind one port object: say,
-   record event, start KB prefetch, start extraction-ahead, start speculative reply, discard
-   decision prefetch, take decision, classify turn. In `_handle_turn` the section becomes: build
-   the input, `await understanding.run(input, ports)`, apply the result.
+   (extraction recipe, item 2). The nine collaborators are assigned only in `__init__`, so
+   reading them once at the start of the turn is safe. Side effects stay in the brain behind one
+   port object: say, record event, start KB prefetch, start extraction-ahead, start speculative
+   reply, discard decision prefetch, take decision, classify turn, the live state above and the
+   two writes. In `_handle_turn` the section becomes: build the input,
+   `await understanding.run(input, ports)`, return if handled, unpack the result.
    The new module must not import `voice_runtime.brain`. Constants the section uses move with it
    and stay importable from `voice_runtime.brain` under their old names.
 4. **Re-point the mutation tools** at the moved code and at the new glue in `_handle_turn` (the
    lines that build the input and apply the result).
-   - `mutation_check.py`: all 44 mutations keep their id and description; re-spell their text
-     for the new code; 44 of 44 caught.
+   - `mutation_check.py`: all 50 mutations keep their id and description; re-spell their text
+     for the new code; 50 of 50 caught.
+   - M45 to M49 in the new code: the port returns, for that one value, what it held when `run`
+     started. M50 in the new code: the markers are cleared after the safe reply. If the new code
+     cannot express one of them, say why in the report; do not drop it silently.
+   - The cases of item 2a pass on the moved code with no re-record. That is the proof that the
+     moved code reads live state and writes in place.
    - `auto_mutations.py`: one full run on the new module plus the glue. Report the table by kind
      next to the baseline of item 2. The number of generated mutations per kind should match the
      baseline apart from the glue; explain any other difference.
@@ -881,14 +955,64 @@ Follow the extraction recipe.
      changed. A survivor that is not one of those 24 means the move or the harness lost something:
      stop and report it.
 
+**Mutations M45 to M50** (item 2a). Add the two helpers and the six entries; keep the ids and
+descriptions.
+
+```python
+def copied_at_start(attribute: str):
+    """Every read of ``self.<attribute>`` sees the value from the section's first line."""
+    def mutate(section: str) -> str:
+        indent = section[:len(section) - len(section.lstrip(" "))]
+        reads = re.compile(r"self\." + re.escape(attribute) + r"\b(?! = )")
+        write = "self." + attribute + " = "
+        body = reads.sub("_copied", section).replace(write, write + "_copied = ")
+        return indent + "_copied = self." + attribute + "\n" + body
+    return mutate
+
+
+def several(*pairs: tuple[str, str]):
+    """Apply every (exact text, new text) pair; each text must occur once."""
+    def mutate(section: str) -> str:
+        changed = section
+        for old, new in pairs:
+            if changed.count(old) != 1:
+                return section
+            changed = changed.replace(old, new)
+        return changed
+    return mutate
+
+    # entries, after M44; a function that changes nothing counts as SKIPPED
+    ("M45 a workflow change during a wait is not seen: the active workflow is copied at the start",
+     None, copied_at_start("_active_workflow")),
+    ("M46 a language switch during a wait is not seen: the conversation language is copied at the start",
+     None, copied_at_start("_conversation_language")),
+    ("M47 the language detected for the turn is copied at the start",
+     None, copied_at_start("_last_turn_detected_language")),
+    ("M48 a clarification that ends during a wait is still followed up: it is copied at the start",
+     None, copied_at_start("_pending_context_clarification")),
+    ("M49 a workflow routed during a wait still allows an affirmation to enter: the flag is copied",
+     None, copied_at_start("_workflow_ever_routed")),
+    ("M50 the open-turn markers of a blocked turn are cleared only after the safe reply was spoken",
+     None, several(
+         ("self._open_turn_text = self._open_turn_record = None", "pass"),
+         ("guardrail_exempt=True,\n            )\n            return",
+          "guardrail_exempt=True,\n            )\n"
+          "            self._open_turn_text = self._open_turn_record = None\n            return"),
+     )),
+```
+
+The reviewer ran these six on commit `bc358d50`: all six MISSED, with M20 and M24 caught as
+controls. The reviewer will compare the text your entries produce with the text these produce.
+
 **Not allowed in this step:**
 
-- Re-recording. `git diff` on `tests/golden/brain/understanding.json` shows only the case added
-  in item 1.
-- Changing `tests/golden/brain/harness.py`, with one exception: if the moved code reads a clock,
-  add the new module to the list of modules whose clock the harness freezes. If anything else in
-  the harness has to change for the goldens to pass, the move changed behaviour that tests can
-  see: stop and report it.
+- Re-recording. `git diff` on `tests/golden/brain/understanding.json` shows only added cases:
+  the one of item 1 and those of item 2a. No existing recording changes, and nothing is recorded
+  after item 2a.
+- Changing `tests/golden/brain/harness.py` after item 2a, with one exception: if the moved code
+  reads a clock, add the new module to the list of modules whose clock the harness freezes. If
+  anything else in the harness has to change for the goldens to pass, the move changed behaviour
+  that tests can see: stop and report it.
 - Rewriting, reordering or simplifying conditions, including the 24 clauses that can never
   decide anything. They move as they are.
 
