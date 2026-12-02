@@ -65,7 +65,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
-| 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
+| 7 | Seam map of the whole class; turn assembly proposal | READY FOR REVIEW | 36109803, 543ae861, 1610459e, 980e33e9 | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |
 | 10 | Reply generation: freeze and extract | TODO | | |
@@ -177,6 +177,16 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   the same test as F11 with the other parameter. It failed once in the reviewer's two-phase run of
   the Step 6 rework, with seven other jobs on eight cores (the log kept only the summary line). It
   passed three of three alone. F10, F11 and F12 move to the timing phase in Step 7 item 0.
+- F13 `tests/unit/test_background_ambience.py::TestTransportOn::test_presets_at_full_volume_on_the_wire[room_tone-fork]`,
+  line 981: post-reply `gaps(onset + 0.4, stopped - 0.1)` returned `[0.0744]` instead of `[]`
+  in the Step 7 full check. This is the F7 node, but a different assertion (F7 was pre-reply).
+  The full check ran without another heavy gate job and completed uninterrupted: 10,096 passed,
+  8 skipped, this one failure. The exact node then passed three of three isolated subprocess
+  reruns (3.57/3.44/3.29 s pytest; 6.299/6.328/5.896 s wall). Its test file, transport,
+  dependencies, helpers, fixtures and assets are unchanged from `ea143d63`; Step 7 changes
+  only markers in two other test files, an offline AST script and documentation. The case
+  already has the class-level timing marker. Cause remains unconfirmed; no assertion,
+  timing limit, transport/filler code or additional marker was changed.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -1571,6 +1581,29 @@ Tightened by the Step 6 review on 2026-12-02 and checked against the code at `be
 - The fast check and the full check are green (rule 10 applies).
 
 **Codex report:**
+
+```text
+Commits: 36109803 test: move recording and adaptive deadlines to timing phase
+Commits: 543ae861 tools: map brain seams and live state with AST
+Commits: 1610459e docs: map every brain method and shared state seam
+Commits: 980e33e9 docs: propose live-state turn assembly extraction and replay
+Files touched: docs (3), scripts (1), tests/unit (2); runtime/shared/backend, goldens and tenant folders unchanged.
+Tests edited: test_call_recording_wire.py file timing marker/removes one parameter mark; test_adaptive_latency_cues.py one function timing marker; all 52+13 existing function bodies AST-identical.
+Collection: clean tracked archive, no .env, generated settings → 192 timing (15.44s), 9913 ordinary (6.24s), 10105 total; docs/TESTING.md corrected.
+AST inventory: 254 methods, 94 async, 333 awaits; 214 assigned instance attributes +5 class constants +3 inherited APIs =222 roots, 208 shared in the class-method matrix.
+Map: every method grouped; read/assignment/in-place and lexical after-await sites; conservative MAY_ALIAS mutations/dynamic slots; understanding port and 2 external callback accesses included.
+Actual coupling: semantic U overlay adds live adapter fields, mutable history/recorder effects, existing collaborator references and approved input captures beyond the class-method matrix.
+Tasks: 18 create_task sites, 3 ensure_future sites, 7 direct holders, 4 tuple holders, 2 task sets, delegated speculation/extraction and current cancellation/cleanup boundaries; no locks.
+Proposal: TurnAssembler + typed live port; 50 selected methods, 126 live state roots, 46 named internal helper targets; 18 conceptual assembly helpers remain late-bound collaborators.
+Freeze design: virtual monotonic/perf/wall clocks and loop deadlines, real task cancellation/shield, timed frame/provider events, late-final/rollback ordering, dispatch/retraction/client-event recordings.
+Compatibility: 125 test/support files indexed, 4 patched constants at 10 sites plus direct constant reads; same-named delegates and original module bindings retained in proposal.
+Commands: python3 scripts/brain_seam_map.py --json twice → byte-identical SHA-256 a64bd95045252678b17e4f5c90bbb291e7e95497dc75c4ff783c6b70f05d2f02.
+Validation: synthetic AST fixtures and independent nested-await/mutation/alias/dynamic-slot audit pass; all 4 documented Python reproduction commands pass; git diff --check clean.
+Fast goldens +5 focused units → 2001 passed/0 failed/31.10s (34.455s wall); generated startup settings only, dotenv disabled, no real DB credentials.
+Full pytest tests/unit tests/golden -q → 10096 passed/8 skipped/1 intermittent F13/891.38s (897.984s wall), uninterrupted, no other heavy gate job.
+F13 exact isolated subprocess reruns → 3/3 passed, 3.57/3.44/3.29s pytest (6.299/6.328/5.896s wall); unchanged direct transport path, common rule 9 applied and assertion documented above.
+Unsure about: F13 clock cause unconfirmed. Review the conservative 126-field port and first-move scope; Step 8 remains TODO pending this review.
+```
 
 **Review:**
 
