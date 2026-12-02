@@ -32,6 +32,8 @@ Environment:
   DIFF_DROP_EVENTS  comma-separated event kinds removed from every result before it is
                     compared, for a step whose only permitted change is a new event
   DIFF_FULL         comma-separated turn numbers whose case and full result are also written
+  DIFF_CASES        build the turns from the first N golden cases only, for a step that adds
+                    cases: both sides must draw from the same cases
 
 Both sides must use the same harness and the same cases, which is true for a
 step that freezes first and moves afterwards. The startup settings the
@@ -56,9 +58,9 @@ SIGNALS = [None, "complaint", "clarify", "already_paid", "wrong_person", "agent_
            "hold", "callback", "question", "refusal", "payment_intent", "affirm", "stop"]
 
 
-def _pools():
+def _pools(cases):
     decision, classifier, texts = {}, {}, []
-    for case in CASES:
+    for case in cases:
         texts.extend(case.get("turns", [case["text"]]))
         for pool, key in ((decision, "decision"), (classifier, "classifier")):
             for name, value in (case.get(key) or {}).items():
@@ -68,8 +70,8 @@ def _pools():
     return decision, classifier, texts
 
 
-def _variant(rng, decision_pool, classifier_pool, texts):
-    case = deepcopy(rng.choice(CASES))
+def _variant(rng, cases, decision_pool, classifier_pool, texts):
+    case = deepcopy(rng.choice(cases))
     case.pop("turns", None)
     if rng.random() < .5:
         case["text"] = rng.choice(texts)
@@ -147,10 +149,11 @@ async def test_differential_replay():
     full = {int(x) for x in os.environ.get("DIFF_FULL", "").split(",") if x}
     dropped = {x for x in os.environ.get("DIFF_DROP_EVENTS", "").split(",") if x}
     rng = random.Random(int(os.environ.get("DIFF_SEED", "20261202")))
-    decision_pool, classifier_pool, texts = _pools()
+    cases = CASES[:int(os.environ.get("DIFF_CASES", len(CASES)))]
+    decision_pool, classifier_pool, texts = _pools(cases)
     with open(out_path, "w", encoding="utf-8") as handle:
         for index in range(count):
-            case = _variant(rng, decision_pool, classifier_pool, texts)
+            case = _variant(rng, cases, decision_pool, classifier_pool, texts)
             case["name"] = f"diff_{index}"
             try:
                 result = json.dumps(_without_events(await replay_case(case), dropped),

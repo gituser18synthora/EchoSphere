@@ -1134,8 +1134,10 @@ is one new recorder event per turn.
    `kind` the `timing` marker (`pytest.param("fork", marks=pytest.mark.timing)`), and correct the
    counts in `docs/TESTING.md`. Nothing else in that test file changes.
 1. **Consumers first, no code.** List in the report every reader of recorder events in
-   `backend/`, `shared/`, `voice_runtime/` and `frontend/` (summaries, analytics, billing,
-   exports, API responses, pages). For each one, say what it does with an event kind it does not
+   `backend/`, `shared/`, `voice_runtime/` and the web UI under `src/` (summaries, analytics,
+   billing, exports, API responses, pages). Known starting points:
+   `shared/post_call/processor.py`, `backend/routers/exports.py`,
+   `backend/routers/conversations.py`, `voice_runtime/recording.py`. For each one, say what it does with an event kind it does not
    know. If any reader would count, show or bill the new event, stop and report it.
 2. **Trace, with no change to control flow.** Do not turn the methods into stage objects, and do
    not move, reorder or rewrite a condition. `run` creates one small trace object; each method
@@ -1154,19 +1156,23 @@ is one new recorder event per turn.
      identifier, no slot value.
    - No new `await`, and no new statement between an existing `await` and the statements that
      follow it other than adding to the trace. The rules of Step 5 about time still hold.
-   - The clock is read only around the two awaits, through the module's own `time` import. Add
-     the module to the harness's list of frozen clocks; that and adding the event kind to the
-     recorded kinds are the only harness changes.
+   - The module reads no clock. The latencies are the ones already measured:
+     `ConversationDecision.latency_ms` and `IntentClassification.latency_ms`, or `None` when
+     that stage did not run.
+   - The only harness change is adding the event kind to `EVENTS`.
 4. **Docs.** Add "Turn understanding: order of precedence" to
    `docs/architecture/orchestration-layering.md`.
 
 **Done when:**
 
-- Re-record once. A test removes every `turn_understanding` event from the new recordings,
-  serialises them the way `record.py` does, and gets SHA-256
-  `32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17`, the recordings of Step 5.
-- `differential_replay.py` with `DIFF_DROP_EVENTS=turn_understanding`, on the last commit of
-  Step 5 and on the new code: identical.
+- Re-record once. A test takes the first 297 cases of the new recording (today's cases, in
+  today's order), removes every `turn_understanding` event from their `expected` part,
+  serialises the document exactly as `record.py` does
+  (`json.dumps(document, ensure_ascii=False, indent=2) + "\n"`), and gets SHA-256
+  `32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17`, the recording of Step 5.
+  Cases added in this step come after those 297.
+- `differential_replay.py` with `DIFF_DROP_EVENTS=turn_understanding DIFF_CASES=297`, on the
+  last commit of Step 5 (`a146dd63`) and on the new code: identical.
 - Every existing test that had to change is listed in the report, and its change only adds the
   new event to an expected list.
 - `mutation_check.py`: 50 of 50, re-spelled only where the text moved. `auto_mutations.py`:
