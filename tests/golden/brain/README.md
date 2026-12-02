@@ -1,5 +1,99 @@
 # Turn-understanding characterization
 
+## Step 5 extraction
+
+The current replay boundary is `TurnUnderstanding.run` in
+`voice_runtime/turn_understanding.py`, reached through the real
+`ConversationBrain._handle_turn` input/port/result glue. The brain adapter
+looks methods up at each call. Mutable workflow, language and clarification
+state is read live; history is the same list, and writes occur in place.
+The input contains only six immutable per-turn values. No clocks were added.
+
+The corpus now contains **297 cases and 298 caller turns**, with **307 brain
+tests** including the history-bound, seven counterfactual, and two API
+contract tests. All original 288 recordings remain byte-identical. Step 5
+adds the long-history guardrail case and eight wait-boundary cases only.
+Nothing was re-recorded after item 2a (`0994d4b4`). The final recording SHA-256
+is `32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17`;
+three pre-move checks produced that same hash.
+
+The optional `decision_wait_state` and `classifier_wait_state` inputs assign
+named private brain attributes after the original awaited call returns.
+Five decision cases change workflow, conversation language, detected language,
+pending clarification or workflow-entry permission. Two disabled-engine cases
+change workflow or clarification during classification. Every assignment's
+recording differs from the same case without it, and both replays reach the
+intended wait. Optional `record_say_entry` captures markers and history before
+the original `_say`; ordinary cases acquire no extra observation fields.
+
+The two new extraction contracts exercise real turns: input mutation raises
+`FrozenInstanceError`, and a blocked turn clears a pre-existing merge record
+before safe speech. The harness and recording are unchanged by the move.
+A static comparison preserves all original conditions, 113 comment lines,
+live-state access sites, side-effect order and original await sites.
+
+`brain.py` shrinks from 11,978 to **11,735 lines** and `_handle_turn` from
+1,125 to **776 lines**. The new module's **571 lines** are explicitly tracked.
+Their combined size is 12,306: **328 measured API/port lines above the old
+brain allowance**, as authorized by the owner for Step 5. The core Indic
+literal allowance remains 1,285; tenant-literal allowances do not change.
+The only edit to an existing test file is adding the new module to
+`test_core_ratchet.py::SIZE_TRACKED`; existing test functions are unchanged.
+
+### Mutation gates before and after the move
+
+The default tools now select the whole understanding module, the whole
+`_BrainUnderstandingPorts` adapter and exactly the input/result glue, ending
+before the unrelated `reanswer` code. File/range/marker options remain
+available. All 50 handwritten IDs and descriptions are retained. M45–M49
+copy one port property at `run` entry while forwarding all other reads and
+writes; M50 clears markers after safe speech. All six are expressible.
+
+| Kind | Before: caught / approved | After: caught / approved | MISSED before / after | Invalid before / after |
+|---|---:|---:|---:|---:|
+| bound | 3 / 0 | 3 / 0 | 0 / 0 | 0 / 0 |
+| clause | 83 / 9 | 83 / 9 | 0 / 0 | 0 / 0 |
+| drop-assign | 44 / 3 | 95 / 3 | 0 / 0 | 0 / 0 |
+| drop-call | 24 / 0 | 32 / 0 | 0 / 0 | 0 / 0 |
+| drop-delete | 1 / 0 | 1 / 0 | 0 / 0 | 0 / 0 |
+| drop-return | 1 / 0 | 28 / 0 | 0 / 0 | 0 / 0 |
+| flag | 5 / 0 | 8 / 0 | 0 / 0 | 0 / 0 |
+| member | 22 / 10 | 22 / 10 | 0 / 0 | 0 / 0 |
+| negate | 32 / 1 | 34 / 1 | 0 / 0 | 0 / 0 |
+| text | 14 / 1 | 14 / 1 | 0 / 0 | 0 / 0 |
+| total | 229 / 24 | 320 / 24 | 0 / 0 | 0 / 0 |
+
+The item 2 baseline and the item 2a run have identical per-kind results.
+The moved selection adds 91 generated mutations: 51 assignments (35 module,
+7 port, 9 glue), 8 port call statements, 27 returns (6 module, 20 port,
+1 glue), 3 flags (input freezing and the two handled results), and 2 handled
+conditions (module and glue). Module assignments add 21 required dataclass
+fields, 3 moved constants, 6 text aliases, a collaborator alias, a route-call
+result and 3 stage-result unpacks. Clause/member/bound/text/delete totals
+remain unchanged. Exactly the same 24 approved proofs are retained; one ID
+changes from `clause-1634730b` to `clause-62467d4a` for its live-port spelling.
+
+Run the current gates from the repository root in a fresh local worktree:
+
+```bash
+git worktree add --detach /tmp/brain-mut HEAD
+env/bin/python tests/golden/brain/mutation_check.py /tmp/brain-mut
+env/bin/python tests/golden/brain/auto_mutations.py /tmp/brain-mut
+git worktree remove --force /tmp/brain-mut
+```
+
+Fast checks passed: 1,746 goldens in 18.51 seconds and 219 focused unit/ratchet
+tests in 14.12 seconds. The current 307 brain tests passed in the unmodified
+mutation worktree in 5.70 seconds. Both pre-move and post-move handwritten gates
+caught all 50 mutations with none missed or skipped. Generation, application
+and judgment code is unchanged; only target selection and mutation spelling
+changed. For full-suite and fresh two-phase validation, see the Step 5 Codex
+report in `docs/architecture/brain-refactor-steps.md`.
+
+The remaining sections preserve the Step 4 characterization and review
+history; their original case counts, source lines and mutation results refer
+to that earlier revision.
+
 This corpus freezes the existing `ConversationBrain._handle_turn` behavior from
 `self._router.decide(...)` through `self._router.apply_entry_fallback(...)`,
 inclusive. At runtime baseline `686c1989` that section is

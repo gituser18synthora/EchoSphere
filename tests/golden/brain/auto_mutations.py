@@ -3,7 +3,7 @@
 ``mutation_check.py`` holds hand-written mutations. A harness can be tuned until
 a fixed list passes, so this tool derives its mutations from the code itself:
 every condition, clause, membership list, numeric bound, flag, call and
-assignment in the understanding section is changed once, and
+assignment in the understanding module, its brain port and its glue is changed once, and
 ``tests/golden/brain`` must notice.
 
     git worktree add --detach /tmp/brain-mut HEAD
@@ -12,9 +12,12 @@ assignment in the understanding section is changed once, and
 
 ``--list`` prints the mutations without running anything (any checkout).
 ``--kinds clause,negate`` or ``--ids clause-8102f058,member-7817bc98`` restrict
-the run, which is the quick way to re-check survivors after adding cases; a
-full run takes about 17 minutes. It never writes to the main working tree: the
-target must be a linked worktree.
+the run, which is the quick way to re-check survivors after adding cases.
+A full run starts a fresh pytest process for every mutation. It never writes
+to the main working tree: the target must be a linked worktree.
+The default selection is the complete ``turn_understanding.py`` module plus
+the brain adapter and input/result glue; custom target options select only
+the explicitly requested regions.
 
 Target selection matches ``mutation_check.py``: ``--target FILE`` and either
 ``--lines FIRST:LAST`` or ``--start-marker TEXT --end-marker TEXT`` (with
