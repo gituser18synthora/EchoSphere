@@ -810,6 +810,7 @@ class TestTransportOff:
         assert played.size and np.all(np.abs(played.astype(np.int32)) >= SPEECH - 1)
 
 
+@pytest.mark.timing
 class TestTransportOn:
     @pytest.mark.parametrize("kind", KINDS)
     async def test_room_fills_the_silence_and_sits_under_the_reply(self, kind):
@@ -853,7 +854,6 @@ class TestTransportOn:
         assert recorded == bytes(call.echo.pcm)
         assert {name for name, _ in call.downstream.audio} == {"TTSAudioRawFrame"}
 
-    @pytest.mark.timing
     async def test_browser_reply_starts_at_once_over_queued_room_audio(self):
         async with Call("browser") as call:
             await asyncio.sleep(0.5)
@@ -955,7 +955,7 @@ class TestTransportOn:
         tail = call.played(ended - 0.001, ended + 5)
         assert not tail.size or np.abs(tail.astype(np.int32)).max() < ROOM_MAX
 
-    @pytest.mark.parametrize("kind", ["browser", pytest.param("fork", marks=pytest.mark.timing)])
+    @pytest.mark.parametrize("kind", ["browser", "fork"])
     @pytest.mark.parametrize("preset", ["call_center", "busy_office", "room_tone", "echo_ringing"])
     async def test_presets_at_full_volume_on_the_wire(self, kind, preset):
         """A non-default room at volume 100: its level in the pauses, no

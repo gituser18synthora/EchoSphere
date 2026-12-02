@@ -222,6 +222,7 @@ async def run_websocket_cleanup(transport_kind, acknowledgements):
     return rows
 
 
+@pytest.mark.timing
 @pytest.mark.parametrize("kind", ["browser", "fork", "vaani"])
 @pytest.mark.parametrize("ack", [False, True])
 async def test_websocket_reply_priority_without_filler_tail_in_server_queues(kind, ack):

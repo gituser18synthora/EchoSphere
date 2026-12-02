@@ -64,7 +64,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
-| 6 | Named stages and one trace event | CHANGES REQUESTED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | Claude 2026-12-02 |
+| 6 | Named stages and one trace event | IN PROGRESS | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |

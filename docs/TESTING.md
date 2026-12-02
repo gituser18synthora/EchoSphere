@@ -48,19 +48,19 @@ unfiltered and does not retry automatically.
 
 The `timing` marker means "asserts on real elapsed time; can fail on a busy
 machine". It applies to all cases in `tests/unit/test_latency_filler.py` and
-`tests/unit/test_breathing_filler_matrix.py`, plus
-`TestTransportOn.test_browser_reply_starts_at_once_over_queued_room_audio` in
-`tests/unit/test_background_ambience.py`. Two additional cases passed the
+`tests/unit/test_breathing_filler_matrix.py`, all cases in `TestTransportOn` in
+`tests/unit/test_background_ambience.py`, and all parameters of
+`test_websocket_reply_priority_without_filler_tail_in_server_queues` in
+`tests/unit/test_filler_websocket_cleanup.py`. Two additional cases passed the
 refactor plan's three-isolated-rerun procedure and carry parameter-level marks:
 `TestForkReplyStart.test_no_dead_air_in_the_first_packets_of_a_reply[True]` in
 `tests/unit/test_call_recording_wire.py`, and
 `test_playable_readiness_across_slow_tts_turns_and_threshold_edges[True]` in
 `tests/unit/test_latency_filler_readiness.py`. Their `[False]` variants remain in
-the ordinary phase. Step 6 also marks the four `fork` cases of
-`TestTransportOn.test_presets_at_full_volume_on_the_wire` in
-`tests/unit/test_background_ambience.py` after F6 and F7 passed that procedure.
-Its `browser` cases remain in the ordinary phase. At the start of Step 6 this
-selects 128 timing and 9,939 ordinary cases (10,067 total).
+the ordinary phase. The Step 6 rework moves the remaining 23 `TestTransportOn`
+cases and all six websocket priority cases to the timing phase, following the
+review of F3 and F6–F9. Before the three new R1 golden cases, this selects 157
+timing and 9,926 ordinary cases (10,083 total).
 Test assertions keep their existing limits. Follow the refactor plan's rule 9
 procedure before marking another intermittent test, and list the marker edit
 in the step report.
