@@ -103,7 +103,7 @@ PYCODE
 | L | 26 |
 | O | 7 |
 
-Total: **254 methods**, **94 async methods**, **333 await expressions**; **222 root members**, **208 shared**.
+Total: **254 methods**, **94 async methods**, **333 await expressions**; **222 root members**, **208 shared within the class-method matrix**.
 The roots comprise 214 assigned instance attributes, five class-constant references
 and three inherited processor API references (`attribute_counts` / `binding_kind`).
 No unresolved dynamic self-member or external brain-member accesses were found.
@@ -371,6 +371,11 @@ No unresolved dynamic self-member or external brain-member accesses were found.
 <!-- method-inventory:end -->
 
 ### Every root member and its groups
+
+This matrix is the lexical inventory of `ConversationBrain` methods only.
+For actual coupling to the already-extracted understanding module, union the
+semantic U overlay below into each applicable row. The 208 shared roots are a
+measurement of this class-method matrix, not a count of all runtime sharing.
 
 `R` = read, `W` = assignment/replacement, `M` = in-place mutation/candidate.
 “Shared” means the union of groups in these three columns has more than one
@@ -644,6 +649,46 @@ late-bound callbacks. Its brain accesses, including method references, are:
 | `_workflow_ever_routed` | `workflow_ever_routed` | READ | 787 |
 <!-- port-inventory:end -->
 
+### Existing understanding boundary: semantic U overlay
+
+The adapter is itself outside `ConversationBrain`, so the preceding lexical
+matrix cannot attribute its work to U. For actual group coupling, add the
+following reads/writes to the corresponding matrix rows. The adapter table above
+is the reproducible lexical source; module-specific mutable effects are stated
+separately with their source evidence.
+
+| Brain root | Additional U access | Evidence |
+|---|---|---|
+| `_active_workflow` | Read live | adapter `active_workflow`, brain.py:783 |
+| `_workflow_ever_routed` | Read live | adapter `workflow_ever_routed`, brain.py:787 |
+| `_conversation_language` | Read live | adapter `conversation_language`, brain.py:791 |
+| `_last_turn_detected_language` | Read live | adapter `last_turn_detected_language`, brain.py:795 |
+| `_pending_context_clarification` | Read live / assign at point of use | adapter brain.py:799,803; turn_understanding.py:629 clears after preceding awaits |
+| `_history` | Read live / mutate same list | adapter brain.py:807; turn_understanding.py:308–309 append/delete |
+| `_open_turn_text` | Assign at point of use | adapter brain.py:810; turn_understanding.py:312 |
+| `_open_turn_record` | Assign at point of use | adapter brain.py:815; turn_understanding.py:312 |
+| `_recorder` | Read current recorder / recording side effects | adapter brain.py:820,823,826; turn_understanding.py:301,313,318 add turn/event/flush |
+
+Recorder API effects are semantic mutations of the shared collaborator, not
+lexical replacement of `_recorder`. Likewise the constructor of
+`UnderstandingCollaborators` in `_handle_turn` passes per-turn references to
+`_router`, `_runtime_context`, `_guardrails`, `_goal_engine`, `_intent_pipeline`,
+`_policy`, `_identity`, `_naturalness` into U (brain.py:7612–7616). Count these as U
+views/API access in addition to their class-method groups, without treating them
+as pure: `guardrails.begin_turn/check_user_input` and
+`naturalness.set_turn_criticality` mutate collaborator state at
+turn_understanding.py:288–296. Other opaque APIs can also have effects; the AST
+read label is not a purity proof. The eight references can be reproduced by
+inspecting the keyword values of that `UnderstandingCollaborators` constructor;
+their source accesses are also in `methods[_handle_turn].accesses` in the report.
+
+`UnderstandingInput` already captures `_hold_trust_decision` and
+`_time_context_enabled`, along with the derived `completed_followup` local, at
+its existing construction point (brain.py:7605–7610). These are the approved
+Step 5 value captures consumed by U, not permission to copy any additional
+assembly state across an await. Keep them, the collaborator reference captures,
+and the adapter's live properties at exactly their current capture/read sites.
+
 External matching is syntactic, for `brain._name`, `self.brain._name` and
 `self._brain._name`, across every Python module under `voice_runtime/` and
 `shared/`, excluding the analyzed brain source itself. Every matching AST access:
@@ -711,7 +756,7 @@ Expected counts: `254 {'create_task': 18, 'cancel': 23, 'ensure_future': 3, 'can
 | Holder | Creator and coroutine | Cancellation owner | Completion / teardown behavior |
 |---|---|---|---|
 | `_generation` | `process_frame:1752` creates `_open_session()` for pending greeting; `_consume_pending_turn:4910` creates `_handle_turn(text)` | `_cancel_generation:5196` exchanges holder for `None`, discards KB/speculation/extraction ahead, awaits filler cancellation, then `await self.cancel_task(generation)` at 5217 unless absent/done/current task | Caller-turn creation installs done callback `_arm_silence_timer` at 4916. Holder can retain a done task until replaced/cancelled. Generation must not cancel itself when delivering a goodbye. Cleanup calls `_cancel_generation('cleanup')` at 7228 after closing is latched. |
-| `_finalize_task` | `_schedule_finalize:4166` creates `_finalize_after_grace(wait, ignore_open_turn)` after awaiting prior finalizer cancellation | `_cancel_finalize:4478` exchanges holder for `None`, then awaits `self.cancel_task(task)` if pending | `_finalize_after_grace:4489` clears holder after its optional sleep and before dispatch-related work. Cleanup explicitly awaits `_cancel_finalize` at 7217. Once the timer clears the holder, later work is the currently executing task rather than a retained finalizer. |
+| `_finalize_task` | `_schedule_finalize:4166` creates `_finalize_after_grace(wait, ignore_open_turn)` after awaiting prior finalizer cancellation | `_cancel_finalize:4478` exchanges holder for `None`, then awaits `self.cancel_task(task)` if pending | `_finalize_after_grace:4488` clears holder after its optional sleep and before dispatch-related work. Cleanup explicitly awaits `_cancel_finalize` at 7217. Once the timer clears the holder, later work is the currently executing task rather than a retained finalizer. |
 | `_held_continuation_task` | `_start_held_continuation_timer:2860` creates `_held_continuation_watch(_HELD_CONTINUATION_WINDOW_S)` | `_cancel_held_continuation_timer:2864` exchanges holder for `None`, requests `task.cancel()` synchronously if pending | Watcher clears holder after sleeping, then returns if closing. Cancelled on replacement and held-buffer discard; close/no-response paths also call cancellation. `cleanup` itself contains no explicit cancellation/join for this holder. |
 | `_silence_task` | `_arm_silence_timer:5371` creates `_silence_watch(delay)` after disarming prior timer | `_disarm_silence_timer:5343` clears holder and synchronously cancels pending task; `cleanup:7207–7212` separately captures and awaits `self.cancel_task`, with synchronous `.cancel()` fallback | Watcher clears holder before `_on_silence_timeout`. This prevents later disarm from cancelling a timeout callback by the old holder. Cleanup uses awaited cancellation intentionally; ordinary disarm does not join. |
 | `_workflow_close_task` | `process_frame:1806` creates `_finish_workflow_close(pending)` upon matching `WorkflowClosingPlayedFrame`, only if holder is `None` | `_cancel_workflow_close:6249` clears pending token and task holder, synchronously cancels pending task; called by `_cancel_generation`, interruption/changed-answer paths, and `begin_shutdown` | `_finish_workflow_close:6645` clears holder when committing the close, after grace and live state checks. Cancellation is requested without an explicit join. Cleanup latches closing via `begin_shutdown` first. |
@@ -886,3 +931,599 @@ Exact sites, including method ownership:
 | `asyncio.sleep` | `_stream_llm_tokens` | 11390 |
 | `asyncio.wait_for` | `_speak_memory_greeting` | 11685 |
 <!-- clock-inventory:end -->
+
+
+## Turn assembly extraction proposal
+
+This is the proposal for Step 8 review, not a runtime implementation. The first
+move is deliberately the frame-to-completed-turn corridor below. Conceptual A
+includes additional quality/recovery helpers, which remain named collaborators
+in that first move. This keeps their current effects and task ownership explicit.
+
+
+Conceptual assembly is not identical to the first set of methods moved. `process_frame` is a mixed dispatcher: startup, greeting/playback acknowledgements, workflow close, billing and shutdown handlers precede speech/transcript processing (brain.py:1737–2266). It should move intact with its existing domain actions late-bound through explicit port operations; no branch reordering.
+
+A conservative first extraction moves the 50 methods listed in the generated appendix below: `process_frame`; provenance, deduplication, buffering and held-segment handling; `_on_transcription`, interrupted re-read settlement, transcript quality recovery and rejection; endpoint scheduling; synchronous claims and rollback; clarification merge and identifier recovery; `_consume_pending_turn`. Keep the three speech functions from the contiguous source range (`_reply_cut_early`, `_supported_language_names`, `_speak_unsupported_language_notice`) behind callbacks in the reply/speech group.
+
+In the method manifest above, conceptual A additionally contains the following 18 methods, which this first corridor leaves in the brain behind explicit operations: `_add_speaker_references`, `_apply_caller_level`, `_collect_speaker_segment`, `_discard_suspects`, `_gap_since_last_speech`, `_identifier_attempt`, `_missing_stt_pending_question`, `_missing_stt_repeat_prompt`, `_note_meaningful_input`, `_note_trusted_turn`, `_quiet_answer_repeated`, `_reask_after_quiet_answer`, `_recover_missing_stt_final`, `_resume_missing_stt_final`, `_score_speaker_segment`, `_seed_speaker_reference`, `_supersede_unheard_reply`, `_unheard_reply_merge_window_open`. They remain part of assembly conceptually; retaining them is an explicit proposal for the first physical extraction, not a claim they belong to another group.
+
+Grouping rationale: `_say_quiet_reask` and unsupported-language notices render/speak; `_reply_cut_early` measures playback. `_record_speaker_turn_context` is a recorder/shadow diagnostic. `_short_answer_kind`, `_quiet_answer_question` and `_short_barge_in_context` supply interpretation/context rather than segment ownership. `_held_answer_window` can remain assembly: its purpose is eligibility of a held answer; it queries reply playback through a port.
+
+### Module, input, output and port API
+
+- Module `voice_runtime/turn_assembly.py`, class `TurnAssembler`. No import of `voice_runtime.brain`, and no captured `ConversationBrain` reference.
+- Entry input `AssemblyFrameInput(frame: Frame, direction: FrameDirection)` can be a frozen dataclass containing only the handler's two original arguments. Keep the actual frame object and provider metadata; do not turn it into a lossy text DTO. Public helper methods keep their existing argument/return contracts, including `_claim_open_turn` returning its original identity-sensitive tuple.
+- Output is `None`: assembly has effects through a port, including exactly one task handoff at the original site. Do not return a bag of changed state to apply later, and do not return a completed turn for the brain to schedule after `run` returns. Observational test output can be `TurnDispatch` records; that is not a production state/result API.
+- One explicit typed `AssemblyPorts` object, implemented by `_BrainAssemblyPorts` in brain.py. State accessors enumerate the exact selected-state appendix, and callbacks enumerate the exact retained-operation appendix. No generic `brain`, `__getattr__`, `call(name)` or mutable cloned state bag. Facets for transcript buffers, reply/workflow views, diagnostics and framework operations can improve readability without broadening authority.
+- `process_frame` must still execute `super().process_frame` first. Its port supplies `process_base_frame(frame, direction)` and `push_frame(frame, direction)` using the existing processor, preserving the processor/task-manager boundary.
+- The framework port supplies `create_task(coro)` and awaited `cancel_task(task)`; do not replace FrameProcessor-managed tasks with bare `asyncio.create_task`. The two existing raw asyncio paths (`ensure_future` reread, loop-created detached continuation) keep their current distinct ownership.
+- The sole production `_handle_turn` call remains the task creation at brain.py:4910. A synchronous `ports.dispatch_completed_turn(text, audio_start)` may contain exactly the original ContextVar set/try/create/reset plus generation done callback block (4908–4916), called at that same point after the original marker writes. It must use `brain._handle_turn` at the original task-construction boundary and keep FrameProcessor task registration. Task construction inherits that context; returning first or adding an await before creation loses ordering/onset. Do not eagerly bind the handler before earlier awaits.
+- Keep every existing private brain method as a same-named compatibility delegate. Internal calls that tests replace on the brain must resolve through the port at call time; caching a bound method before an await is unsafe even when the owning object is stable.
+
+
+The schematic public entry is:
+
+```python
+class TurnAssembler:
+    async def process_frame(self, frame: Frame, direction: FrameDirection,
+                            *, ports: AssemblyPorts) -> None: ...
+```
+
+The input wrapper is optional; retaining the two original arguments is preferable
+unless the freeze shows a concrete need for a wrapper. Helper signatures and
+return types stay as they are. `AssemblyPorts` is a typed protocol with named
+properties for the state-root table below and named operations for the retained
+callbacks. A property getter resolves the current brain field; a setter writes
+at that statement; a mutable view returns the original object. The port exposes
+neither a brain object nor a generic attribute-name API. The new module is
+stateless between calls and captures no collaborators at construction.
+
+`ConversationBrain.process_frame` and every private method in the move list stay
+as delegates. Calls that tests can replace on the brain go through a late-bound
+operation, even when their default target is another delegate in the assembly
+module. Base-frame forwarding, `push_frame`, managed task creation and awaited
+cancellation remain explicit framework operations. Arbitrary collaborator
+methods are not assumed pure because the AST labels their receiver as a read.
+
+There is no new snapshot of a brain attribute passed once across an await.
+Existing local captures keep their original scope and identity: the frame and
+direction, the joined text, the claimed `(text, record, workflow)` tuple, captured
+reread/generation tasks, and the audio-start value passed to the synchronous
+dispatch block. These are passed once *at the same capture point as today*.
+Refetching these captured locals would also change behavior. The ContextVar
+set/create/reset sequence and the generation completion callback stay contiguous
+at the original handoff; scheduling does not wait for a returned result object.
+
+### Boundary state and direction of access
+
+Do not infer snapshot safety from a naming prefix or the fact an attribute was assigned in `__init__`. The safe initial proposal uses live access for **all 126 direct state roots** in the appendix. An input frame, helper parameter and already-captured local value cross once at exactly their original capture site; no brain state field is copied into the entry input. Read-only configuration can later become an explicitly proved per-call reference, but there is no need to introduce that optimization in a behavior-neutral move.
+
+Each appendix row has independent R (read through port at original point), W (setter at original assignment), and M (same object, mutated in place). A root may require all three. The last column lists other production writing groups and is evidence for rejecting a frozen copy; even init-only roots remain live in the conservative interface to preserve instance/test replacement and nested mutable collaborators.
+
+Additional alias/nested effects must be documented beyond a direct-attribute AST list:
+
+- `_history` is the same list, not a clone; rollback deletes its suffix in place (brain.py:4655–4661), clarification merge pops it (4695–4700).
+- `turns = ports.recorder.turns` is the actual recorder list. Rollback deletes its suffix (4655–4670); clarification merge pops user/bot records by object identity (4701–4706). A transcript-copy result cannot preserve these effects.
+- Workflow rollback awaits a real collaborator (4632–4635), then reads the live `_open_turn_pending_*` snapshots and assigns the live active/pending workflow fields (4639–4647). Do not copy these at method entry or restore them only after the module returns.
+- `_identity.confirmed`, `.denied`, `.confirmed_turn`, `_goal_session.identity_state`, recorder workflow slots/call state, runtime-context values and `_verified_runtime_context_block` are restored in place before workflow rollback (4598–4623). Treat these as explicit narrow rollback operations or same-object collaborator views, never as a frozen `UnderstandingInput`-like state object.
+- `_claimed_audio_starts` and `_claimed_semantic_snapshots` key by `id(claimed)` (4559–4573), not text. Equal repeated `yes`/identifier values must retain separate claims/onsets. Harness output uses stable claim ordinals/identity booleans rather than Python addresses.
+- `_last_buffered_final['caller_confirmed']`, `_opening_greeting` flags, `_speech_start_kinds`, `_held_multiword`, `_seen_finals`, `_interim_texts`, `_heard_nodes` and the detached task set are mutable shared objects. Preserve literal append/pop/clear/delete/assignment ordering.
+
+### Cancellation and race obligations
+
+- `process_frame(StartFrame)` can assign `_generation = create_task(_open_session())` (1752); `_consume_pending_turn` assigns generation to `_handle_turn` (4910). A generation attribute is not synonymous with a caller-reply task.
+- Workflow played markers start `_workflow_close_task` only when the pending token matches and no close task exists (1802–1808). It is created by the assembly dispatcher but its body/policy remains lifecycle.
+- Held text timer: `_start_held_continuation_timer` (2856) cancels prior task synchronously, then uses FrameProcessor `create_task`; `_cancel_held_continuation_timer` clears the attribute before bare `task.cancel()` (2864); watcher sleeps, clears the task slot, then reads live `_closing` and discards (2869). Preserve the difference between fire-and-forget cancel here and awaited finalize cancellation.
+- Endpoint timer: `_schedule_finalize` reads `_closing`, awaits `_cancel_finalize`, then creates `_finalize_after_grace` and starts decision prefetch (4153–4177). `_cancel_finalize` atomically takes/clears the task before awaiting manager cancellation (4478). `_finalize_after_grace` clears its task slot after sleep, checks live closing/turn/physical-speech state, marks endpoint and consumes (4483–4507). A zero delay still creates a task; making it a direct synchronous dispatch changes ordering.
+- `_on_transcription` plans a reread without awaiting for the common path, wraps only an actual reread in `ensure_future` and awaits `shield` (3290–3301). On CancelledError it schedules settlement and re-raises. Do not silently swallow cancellation or make every transcript yield.
+- `_finish_interrupted_segment` cancels the reread if already closing; otherwise creates `finish()` with the raw running loop, adds it to `_detached_segment_tasks`, and installs `.discard` as done callback (3303–3326). The nested finish checks closing after reread, emits the resumed event, and settles. Nested task code belongs to the containing method in the seam script.
+- Claims must precede cancellation awaits: frame barge-in branch (2035–2071), `_on_physical_speech_resumed` (4539–4543), and `_consume_pending_turn` (4799–4804). `_claim_open_turn` is intentionally synchronous (4545) and clears markers before returning. Test generation completion *inside* filler cancellation so normal completion cannot erase text before rollback.
+- `_cancel_generation` remains lifecycle and clears `_generation` before awaiting filler cancellation (5196–5222), preserves markers only for `late_transcript_merge`, skips self-cancellation, then awaits manager cancellation. Assembly must call this original policy through a live port; do not duplicate it in a new component.
+- Decision/classifier/KB/extraction/speculative jobs remain original collaborator-owned tasks/tuples; callers in assembly retain original start/discard points. Background speaker scoring/reference tasks remain their current helpers (2912,2939); quiet re-ask creates an unretained managed task (3221).
+- `cleanup` marks closing before any await/callback can re-arm silence (7199), cancels detached tasks (7215–7216), finalize and prefetch slots, then generation. Preserve closing reads after every wait. A reply generation done callback still calls `_arm_silence_timer` (4916), whose closing check is lifecycle-owned.
+- No lock should be introduced as part of extraction. Current correctness comes from synchronous sections around await boundaries; a new lock can serialize valid frame/generation progress and change cancellation order.
+
+### Time sources, timers and deterministic driver
+
+Selected direct time sites (full method/line list is in the generated appendix): `time.monotonic` for speech starts/stops, transcript provenance/final arrival, dedup windows, held-answer ages, episode reclaim, Smart Turn final age, settled grace, clarification expiry and last dispatch; `time.time` once in BotStoppedSpeaking's `bot_audio_end` event (2196); two `asyncio.sleep` sites (held continuation at2870, finalize at4487); three `asyncio.wait_for` sites (unsupported reread3654, short mislabel3867, identifier recovery4752). There is no direct `perf_counter` call in this 50-method corridor; retained helpers use it, so those modules/clocks must also be controlled. The exact counts from `time_calls`, filtered by the selected method manifest below, are 21 monotonic reads, one wall-clock read, two sleeps, three wait-for calls, and no perf-counter or timeout-context calls.
+
+Indirect clocks to include: `TranscriptSpeechTiming.speech_started` when a frame omits timestamp; `TurnLatencyTracker` speech/endpoint marks; audio-gate `speech_snapshot`, `.last_speech_at()` and segment serial; `IdentifierCapture.hold_delay`/onset timing; decision prefetch measurements; cancellation's latency filler; lifecycle silence/backchannel timers and pending-workflow completion. These remain real collaborator behavior or scripted narrow stand-ins; no real network/device/DB.
+
+Clock design for Step 8:
+
+1. Fixed independent monotonic/perf-counter origin and wall-clock epoch; patch reads in the old brain and new assembly module plus touched helper modules. Advance monotonic/perf together; derive epoch wall time separately. Provider frame timestamps/`start_secs` remain case inputs rather than being replaced by `now`.
+2. Bind the replay loop's `loop.time()` to the controllable monotonic value. Then original `asyncio.sleep` and `wait_for` timers use loop `call_later` deadlines; do not just monkeypatch `sleep` into immediate return, because that erases deadlines, timeouts and cancellation races.
+3. Driver advances to a specified input event time or next scheduled timer, drains ready handles with zero-duration cooperative yields until quiescent, and uses explicit barriers for network/reread/generation/rollback completion. No positive wall-clock sleeps. Check liveness/bounded driver steps, not machine-speed timeouts.
+4. Preserve real asyncio Task/cancel/shield/current-task behavior. Emit stable task ordinals and lifecycle transitions for assertions; do not serialize task reprs, addresses or random identifiers.
+5. Record exact timer deadlines and fired/cancelled order. Simultaneous late-final/timer events require explicit actor-order variants, including final first vs timer first at the same virtual instant.
+6. Flush/cancel all replay tasks at case end. Network/DB/provider attempts fail loudly; no `.env`, tenant config or production services.
+
+### Step 8 case and recording contract
+
+A Step 8 case is initial configuration/state plus an ordered sequence of `{at, actor, operation, payload}` entries. Operations include real Pipecat input frames; provider interim/final/eager-end/resumed/missing-final events with all result IDs and provenance; VAD timestamps; gate snapshots/serial changes; Smart Turn verdict/endpoint marks; scripted reply/playback markers; completion/rejection/timeout of batch reread or workflow rollback; state writes made while a particular await is suspended; and cancellation/release of the handler or generation. Do not invoke only `_handle_turn` or only return static tuples.
+
+Use the real assembly path and narrow stand-ins for external I/O. `_handle_turn` is a controlled task that records the handoff before optionally waiting, recording a user/bot turn, updating open-turn/workflow markers, completing normally or being cancelled. These actions make the actual assembly races observable without an LLM, TTS provider or database.
+
+Record: each completed caller turn's text; dispatch timing/end-point and ContextVar audio anchor; pending flags at handoff; method/callback ordering; forwarded frames/client notifications; rejected/held/merged/discarded/duplicate events with reasons; workflow rollback requests/results; history and recorder turn retractions; same-object/claim identity relations; live workflow/clarification/language state; cancellation/task/timer transitions; terminal state and absence of dangling tasks. Normalize only nondeterministic transport IDs/addresses; virtual times and relative deadlines are semantic and must remain in the golden.
+
+Mandatory cases include: cumulative re-emission vs genuinely repeated digits/new provider turn; duplicate event replay before/after expiry; latest VAD episode final before/inside/after stop window; late final with/without new gate audio; 0/positive debounce and speech resumption; multiple ignored short held pieces vs reclaimed same-episode multiword; fresh reply making held words stale; whole-turn recording announcement assembled from accepted fragments; no-VAD orphan final; authoritative-EOT under bot audio; missing-final repeat/resume/hold; deadline vs final at identical time; generation completes inside awaited cancellation; workflow rollback succeeds/fails while state changes; repeated identical text with different audio onsets; unsupported/mislabel reread cancelled by the interruption it confirmed; closing during shielded reread; early-cut committed/uncommitted workflow with and without side effects; reply playback starts before/after late-final; completed-workflow greeting/closing fences; cleanup while each timer/tuple/detached task is pending.
+
+Seed mutation checks for the freeze: claim after cancel; copy live pending/workflow/reply flags before await; delay writes/marker clears until helper returns; skip detached settlement/shield; count stale Smart Turn final from previous episode; dispatch held multiword at bot stop; strip repeated digits on timing-only cumulative guess; drop identity-key replay window; delete virtual timeout; create generation after ContextVar reset; zero-delay direct call; cancel the currently executing generation; callback re-arms silence after closing. Additions to tests should establish these before extraction; original understanding recordings remain fixed (later appended cases mechanically change first-300 proof to slicing only if needed).
+
+### Existing tests and patch compatibility
+
+- `tests/unit/test_brain_late_merge_race.py:41` installs cancellation that releases the generation during the filler await; tests at75/113/139 verify claim-before-await through physical resume, consume, and process_frame. Rollback-without-claim contracts at192/204.
+- `tests/unit/test_transcript_speech_timing.py:39` tests two equal-text claims before record creation; :63 real VAD onset vs final timestamp; :86 ContextVar anchor frozen before another episode; :112 bot audio end's separate wall-clock event.
+- `tests/unit/test_segment_survives_interruption.py:47` verifies shielded reread survives handler cancellation; :76 failed reread keeps original segment; :104 uninterrupted behavior; :122 unknown/reaction fragment rules. Keep brain delegates and dynamic `_handle_turn` replacement.
+- `tests/unit/test_late_final_and_episode_close.py` patches `_SMART_TURN_FINAL_WAIT_S` at78/124/141/156 and `_LATE_FINAL_WINDOW_S` at195/217/234.
+- `tests/unit/test_bargein_latency_regressions.py:124` patches `_SEEN_FINALS_REPLAY_WINDOW`.
+- `tests/unit/test_held_segment_guard.py:162` patches `_HELD_CONTINUATION_WINDOW_S`.
+- `tests/unit/test_workflow_closing.py:34` patches string path `voice_runtime.brain._SMART_TURN_FINAL_WAIT_S`.
+- Direct private-member callers include `test_brain_turn_taking.py:592` (`_finalize_after_grace`), `test_demo_call_runtime_regressions.py:148` (`_schedule_finalize`), `test_pickup_greeting_recovery.py:269/:335` consume/claim/rollback, `test_workflow_identity_coherence.py:290` claim+rollback, `test_context_clarification_runtime.py:175` claim+rollback, `test_deterministic_answers.py:333` and phase5:162 rollback with explicit tuple, `test_confirmed_barge_in_trailing_final.py`, `test_held_multiword_late_final_reclaim.py`, `test_prefetch_smart_turn.py:125/:138` physical resume.
+- Patched constants must still resolve dynamically through the old `voice_runtime.brain` binding. Merely importing/re-exporting a constant aliases its current value: a later monkeypatch of brain's name will not change the new module's imported value. The adapter should provide these settings as live properties at each original read site (for all selected constants where sensible; the four known patched constants are mandatory), while the assembly module does not import brain.
+- Production-only caller claim: `rg -n 'self\._handle_turn\(' voice_runtime/brain.py` returns only4910. Tests call/replace it directly extensively, so retaining its name and dynamic task-entry lookup matters.
+- External state consumers visible in pipeline: `voice_runtime/pipeline.py:1364` calls `_note_reply_playback_pause`; :1412 passes bound `_short_barge_in_context`. These are reply/interpretation helpers retained behind the brain interface. `stt_events.py:74` mentions dedup in a comment, not an actual private-member access; the AST script should not count comments.
+
+### Exact first-move method manifest
+
+<!-- assembly-methods:start -->
+| Method | Source line | Lines |
+|---|---:|---:|
+| `_append_segment` | 2465 | 59 |
+| `_attach_local_evidence` | 2563 | 17 |
+| `_cancel_finalize` | 4478 | 4 |
+| `_cancel_held_continuation_timer` | 2864 | 4 |
+| `_captured_during_bot_audio` | 2583 | 3 |
+| `_claim_open_turn` | 4545 | 30 |
+| `_confirmed_buffer_continuation` | 2386 | 37 |
+| `_consume_pending_turn` | 4781 | 136 |
+| `_discard_held_multiword` | 2842 | 13 |
+| `_drop_filler_only_held_text` | 2587 | 31 |
+| `_drop_stale_held_short_text` | 2652 | 81 |
+| `_episode_final_in` | 4049 | 25 |
+| `_final_is_late` | 4075 | 19 |
+| `_final_provenance` | 2350 | 35 |
+| `_finalize_after_grace` | 4483 | 25 |
+| `_finalize_pending` | 4023 | 4 |
+| `_finish_interrupted_segment` | 3303 | 24 |
+| `_held_answer_window` | 2639 | 12 |
+| `_held_continuation_watch` | 2869 | 6 |
+| `_hold_multiword_segment` | 2743 | 31 |
+| `_interim_agreement` | 2544 | 18 |
+| `_is_duplicate_final` | 2525 | 18 |
+| `_maybe_recover_identifier` | 4716 | 64 |
+| `_merge_clarified_fragment` | 4680 | 35 |
+| `_on_physical_speech_resumed` | 4509 | 35 |
+| `_on_transcription` | 3246 | 56 |
+| `_plan_short_mislabel_reread` | 3789 | 68 |
+| `_plan_unsupported_reread` | 3589 | 54 |
+| `_proven_cumulative` | 2424 | 40 |
+| `_reclaim_held_for_confirmed_barge_in` | 2794 | 47 |
+| `_recognizable_reply` | 3751 | 13 |
+| `_reject_segment` | 3904 | 74 |
+| `_reread_short_mislabel` | 3858 | 45 |
+| `_reread_unsupported` | 3644 | 49 |
+| `_rescue_language` | 3694 | 55 |
+| `_retranscribe_short_mislabel` | 3784 | 4 |
+| `_retranscribe_unsupported` | 3584 | 4 |
+| `_rollback_open_turn` | 4576 | 103 |
+| `_schedule_finalize` | 4153 | 25 |
+| `_settle_transcription` | 3328 | 255 |
+| `_settled_grace` | 4140 | 12 |
+| `_should_hold_multiword` | 2734 | 8 |
+| `_smart_turn_says_complete` | 4028 | 20 |
+| `_smart_turn_short_circuit` | 4095 | 44 |
+| `_start_held_continuation_timer` | 2856 | 7 |
+| `_strip_answered_prefix` | 2314 | 35 |
+| `_supersede_held_multiword` | 2775 | 18 |
+| `_tokens_casefold` | 2311 | 2 |
+| `_unrecognized_latin_fragment` | 3766 | 17 |
+| `process_frame` | 1737 | 530 |
+<!-- assembly-methods:end -->
+
+### Retained operations
+
+The selected methods call these existing brain operations/collaborators through
+named late-bound port entries. `_batch_transcriber` is a callable collaborator,
+not a class method. The direct `_handle_turn` scheduling operation is represented
+by the synchronous `dispatch_completed_turn(text, audio_start)` boundary described
+above; it does not introduce an awaited dispatch queue.
+
+`_answer_pickup_hello`, `_apply_caller_level`, `_arm_latency_filler`, `_arm_silence_timer`, `_bare_yes_no_turn`, `_batch_transcriber`, `_begin_do_not_call`, `_begin_hangup`, `_begin_reply_tracking`, `_cancel_generation`, `_cancel_workflow_close`, `_closing_acknowledgement`, `_collect_speaker_segment`, `_disarm_silence_timer`, `_discard_decision_prefetch`, `_end_backchannel_window`, `_finish_workflow_close`, `_flush_pending_controls`, `_gap_since_last_speech`, `_generation_in_flight`, `_handle_turn`, `_interrupt_opening_greeting`, `_known_do_not_call_flow`, `_mark_reply_heard`, `_match_supported`, `_maybe_resume_interrupted_reply`, `_maybe_switch_language`, `_note_meaningful_input`, `_note_unheard_reply`, `_notify_client`, `_on_reply_interrupted`, `_on_reply_tts_complete`, `_on_reply_tts_interrupted`, `_open_session`, `_pending_ask`, `_pickup_hello_pending`, `_presence_check_only`, `_reask_after_quiet_answer`, `_recover_missing_stt_final`, `_reply_cut_early`, `_reply_played_seconds`, `_report_latency`, `_resume_missing_stt_final`, `_retain_completed_close`, `_speak_unsupported_language_notice`, `_start_backchannel_monitor`, `_start_decision_prefetch`, `_stop_backchannel_monitor`, `_supersede_unheard_reply`, `_supported_languages`, `_track_stt_usage`, `_unheard_reply_merge_window_open`
+
+The inherited `create_task`, `cancel_task`, `push_frame` operations and base
+`process_frame` are separate framework entries. Additional callback references
+passed as values (not direct calls) also remain late-bound: the generation's
+`_arm_silence_timer` completion callback and collection `.discard` callbacks are
+listed by the AST report's access/lifecycle inventories.
+
+The typed port also provides signature-preserving named calls for **all 46
+selected helper targets used inside the selected corridor**, not only the
+retained operations above. These calls resolve the current same-named method on
+the brain, so a test replacing a selected helper still intercepts it. The default
+brain delegate forwards into the assembler. Direct calls to a cached component
+helper would bypass that replacement and are not the proposed contract.
+The exact selected helper targets (`calls ∩ selected` from the AST report) are:
+
+`_append_segment`, `_attach_local_evidence`, `_cancel_finalize`, `_cancel_held_continuation_timer`, `_captured_during_bot_audio`, `_claim_open_turn`, `_confirmed_buffer_continuation`, `_consume_pending_turn`, `_discard_held_multiword`, `_drop_filler_only_held_text`, `_drop_stale_held_short_text`, `_episode_final_in`, `_final_is_late`, `_final_provenance`, `_finalize_after_grace`, `_finalize_pending`, `_finish_interrupted_segment`, `_held_answer_window`, `_held_continuation_watch`, `_hold_multiword_segment`, `_interim_agreement`, `_is_duplicate_final`, `_maybe_recover_identifier`, `_merge_clarified_fragment`, `_on_physical_speech_resumed`, `_on_transcription`, `_plan_short_mislabel_reread`, `_plan_unsupported_reread`, `_proven_cumulative`, `_reclaim_held_for_confirmed_barge_in`, `_reject_segment`, `_reread_short_mislabel`, `_reread_unsupported`, `_rescue_language`, `_rollback_open_turn`, `_schedule_finalize`, `_settle_transcription`, `_settled_grace`, `_should_hold_multiword`, `_smart_turn_says_complete`, `_smart_turn_short_circuit`, `_start_held_continuation_timer`, `_strip_answered_prefix`, `_supersede_held_multiword`, `_tokens_casefold`, `_unrecognized_latin_fragment`
+
+### Every state root crossing the proposed boundary
+
+For each row, R means **brain → assembly, read live through the port**; W means
+**assembly → brain, assignment through a setter at the original statement**;
+M means **assembly → the same mutable object, in-place**, including conservative
+alias candidates. The evidence column points to an original access. The “Other
+writing groups” column shows production assignment/mutation outside the selected
+methods, including setup/cleanup, and is a direct reason a copied result bag is
+unsafe. This column uses the same class-method scope as the main matrix;
+union the semantic U overlay above for actual writers outside the class,
+especially the open-turn and pending-context setters. Even rows with no other
+writer remain live to preserve test replacement and nested collaborator mutation.
+No row is a new pass-once state snapshot.
+
+<!-- assembly-state:start -->
+| State root | Modes | Original evidence | Other writing groups |
+|---|---|---|---|
+| `_ANSWERED_PREFIX_MIN_WORDS` | R | `_strip_answered_prefix:2335` | — |
+| `_ANSWERED_PREFIX_WINDOW` | R | `_strip_answered_prefix:2328` | — |
+| `_active_workflow` | R/W | `process_frame:1992` | D, L |
+| `_allowed_stt_languages` | R | `_on_transcription:3265` | L |
+| `_announcement_in_turn` | R/W | `process_frame:2097` | L |
+| `_audio_gate` | R | `_final_provenance:2367` | L |
+| `_authoritative_eot` | R | `_settle_transcription:3485` | L |
+| `_backchannel_active` | R | `process_frame:2045` | L, R |
+| `_batch_transcriber` | R | `_plan_unsupported_reread:3610` | L |
+| `_bot_speaking` | R/W | `process_frame:1776` | L |
+| `_caller_language_confirmed` | R | `_plan_short_mislabel_reread:3827` | L, U |
+| `_claimed_audio_starts` | R/M | `_claim_open_turn:4570` | A, L |
+| `_claimed_semantic_snapshots` | R/M | `_claim_open_turn:4565` | L |
+| `_clarify_rollback` | R/W | `_merge_clarified_fragment:4689` | D, L |
+| `_closing` | R | `process_frame:1762` | L |
+| `_closing_followup_limit` | R | `process_frame:1970` | D, L |
+| `_complete_endpoint` | R | `_settle_transcription:3537` | L |
+| `_completed_workflow` | R | `process_frame:1943` | D, L |
+| `_config` | R | `_on_transcription:3261` | D, L, R |
+| `_continuation_gap_s` | R | `process_frame:1983` | L |
+| `_conversation_language` | R | `_rescue_language:3722` | D, L, R, U |
+| `_detached_segment_tasks` | R/M | `_finish_interrupted_segment:3325` | L |
+| `_early_cut_turn` | R/W | `process_frame:1941` | L |
+| `_finalize_grace` | R | `_settle_transcription:3580` | L |
+| `_finalize_settle` | R | `_settled_grace:4149` | L |
+| `_finalize_task` | R/W | `_finalize_pending:4025` | L |
+| `_flow_answer_contract` | R | `process_frame:1943` | D, L |
+| `_generation` | R/W | `process_frame:1752` | D, L |
+| `_goal_session` | R/M | `_rollback_open_turn:4601` | L, R |
+| `_heard_nodes` | R/M | `process_frame:2033` | D, L, R |
+| `_hearing_probe_pending` | R/W | `_drop_filler_only_held_text:2599` | D, L |
+| `_held_continuation_task` | R/W | `_start_held_continuation_timer:2860` | L |
+| `_held_multiword` | R/W/M | `process_frame:1904` | L |
+| `_held_segment_guard` | R | `process_frame:2247` | L |
+| `_history` | R/M | `_rollback_open_turn:4655` | A, D, L, R |
+| `_identifier_capture` | R/M | `_proven_cumulative:2452` | D, L |
+| `_identity` | R/M | `_rollback_open_turn:4598` | D, L |
+| `_interim_texts` | R/M | `process_frame:1764` | A, L |
+| `_interrupted_reply` | W | `process_frame:2054` | D, L, R |
+| `_last_bot_reply` | R/W | `process_frame:2054` | A, L, R |
+| `_last_buffered_final` | R/W/M | `process_frame:2174` | L |
+| `_last_dispatched_turn` | R/W | `_strip_answered_prefix:2326` | L |
+| `_last_final_at` | R/W | `_settle_transcription:3382` | L |
+| `_last_gate_snapshot` | R/W | `_attach_local_evidence:2566` | L |
+| `_last_turn_closed_at` | R/W | `process_frame:2088` | L |
+| `_last_turn_detected_language` | R | `_rescue_language:3733` | L, U |
+| `_last_vad_speech_s` | W | `process_frame:1853` | L |
+| `_last_vad_started_at` | R/W | `process_frame:1839` | L |
+| `_last_vad_stop_secs` | R/W | `process_frame:1849` | L |
+| `_last_vad_stopped_at` | R/W | `process_frame:1848` | L |
+| `_latency` | R | `process_frame:1889` | D, L, O, R |
+| `_latest_caller_signal` | W | `_settle_transcription:3460` | D, L |
+| `_notified_unsupported_languages` | R/M | `_reject_segment:3964` | L, U |
+| `_open_turn_audio` | W | `_consume_pending_turn:4832` | A, L |
+| `_open_turn_audio_start` | R/W | `_claim_open_turn:4570` | L |
+| `_open_turn_completed_at` | W | `process_frame:2157` | D, L, R |
+| `_open_turn_level_samples` | W | `_consume_pending_turn:4830` | A, L |
+| `_open_turn_pending_ask_shape` | R | `_rollback_open_turn:4641` | D, L |
+| `_open_turn_pending_exact_ahead` | R | `_rollback_open_turn:4647` | D, L |
+| `_open_turn_pending_hub_edges` | R | `_rollback_open_turn:4644` | D, L |
+| `_open_turn_pending_hub_options` | R | `_rollback_open_turn:4645` | D, L |
+| `_open_turn_pending_hub_plain_yes` | R | `_rollback_open_turn:4646` | D, L |
+| `_open_turn_pending_hub_signals` | R | `_rollback_open_turn:4643` | D, L |
+| `_open_turn_pending_identifier_confirmation` | R | `_rollback_open_turn:4642` | D, L |
+| `_open_turn_pending_question` | R | `_rollback_open_turn:4640` | D, L |
+| `_open_turn_record` | R/W | `process_frame:1947` | D, L, R |
+| `_open_turn_semantic_snapshot` | R/W | `process_frame:1949` | D, L, R, U |
+| `_open_turn_text` | R/W | `process_frame:1946` | D, L, R |
+| `_open_turn_vad_episode` | W | `_consume_pending_turn:4894` | L |
+| `_open_turn_workflow` | R/W | `process_frame:1948` | D, L |
+| `_open_turn_workflow_committed` | R/W | `process_frame:1954` | D, L |
+| `_open_turn_workflow_side_effects` | R | `process_frame:1955` | D, L |
+| `_opening_greeting` | R/W/M | `process_frame:1794` | D, L, R |
+| `_pending_ask_shape` | W | `_rollback_open_turn:4641` | D, L |
+| `_pending_context_clarification` | W | `_rollback_open_turn:4606` | D, L, R |
+| `_pending_exact_ahead` | W | `_rollback_open_turn:4647` | D, L |
+| `_pending_greeting` | R/W | `process_frame:1750` | L, R |
+| `_pending_hub_edges` | W | `_rollback_open_turn:4644` | D, L |
+| `_pending_hub_options` | R/W | `_drop_stale_held_short_text:2677` | D, L |
+| `_pending_hub_plain_yes` | W | `_rollback_open_turn:4646` | D, L |
+| `_pending_hub_signals` | W | `_rollback_open_turn:4643` | D, L |
+| `_pending_identifier_confirmation` | W | `_rollback_open_turn:4642` | D, L |
+| `_pending_language` | R/W | `_drop_filler_only_held_text:2614` | D, L |
+| `_pending_level_samples` | R/M | `_drop_filler_only_held_text:2612` | A, D, L |
+| `_pending_missing_stt_generation` | W | `process_frame:1834` | A, L |
+| `_pending_newest_final_at` | R/W | `_append_segment:2486` | L |
+| `_pending_newest_spoken_at` | R/W | `_append_segment:2491` | L |
+| `_pending_segments` | R/W/M | `process_frame:1857` | L |
+| `_pending_turn_audio` | R/M | `_drop_filler_only_held_text:2613` | A, D, L |
+| `_pending_workflow_close` | R | `process_frame:1803` | L |
+| `_pending_workflow_question` | W | `_rollback_open_turn:4640` | D, L |
+| `_physical_speech_active` | R/W | `process_frame:1836` | L |
+| `_pipeline_started` | W | `process_frame:1748` | L |
+| `_policy` | R/M | `process_frame:2051` | D, L, U |
+| `_recorder` | R/M | `process_frame:1799` | A, D, L, O, R, U |
+| `_reply_audio_started` | R/W | `process_frame:1940` | L |
+| `_reply_audio_started_at` | R/W | `process_frame:2182` | L, R |
+| `_reply_marker` | R | `process_frame:2185` | L, R |
+| `_reply_nodes` | R | `process_frame:2032` | D, L, R |
+| `_reply_text` | R | `_held_answer_window:2644` | D, L, R |
+| `_reply_tts_complete` | R | `process_frame:2202` | L, R |
+| `_runtime_context` | R/M | `_rollback_open_turn:4620` | D, L |
+| `_seen_finals` | R/M | `_is_duplicate_final:2536` | L |
+| `_short_reply_endpoint` | R | `_settle_transcription:3535` | L |
+| `_smart_turn_active` | R | `_on_physical_speech_resumed:4529` | L |
+| `_smart_turn_closed` | R/W | `process_frame:1840` | L |
+| `_smart_turn_threshold` | R | `_smart_turn_says_complete:4042` | L |
+| `_speech_start_at` | R/W | `process_frame:1881` | L |
+| `_speech_start_kinds` | R/W/M | `process_frame:1882` | L |
+| `_speech_start_open` | R/W | `process_frame:1880` | L |
+| `_speech_start_serial` | R/W/M | `process_frame:1887` | L |
+| `_suspect_in_turn` | R/W | `process_frame:2097` | A, L |
+| `_suspect_segments` | R | `process_frame:2232` | A, L |
+| `_suspects_held_during_bot_audio` | R/W | `process_frame:2217` | A, L |
+| `_transcript_timing` | R/M | `process_frame:1835` | L |
+| `_turn_active` | R/W | `process_frame:1857` | L |
+| `_turn_audio_start` | R | `_consume_pending_turn:4908` | D, L |
+| `_unheard_reply` | W | `_rollback_open_turn:4651` | D, L, R |
+| `_unheard_reply_guard` | R | `_drop_stale_held_short_text:2692` | L |
+| `_unsupported_streak` | R/W/M | `_settle_transcription:3389` | L |
+| `_vad_episode` | R/W/M | `process_frame:1837` | L |
+| `_vad_started_at` | R/W | `process_frame:1838` | L |
+| `_verified_runtime_context_block` | W | `_rollback_open_turn:4623` | D, L, R |
+| `_workflow_close_task` | R/W | `process_frame:1805` | L |
+| `_workflow_farewell_active` | R | `_consume_pending_turn:4838` | D, L |
+| `_workflows` | R | `_rollback_open_turn:4625` | D, L |
+<!-- assembly-state:end -->
+
+The following command produces the selected-method/state/time numbers and every
+state-table mode from the same AST report and the explicit manifest:
+
+```bash
+python3 - <<'PYCODE'
+import collections, json
+from pathlib import Path
+report = json.loads(Path('/tmp/brain-seams.json').read_text())
+lines = Path('docs/architecture/brain-seams.md').read_text().splitlines()
+section = lines[lines.index('<!-- assembly-methods:start -->') + 1:lines.index('<!-- assembly-methods:end -->')]
+selected = {line.split('|')[1].strip().strip('`') for line in section if line.startswith('| `')}
+roots = collections.defaultdict(set)
+for method in report['methods']:
+    if method['name'] not in selected: continue
+    for site in method['accesses']:
+        if site['attribute'] not in {'create_task', 'cancel_task', 'push_frame'}:
+            roots[site['attribute']].add(site['mode'])
+print('selected methods', len(selected), 'state roots', len(roots))
+print('selected helper port targets', sorted({name for method in report['methods'] if method['name'] in selected for name in method['calls'] if name in selected}))
+for name in sorted(roots): print(name, sorted(roots[name]))
+print('clocks', dict(sorted(collections.Counter(site['function'] for site in report['time_calls'] if site['method'] in selected).items())))
+PYCODE
+```
+
+### Constants and compatibility
+
+Keep all existing constant names in `voice_runtime.brain`. The assembly adapter
+resolves each value from that module when the original statement would read it;
+copying it into the new module at import or construction would break patches.
+The direct selected corridor references these symbolic names (including imported
+regexes/rule keys), all of which must retain their current lookup behavior:
+
+`CORRECTION_STATE_KEY`, `_CUMULATIVE_REEMIT_WINDOW`, `_FAREWELL_SENTENCE_SPLIT`, `_GENUINE_UNSUPPORTED_MIN_PROBABILITY`, `_HELD_CONTINUATION_WINDOW_S`, `_HELD_MULTIWORD_MIN_WORDS`, `_HELD_RECLAIM_LATE_FINAL_S`, `_HELD_SHORT_MAX_AGE_S`, `_IDENTIFIER_RECOVERY_TIMEOUT`, `_LANGUAGE_RESCUE_MIN_AUDIO_SECONDS`, `_LANGUAGE_RESCUE_TIMEOUT`, `_LATE_FINAL_WINDOW_S`, `_MIN_SWITCH_WORDS`, `_RESCUE_CROSS_FAMILY_MAX_WORDS`, `_SEEN_FINALS_MAX`, `_SEEN_FINALS_REPLAY_WINDOW`, `_SHORT_MISLABEL_MAX_WORDS`, `_SMART_TURN_FINAL_WAIT_S`, `_SPEECH_START_DEDUP_WINDOW`, `_SUSPECT_BUFFER_MAX`, `_UNSUPPORTED_NOTIFY_CONFIRMATIONS`
+
+The class constants `_ANSWERED_PREFIX_WINDOW` and `_ANSWERED_PREFIX_MIN_WORDS`
+remain separately visible in the state-root table and resolve through the current
+brain instance/class at the point of use. The four known patched module constants
+are `_SMART_TURN_FINAL_WAIT_S`, `_LATE_FINAL_WINDOW_S`,
+`_SEEN_FINALS_REPLAY_WINDOW`, and `_HELD_CONTINUATION_WINDOW_S`; the test references
+above give their current patch sites. Keep regex/global helper behavior unchanged.
+Do not migrate an imported name speculatively just because it appears in the list.
+
+
+### Complete conservative test-reference index
+
+The following **125 test/support files** contain same-named attribute accesses or
+literal lookup/patch strings for the selected 50 methods and 126 state roots.
+This includes golden harness/support, integration and performance files as well
+as unit tests; it is a compatibility index, not a claim that this step runs those
+extra suites. Receiver names are deliberately unrestricted, so references on an
+unrelated object can be false positives. Computed strings/reflection are outside
+this static index. Preserve existing fixtures, delegates and monkeypatch behavior;
+use the named race/turn-taking tests above as the behavioral contracts.
+
+This command reproduces the full matching line list and constant-patch inventory:
+
+```bash
+python3 - <<'PYINDEX'
+"""Conservative member-name index, not runtime coverage or receiver-type proof."""
+import ast
+from pathlib import Path
+
+root=Path.cwd()
+brain=ast.parse((root/'voice_runtime/brain.py').read_text())
+cls=next(n for n in brain.body if isinstance(n,ast.ClassDef) and n.name=='ConversationBrain')
+methods={n.name:n for n in cls.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+lines = Path('docs/architecture/brain-seams.md').read_text().splitlines()
+section = lines[lines.index('<!-- assembly-methods:start -->') + 1:lines.index('<!-- assembly-methods:end -->')]
+selected_names = {line.split('|')[1].strip().strip('`') for line in section if line.startswith('| `')}
+selected = {name: methods[name] for name in selected_names}
+state={n.attr for m in selected.values() for n in ast.walk(m) if isinstance(n,ast.Attribute) and isinstance(n.value,ast.Name) and n.value.id=='self' and n.attr not in methods and n.attr not in {'push_frame','create_task','cancel_task'}}
+members=set(selected)|state
+constants={n.id for m in selected.values() for n in ast.walk(m) if isinstance(n,ast.Name) and n.id.isupper()}
+files={}; patches=[]
+for path in sorted((root/'tests').rglob('*.py')):
+ tree=ast.parse(path.read_text(encoding='utf-8'),filename=str(path))
+ hits=[]
+ for n in ast.walk(tree):
+  if isinstance(n,ast.Attribute) and n.attr in members:
+   hits.append({'line':n.lineno,'member':n.attr,'form':'attribute','expression':ast.unparse(n)})
+  if isinstance(n,ast.Call):
+   f=ast.unparse(n.func)
+   if f.rsplit('.',1)[-1] in {'getattr','setattr','hasattr','delattr','object','patch'}:
+    for arg in n.args[:2]:
+     if isinstance(arg,ast.Constant) and isinstance(arg.value,str):
+      name=arg.value.rsplit('.',1)[-1]
+      if name in members:
+       hits.append({'line':n.lineno,'member':name,'form':'literal lookup/patch','expression':ast.unparse(n)})
+      if name in constants and f.rsplit('.',1)[-1] in {'setattr','object','patch'}:
+       patches.append({'file':path.relative_to(root).as_posix(),'line':n.lineno,'constant':name,'expression':ast.unparse(n)})
+ if hits:files[path.relative_to(root).as_posix()]=sorted(hits,key=lambda h:(h['line'],h['member'],h['form']))
+result={'semantics':'Conservative AST member-name index across tests/**/*.py; all receivers match, so a same-named member on another class is a possible false positive. Literal lookup/patch strings are included. No runtime coverage claim; computed strings and reflection are not resolved.', 'selected_method_count':len(selected),'selected_state_count':len(state),'file_count':len(files),'files':files,'constant_patch_sites':sorted(patches,key=lambda p:(p['file'],p['line'],p['constant']))}
+print('METHODS',len(selected),'STATE',len(state),'FILES',len(files))
+for name,hits in files.items():
+ print(name+':'+','.join(str(line) for line in sorted({hit['line'] for hit in hits})))
+print('CONSTANT PATCH SITES')
+for row in result['constant_patch_sites']:print(row)
+PYINDEX
+```
+
+<!-- test-reference-index:start -->
+| Test/support file |First matching line |
+|---|---|
+| `tests/background_replay.py` | 52 |
+| `tests/golden/brain/harness.py` | 213 |
+| `tests/golden/brain/test_history_bound.py` | 23 |
+| `tests/golden/brain/test_understanding_contract.py` | 50 |
+| `tests/golden/brain/test_understanding_trace.py` | 43 |
+| `tests/integration/test_delivery_pause.py` | 65 |
+| `tests/integration/test_tts_router.py` | 50 |
+| `tests/integration/test_voice_pipeline.py` | 42 |
+| `tests/perf/test_performance.py` | 222 |
+| `tests/perf/test_turn_latency.py` | 133 |
+| `tests/unit/test_ack_history_isolation.py` | 131 |
+| `tests/unit/test_adaptive_latency_cues.py` | 80 |
+| `tests/unit/test_agentic_orchestration.py` | 121 |
+| `tests/unit/test_answer_option_second_reading.py` | 69 |
+| `tests/unit/test_background_ambience.py` | 666 |
+| `tests/unit/test_background_opt_in.py` | 33 |
+| `tests/unit/test_background_speech_guard.py` | 112 |
+| `tests/unit/test_barge_in.py` | 40 |
+| `tests/unit/test_barge_in_background.py` | 53 |
+| `tests/unit/test_barge_in_hybrid.py` | 70 |
+| `tests/unit/test_barge_in_interims.py` | 70 |
+| `tests/unit/test_barge_in_short_finals.py` | 52 |
+| `tests/unit/test_bargein_latency_regressions.py` | 113 |
+| `tests/unit/test_brain_call_session.py` | 116 |
+| `tests/unit/test_brain_collection_policy.py` | 143 |
+| `tests/unit/test_brain_goal_end_call.py` | 41 |
+| `tests/unit/test_brain_guardrails.py` | 83 |
+| `tests/unit/test_brain_hybrid_intents.py` | 163 |
+| `tests/unit/test_brain_language.py` | 92 |
+| `tests/unit/test_brain_late_merge_race.py` | 59 |
+| `tests/unit/test_brain_previous_memory.py` | 122 |
+| `tests/unit/test_brain_response_modes.py` | 132 |
+| `tests/unit/test_brain_silence_policy.py` | 117 |
+| `tests/unit/test_brain_telephony_control.py` | 88 |
+| `tests/unit/test_brain_turn_dedup.py` | 106 |
+| `tests/unit/test_brain_turn_taking.py` | 142 |
+| `tests/unit/test_brain_unheard_reply.py` | 60 |
+| `tests/unit/test_brain_workflow_routing.py` | 184 |
+| `tests/unit/test_breathing_filler_matrix.py` | 166 |
+| `tests/unit/test_call_lifecycle_stability.py` | 98 |
+| `tests/unit/test_call_recording_wire.py` | 628 |
+| `tests/unit/test_caller_audio_gate.py` | 78 |
+| `tests/unit/test_classifier_prefetch.py` | 127 |
+| `tests/unit/test_confirmed_barge_in_trailing_final.py` | 40 |
+| `tests/unit/test_context_clarification_runtime.py` | 33 |
+| `tests/unit/test_context_question_clarification_contract.py` | 169 |
+| `tests/unit/test_context_questions.py` | 74 |
+| `tests/unit/test_costing_capture.py` | 87 |
+| `tests/unit/test_decision_engine_refresh.py` | 234 |
+| `tests/unit/test_decision_runtime_guards.py` | 51 |
+| `tests/unit/test_decision_warmup.py` | 32 |
+| `tests/unit/test_deepgram_flux_stt.py` | 134 |
+| `tests/unit/test_demo_call_readback_replay.py` | 146 |
+| `tests/unit/test_demo_call_runtime_regressions.py` | 32 |
+| `tests/unit/test_deterministic_answers.py` | 193 |
+| `tests/unit/test_deterministic_answers_phase5.py` | 120 |
+| `tests/unit/test_deterministic_fast_paths.py` | 72 |
+| `tests/unit/test_early_ack.py` | 43 |
+| `tests/unit/test_echo_reference.py` | 267 |
+| `tests/unit/test_everyday_speech.py` | 38 |
+| `tests/unit/test_filler_buffer_cleanup.py` | 173 |
+| `tests/unit/test_filler_interruption.py` | 25 |
+| `tests/unit/test_filler_interruption_pipeline.py` | 123 |
+| `tests/unit/test_filler_only_held_text.py` | 27 |
+| `tests/unit/test_filler_rotation_isolation.py` | 58 |
+| `tests/unit/test_first_turn_cold_analyzer.py` | 105 |
+| `tests/unit/test_flow_do_not_call_closing.py` | 33 |
+| `tests/unit/test_freeswitch_hangup.py` | 410 |
+| `tests/unit/test_generated_question_ownership.py` | 57 |
+| `tests/unit/test_held_multiword_late_final_reclaim.py` | 34 |
+| `tests/unit/test_held_segment_guard.py` | 84 |
+| `tests/unit/test_hold_wait_handling.py` | 74 |
+| `tests/unit/test_identifier_capture_runtime.py` | 218 |
+| `tests/unit/test_identifier_hold_runtime.py` | 21 |
+| `tests/unit/test_identity_confirmation.py` | 225 |
+| `tests/unit/test_identity_confirmation_setting.py` | 84 |
+| `tests/unit/test_language_switch_guard.py` | 35 |
+| `tests/unit/test_late_final_and_episode_close.py` | 55 |
+| `tests/unit/test_latency_filler.py` | 386 |
+| `tests/unit/test_latency_filler_readiness.py` | 58 |
+| `tests/unit/test_midday_call_review_runtime.py` | 108 |
+| `tests/unit/test_ml_ta_deterministic.py` | 133 |
+| `tests/unit/test_naturalness_runtime.py` | 150 |
+| `tests/unit/test_nov23_semantic_turn_recovery.py` | 39 |
+| `tests/unit/test_number_language_separation.py` | 29 |
+| `tests/unit/test_opening_affirm_and_language_rescue.py` | 205 |
+| `tests/unit/test_parallel_extraction.py` | 232 |
+| `tests/unit/test_pending_ask.py` | 97 |
+| `tests/unit/test_phase3_metrics_fields.py` | 34 |
+| `tests/unit/test_pickup_greeting_pipeline.py` | 80 |
+| `tests/unit/test_pickup_greeting_recovery.py` | 37 |
+| `tests/unit/test_pickup_response_before_question.py` | 24 |
+| `tests/unit/test_playback_duck.py` | 51 |
+| `tests/unit/test_playback_pause_transport.py` | 91 |
+| `tests/unit/test_prefetch_smart_turn.py` | 44 |
+| `tests/unit/test_provider_health.py` | 150 |
+| `tests/unit/test_recovery_flow.py` | 160 |
+| `tests/unit/test_recovery_priority_ladder.py` | 237 |
+| `tests/unit/test_remaining_runtime_corrections.py` | 60 |
+| `tests/unit/test_sarvam_realtime_echo_guard.py` | 126 |
+| `tests/unit/test_sarvam_realtime_stt.py` | 245 |
+| `tests/unit/test_sarvam_tts_warm_spare.py` | 170 |
+| `tests/unit/test_segment_survives_interruption.py` | 31 |
+| `tests/unit/test_smart_turn.py` | 225 |
+| `tests/unit/test_smart_turn_short_circuit.py` | 91 |
+| `tests/unit/test_speaker_consistency.py` | 169 |
+| `tests/unit/test_speculative_reply.py` | 159 |
+| `tests/unit/test_stale_held_short_text.py` | 41 |
+| `tests/unit/test_stt_finalization_latency.py` | 87 |
+| `tests/unit/test_telephony_ingress_evidence.py` | 110 |
+| `tests/unit/test_time_context.py` | 189 |
+| `tests/unit/test_transcript_gate.py` | 487 |
+| `tests/unit/test_transcript_playout.py` | 61 |
+| `tests/unit/test_transcript_speech_timing.py` | 45 |
+| `tests/unit/test_transfer_and_speech_guards.py` | 45 |
+| `tests/unit/test_tts_router_flush_finals.py` | 244 |
+| `tests/unit/test_turn_endpointing.py` | 266 |
+| `tests/unit/test_turn_metrics_ownership.py` | 128 |
+| `tests/unit/test_voice_consistency.py` | 220 |
+| `tests/unit/test_voiced_cue_handoff.py` | 48 |
+| `tests/unit/test_workflow_ask_adaptation.py` | 160 |
+| `tests/unit/test_workflow_closing.py` | 42 |
+| `tests/unit/test_workflow_closing_bounded.py` | 38 |
+| `tests/unit/test_workflow_closing_pipeline.py` | 106 |
+| `tests/unit/test_workflow_identity_coherence.py` | 181 |
+<!-- test-reference-index:end -->
+
+Exactly four selected module constants have literal patches at ten sites in this
+index. In addition, `tests/unit/test_stale_held_short_text.py:134,176,179,182`
+reads/asserts `brain_module._HELD_SHORT_MAX_AGE_S`, so its old binding must also
+remain importable. `CORRECTION_STATE_KEY` is imported from its existing shared
+module; the move preserves that source and semantics.
