@@ -163,9 +163,9 @@ def _measured_results(brain):
 
 
 @pytest.mark.parametrize("name, decision_ms, classifier_ms", [
-    ("comment_quoted_not_understood", 37.25, None),
-    ("clause_followup_presence_answer_to_context_question", 37.25, None),
-    ("clause_followup_disabled_engine", None, 18.75),
+    ("comment_quoted_not_understood", 37.2, None),
+    ("clause_followup_presence_answer_to_context_question", 37.2, None),
+    ("clause_followup_disabled_engine", None, 18.8),
     ("focused_deterministic_answer_yes_no", None, None),
     ("matrix_guardrail_english_decision", None, None),
     ("matrix_hangup_english_decision", None, None),

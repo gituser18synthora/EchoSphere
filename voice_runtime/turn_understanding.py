@@ -170,8 +170,12 @@ class _UnderstandingTrace:
             "understood_by": self.understood_by,
             "stages": self.stages,
             "overruled": self.overruled,
-            "decision_latency_ms": self.decision_latency_ms,
-            "classifier_latency_ms": self.classifier_latency_ms,
+            "decision_latency_ms": (
+                round(self.decision_latency_ms, 1) if self.decision_latency_ms is not None else None
+            ),
+            "classifier_latency_ms": (
+                round(self.classifier_latency_ms, 1) if self.classifier_latency_ms is not None else None
+            ),
         }
 
 

@@ -318,7 +318,7 @@
   "voice_runtime/turn_understanding.py": {
     "indic_literals": 0,
     "tenant_literals": 0,
-    "total_lines": 702
+    "total_lines": 706
   },
   "voice_runtime/vad_confidence.py": {
     "indic_literals": 0,
