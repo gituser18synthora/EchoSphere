@@ -64,7 +64,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
-| 6 | Named stages and one trace event | READY FOR REVIEW | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | |
+| 6 | Named stages and one trace event | CHANGES REQUESTED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |
@@ -1217,7 +1217,186 @@ Fresh timing pytest -m timing → 128 passed/0 failed/0 skipped/91.19s, attempt 
 Unsure about: F8/F9 clock causes unconfirmed; 28 fresh skips = 20 private assets, 4 PostgreSQL, 3 opt-in model tests, 1 local model; no unresolved trace issues.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-02. **CHANGES REQUESTED.** The code change is safe, and that is proven
+below. But the two summary fields of the event do not say what item 3 asks for, and Step 13 will
+count from exactly those fields. One rework round is needed: trace code, tests and docs only.
+
+What holds. Every number is from my own run on `de813981`.
+
+- **Behaviour is untouched.** I removed every trace statement from the new module by syntax tree
+  (the trace class, 30 `trace.add` calls, 2 event calls, 3 assignments, 5 parameters, 5 arguments).
+  What is left is the tree of the Step 5 module, exactly. Awaits: 5 before, 5 after. No clock is
+  imported. `brain.py` is not in the diff. The harness differs by the one `EVENTS` entry.
+- **Recording.** 297 cases, 298 turns, exactly one event on every turn. Without the event the file
+  is byte-identical to the Step 5 file (SHA-256 `32f0cdfa…`). The case inputs are unchanged.
+- **Differential replay.** 10,000 random turns, seed 61127, first 297 cases, event dropped:
+  `a146dd63` twice and `de813981` give identical results, and no turn raises.
+- **Mutations.** `mutation_check.py`: 50 of 50. `auto_mutations.py`: 396 generated (52 more than
+  in Step 5), 372 caught, 24 accepted, 0 MISSED, 0 invalid. The 24 accepted entries have the same
+  reasons and name the same clauses as in Step 5 (one id suffix moved from `.4` to `.5` because
+  the trace added an identical test above it). My 40 hold-outs: 39 caught; the survivor is the
+  accepted `clause-c80f7899`, as before (one anchor had to be re-spelled around a trace line).
+- **Suites.** Full check with `.env`: 10,079 passed, 4 skipped, 0 failed (1,011 s). Two-phase run
+  with no `.env` in a fresh worktree, while the mutation runs were using the machine: 9,927
+  passed, 28 skipped, 0 failed; timing phase 128 passed on the first attempt. F8 and F9 did not
+  fail for me.
+- **Item 0.** 128 timing + 9,955 ordinary = 10,083 collected. The test file changed in one line.
+- **Item 1.** The consumer audit is right in every place I checked: the analyst's allow-list
+  (`_FACT_EVENT_KINDS`), `_add_playback_timing`, `_workflow_position`, `finalize`,
+  `_write_control_plane_row`. `brain.py` never reads `recorder.events`. Usage and billing come from
+  SQL rows. Outside the four folders only offline QA scripts read events
+  (`haier/qa/run_text_cases.py` prints a count per kind); nothing to change there.
+- **Privacy.** Stage, source and reason are string literals in all 30 calls. The privacy test sends
+  marked values through both model paths and finds none of them in the event.
+- **Size.** About 1.4 KB per turn (0.3 to 1.8 KB), kept in the transcript document. A call of 40
+  turns grows by about 55 KB.
+
+What does not hold.
+
+1. **`decided_by` is not the stage that decided the route.** It is the last stage that produced
+   anything, a route or a signal. On the 298 recorded turns it names a stage that left the route
+   untouched on 195.
+
+   | Case | Route, reason | `decided_by` today | Stage that set the route |
+   |---|---|---|---|
+   | `matrix_agent_english_decision` | handoff, `transfer_in_workflow` | `regex_signal_fallback` | `route` |
+   | `focused_guardrail_hangup_priority` | call control, `hangup_phrase` | `regex_signal_fallback` | `route` |
+   | `matrix_yes_english_decision` | workflow, `active_workflow:wf-x` | `decision_engine` | `route` |
+   | `comment_hold_false_positive_no_person` | workflow, `active_workflow:wf-x` | `hold_reconciliation` | `route` |
+
+2. **`overruled` lists results that were kept.** Every deciding stage is linked to the deciding
+   stage before it. That gives 284 entries on 239 turns. Results that were really replaced or
+   discarded: 67, on 62 turns. "`route` overruled by `decision_engine`" appears 144 times; the
+   engine changed the route 9 times (for an active workflow `_apply_classification` returns the
+   router's decision as it is). Step 13 counts "how often it overruled another stage" from this
+   list, so the report would be wrong.
+3. **One real precedence is invisible.** A guardrail block on a call-control or handoff turn is
+   recorded as `passed`, `allowed_or_control_exempt`, the same as an allowed turn (2 recorded turns).
+4. **One trace outcome is never recorded.** No case reaches the entry fallback's re-ask
+   (`entry_reprompt`). My hold-out mutation "the entry fallback never reports a decision" survives.
+   The other 23 trace hold-outs are caught.
+5. Smaller: five reason labels join two outcomes with "or", and the two latencies are not rounded
+   (`intent_classified` rounds to one decimal).
+
+Points 1 and 2 are partly my wording: item 2 said "decides or passes" and did not say what a stage
+decides. The rework text is exact, and I ran it before writing it. A reference implementation of
+the rules below, in a scratch worktree, keeps the Step 5 SHA proof, replays the same 10,000 random
+turns identically to `a146dd63`, and agrees with the final route reason on all 298 recorded turns.
+
+**Rework. One commit per item. The rules of items 2 and 3 still hold: no change to control flow, no
+new `await`, literals only, and the only new statements are trace statements.** A trace statement
+may read `decision.kind`, `decision.action`, `decision.reason`, `decision.signal`,
+`classification.signal`, `signal` and `guard_input.blocked`. It stores none of them.
+
+- **R0. Wall-clock tests.** Every loaded run finds one more in the same two groups (F3, F6, F7 and
+  F8 in `TestTransportOn`, F9 in the websocket priority test). Give the class `TestTransportOn` in
+  `tests/unit/test_background_ambience.py` the `timing` marker and remove the two narrower marks
+  inside it. Give `test_websocket_reply_priority_without_filler_tail_in_server_queues` in
+  `tests/unit/test_filler_websocket_cleanup.py` the `timing` marker for all its parameters. That
+  moves 23 + 6 cases to the timing phase. Correct the counts in `docs/TESTING.md`. No test body
+  changes.
+- **R1. Freeze first, tests only.** Add three cases after the 297: the opening intents of
+  `review_routed_workflow_opening_*`, no `state`, an unclear reply such as "I was in the kitchen",
+  one case each for the engine `decision`, `failed` and `disabled`. Today each ends with the reason
+  `entry_reprompt`. Record them with the current code, in their own commit.
+- **R2. Two summary fields instead of `decided_by`.**
+  - `route_decided_by`: the stage after which the route was last different from before that stage.
+    The route is `kind`, `action` and `reason` of the `RouteDecision`. It starts as `route`, the
+    router's result. Find it by comparing the route before and after; do not author a `True`. This
+    matters at the two `apply_classification` calls. A blocked turn has `guardrail`.
+  - `understood_by`: the last stage with the outcome `decided` among `identifier_capture`,
+    `deterministic_fast_path`, `deterministic_answer`, `identity_rule`, `decision_engine`,
+    `fallback_classifier`, `regex_signal_fallback` and `wording_only_wait`. `None` when none of
+    them decided; the turn then rests on the router's own result.
+- **R3. `overruled` holds only results that were replaced or discarded**, each as
+  `{"stage", "by", "what"}`, in the order in which it happened:
+  - `"what": "route"`: a stage changed the route. `stage` is `route_decided_by` before the change,
+    `by` is the stage that changed it. This includes the two overrides inside `_route` (`route` by
+    `route`) and a blocked turn (`route` by `guardrail`). When `apply_classification` changes the
+    route, `by` is the stage that supplied the classification.
+  - `"what": "signal"`: the hold label is rejected. `stage` is `understood_by` at that moment, or
+    `route` when it is `None`; `by` is `hold_reconciliation`.
+  - `"what": "block"`: the guardrail found a blocked input, but call control or handoff keeps the
+    turn. `stage` is `guardrail`, `by` is `route`.
+  - Nothing else goes into `overruled`.
+- **R4. One reason per outcome.** The entries of `stages` keep their four keys and their meaning
+  of `decided` (the stage produced or changed something). No reason joins two outcomes:
+
+  | Stage | `decided` | `passed` |
+  |---|---|---|
+  | `guardrail` | `blocked` | `allowed`, or `blocked_control_exempt` when the input was blocked |
+  | `deterministic_fast_path` | `fast_path` | `no_fast_path` |
+  | `decision_engine` | `decision` | `unavailable` |
+  | `regex_signal_fallback` | `wording_signal` | `upstream_label` when a label already existed, else `no_signal` |
+  | `entry_fallback` | `entry_reprompt` | `unchanged` |
+
+- **R5. Latencies** are rounded to one decimal, as `as_event` of the decision and of the
+  classification already do.
+- **R6. Tests and docs.** In `test_understanding_trace.py`:
+  - for every recorded turn, `route_decided_by` agrees with the final route reason:
+
+    | Final route reason | `route_decided_by` |
+    |---|---|
+    | none (blocked turn) | `guardrail` |
+    | `context_clarification_followup` | `context_clarification_followup` |
+    | `context_clarification_return_to_business` | `context_clarification_return` |
+    | `workflow_answer_ambiguous` | `ambiguous_workflow_answer` |
+    | `entry_reprompt` | `entry_fallback` |
+    | `identity_explicit_reask` | `identity_rule` |
+    | written by `_apply_classification` (`context_question`, `context_question_in_workflow`, `llm_…`, `low_confidence_intent:…`) | `decision_engine`, `fallback_classifier`, `deterministic_answer` or `identity_rule` |
+    | any other reason, including `context_fact_question` and `time_context_question` | `route` |
+
+  - every reason literal that a `trace.add` call can pass (both arms of a conditional expression
+    included; collect them from the module's syntax tree) appears in the recording at least once;
+  - the twelve cases in the table under "Done when" have exactly the values given there;
+  - the existing schema, single-event, order, latency and privacy tests are kept and adjusted to
+    the new fields.
+
+  Update `docs/architecture/orchestration-layering.md` to the new fields.
+
+**Done when (rework):**
+
+- Every "Done when" of the step still holds: the SHA proof on the first 297 cases, the differential
+  replay against `a146dd63` (`DIFF_DROP_EVENTS=turn_understanding DIFF_CASES=297`),
+  `mutation_check.py` 50 of 50, `auto_mutations.py` with nothing MISSED and the same 24 accepted
+  entries (no accepted entry for trace code), the fast check, the full check and the two-phase run.
+- With the event removed, the final recording of all 300 cases is byte-identical to the recording
+  of the R1 commit with the event removed. Say so in the report, with both SHA-256 values.
+- My hold-out "the entry fallback never reports a decision" is caught.
+- On the 298 turns of the first 297 cases my reference gives the numbers below. If yours differ, do
+  not tune towards them: report the turn and the reason, because then one of us read a rule
+  differently.
+  - `route_decided_by`: `route` 254, `guardrail` 15, `context_clarification_followup` 15,
+    `decision_engine` 6, `ambiguous_workflow_answer` 4, `context_clarification_return` 2,
+    `identity_rule` 1, `fallback_classifier` 1.
+  - `understood_by`: `decision_engine` 144, `None` 75, `fallback_classifier` 43,
+    `regex_signal_fallback` 13, `deterministic_fast_path` 7, `deterministic_answer` 7,
+    `identifier_capture` 3, `identity_rule` 3, `wording_only_wait` 3.
+  - `overruled`: 67 entries on 62 turns. By (`stage`, `by`, `what`): `route`, `guardrail`, route 15;
+    `route`, `context_clarification_followup`, route 12; `decision_engine`, `hold_reconciliation`,
+    signal 11; `route`, `decision_engine`, route 9; `fallback_classifier`, `hold_reconciliation`,
+    signal 4; `route`, `ambiguous_workflow_answer`, route 4; `route`, `route`, route 3;
+    `decision_engine`, `context_clarification_followup`, route 3; `route`,
+    `context_clarification_return`, route 2; `guardrail`, `route`, block 2; `route`,
+    `identity_rule`, route 1; `route`, `fallback_classifier`, route 1.
+
+  | Case | `route_decided_by` | `understood_by` | `overruled` |
+  |---|---|---|---|
+  | `matrix_yes_english_decision` | `route` | `decision_engine` | empty |
+  | `matrix_agent_english_decision` | `route` | `regex_signal_fallback` | empty |
+  | `focused_guardrail_hangup_priority` | `route` | `regex_signal_fallback` | `guardrail` by `route`, block |
+  | `comment_hold_false_positive_no_person` | `route` | `decision_engine` | `decision_engine` by `hold_reconciliation`, signal |
+  | `matrix_own_facts_english_decision` | `decision_engine` | `decision_engine` | `route` by `route`, route; `route` by `decision_engine`, route |
+  | `focused_context_clarification_resolved_referent` | `context_clarification_followup` | `decision_engine` | `route` by `decision_engine`, route; `decision_engine` by `context_clarification_followup`, route |
+  | `focused_identity_strict_explicit_reask` | `identity_rule` | `identity_rule` | `route` by `identity_rule`, route |
+  | `matrix_guardrail_english_decision` | `guardrail` | `None` | `route` by `guardrail`, route |
+  | `matrix_yes_english_failed` | `route` | `None` | empty |
+  | `focused_failed_engine_wording_hold_recovery` | `route` | `wording_only_wait` | empty |
+  | `clause_misc_fallback_classifier_routes_configured_workflow` | `fallback_classifier` | `fallback_classifier` | `route` by `fallback_classifier`, route |
+  | `focused_workflow_answer_needs_clarification` | `ambiguous_workflow_answer` | `decision_engine` | `route` by `ambiguous_workflow_answer`, route |
+
+Add a second report block below this review, headed "Codex report (rework)". Leave the first
+report as it is.
 
 ---
 
@@ -1443,4 +1622,6 @@ step when its turn comes.
   members other parts need as well (Step 5 review).
 - **F6 and F7 and the rest of the ambience wall-clock tests.** `test_background_ambience.py` has
   more tests of the same construction as F3, F6 and F7 (real sleeps, gaps measured in the audio
-  stream). They belong to the same fix as the latency filler clock above.
+  stream). They belong to the same fix as the latency filler clock above. Step 6 found two more
+  (F8, F9); its rework moves the whole class `TestTransportOn` and the websocket priority test to
+  the timing phase. That stops the noise in the ordinary phase. It does not fix the clock.
