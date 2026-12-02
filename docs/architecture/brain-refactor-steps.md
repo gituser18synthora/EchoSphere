@@ -64,7 +64,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
-| 6 | Named stages and one trace event | IN PROGRESS | | |
+| 6 | Named stages and one trace event | READY FOR REVIEW | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
 | 9 | Reply generation: proposal | TODO | | |
@@ -146,6 +146,16 @@ Intermittent tests. These assert on real elapsed time and can break when the mac
   bodies, transport dependencies, fixtures and ambience assets are unchanged from `d4f06831`.
   The fresh ordinary phase also passed both cases. Causes remain unconfirmed; no tests or
   transport/filler code were changed.
+- F8 `tests/unit/test_background_ambience.py::TestTransportOn::test_room_fills_the_silence_and_sits_under_the_reply[fork]`,
+  line 835: post-reply tail gap `[0.0389]` instead of `[]` in the Step 6 fresh ordinary phase.
+- F9 `tests/unit/test_filler_websocket_cleanup.py::test_websocket_reply_priority_without_filler_tail_in_server_queues[False-vaani]`,
+  line 231: `ready_to_sent_ms` 32.1643 against `< 30` in that same phase (`slow_tts_5`).
+  Both passed all three isolated subprocess reruns in the same fresh environment after the
+  other gate jobs ended. Their direct transport pipelines never call the brain or understanding
+  trace. The failing test bodies, transport dependencies, helpers, fixtures, requirements and
+  audio assets are unchanged from `c8875d34`; the ambience file's sole edit marks a different
+  test parameter as timing-sensitive. Causes remain unconfirmed; no assertions or filler code
+  were changed.
 
 Do not change these tests or the filler code outside Step 3, except to add the `timing` marker as
 described in the Step 3 review.
@@ -1183,14 +1193,28 @@ is one new recorder event per turn.
 
 ```text
 Commits: 73bb692d test: classify fork ambience gaps as timing checks
-Item 1 consumer report: docs/architecture/turn-understanding-event-consumers.md lists every direct reader, forwarding function and UI/billing boundary.
-Consumers: runtime recording.finalize/_write_control_plane_row; post_call processor._workflow_position/enqueue_post_call/_load_transcript_doc/process_memory_row; analyzer.analyze_call/_fact_events_block.
-Consumers: backend transcripts.find_transcript_doc/ui_turns/_add_playback_timing; conversations.get_conversation; exports.export_conversation_transcript; ai_health._read_events/probe_ai_latency; backfill_conversation_call_ids._call_id_map.
-Unknown kinds persist as raw Mongo diagnostics, but semantic readers filter by kind; API/export/UI projections contain no raw events; billing uses separate SQL usage rows.
-Consumer gate: PASS; turn_understanding would not be counted, displayed or billed by any reader.
-Commands run: pytest tests/unit tests/golden --collect-only -q -m timing → 128 selected, 9939 deselected, 6.22s.
-Tests edited: test_background_ambience.py changes only the requested fork timing parameter marker; assertions unchanged.
-Unsure about: none at consumer gate; runtime trace and validation pending.
+Commits: 47257280 docs: audit turn-understanding event consumers
+Commits: 4875a588 refactor: trace understanding stages without changing decisions
+Commits: 8fea6413 feat: record one privacy-safe understanding trace per turn
+Commits: 26d64ace docs: explain turn-understanding precedence and trace
+Files touched: docs (4), tests/golden/brain (5), tests/unit (2), voice_runtime (1); no tenant/live changes.
+Consumer report: docs/architecture/turn-understanding-event-consumers.md lists every reader/forwarder and unknown-kind behavior across backend/shared/runtime/UI.
+Consumer gate: unknown kinds stored as Mongo diagnostics; kind filters and API/UI projections exclude them; separate SQL usage supplies billing/counts.
+Trace: one event at normal end or before blocked speech; authored labels only; measured latency captured at existing awaits; no clock/new await.
+Preservation: stripping trace nodes/arguments restores exact original runtime AST; harness differs only by EVENTS.
+Tests edited: test_background_ambience.py fork timing parameter only; all existing test bodies unchanged; new test_understanding_trace.py has 16 contracts.
+Recording: re-recorded once, same 297 cases; removing the new event restores exact Step5 SHA-256 32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17.
+Ratchet: understanding module 571→650 (+79 trace lines); brain 11735 and core Indic literal allowance 1285 unchanged; no tenant debt.
+Commands run (env/bin/python): combined fast goldens+focused units+ratchets → 1981 passed/0 failed/31.23s; trace contracts 16 passed/1.30s.
+mutation_check.py → 50 caught/0 missed/0 skipped, 375.244s wall; baseline 323 brain tests passed/6.76s.
+auto_mutations.py exhaustive 203+193 kind shards → 396 total: 372 caught, same 24 accepted, 0 MISSED/invalid (1638.714/1565.850s wall); exact disjoint union verified.
+Catalog +52: calls 34, assignments 9, clauses 4, negations 4, return 1; M26 anchor only re-spelled; same 24 reasons, one semantic suffix .4→.5.
+Differential: a146dd63 twice and 8fea6413, 6000 turns/seed 20261203/first 297/drop turn_understanding → byte-identical, 0 exceptions (52.421/47.389/49.430s wall).
+pytest tests/unit tests/golden -q → 10075 passed/8 skipped/0 failed/848.44s (854.860s wall), no concurrent heavy jobs.
+Fresh requirements-only checkout 8fea6413: Python 3.14.4, no .env/copied dependencies; runtime/tests match HEAD; all suites use generated settings, no real DB credentials.
+Fresh ordinary pytest -m 'not timing' → 9925 passed/28 skipped/128 deselected/2 intermittent F8–F9/1133.77s; each exact node passed 3/3 isolated after load.
+Fresh timing pytest -m timing → 128 passed/0 failed/0 skipped/91.19s, attempt 1 (95.714s wall); no concurrent heavy jobs.
+Unsure about: F8/F9 clock causes unconfirmed; 28 fresh skips = 20 private assets, 4 PostgreSQL, 3 opt-in model tests, 1 local model; no unresolved trace issues.
 ```
 
 **Review:**
