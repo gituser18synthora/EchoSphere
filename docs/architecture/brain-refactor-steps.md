@@ -66,7 +66,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
-| 8 | Turn assembly: freeze with a virtual clock | IN PROGRESS | | |
+| 8 | Turn assembly: freeze with a virtual clock | READY FOR REVIEW | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | |
 | 9 | Turn assembly: first structural change (text written in the Step 8 review) | TODO | | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
@@ -1729,6 +1729,26 @@ accepted as written, with the additions below.
   the full check are green.
 
 **Codex report:**
+
+```
+Commits: 7c3716a6 test: drive real turn assembly on a nonblocking virtual clock
+Commits: 6863dfda test: replay timed frame, playback, rollback and reread races
+Commits: ea104c39 test: freeze frame-to-turn events and virtual deadlines per case
+Commits: 13f04dc2 test: target named methods and run the thirteen assembly mutations
+Commits: 6423db71 docs: record the turn assembly mutation map by method
+Files touched: 10 under tests/golden/assembly, two existing mutation tools under tests/golden/brain, docs/TESTING.md and this plan.
+Tests edited: no existing test bodies. Added 119 parametrized assembly goldens. The existing understanding recording is byte-identical to fd69e79c.
+Driver: fresh event loop per case, real asyncio deadlines, cancellation and shielding, timestamped frame and peer inputs, recorder and handoff traces.
+Record: python -m tests.golden.assembly.record, three consecutive outputs, each 684138 bytes, SHA-256 5b08e326189306d6fafa86b335fb488d512d66f56478049450de6158bf3cb3b2.
+Record --check: exact match, including a cold process with an empty environment and audit hooks rejecting .env reads, socket connections, DNS and SQLite opens.
+Commands run: env/bin/python -m pytest tests/golden/assembly -q -> 119 passed / 0 failed / 2.30 s pytest, 5.01 s wall.
+Fast checks: pytest tests/golden -q -> 1903 passed / 0 failed / 19.49 s. Five specified unit files -> 217 passed / 0 failed / 12.18 s.
+Full check, sequential with mutation jobs stopped: ordinary -> 10028 passed, 4 skipped / 0 failed / 581.12 s. Timing -> 192 passed / 0 failed / 295.19 s, attempt 1.
+mutation_check.py --tests tests/golden/assembly: 13 caught, 0 missed, 0 skipped. The default understanding candidate list of 444 is byte-identical to the pre-step list.
+auto_mutations.py --tests tests/golden/assembly: seven disjoint ID shards, 1494 unique generated, 830 caught, 664 MISSED, 0 invalid, 0 accepted. Verified each ID and source line.
+Method map: tests/golden/assembly/README.md records all 50 methods and an observed case for each of the 48 reached. Two compatibility wrappers have no production caller.
+Unsure about: _held_continuation_watch remains pending after the real cleanup in 11 cases. The final driver drain cancels it and verifies zero pending tasks and active deadlines.
+```
 
 **Review:**
 
