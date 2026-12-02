@@ -160,11 +160,11 @@
     "tenant_literals": 0
   },
   "voice_runtime/brain.py": {
-    "handle_turn_lines": 1125,
+    "handle_turn_lines": 776,
     "indic_literals": 96,
     "method_count": 254,
     "tenant_literals": 0,
-    "total_lines": 11978
+    "total_lines": 11735
   },
   "voice_runtime/call_policy.py": {
     "indic_literals": 65,
@@ -314,6 +314,11 @@
   "voice_runtime/turn_stop.py": {
     "indic_literals": 0,
     "tenant_literals": 0
+  },
+  "voice_runtime/turn_understanding.py": {
+    "indic_literals": 0,
+    "tenant_literals": 0,
+    "total_lines": 571
   },
   "voice_runtime/vad_confidence.py": {
     "indic_literals": 0,

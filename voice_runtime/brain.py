@@ -113,11 +113,6 @@ from shared.orchestration.deterministic_answers import (
     without_stray_fragments,
     yes_no_polarity,
 )
-from shared.orchestration.hold_intent import (
-    explicit_wait_request,
-    hold_counter_evidence,
-    hold_evidence,
-)
 from shared.orchestration.phrases import canned
 from voice_runtime.stt_recovery import STTFinalMissingFrame
 from shared.orchestration.placeholders import (
@@ -183,7 +178,6 @@ from shared.orchestration.spoken_numbers import (
 )
 from shared.orchestration.time_context import (
     TIME_CONTEXT_SETTING,
-    asks_current_datetime,
     time_context_section,
 )
 from shared.orchestration.tool_executor import get_tool_executor
@@ -268,6 +262,10 @@ from voice_runtime.transcript_gate import (
     segment_quality,
 )
 from voice_runtime.turn_metrics import TurnLatencyTracker
+from voice_runtime.turn_understanding import (
+    _HISTORY_MAX_TURNS, _HOLD_LABEL_MIN_CONFIDENCE, _HOLD_TRUST_MIN_CONFIDENCE,
+    TurnUnderstanding, UnderstandingCollaborators, UnderstandingInput,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -298,7 +296,6 @@ def interim_is_stability_reference(frame) -> bool:
 # retrieval only ranks passages). The platform default applies elsewhere.
 _INTENT_KB_MIN_SCORE = 0.15
 
-_HISTORY_MAX_TURNS = 20
 # Tail of the bot's last utterance handed to the Goal Engine as
 # ``last_bot_question``. 240 chars cut a two-sentence ask down to its second
 # sentence; 600 covers the default 360-char reply cap and a typical authored
@@ -545,12 +542,6 @@ _UNHEARD_REPLY_MERGE_WINDOW_S = 8.0
 # by a caller who had listened came after 7.9 s or more. Two seconds is below
 # the shortest complete question the bot asks and above every early cut seen.
 _REPLY_HEARD_MIN_S = 2.0
-# Hold / wait handling (see shared.orchestration.hold_intent and
-# ``_acknowledge_hold``).  A model 'hold' label is honoured with wait wording
-# at this confidence; without any wording only for a tenant that opted in,
-# and then at the higher one.
-_HOLD_LABEL_MIN_CONFIDENCE = 0.6
-_HOLD_TRUST_MIN_CONFIDENCE = 0.9
 # One wait = one acknowledgement.  A repeated request extends the quiet, but
 # never beyond this many grace periods from the first request (a carrier's
 # "your call is on hold" loop repeats every few seconds for minutes).
@@ -774,6 +765,121 @@ def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bo
     return all(
         run in adapted for run in _ADAPTATION_DIGIT_RUNS.findall(script)
     )
+
+
+class _BrainUnderstandingPorts:
+    """Keep understanding's state live and resolve brain methods at each call."""
+
+    def __init__(self, brain: "ConversationBrain", collaborators: UnderstandingCollaborators):
+        self._brain = brain
+        self._collaborators = collaborators
+
+    @property
+    def collaborators(self) -> UnderstandingCollaborators:
+        return self._collaborators
+
+    @property
+    def active_workflow(self) -> str | None:
+        return self._brain._active_workflow
+
+    @property
+    def workflow_ever_routed(self) -> bool:
+        return self._brain._workflow_ever_routed
+
+    @property
+    def conversation_language(self) -> str:
+        return self._brain._conversation_language
+
+    @property
+    def last_turn_detected_language(self) -> str | None:
+        return self._brain._last_turn_detected_language
+
+    @property
+    def pending_context_clarification(self) -> dict | None:
+        return self._brain._pending_context_clarification
+
+    @pending_context_clarification.setter
+    def pending_context_clarification(self, value: dict | None) -> None:
+        self._brain._pending_context_clarification = value
+
+    @property
+    def history(self) -> list[dict[str, str]]:
+        return self._brain._history
+
+    def _set_open_turn_text(self, value: str | None) -> None:
+        self._brain._open_turn_text = value
+
+    open_turn_text = property(fset=_set_open_turn_text)
+
+    def _set_open_turn_record(self, value: TurnRecord | None) -> None:
+        self._brain._open_turn_record = value
+
+    open_turn_record = property(fset=_set_open_turn_record)
+
+    def add_turn(self, record: TurnRecord) -> None:
+        self._brain._recorder.add_turn(record)
+
+    def add_event(self, kind: str, **data) -> None:
+        self._brain._recorder.add_event(kind, **data)
+
+    def flush_event_soon(self, kind: str, **data) -> None:
+        self._brain._recorder.flush_event_soon(kind, **data)
+
+    def pending_ask(self) -> PendingAsk:
+        return self._brain._pending_ask()
+
+    def identifier_payload(self, text: str) -> bool:
+        return self._brain._identifier_payload(text)
+
+    def identifier_confirmation_answer(self, text: str) -> bool:
+        return self._brain._identifier_confirmation_answer(text)
+
+    def discard_decision_prefetch(self, reason: str) -> None:
+        self._brain._discard_decision_prefetch(reason)
+
+    def deterministic_fast_path(self, text: str, decision: RouteDecision) -> str | None:
+        return self._brain._deterministic_fast_path(text, decision)
+
+    def deterministic_answer(self, text: str, decision: RouteDecision) -> DeterministicAnswer | None:
+        return self._brain._deterministic_answer(text, decision)
+
+    def deterministic_answer_decision(self, answer: DeterministicAnswer) -> ConversationDecision:
+        return self._brain._deterministic_answer_decision(answer)
+
+    def identity_rule_decision(self) -> ConversationDecision:
+        return self._brain._identity_rule_decision()
+
+    def start_kb_prefetch(self, text: str) -> None:
+        self._brain._start_kb_prefetch(text)
+
+    def start_extraction_ahead(self, text: str, decision: RouteDecision) -> None:
+        self._brain._start_extraction_ahead(text, decision)
+
+    def start_speculative_reply(self, text: str, decision: RouteDecision) -> None:
+        self._brain._start_speculative_reply(text, decision)
+
+    async def take_decision(self, text: str) -> ConversationDecision | None:
+        return await self._brain._take_decision(text)
+
+    async def classify_turn(self, text: str) -> IntentClassification:
+        return await self._brain._classify_turn(text)
+
+    def apply_classification(
+        self, decision: RouteDecision, classification: IntentClassification,
+    ) -> RouteDecision:
+        return self._brain._apply_classification(decision, classification)
+
+    def hmm_affirm(self, text: str) -> str | None:
+        return self._brain._hmm_affirm(text)
+
+    def presence_check_only(self, text: str) -> bool:
+        return self._brain._presence_check_only(text)
+
+    def snapshot_context_clarification(self, text: str) -> None:
+        self._brain._snapshot_context_clarification(text)
+
+    async def say(self, text: str, *, guardrail_exempt: bool = False) -> TurnRecord | None:
+        return await self._brain._say(text, guardrail_exempt=guardrail_exempt)
 
 
 class ConversationBrain(FrameProcessor):
@@ -7497,376 +7603,27 @@ class ConversationBrain(FrameProcessor):
             # Language-rescue retention covers only speech AFTER the last
             # dispatched turn (identifier mode manages its own window).
             gate.clear_retained_audio()
-        decision = self._router.decide(
-            text,
-            active_workflow=self._active_workflow,
-            allow_affirm_entry=not self._workflow_ever_routed,
-            # A <=2-word reply while a question is pending routes to CHAT
-            # (short_answer_to_pending) instead of the canned clarification.
-            pending_kind=self._pending_ask().kind,
+        understanding_input = UnderstandingInput(
+            text=text, turn_timestamp=turn_timestamp, audio_started_at=audio_started_at,
+            completed_followup=completed_followup,
+            hold_trust_decision=self._hold_trust_decision,
+            time_context_enabled=self._time_context_enabled,
         )
-        if (
-            decision.kind == RouteKind.KNOWLEDGE
-            and self._runtime_context is not None
-            and asks_about_context_fact(text, self._runtime_context.prompt_values())
-        ):
-            # The caller is asking about their OWN facts ("what is my
-            # check-in date?"): the call context answers it. Tenant knowledge
-            # must neither hijack it (a generic check-in-policy article) nor
-            # fail it into the canned KB-miss phrase. prompt_values() already
-            # hides gated facts until the verification workflow succeeds.
-            decision = RouteDecision(
-                kind=RouteKind.CHAT, confidence=1.0,
-                reason="context_fact_question", considered_kb=True,
-            )
-        if (
-            decision.kind == RouteKind.KNOWLEDGE
-            and self._time_context_enabled
-            and asks_current_datetime(text)
-        ):
-            # "What is today's date?" is answered by the runtime's current
-            # date/time context — tenant knowledge would miss and dead-end
-            # in the canned KB-miss phrase.
-            decision = RouteDecision(
-                kind=RouteKind.CHAT, confidence=1.0,
-                reason="time_context_question", considered_kb=True,
-            )
-        # Deterministic guardrail check on the caller's words, BEFORE any
-        # understanding, tools, knowledge or generation. A blocked turn is
-        # recorded, answered with the localized safe reply and goes no
-        # further; the mandatory unsafe-tool rule keeps every tool call in
-        # this turn denied. Call-control/handoff still work — a caller who
-        # says a card number and asks to hang up gets both protections.
-        self._guardrails.begin_turn()
-        guard_input = self._guardrails.check_user_input(text)
-        if guard_input.blocked and decision.kind not in (
-            RouteKind.CALL_CONTROL, RouteKind.HANDOFF,
-        ):
-            self._naturalness.set_turn_criticality(True, "compliance_route")
-            # The blocked utterance enters the turn record and LLM history
-            # only in redacted form — a spoken card number must not resurface
-            # through conversation history in a later generation.
-            safe_text = self._guardrails.redact_for_persistence(text, record=False)
-            self._recorder.add_turn(TurnRecord(
-                role="user",
-                text=safe_text,
-                timestamp=turn_timestamp,
-                audio_started_at=audio_started_at,
-                route="guardrail",
-            ))
-            self._history.append({"role": "user", "content": safe_text})
-            del self._history[:-_HISTORY_MAX_TURNS]
-            # Early return: the dispatch-time merge marker must not survive a
-            # turn that was fully answered by the safe reply.
-            self._open_turn_text = self._open_turn_record = None
-            self._recorder.flush_event_soon(
-                "guardrail_blocked_turn",
-                stage="input",
-                rules=[h.rule.code for h in guard_input.hits],
-            )
-            await self._say(
-                guardrail_reply(guard_input.reply_key, self._conversation_language),
-                guardrail_exempt=True,
-            )
+        understanding_ports = _BrainUnderstandingPorts(self, UnderstandingCollaborators(
+            router=self._router, runtime_context=self._runtime_context,
+            guardrails=self._guardrails, goal_engine=self._goal_engine,
+            intent_pipeline=self._intent_pipeline, policy=self._policy,
+            identity=self._identity, naturalness=self._naturalness,
+        ))
+        understanding_result = await TurnUnderstanding().run(understanding_input, understanding_ports)
+        if understanding_result.handled:
             return
-        if decision.kind == RouteKind.KNOWLEDGE:
-            # Retrieval runs concurrently with the decision stage below; the
-            # embedding + pgvector round trip is otherwise pure serial time.
-            self._start_kb_prefetch(text)
-        if not completed_followup:
-            self._start_extraction_ahead(text, decision)
-        # Business understanding of the COMPLETED turn: deterministic platform
-        # commands were already decided above (and hang-up/DNC even earlier,
-        # per segment). Everything else runs Stage A — ONE structured Goal
-        # Engine call that decides intent, signal, identity/gate outcome,
-        # scope and slot observations under the bot's configured goals. On
-        # any engine failure the legacy hybrid pipeline (LLM classification →
-        # phrase fast path → regex signals) is the deterministic fallback,
-        # including the policy's regex preemption for pending identity /
-        # transaction-number answers.
-        classification: IntentClassification | None = None
-        orchestrated: ConversationDecision | None = None
-        fast_path: str | None = None
-        if decision.kind not in (
-            RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY,
-        ):
-            # An active deterministic workflow awaiting a matcher-backed
-            # identifier OUTRANKS Goal Engine scope guesses: a digit-dominant
-            # turn routes straight to the workflow — no decision request is
-            # spent on it, and no LLM classification can mark a dictated
-            # order/booking/phone number out_of_scope. Hang-up, DNC, safety
-            # and explicit transfer were all decided before this point and
-            # keep their higher priority.
-            if (
-                (self._identifier_payload(text) or self._identifier_confirmation_answer(text))
-                and self._active_workflow is not None
-                and decision.kind == RouteKind.WORKFLOW
-            ):
-                fast_path = "identifier_capture"
-                self._discard_decision_prefetch("identifier_capture")
-                self._recorder.add_event(
-                    "deterministic_fast_path", rule=fast_path,
-                )
-            else:
-                # Deterministic fast path: a turn the policy/parser resolves
-                # with high confidence against the CURRENT pending question (a
-                # clear yes/no identity answer, an explicit transaction
-                # reference, an accepted agent offer, a clear payment
-                # commitment/refusal) never pays the decision-LLM latency —
-                # the same deterministic handling the fallback path runs on
-                # consumes it directly. Ambiguous, compound or off-question
-                # turns return None here and are judged by the Goal Engine as
-                # before.
-                fast_path = self._deterministic_fast_path(text, decision)
-            if fast_path is None and (
-                answer := (self._deterministic_answer(text, decision)
-                           if self._pending_context_clarification is None else None)
-            ) is not None:
-                # The paused workflow question resolves this short reply
-                # deterministically (deterministic_answers): the workflow takes
-                # its edge / fills its slot without the decision LLM.
-                fast_path = "deterministic_answer"
-                self._discard_decision_prefetch("deterministic_answer")
-                self._recorder.add_event(
-                    "decision_skipped_deterministic",
-                    resolver=answer.resolver, ask_kind=answer.kind,
-                    signal=answer.signal,
-                    # Yes/no, option labels and authored edge tokens only —
-                    # never a spoken number, day or time.
-                    value=(
-                        answer.value if answer.kind in ("yes_no", "choice", ASK_KIND_HUB)
-                        else None
-                    ),
-                )
-                orchestrated = self._deterministic_answer_decision(answer)
-            elif fast_path is not None:
-                if fast_path != "identifier_capture":
-                    self._discard_decision_prefetch("deterministic_fast_path")
-                    self._recorder.add_event(
-                        "deterministic_fast_path", rule=fast_path,
-                    )
-                if self._policy is None and fast_path.startswith("identity_"):
-                    self._recorder.add_event(
-                        "identity_rule", outcome=fast_path,
-                        mode=self._identity.mode,
-                        explicit_asked=self._identity.explicit_asked,
-                    )
-                    if fast_path == "identity_confirmed":
-                        # The decision this rule stands in for; the turn
-                        # then runs exactly as a confirmed decision would.
-                        orchestrated = self._identity_rule_decision()
-                    else:
-                        decision = RouteDecision(
-                            kind=RouteKind.CHAT, confidence=1.0,
-                            reason="identity_explicit_reask", signal="affirm",
-                        )
-            else:
-                self._start_speculative_reply(text, decision)
-                orchestrated = await self._take_decision(text)
-            if orchestrated is not None:
-                # The decision carries language explicitly: what the caller
-                # spoke this turn and the language the reply MUST be in. The
-                # conversation language was already switched (per-turn) before
-                # dispatch, so responseLanguage is the post-switch locale.
-                orchestrated.user_language = (
-                    self._last_turn_detected_language
-                    or self._conversation_language
-                )
-                orchestrated.response_language = self._conversation_language
-                classification = self._intent_pipeline.from_decision(orchestrated)
-                self._recorder.add_event(
-                    "intent_classified", **classification.as_event()
-                )
-                decision = self._apply_classification(decision, classification)
-            elif fast_path is None and not self._goal_engine.enabled and not (
-                self._policy is not None and self._policy.preempts_turn(text)
-            ):
-                # Engine DISABLED: the hybrid classifier is the understanding
-                # layer, as before. When the engine is enabled but FAILED this
-                # turn, the deterministic regex signals take over directly —
-                # a second model call on top of a timed-out first one is how a
-                # slow provider turns into a doubled worst case.
-                classification = await self._classify_turn(text)
-                decision = self._apply_classification(decision, classification)
-        if orchestrated is not None:
-            # The validated decision is the single source of meaning for the
-            # turn — the regex bank must not resurrect a signal the decision
-            # layer did not issue (e.g. payment words inside an off-goal or
-            # injection utterance).
-            signal = classification.signal if classification is not None else None
-        else:
-            signal = (
-                (classification.signal if classification is not None else None)
-                or decision.signal
-                or classify_user_signal(text)
-                or self._hmm_affirm(text)
-            )
-        if signal == "hold" and classify_user_signal(text) != "hold":
-            # A model 'hold' is not acted on by itself. Honouring a wrong one
-            # makes the bot acknowledge and then WAIT in silence: on live
-            # MDND calls "Koi nahi hai sir" (an answer to "whom did you hand
-            # the order to?") and "haan bataiye kya bol rahe ho sir" (spoken
-            # right after the first hold acknowledgement — a hold loop) were
-            # both labelled hold. The command lexicon (ruko / hold on / line
-            # par raho / kat mat karo …) is the first corroboration.
-            #
-            # It is not the only one: callers mostly ask for TIME or say what
-            # they are doing ("जी, मुझे थोड़ा टाइम दीजिए, मैं देख रहा हूँ।",
-            # "can you just give me some time so that I can check the VID?",
-            # "Please stay on the line." — DEMO cv_274f233cec5a,
-            # cv_1f3a067e03ab: labelled hold at 0.98-0.99, dropped here, sent
-            # to the workflow as an unmatched answer, two "sorry, I did not
-            # understand" and then the ask's fallback edge). Such wording
-            # corroborates the label too, unless the same turn says the wait
-            # is refused, already over, or carries the answer
-            # (shared.orchestration.hold_intent).
-            source = "decision" if orchestrated is not None else "classifier"
-            confidence = getattr(
-                orchestrated if orchestrated is not None else classification,
-                "confidence", None,
-            )
-            try:
-                confidence = None if confidence is None else float(confidence)
-            except (TypeError, ValueError):
-                confidence = None
-            evidence = hold_evidence(text)
-            counter = hold_counter_evidence(text)
-            # Wording absent: only the decision layer's own confident,
-            # non-question reading is left. Recorded for every tenant
-            # (``would_trust``), acted on for a tenant that opted in.
-            would_trust = bool(
-                evidence is None and counter is None and orchestrated is not None
-                and confidence is not None and confidence >= _HOLD_TRUST_MIN_CONFIDENCE
-                and not looks_like_question(text)
-            )
-            if evidence is not None and counter is None and (
-                confidence is None or confidence >= _HOLD_LABEL_MIN_CONFIDENCE
-            ):
-                self._recorder.add_event(
-                    "hold_label_corroborated", source=source, evidence=evidence,
-                )
-            elif would_trust and self._hold_trust_decision:
-                self._recorder.add_event(
-                    "hold_label_corroborated", source=source, evidence="decision_trusted",
-                )
-            else:
-                self._recorder.add_event(
-                    "hold_label_rejected", source=source, evidence=evidence,
-                    counter=counter, would_trust=would_trust,
-                )
-                signal = None
-                if classification is not None:
-                    classification.signal = None
-        elif (
-            signal in (None, "question") and orchestrated is None and self._policy is None
-            and getattr(classification, "source", "regex") in ("regex", "none")
-        ):
-            # No model read this turn (the decision call failed, or the
-            # classifier ran out of its budget and fell back to regex), so
-            # there is no label to corroborate. Wording that asks the BOT for
-            # time or to stay on the line still means what it says (LOCAL
-            # voice run 2026-11-26: "जी मुझे थोड़ा टाइम दीजिए मैं देख रहा हूँ" at a
-            # Terminal ID ask, classifier timeout at 2.0 s → "sorry, I did
-            # not understand"). Bots with a domain policy keep their own
-            # reading: on a collections call "thoda time dijiye" asks for
-            # more time to pay. The regex 'question' shape does not stand in
-            # the way ("can you give me some time so that I can check?");
-            # a question ABOUT time ("kitna time lagega?") is no request.
-            explicit = explicit_wait_request(text)
-            if explicit is not None:
-                self._recorder.add_event(
-                    "hold_label_corroborated", source="wording", evidence=explicit,
-                )
-                signal = "hold"
-        # Opening fallback must see the semantic understanding, even when
-        # classification found no configured business intent to upgrade.
-        decision = replace(decision, signal=signal)
-        if (
-            self._pending_context_clarification is not None
-            and self._active_workflow is not None and self._policy is None
-            and orchestrated is not None and orchestrated.scope == SCOPE_IN
-            and orchestrated.confidence >= .85 and not orchestrated.context_question
-            and not orchestrated.needs_clarification
-            and orchestrated.requested_action == "continue_workflow"
-            and not orchestrated.tool_request
-            and decision.kind not in (
-                RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY,
-                RouteKind.KNOWLEDGE, RouteKind.TOOL,
-            )
-            and signal not in ("question", "hold", "stop", "wrong_person")
-            and not self._presence_check_only(text) and not looks_like_question(text)
-        ):
-            # The caller may abandon their side-question and explicitly
-            # answer the actual business question instead. Require a clear
-            # validated answer with substance; bare acknowledgements stay
-            # owned by the clarification and cannot grant business consent.
-            self._snapshot_context_clarification(text)
-            self._pending_context_clarification = None
-            decision = replace(
-                decision, kind=RouteKind.WORKFLOW, action=self._active_workflow,
-                reason="context_clarification_return_to_business",
-            )
-            self._recorder.add_event("context_clarification_return_to_business")
-        context_clarification_reply = bool(
-            self._pending_context_clarification is not None
-            and self._active_workflow is not None and self._policy is None
-            and decision.kind not in (
-                RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY,
-                RouteKind.TOOL, RouteKind.KNOWLEDGE,
-            )
-            and signal != "hold"
-            and signal not in ("stop", "wrong_person")
-            and not (decision.kind == RouteKind.WORKFLOW and decision.action
-                     and decision.action != self._active_workflow)
-            and not (classification is not None and classification.tool_name)
-            and not (orchestrated is not None and orchestrated.tool_request)
-            and not (orchestrated is not None and orchestrated.requested_action in (
-                "end_call", "escalate_to_human",
-            ))
-        )
-        if context_clarification_reply:
-            # The last audible question asked which event/person the caller
-            # meant. Even an affirmative cannot answer the business step
-            # underneath it. Control, scope and explicit tool routes retain
-            # their ordinary priority below.
-            decision = replace(
-                decision, kind=RouteKind.CHAT, action=None, signal="question",
-                reason="context_clarification_followup",
-            )
-            signal = "question"
-            if orchestrated is not None and orchestrated.scope == SCOPE_IN:
-                orchestrated = ConversationDecision(
-                    signal="question", confidence=orchestrated.confidence,
-                    context_question=True,
-                    needs_clarification=(orchestrated.needs_clarification
-                                         or not orchestrated.context_question
-                                         or self._presence_check_only(text)),
-                    next_action="answer", source=orchestrated.source,
-                )
-            classification = None
-        if (
-            self._active_workflow is not None and decision.kind == RouteKind.WORKFLOW
-            and orchestrated is not None
-            and not orchestrated.context_question
-            and (orchestrated.needs_clarification or orchestrated.decision in (
-                "ambiguous", "needs_clarification",
-            ))
-        ):
-            # A polarity label is not permission to advance when the same
-            # validated decision explicitly says the answer is unclear.
-            # Keep the pending step and its side effects untouched.
-            signal = None
-            decision = replace(
-                decision, kind=RouteKind.CHAT, signal=None,
-                reason="workflow_answer_ambiguous",
-            )
-            if classification is not None:
-                classification.signal = None
-            self._recorder.add_event("workflow_answer_needs_clarification")
-        decision = self._router.apply_entry_fallback(
-            decision, active_workflow=self._active_workflow,
-            allow_affirm_entry=not self._workflow_ever_routed,
-        )
+        decision = understanding_result.decision
+        classification = understanding_result.classification
+        orchestrated = understanding_result.orchestrated
+        signal = understanding_result.signal
+        fast_path = understanding_result.fast_path
+        context_clarification_reply = understanding_result.context_clarification_reply
         reanswer = self._closing_reanswer_option(orchestrated) if completed_followup else None
         if reanswer is not None and reanswer != (self._terminal_turn or {}).get("option"):
             # The caller answered the last question again, differently

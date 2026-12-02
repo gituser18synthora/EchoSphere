@@ -14,7 +14,10 @@ from tests.unit.test_core_purity import INDIC, TENANT_TOKENS, _code_strings
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BASELINE = pathlib.Path(__file__).with_name("core_ratchet_baseline.json")
-SIZE_TRACKED = {"voice_runtime/brain.py", "voice_runtime/call_policy.py"}
+SIZE_TRACKED = {
+    "voice_runtime/brain.py", "voice_runtime/call_policy.py",
+    "voice_runtime/turn_understanding.py",
+}
 EXCLUDED_PACKS = {"lang", "signals", "extensions"}
 EXTRA_TENANT_TOKENS = re.compile(r"\b(haier|jeeves|wordline|pristyn|zee5)\b", re.I)
 
