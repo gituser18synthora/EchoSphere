@@ -265,3 +265,5 @@ add("reply_begins_after_trailing_final", final(0, FIRST), final(80, TAIL),
     frame(190, "bot_start"), generation="blocked")
 add("reply_begins_before_trailing_final", final(0, FIRST), frame(75, "bot_start"),
     final(80, TAIL), frame(180, "bot_stop"), generation="blocked")
+add("recognizable_two_word_language_switch", final(0, "yes speaking", language="en-IN",
+    language_code="en-IN", language_probability=.95), languages=["hi-IN", "en-IN"])

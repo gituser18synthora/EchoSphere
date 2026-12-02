@@ -1,9 +1,11 @@
 """Scriptable peers for waits owned by a different task or subsystem."""
 import asyncio
+from dataclasses import asdict
 from types import SimpleNamespace
 
 from tests.unit.test_opening_affirm_and_language_rescue import _GateStub
 from voice_runtime.identifier_capture import IdentifierCapture
+from voice_runtime.transcript_gate import resolve_allowed_languages
 
 
 class Actors:
@@ -17,6 +19,9 @@ class Actors:
         if initial.get("identifier"):
             b._identifier_capture = IdentifierCapture("booking", "id", "code",
                 {"type": "regex", "pattern": r"^\d{6}$"}, started_at=self.loop.now)
+        if "languages" in initial:
+            b._config.languages = list(initial["languages"])
+            b._allowed_stt_languages = resolve_allowed_languages({}, b._config.languages)
         if initial.get("batch"):
             gate = _GateStub()
             gate.retained = (bytes(32000), 16000)
@@ -25,7 +30,7 @@ class Actors:
             if initial["batch"] == "mislabel":
                 b._config.language = b._conversation_language = "ml-IN"
                 b._config.languages = ["ml-IN", "en-IN", "hi-IN"]
-                b._allowed_stt_languages = {"ml", "en", "hi"}
+                b._allowed_stt_languages = resolve_allowed_languages({}, b._config.languages)
         if initial.get("generation") == "workflow":
             b._workflows = SimpleNamespace(rollback_last_turn=self.rollback)
         if initial.get("finish_during_cancel"):
@@ -108,7 +113,8 @@ class Actors:
             short_final_context=lambda text: context or self.b._short_barge_in_context(text),
             on_confirmed=lambda why, age: self.loop.note("barge.confirm", why, age),
             on_provisional_change=lambda *args: self.loop.note("barge.provisional", *args),
-            on_suppressed=lambda *args: self.loop.note("barge.suppress", *args),
+            on_suppressed=lambda arbiter, age, level, enforced: self.loop.note(
+                "barge.suppress", arbiter, age, asdict(level), enforced),
         )
 
         async def confirmed():

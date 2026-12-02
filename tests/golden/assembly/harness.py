@@ -42,7 +42,13 @@ def isolated(loop):
             return original(file, *args, **kwargs)
         return guarded
 
+    # The dataclass captured time.time at import, before the scoped clock patch.
+    def turn_record(**fields):
+        fields.setdefault("timestamp", loop.wall())
+        return TurnRecord(**fields)
+
     with ExitStack() as stack:
+        stack.enter_context(patch.object(runtime, "TurnRecord", turn_record))
         for module, name in ((socket.socket, "connect"), (socket.socket, "connect_ex"),
                              (socket, "getaddrinfo"), (Pool, "connect"), (sqlite3, "connect"), (time, "sleep")):
             stack.enter_context(patch.object(module, name, deny(name)))
@@ -167,8 +173,9 @@ class Replay:
             "closing": b._closing, "open": b._open_turn_text, "reply_audio": b._reply_audio_started,
             "question": b._pending_workflow_question, "workflow": b._active_workflow,
             "clarification": deepcopy(b._pending_context_clarification), "language": b._conversation_language,
+            "generation": self.loop.tasks.get(b._generation),
             "missing": b._pending_missing_stt_generation, "history": deepcopy(b._history),
-            "turns": [[t.role, t.text, t.audio_started_at] for t in b._recorder.turns],
+            "turns": [[t.role, t.text, t.timestamp, t.audio_started_at] for t in b._recorder.turns],
             "open_record_in_turns": any(t is b._open_turn_record for t in b._recorder.turns),
             "pending_ask": deepcopy(b._pending_ask_shape), "reply": b._last_bot_reply,
             "greeting_heard": (b._opening_greeting or {}).get("heard"),
