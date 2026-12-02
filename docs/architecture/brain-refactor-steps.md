@@ -1181,6 +1181,18 @@ is one new recorder event per turn.
 
 **Codex report:**
 
+```text
+Commits: 73bb692d test: classify fork ambience gaps as timing checks
+Item 1 consumer report: docs/architecture/turn-understanding-event-consumers.md lists every direct reader, forwarding function and UI/billing boundary.
+Consumers: runtime recording.finalize/_write_control_plane_row; post_call processor._workflow_position/enqueue_post_call/_load_transcript_doc/process_memory_row; analyzer.analyze_call/_fact_events_block.
+Consumers: backend transcripts.find_transcript_doc/ui_turns/_add_playback_timing; conversations.get_conversation; exports.export_conversation_transcript; ai_health._read_events/probe_ai_latency; backfill_conversation_call_ids._call_id_map.
+Unknown kinds persist as raw Mongo diagnostics, but semantic readers filter by kind; API/export/UI projections contain no raw events; billing uses separate SQL usage rows.
+Consumer gate: PASS; turn_understanding would not be counted, displayed or billed by any reader.
+Commands run: pytest tests/unit tests/golden --collect-only -q -m timing → 128 selected, 9939 deselected, 6.22s.
+Tests edited: test_background_ambience.py changes only the requested fork timing parameter marker; assertions unchanged.
+Unsure about: none at consumer gate; runtime trace and validation pending.
+```
+
 **Review:**
 
 ---
