@@ -86804,6 +86804,814 @@
           "guardrail_turn_blocked": true
         }
       }
+    },
+    {
+      "input": {
+        "name": "review_entry_reprompt_decision",
+        "text": "I was in the kitchen",
+        "script": "english",
+        "language": "en-IN",
+        "utterance_type": "short_answer",
+        "active": false,
+        "policy": false,
+        "pending": "none",
+        "engine": "decision",
+        "decision": {
+          "signal": null,
+          "scope": "in_scope",
+          "confidence": 0.95,
+          "next_action": "answer"
+        },
+        "intents": [
+          {
+            "name": "opening_confirmation",
+            "samples": [
+              "haan"
+            ],
+            "route": "workflow:wf-x",
+            "confidence_threshold": 0.7,
+            "fallback_behavior": "clarify"
+          }
+        ]
+      },
+      "expected": {
+        "pending_kind": "yes_no",
+        "events": [
+          {
+            "event": "intent_classified",
+            "intent": null,
+            "signal": null,
+            "confidence": 0.95,
+            "entities": {},
+            "requires_tool": false,
+            "tool": null,
+            "interrupts_flow": false,
+            "below_threshold": false,
+            "source": "goal_engine",
+            "context_question": false
+          },
+          {
+            "event": "turn_understanding",
+            "decided_by": "entry_fallback",
+            "stages": [
+              {
+                "stage": "route",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "initial_route"
+              },
+              {
+                "stage": "guardrail",
+                "outcome": "passed",
+                "source": "guardrail",
+                "reason": "allowed_or_control_exempt"
+              },
+              {
+                "stage": "identifier_capture",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "not_identifier_pending"
+              },
+              {
+                "stage": "deterministic_fast_path",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "policy_or_identity_rule"
+              },
+              {
+                "stage": "deterministic_answer",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "no_pending_answer"
+              },
+              {
+                "stage": "decision_engine",
+                "outcome": "decided",
+                "source": "decision_engine",
+                "reason": "decision_or_unavailable"
+              },
+              {
+                "stage": "hold_reconciliation",
+                "outcome": "passed",
+                "source": "hold_wording",
+                "reason": "no_uncorroborated_hold"
+              },
+              {
+                "stage": "context_clarification_return",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_return_to_business"
+              },
+              {
+                "stage": "context_clarification_followup",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_clarification_reply"
+              },
+              {
+                "stage": "ambiguous_workflow_answer",
+                "outcome": "passed",
+                "source": "decision_engine",
+                "reason": "no_ambiguous_workflow_answer"
+              },
+              {
+                "stage": "entry_fallback",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "entry_reprompt_or_unchanged"
+              }
+            ],
+            "overruled": [
+              {
+                "stage": "route",
+                "by": "decision_engine"
+              },
+              {
+                "stage": "decision_engine",
+                "by": "entry_fallback"
+              }
+            ]
+          }
+        ],
+        "decision_llm": true,
+        "fallback_classifier": false,
+        "understanding": {
+          "route": "clarify",
+          "reason": "entry_reprompt",
+          "signal": null,
+          "action": "repeat_entry_question"
+        },
+        "caller_route": "clarify",
+        "caller_signal": null,
+        "bot_text": [
+          "Sorry, I couldn't understand that. How can I help you today?"
+        ],
+        "tool_calls": 0,
+        "calls": [
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "guardrails.begin_turn",
+            "arguments": {}
+          },
+          {
+            "method": "guardrails.check_user_input",
+            "arguments": {
+              "text": "I was in the kitchen"
+            }
+          },
+          {
+            "method": "brain._start_extraction_ahead",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "brain._start_speculative_reply",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "intent_pipeline.from_decision",
+            "arguments": {
+              "decision": {
+                "intent": null,
+                "signal": null,
+                "decision": null,
+                "option": null,
+                "option_stated": false,
+                "scope": "in_scope",
+                "confidence": 0.95,
+                "reason": "",
+                "slots": {},
+                "next_action": "answer",
+                "tool_request": null,
+                "needs_clarification": false,
+                "context_question": false,
+                "correction": null,
+                "response_text": "",
+                "user_language": "en-IN",
+                "response_language": "en-IN",
+                "source": "llm",
+                "requested_action": "answer"
+              }
+            }
+          },
+          {
+            "method": "goal_session.apply",
+            "arguments": {
+              "decision": {
+                "intent": null,
+                "signal": null,
+                "decision": null,
+                "option": null,
+                "option_stated": false,
+                "scope": "in_scope",
+                "confidence": 0.95,
+                "reason": "",
+                "slots": {},
+                "next_action": "answer",
+                "tool_request": null,
+                "needs_clarification": false,
+                "context_question": false,
+                "correction": null,
+                "response_text": "",
+                "user_language": "en-IN",
+                "response_language": "en-IN",
+                "source": "llm",
+                "requested_action": "answer"
+              }
+            }
+          },
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "brain._run_intent_tool",
+            "arguments": {
+              "classification": {
+                "intent": null,
+                "signal": null,
+                "confidence": 0.95,
+                "entities": {},
+                "requires_tool": false,
+                "tool_name": null,
+                "should_interrupt_current_flow": false,
+                "below_threshold": false,
+                "source": "goal_engine",
+                "raw": null,
+                "context_question": false
+              }
+            }
+          },
+          {
+            "method": "brain._say",
+            "arguments": {
+              "text": "Sorry, I couldn't understand that. How can I help you today?",
+              "guardrail_exempt": false,
+              "authored": true
+            }
+          }
+        ],
+        "downstream": {
+          "workflow": [],
+          "reply_llm": [],
+          "tools": []
+        },
+        "state": {
+          "caller_turn": {
+            "role": "user",
+            "text": "I was in the kitchen",
+            "route": "clarify",
+            "kb_used": false,
+            "kb_sources": []
+          },
+          "history_tail": [
+            {
+              "role": "user",
+              "content": "I was in the kitchen"
+            },
+            {
+              "role": "assistant",
+              "content": "Sorry, I couldn't understand that. How can I help you today?"
+            }
+          ],
+          "open_turn_text": "I was in the kitchen",
+          "open_turn_record_is_none": false,
+          "pending_context_clarification": null,
+          "guardrail_turn_blocked": false
+        }
+      }
+    },
+    {
+      "input": {
+        "name": "review_entry_reprompt_failed",
+        "text": "I was in the kitchen",
+        "script": "english",
+        "language": "en-IN",
+        "utterance_type": "short_answer",
+        "active": false,
+        "policy": false,
+        "pending": "none",
+        "engine": "failed",
+        "decision": {
+          "signal": null,
+          "scope": "in_scope",
+          "confidence": 0.95,
+          "next_action": "answer"
+        },
+        "intents": [
+          {
+            "name": "opening_confirmation",
+            "samples": [
+              "haan"
+            ],
+            "route": "workflow:wf-x",
+            "confidence_threshold": 0.7,
+            "fallback_behavior": "clarify"
+          }
+        ]
+      },
+      "expected": {
+        "pending_kind": "yes_no",
+        "events": [
+          {
+            "event": "turn_understanding",
+            "decided_by": "entry_fallback",
+            "stages": [
+              {
+                "stage": "route",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "initial_route"
+              },
+              {
+                "stage": "guardrail",
+                "outcome": "passed",
+                "source": "guardrail",
+                "reason": "allowed_or_control_exempt"
+              },
+              {
+                "stage": "identifier_capture",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "not_identifier_pending"
+              },
+              {
+                "stage": "deterministic_fast_path",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "policy_or_identity_rule"
+              },
+              {
+                "stage": "deterministic_answer",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "no_pending_answer"
+              },
+              {
+                "stage": "decision_engine",
+                "outcome": "passed",
+                "source": "decision_engine",
+                "reason": "decision_or_unavailable"
+              },
+              {
+                "stage": "regex_signal_fallback",
+                "outcome": "passed",
+                "source": "regex_or_hmm",
+                "reason": "signal_fallback_or_upstream_label"
+              },
+              {
+                "stage": "hold_reconciliation",
+                "outcome": "passed",
+                "source": "hold_wording",
+                "reason": "no_uncorroborated_hold"
+              },
+              {
+                "stage": "wording_only_wait",
+                "outcome": "passed",
+                "source": "wording",
+                "reason": "no_explicit_wait"
+              },
+              {
+                "stage": "context_clarification_return",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_return_to_business"
+              },
+              {
+                "stage": "context_clarification_followup",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_clarification_reply"
+              },
+              {
+                "stage": "ambiguous_workflow_answer",
+                "outcome": "passed",
+                "source": "decision_engine",
+                "reason": "no_ambiguous_workflow_answer"
+              },
+              {
+                "stage": "entry_fallback",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "entry_reprompt_or_unchanged"
+              }
+            ],
+            "overruled": [
+              {
+                "stage": "route",
+                "by": "entry_fallback"
+              }
+            ]
+          }
+        ],
+        "decision_llm": true,
+        "fallback_classifier": false,
+        "understanding": {
+          "route": "clarify",
+          "reason": "entry_reprompt",
+          "signal": null,
+          "action": "repeat_entry_question"
+        },
+        "caller_route": "clarify",
+        "caller_signal": null,
+        "bot_text": [
+          "Sorry, I couldn't understand that. How can I help you today?"
+        ],
+        "tool_calls": 0,
+        "calls": [
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "guardrails.begin_turn",
+            "arguments": {}
+          },
+          {
+            "method": "guardrails.check_user_input",
+            "arguments": {
+              "text": "I was in the kitchen"
+            }
+          },
+          {
+            "method": "brain._start_extraction_ahead",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "brain._start_speculative_reply",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "brain._say",
+            "arguments": {
+              "text": "Sorry, I couldn't understand that. How can I help you today?",
+              "guardrail_exempt": false,
+              "authored": true
+            }
+          }
+        ],
+        "downstream": {
+          "workflow": [],
+          "reply_llm": [],
+          "tools": []
+        },
+        "state": {
+          "caller_turn": {
+            "role": "user",
+            "text": "I was in the kitchen",
+            "route": "clarify",
+            "kb_used": false,
+            "kb_sources": []
+          },
+          "history_tail": [
+            {
+              "role": "user",
+              "content": "I was in the kitchen"
+            },
+            {
+              "role": "assistant",
+              "content": "Sorry, I couldn't understand that. How can I help you today?"
+            }
+          ],
+          "open_turn_text": "I was in the kitchen",
+          "open_turn_record_is_none": false,
+          "pending_context_clarification": null,
+          "guardrail_turn_blocked": false
+        }
+      }
+    },
+    {
+      "input": {
+        "name": "review_entry_reprompt_disabled",
+        "text": "I was in the kitchen",
+        "script": "english",
+        "language": "en-IN",
+        "utterance_type": "short_answer",
+        "active": false,
+        "policy": false,
+        "pending": "none",
+        "engine": "disabled",
+        "decision": {
+          "signal": null,
+          "scope": "in_scope",
+          "confidence": 0.95,
+          "next_action": "answer"
+        },
+        "intents": [
+          {
+            "name": "opening_confirmation",
+            "samples": [
+              "haan"
+            ],
+            "route": "workflow:wf-x",
+            "confidence_threshold": 0.7,
+            "fallback_behavior": "clarify"
+          }
+        ]
+      },
+      "expected": {
+        "pending_kind": "yes_no",
+        "events": [
+          {
+            "event": "intent_classified",
+            "intent": null,
+            "signal": null,
+            "confidence": 0.95,
+            "entities": {},
+            "requires_tool": false,
+            "tool": null,
+            "interrupts_flow": false,
+            "below_threshold": false,
+            "source": "llm",
+            "context_question": false
+          },
+          {
+            "event": "turn_understanding",
+            "decided_by": "entry_fallback",
+            "stages": [
+              {
+                "stage": "route",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "initial_route"
+              },
+              {
+                "stage": "guardrail",
+                "outcome": "passed",
+                "source": "guardrail",
+                "reason": "allowed_or_control_exempt"
+              },
+              {
+                "stage": "identifier_capture",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "not_identifier_pending"
+              },
+              {
+                "stage": "deterministic_fast_path",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "policy_or_identity_rule"
+              },
+              {
+                "stage": "deterministic_answer",
+                "outcome": "passed",
+                "source": "deterministic",
+                "reason": "no_pending_answer"
+              },
+              {
+                "stage": "decision_engine",
+                "outcome": "passed",
+                "source": "decision_engine",
+                "reason": "decision_or_unavailable"
+              },
+              {
+                "stage": "fallback_classifier",
+                "outcome": "decided",
+                "source": "classifier",
+                "reason": "classification"
+              },
+              {
+                "stage": "regex_signal_fallback",
+                "outcome": "passed",
+                "source": "regex_or_hmm",
+                "reason": "signal_fallback_or_upstream_label"
+              },
+              {
+                "stage": "hold_reconciliation",
+                "outcome": "passed",
+                "source": "hold_wording",
+                "reason": "no_uncorroborated_hold"
+              },
+              {
+                "stage": "context_clarification_return",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_return_to_business"
+              },
+              {
+                "stage": "context_clarification_followup",
+                "outcome": "passed",
+                "source": "context",
+                "reason": "no_clarification_reply"
+              },
+              {
+                "stage": "ambiguous_workflow_answer",
+                "outcome": "passed",
+                "source": "decision_engine",
+                "reason": "no_ambiguous_workflow_answer"
+              },
+              {
+                "stage": "entry_fallback",
+                "outcome": "decided",
+                "source": "router",
+                "reason": "entry_reprompt_or_unchanged"
+              }
+            ],
+            "overruled": [
+              {
+                "stage": "route",
+                "by": "fallback_classifier"
+              },
+              {
+                "stage": "fallback_classifier",
+                "by": "entry_fallback"
+              }
+            ]
+          }
+        ],
+        "decision_llm": false,
+        "fallback_classifier": true,
+        "understanding": {
+          "route": "clarify",
+          "reason": "entry_reprompt",
+          "signal": null,
+          "action": "repeat_entry_question"
+        },
+        "caller_route": "clarify",
+        "caller_signal": null,
+        "bot_text": [
+          "Sorry, I couldn't understand that. How can I help you today?"
+        ],
+        "tool_calls": 0,
+        "calls": [
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "guardrails.begin_turn",
+            "arguments": {}
+          },
+          {
+            "method": "guardrails.check_user_input",
+            "arguments": {
+              "text": "I was in the kitchen"
+            }
+          },
+          {
+            "method": "brain._start_extraction_ahead",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "brain._start_speculative_reply",
+            "arguments": {
+              "text": "I was in the kitchen",
+              "route": {
+                "kind": "chat",
+                "confidence": 0.6,
+                "reason": "default_chat",
+                "action": null,
+                "intent": null,
+                "considered_kb": true,
+                "signal": null
+              }
+            }
+          },
+          {
+            "method": "naturalness.set_turn_criticality",
+            "arguments": {
+              "critical": false,
+              "reason": ""
+            }
+          },
+          {
+            "method": "brain._run_intent_tool",
+            "arguments": {
+              "classification": {
+                "intent": null,
+                "signal": null,
+                "confidence": 0.95,
+                "entities": {},
+                "requires_tool": false,
+                "tool_name": null,
+                "should_interrupt_current_flow": false,
+                "below_threshold": false,
+                "source": "llm",
+                "raw": {
+                  "signal": null,
+                  "scope": "in_scope",
+                  "confidence": 0.95,
+                  "next_action": "answer"
+                },
+                "context_question": false
+              }
+            }
+          },
+          {
+            "method": "brain._say",
+            "arguments": {
+              "text": "Sorry, I couldn't understand that. How can I help you today?",
+              "guardrail_exempt": false,
+              "authored": true
+            }
+          }
+        ],
+        "downstream": {
+          "workflow": [],
+          "reply_llm": [],
+          "tools": []
+        },
+        "state": {
+          "caller_turn": {
+            "role": "user",
+            "text": "I was in the kitchen",
+            "route": "clarify",
+            "kb_used": false,
+            "kb_sources": []
+          },
+          "history_tail": [
+            {
+              "role": "user",
+              "content": "I was in the kitchen"
+            },
+            {
+              "role": "assistant",
+              "content": "Sorry, I couldn't understand that. How can I help you today?"
+            }
+          ],
+          "open_turn_text": "I was in the kitchen",
+          "open_turn_record_is_none": false,
+          "pending_context_clarification": null,
+          "guardrail_turn_blocked": false
+        }
+      }
     }
   ]
 }

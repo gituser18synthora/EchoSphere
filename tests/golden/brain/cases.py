@@ -369,6 +369,23 @@ def _review_regressions() -> list[dict]:
     return cases
 
 
+def _entry_reprompt_cases() -> list[dict]:
+    """Freeze unclear opening replies before the trace-summary rework."""
+    opening_intents = [{
+        "name": "opening_confirmation", "samples": ["haan"],
+        "route": "workflow:wf-x", "confidence_threshold": 0.7,
+        "fallback_behavior": "clarify",
+    }]
+    return [_case(
+        f"review_entry_reprompt_{engine}", "I was in the kitchen",
+        "english", "short_answer", engine=engine,
+        intents=deepcopy(opening_intents), decision={
+            "signal": None, "scope": "in_scope", "confidence": 0.95,
+            "next_action": "answer",
+        },
+    ) for engine in ("decision", "failed", "disabled")]
+
+
 CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
          + _review_regressions() + hold_cases(_case) + return_cases(_case)
          + followup_cases(_case) + misc_cases(_case) + rollback_cases(_case)
@@ -380,7 +397,7 @@ CASES = (_matrix() + _comment_cases() + _hold_boundaries() + _focused_branches()
                   "content": f"Earlier conversation turn {index}"}
                  for index in range(40)
              ]},
-         )] + wait_cases(_case))
+         )] + wait_cases(_case) + _entry_reprompt_cases())
 
 
 def cases() -> list[dict]:
