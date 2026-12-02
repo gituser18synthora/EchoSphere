@@ -133,12 +133,43 @@ class UnderstandingPorts(Protocol):
     def flush_event_soon(self, kind: str, **data: Any) -> None: ...
 
 
+class _UnderstandingTrace:
+    """Authored diagnostic labels only; never retain caller/model payloads."""
+
+    def __init__(self) -> None:
+        self.stages: list[dict[str, str]] = []
+        self.overruled: list[dict[str, str]] = []
+        self.decided_by: str | None = None
+        self.decision_latency_ms: float | None = None
+        self.classifier_latency_ms: float | None = None
+
+    def add(self, stage: str, decided: bool, source: str, reason: str) -> None:
+        self.stages.append({
+            "stage": stage, "outcome": "decided" if decided else "passed",
+            "source": source, "reason": reason,
+        })
+        if decided:
+            if self.decided_by is not None:
+                self.overruled.append({"stage": self.decided_by, "by": stage})
+            self.decided_by = stage
+
+    def as_event(self) -> dict[str, Any]:
+        return {
+            "decided_by": self.decided_by,
+            "stages": self.stages,
+            "overruled": self.overruled,
+            "decision_latency_ms": self.decision_latency_ms,
+            "classifier_latency_ms": self.classifier_latency_ms,
+        }
+
+
 class TurnUnderstanding:
     async def run(self, turn: UnderstandingInput, ports: UnderstandingPorts) -> UnderstandingResult:
         text = turn.text
         collaborators = ports.collaborators
-        decision = self._route(turn, ports, collaborators)
-        if await self._guardrail(turn, ports, collaborators, decision):
+        trace = _UnderstandingTrace()
+        decision = self._route(turn, ports, collaborators, trace)
+        if await self._guardrail(turn, ports, collaborators, decision, trace):
             return UnderstandingResult(
                 decision=decision, classification=None, orchestrated=None,
                 signal=None, fast_path=None,
@@ -151,20 +182,21 @@ class TurnUnderstanding:
         if not turn.completed_followup:
             ports.start_extraction_ahead(text, decision)
         decision, classification, orchestrated, fast_path = await self._understand(
-            turn, ports, collaborators, decision,
+            turn, ports, collaborators, decision, trace,
         )
         decision, classification, signal = self._reconcile_signal(
-            turn, ports, collaborators, decision, classification, orchestrated,
+            turn, ports, collaborators, decision, classification, orchestrated, trace,
         )
         (
             decision, classification, orchestrated, signal, context_clarification_reply,
         ) = self._resolve_clarification(
-            turn, ports, collaborators, decision, classification, orchestrated, signal,
+            turn, ports, collaborators, decision, classification, orchestrated, signal, trace,
         )
         decision = collaborators.router.apply_entry_fallback(
             decision, active_workflow=ports.active_workflow,
             allow_affirm_entry=not ports.workflow_ever_routed,
         )
+        trace.add("entry_fallback", decision.reason == "entry_reprompt", "router", "entry_reprompt_or_unchanged")
         return UnderstandingResult(
             decision=decision, classification=classification, orchestrated=orchestrated,
             signal=signal, fast_path=fast_path,
@@ -173,7 +205,7 @@ class TurnUnderstanding:
 
     def _route(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
-        collaborators: UnderstandingCollaborators,
+        collaborators: UnderstandingCollaborators, trace: _UnderstandingTrace,
     ) -> RouteDecision:
         text = turn.text
         decision = collaborators.router.decide(
@@ -184,6 +216,7 @@ class TurnUnderstanding:
             # (short_answer_to_pending) instead of the canned clarification.
             pending_kind=ports.pending_ask().kind,
         )
+        trace.add("route", True, "router", "initial_route")
         if (
             decision.kind == RouteKind.KNOWLEDGE
             and collaborators.runtime_context is not None
@@ -198,6 +231,7 @@ class TurnUnderstanding:
                 kind=RouteKind.CHAT, confidence=1.0,
                 reason="context_fact_question", considered_kb=True,
             )
+            trace.add("route", True, "runtime_context", "context_fact_question")
         if (
             decision.kind == RouteKind.KNOWLEDGE
             and turn.time_context_enabled
@@ -210,11 +244,13 @@ class TurnUnderstanding:
                 kind=RouteKind.CHAT, confidence=1.0,
                 reason="time_context_question", considered_kb=True,
             )
+            trace.add("route", True, "time_context", "time_context_question")
         return decision
 
     async def _guardrail(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
         collaborators: UnderstandingCollaborators, decision: RouteDecision,
+        trace: _UnderstandingTrace,
     ) -> bool | None:
         text = turn.text
         # Deterministic guardrail check on the caller's words, BEFORE any
@@ -228,6 +264,7 @@ class TurnUnderstanding:
         if guard_input.blocked and decision.kind not in (
             RouteKind.CALL_CONTROL, RouteKind.HANDOFF,
         ):
+            trace.add("guardrail", True, "guardrail", "blocked")
             collaborators.naturalness.set_turn_criticality(True, "compliance_route")
             # The blocked utterance enters the turn record and LLM history
             # only in redacted form — a spoken card number must not resurface
@@ -255,10 +292,12 @@ class TurnUnderstanding:
                 guardrail_exempt=True,
             )
             return True
+        trace.add("guardrail", False, "guardrail", "allowed_or_control_exempt")
 
     async def _understand(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
         collaborators: UnderstandingCollaborators, decision: RouteDecision,
+        trace: _UnderstandingTrace,
     ) -> tuple[RouteDecision, IntentClassification | None, ConversationDecision | None, str | None]:
         text = turn.text
         # Business understanding of the COMPLETED turn: deterministic platform
@@ -288,12 +327,14 @@ class TurnUnderstanding:
                 and ports.active_workflow is not None
                 and decision.kind == RouteKind.WORKFLOW
             ):
+                trace.add("identifier_capture", True, "deterministic", "identifier_pending")
                 fast_path = "identifier_capture"
                 ports.discard_decision_prefetch("identifier_capture")
                 ports.add_event(
                     "deterministic_fast_path", rule=fast_path,
                 )
             else:
+                trace.add("identifier_capture", False, "deterministic", "not_identifier_pending")
                 # Deterministic fast path: a turn the policy/parser resolves
                 # with high confidence against the CURRENT pending question (a
                 # clear yes/no identity answer, an explicit transaction
@@ -304,10 +345,12 @@ class TurnUnderstanding:
                 # turns return None here and are judged by the Goal Engine as
                 # before.
                 fast_path = ports.deterministic_fast_path(text, decision)
+                trace.add("deterministic_fast_path", fast_path is not None, "deterministic", "policy_or_identity_rule")
             if fast_path is None and (
                 answer := (ports.deterministic_answer(text, decision)
                            if ports.pending_context_clarification is None else None)
             ) is not None:
+                trace.add("deterministic_answer", True, "deterministic", "pending_answer")
                 # The paused workflow question resolves this short reply
                 # deterministically (deterministic_answers): the workflow takes
                 # its edge / fills its slot without the decision LLM.
@@ -326,12 +369,14 @@ class TurnUnderstanding:
                 )
                 orchestrated = ports.deterministic_answer_decision(answer)
             elif fast_path is not None:
+                trace.add("deterministic_answer", False, "deterministic", "fast_path_already_decided")
                 if fast_path != "identifier_capture":
                     ports.discard_decision_prefetch("deterministic_fast_path")
                     ports.add_event(
                         "deterministic_fast_path", rule=fast_path,
                     )
                 if collaborators.policy is None and fast_path.startswith("identity_"):
+                    trace.add("identity_rule", True, "identity", "identity_rule")
                     ports.add_event(
                         "identity_rule", outcome=fast_path,
                         mode=collaborators.identity.mode,
@@ -346,9 +391,14 @@ class TurnUnderstanding:
                             kind=RouteKind.CHAT, confidence=1.0,
                             reason="identity_explicit_reask", signal="affirm",
                         )
+                else:
+                    trace.add("identity_rule", False, "identity", "not_identity_rule")
             else:
+                trace.add("deterministic_answer", False, "deterministic", "no_pending_answer")
                 ports.start_speculative_reply(text, decision)
                 orchestrated = await ports.take_decision(text)
+                trace.decision_latency_ms = getattr(orchestrated, "latency_ms", None)
+                trace.add("decision_engine", orchestrated is not None, "decision_engine", "decision_or_unavailable")
             if orchestrated is not None:
                 # The decision carries language explicitly: what the caller
                 # spoke this turn and the language the reply MUST be in. The
@@ -373,6 +423,8 @@ class TurnUnderstanding:
                 # a second model call on top of a timed-out first one is how a
                 # slow provider turns into a doubled worst case.
                 classification = await ports.classify_turn(text)
+                trace.classifier_latency_ms = classification.latency_ms
+                trace.add("fallback_classifier", True, "classifier", "classification")
                 decision = ports.apply_classification(decision, classification)
         return decision, classification, orchestrated, fast_path
 
@@ -380,6 +432,7 @@ class TurnUnderstanding:
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
         collaborators: UnderstandingCollaborators, decision: RouteDecision,
         classification: IntentClassification | None, orchestrated: ConversationDecision | None,
+        trace: _UnderstandingTrace,
     ) -> tuple[RouteDecision, IntentClassification | None, str | None]:
         text = turn.text
         if orchestrated is not None:
@@ -394,6 +447,11 @@ class TurnUnderstanding:
                 or decision.signal
                 or classify_user_signal(text)
                 or ports.hmm_affirm(text)
+            )
+            trace.add(
+                "regex_signal_fallback", bool(signal) and not (
+                    (classification.signal if classification is not None else None) or decision.signal
+                ), "regex_or_hmm", "signal_fallback_or_upstream_label",
             )
         if signal == "hold" and classify_user_signal(text) != "hold":
             # A model 'hold' is not acted on by itself. Honouring a wrong one
@@ -439,10 +497,12 @@ class TurnUnderstanding:
                 ports.add_event(
                     "hold_label_corroborated", source=source, evidence=evidence,
                 )
+                trace.add("hold_reconciliation", False, "hold_wording", "hold_label_corroborated")
             elif would_trust and turn.hold_trust_decision:
                 ports.add_event(
                     "hold_label_corroborated", source=source, evidence="decision_trusted",
                 )
+                trace.add("hold_reconciliation", False, "hold_trust", "hold_label_trusted")
             else:
                 ports.add_event(
                     "hold_label_rejected", source=source, evidence=evidence,
@@ -451,10 +511,12 @@ class TurnUnderstanding:
                 signal = None
                 if classification is not None:
                     classification.signal = None
+                trace.add("hold_reconciliation", True, "hold_wording", "hold_label_rejected")
         elif (
             signal in (None, "question") and orchestrated is None and collaborators.policy is None
             and getattr(classification, "source", "regex") in ("regex", "none")
         ):
+            trace.add("hold_reconciliation", False, "hold_wording", "no_uncorroborated_hold")
             # No model read this turn (the decision call failed, or the
             # classifier ran out of its budget and fell back to regex), so
             # there is no label to corroborate. Wording that asks the BOT for
@@ -472,6 +534,11 @@ class TurnUnderstanding:
                     "hold_label_corroborated", source="wording", evidence=explicit,
                 )
                 signal = "hold"
+                trace.add("wording_only_wait", True, "wording", "explicit_wait")
+            else:
+                trace.add("wording_only_wait", False, "wording", "no_explicit_wait")
+        else:
+            trace.add("hold_reconciliation", False, "hold_wording", "no_uncorroborated_hold")
         # Opening fallback must see the semantic understanding, even when
         # classification found no configured business intent to upgrade.
         decision = replace(decision, signal=signal)
@@ -482,6 +549,7 @@ class TurnUnderstanding:
         collaborators: UnderstandingCollaborators, decision: RouteDecision,
         classification: IntentClassification | None, orchestrated: ConversationDecision | None,
         signal: str | None,
+        trace: _UnderstandingTrace,
     ) -> tuple[
         RouteDecision, IntentClassification | None, ConversationDecision | None, str | None, bool,
     ]:
@@ -512,6 +580,9 @@ class TurnUnderstanding:
                 reason="context_clarification_return_to_business",
             )
             ports.add_event("context_clarification_return_to_business")
+            trace.add("context_clarification_return", True, "context", "return_to_business")
+        else:
+            trace.add("context_clarification_return", False, "context", "no_return_to_business")
         context_clarification_reply = bool(
             ports.pending_context_clarification is not None
             and ports.active_workflow is not None and collaborators.policy is None
@@ -549,6 +620,9 @@ class TurnUnderstanding:
                     next_action="answer", source=orchestrated.source,
                 )
             classification = None
+            trace.add("context_clarification_followup", True, "context", "clarification_owns_reply")
+        else:
+            trace.add("context_clarification_followup", False, "context", "no_clarification_reply")
         if (
             ports.active_workflow is not None and decision.kind == RouteKind.WORKFLOW
             and orchestrated is not None
@@ -568,4 +642,7 @@ class TurnUnderstanding:
             if classification is not None:
                 classification.signal = None
             ports.add_event("workflow_answer_needs_clarification")
+            trace.add("ambiguous_workflow_answer", True, "decision_engine", "workflow_answer_ambiguous")
+        else:
+            trace.add("ambiguous_workflow_answer", False, "decision_engine", "no_ambiguous_workflow_answer")
         return decision, classification, orchestrated, signal, context_clarification_reply
