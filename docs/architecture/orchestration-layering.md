@@ -37,7 +37,7 @@ stage objects, new waits or routing rules.
 | Order | Trace stage | Existing decision or pass |
 |---|---|---|
 | 1 | `route` | Initial router result, including call control, handoff and safety. Runtime-fact and current-date/time questions can replace a knowledge route within this stage. |
-| 2 | `guardrail` | A blocked input wins and ends understanding before the safe reply. Call control and handoff keep their existing exemption. |
+| 2 | `guardrail` | A blocked input wins and ends understanding before the safe reply. An allowed input passes as `allowed`; a block exempted by call control or handoff passes as `blocked_control_exempt`. |
 | 3 | `identifier_capture` | A pending workflow identifier or its confirmation bypasses model understanding. |
 | 4 | `deterministic_fast_path` | The existing policy/parser or identity fast path resolves the pending reply. |
 | 5 | `deterministic_answer` | With no fast path and no pending context clarification, the deterministic answer resolver may supply the decision. |
@@ -61,17 +61,45 @@ appear again when the existing runtime/time-context override applies.
 
 Exactly one `turn_understanding` recorder event is appended for a completed
 `run`: after entry fallback on the normal path, or immediately before the
-guardrail's safe-speech await on the blocked path. `decided_by` identifies the
-most recent deciding stage. Each later deciding stage adds an `overruled`
-link `{stage, by}` to the earlier result's stage; its source and reason remain
-in `stages`. For example, a rejected model hold links `decision_engine` to
-`hold_reconciliation`, whose reason is `hold_label_rejected`.
+guardrail's safe-speech await on the blocked path. The summary separates routing
+from understanding:
+
+- `route_decided_by` starts as `route` and names the stage that last changed the
+  route's `kind`, `action` or `reason`. Trace-only comparisons read the decisions
+  before and after each existing route assignment without retaining these values
+  in the diagnostic object. A blocked turn names `guardrail`. A classification
+  that leaves an active workflow's route intact does not take route ownership.
+- `understood_by` names the last deciding stage among `identifier_capture`,
+  `deterministic_fast_path`, `deterministic_answer`, `identity_rule`,
+  `decision_engine`, `fallback_classifier`, `regex_signal_fallback` and
+  `wording_only_wait`. It is `None` when none decided. Hold reconciliation and
+  clarification can change the result without changing who understood the turn.
+
+`overruled` contains only replacements or discards, in execution order. Each
+entry has `{stage, by, what}`:
+
+- `what: "route"`: the route changed, linking its previous owner to the stage
+  that changed it. A changed route from `apply_classification` belongs to the
+  stage that supplied that classification. The runtime/time-context overrides
+  can link `route` to itself.
+- `what: "signal"`: an uncorroborated hold was rejected, linking `understood_by`
+  (or `route` when absent) to `hold_reconciliation`. The understanding owner
+  remains recorded even though its hold label was discarded.
+- `what: "block"`: the guardrail found blocked input, but call control or
+  handoff kept the turn; `guardrail` was overruled by `route`.
+
+For example, an engine decision that supplies an ordinary workflow answer has
+`route_decided_by: "route"`, `understood_by: "decision_engine"` and no overrule.
+A rejected engine hold adds only the signal overrule; it does not claim the
+workflow route was replaced. Stage reasons distinguish each reached outcome,
+including `entry_reprompt` versus `unchanged` at entry fallback.
 
 `decision_latency_ms` and `classifier_latency_ms` use the existing result's
 measured latency immediately after their respective awaited calls. They are
 `None` when no measured result was returned, including a deterministic decision
 that did not invoke the model. A later clarification rewrite cannot erase the
-captured measurements. The module reads no clock and introduces no await.
+captured measurements. Both are rounded to one decimal, matching the decision
+and classification events. The module reads no clock and introduces no await.
 Mutable conversation state is still read live through the port, and the two
 brain writes remain at their original locations.
 

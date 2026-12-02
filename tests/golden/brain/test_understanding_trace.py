@@ -1,9 +1,11 @@
 """Trace contracts at the real recorder boundary, independent of trace helpers."""
 
+import ast
 from copy import deepcopy
 from functools import wraps
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -262,3 +264,184 @@ async def test_trace_excludes_caller_and_model_values(monkeypatch, engine):
     encoded = json.dumps(captured, ensure_ascii=False)
     for secret in secrets.values():
         assert secret not in encoded
+
+
+# All 300 cases frozen at dd9bb7fe, serialized after removing the trace event.
+_R1_WITHOUT_TRACE_SHA256 = "0409e889a8081eec1a187b6679bbf8885c0cae206e0f504b8f89d177186180ce"
+
+
+def _recorded_understanding_turns():
+    for row in harness.load_recordings()["cases"]:
+        expected = row["expected"]
+        turns = expected["turns"] if "turns" in expected else [expected]
+        for index, turn in enumerate(turns):
+            yield f"{row['input']['name']}[{index}]", turn
+
+
+def _recorded_trace(name, turn):
+    events = [event for event in turn["events"] if event["event"] == _EVENT]
+    assert len(events) == 1, name
+    return events[0]
+
+
+def test_recorded_route_owner_agrees_with_every_final_route_reason():
+    fixed_reasons = {
+        "context_clarification_followup": "context_clarification_followup",
+        "context_clarification_return_to_business": "context_clarification_return",
+        "workflow_answer_ambiguous": "ambiguous_workflow_answer",
+        "entry_reprompt": "entry_fallback",
+        "identity_explicit_reask": "identity_rule",
+    }
+    classification_suppliers = {
+        "decision_engine", "fallback_classifier", "deterministic_answer", "identity_rule",
+    }
+    for name, turn in _recorded_understanding_turns():
+        event = _recorded_trace(name, turn)
+        understanding = turn["understanding"]
+        if understanding is None:
+            assert turn["caller_route"] == "guardrail", name
+            owners = {"guardrail"}
+            reason = None
+        else:
+            reason = understanding["reason"]
+            if reason in fixed_reasons:
+                owners = {fixed_reasons[reason]}
+            elif reason in {"context_question", "context_question_in_workflow"} or reason.startswith(
+                ("llm_", "low_confidence_intent:")
+            ):
+                owners = classification_suppliers
+            else:
+                owners = {"route"}
+        assert event["route_decided_by"] in owners, (name, reason, event["route_decided_by"])
+
+
+def test_every_authored_trace_reason_occurs_in_the_recording():
+    source = Path(__file__).resolve().parents[3] / "voice_runtime" / "turn_understanding.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+
+    def literals(expression):
+        if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+            return {expression.value}
+        assert isinstance(expression, ast.IfExp), ast.dump(expression)
+        return literals(expression.body) | literals(expression.orelse)
+
+    authored = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "trace"
+            and node.func.attr == "add"
+        ):
+            assert len(node.args) == 4 and not node.keywords, ast.dump(node)
+            authored.update(literals(node.args[3]))
+    assert authored, "No trace.add reason literals were found"
+    recorded = {
+        stage["reason"]
+        for name, turn in _recorded_understanding_turns()
+        for stage in _recorded_trace(name, turn)["stages"]
+    }
+    assert authored == recorded, {
+        "missing_from_recording": sorted(authored - recorded),
+        "not_authored": sorted(recorded - authored),
+    }
+
+
+@pytest.mark.parametrize("name, route_owner, understanding_owner, overruled", [
+    ("matrix_yes_english_decision", "route", "decision_engine", []),
+    ("matrix_agent_english_decision", "route", "regex_signal_fallback", []),
+    ("focused_guardrail_hangup_priority", "route", "regex_signal_fallback", [
+        {"stage": "guardrail", "by": "route", "what": "block"},
+    ]),
+    ("comment_hold_false_positive_no_person", "route", "decision_engine", [
+        {"stage": "decision_engine", "by": "hold_reconciliation", "what": "signal"},
+    ]),
+    ("matrix_own_facts_english_decision", "decision_engine", "decision_engine", [
+        {"stage": "route", "by": "route", "what": "route"},
+        {"stage": "route", "by": "decision_engine", "what": "route"},
+    ]),
+    ("focused_context_clarification_resolved_referent", "context_clarification_followup", "decision_engine", [
+        {"stage": "route", "by": "decision_engine", "what": "route"},
+        {"stage": "decision_engine", "by": "context_clarification_followup", "what": "route"},
+    ]),
+    ("focused_identity_strict_explicit_reask", "identity_rule", "identity_rule", [
+        {"stage": "route", "by": "identity_rule", "what": "route"},
+    ]),
+    ("matrix_guardrail_english_decision", "guardrail", None, [
+        {"stage": "route", "by": "guardrail", "what": "route"},
+    ]),
+    ("matrix_yes_english_failed", "route", None, []),
+    ("focused_failed_engine_wording_hold_recovery", "route", "wording_only_wait", []),
+    ("clause_misc_fallback_classifier_routes_configured_workflow", "fallback_classifier", "fallback_classifier", [
+        {"stage": "route", "by": "fallback_classifier", "what": "route"},
+    ]),
+    ("focused_workflow_answer_needs_clarification", "ambiguous_workflow_answer", "decision_engine", [
+        {"stage": "route", "by": "ambiguous_workflow_answer", "what": "route"},
+    ]),
+])
+async def test_trace_reports_the_reviewed_precedence_results(
+    monkeypatch, name, route_owner, understanding_owner, overruled,
+):
+    captured = _capture_trace(monkeypatch)
+    await harness.replay_case(_case(name))
+    assert len(captured) == 1
+    event = captured[0]
+    _assert_schema(event)
+    assert event["route_decided_by"] == route_owner
+    assert event["understood_by"] == understanding_owner
+    assert event["overruled"] == overruled
+
+
+def test_removing_trace_restores_all_300_cases_frozen_before_rework():
+    document = harness.load_recordings()
+    assert len(document["cases"]) == 300
+    for row in document["cases"]:
+        expected = row["expected"]
+        turns = expected["turns"] if "turns" in expected else [expected]
+        for turn in turns:
+            trace_events = [entry for entry in turn["events"] if entry["event"] == _EVENT]
+            assert len(trace_events) == 1, row["input"]["name"]
+            turn["events"] = [entry for entry in turn["events"] if entry["event"] != _EVENT]
+    encoded = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+    assert hashlib.sha256(encoded.encode("utf-8")).hexdigest() == _R1_WITHOUT_TRACE_SHA256
+
+
+@pytest.mark.parametrize("engine", ["decision", "failed", "disabled"])
+async def test_unclear_opening_reply_records_the_entry_reprompt_outcome(monkeypatch, engine):
+    captured = _capture_trace(monkeypatch)
+    observed = await harness.replay_case(_case(f"review_entry_reprompt_{engine}"))
+    assert observed["understanding"]["reason"] == "entry_reprompt"
+    assert len(captured) == 1
+    event = captured[0]
+    _assert_schema(event)
+    assert event["route_decided_by"] == "entry_fallback"
+    assert [stage for stage in event["stages"] if stage["stage"] == "entry_fallback"] == [{
+        "stage": "entry_fallback", "outcome": "decided", "source": "router", "reason": "entry_reprompt",
+    }]
+
+
+async def test_rejected_router_hold_uses_the_route_as_its_previous_owner(monkeypatch):
+    def route_supplies_hold(brain):
+        # The harness replaces the router after building the brain; patch its class.
+        router_type = type(brain._router)
+        original_decide = router_type.decide
+
+        @wraps(original_decide)
+        def decide(*args, **kwargs):
+            decision = original_decide(*args, **kwargs)
+            decision.signal = "hold"
+            return decision
+
+        monkeypatch.setattr(router_type, "decide", decide)
+
+    captured = _capture_trace(monkeypatch, configure=route_supplies_hold)
+    observed = await harness.replay_case(_case("matrix_yes_english_failed"))
+    assert observed["decision_llm"] and not observed["fallback_classifier"]
+    assert observed["caller_signal"] is None
+    assert len(captured) == 1
+    event = captured[0]
+    _assert_schema(event)
+    assert event["route_decided_by"] == "route"
+    assert event["understood_by"] is None
+    assert event["overruled"] == [{
+        "stage": "route", "by": "hold_reconciliation", "what": "signal",
+    }]

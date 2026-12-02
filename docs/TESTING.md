@@ -59,8 +59,8 @@ refactor plan's three-isolated-rerun procedure and carry parameter-level marks:
 `tests/unit/test_latency_filler_readiness.py`. Their `[False]` variants remain in
 the ordinary phase. The Step 6 rework moves the remaining 23 `TestTransportOn`
 cases and all six websocket priority cases to the timing phase, following the
-review of F3 and F6–F9. Before the three new R1 golden cases, this selects 157
-timing and 9,926 ordinary cases (10,083 total).
+review of F3 and F6–F9. Including the three R1 golden cases and 19 rework trace
+contracts, this selects 157 timing and 9,948 ordinary cases (10,105 total).
 Test assertions keep their existing limits. Follow the refactor plan's rule 9
 procedure before marking another intermittent test, and list the marker edit
 in the step report.
