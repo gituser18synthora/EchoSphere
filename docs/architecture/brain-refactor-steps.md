@@ -63,7 +63,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 2 | Ratchet guards | APPROVED | b696a4a8, ae551e5e | Claude 2026-12-01 |
 | 3 | CI | APPROVED | bcdeda10, 8e68e2fa, 33e176d2, af4f9076, 8f486c7e, af654b07, 42038989, d8f04857, 86a7608a | Claude 2026-12-01 |
 | 4 | Characterization harness for turn understanding | APPROVED | 868126ee, a1b36307, 10a726c1, bec83e78, e03bbd66, f76ae159 | Claude 2026-12-02 |
-| 5 | Extract turn understanding | READY FOR REVIEW | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | |
+| 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | TODO | | |
 | 7 | Seam map of the whole class; turn assembly proposal | TODO | | |
 | 8 | Turn assembly: freeze and extract | TODO | | |
@@ -204,7 +204,13 @@ Unsure about: <anything the reviewer should look at first>
 6. **Prove.** The recorded goldens pass with no re-record, the fast and full checks are green, and
    the ratchet baseline for `brain.py` is lowered. When code moves to a new file, its ratchet
    allowance moves with it: lower the old file's numbers and set the new file's numbers by hand in
-   the same commit, so that the totals over all files do not grow.
+   the same commit. The totals of Indic-script literals and tenant tokens over all files do not
+   grow. Lines are different: a port and its types add lines, so the old file's line count must
+   fall, the new file's line count is recorded and tracked, and the report states the exact
+   increase of the sum (Step 5: 370 lines moved, sum +328).
+   Run `tests/golden/brain/differential_replay.py` on the commit before the move and on the
+   commit after it, with at least 6,000 turns; the two result files must be identical. The
+   reviewer repeats it with another seed.
 
 ---
 
@@ -1058,29 +1064,114 @@ Skips: 4 PostgreSQL, 3 opt-in model calls, 1 absent model asset; fresh checkout 
 Unsure about: F6/F7 timing causes unconfirmed; optional DB/model integrations skipped; no known behavior changes, tenant/live changes, push or deployment.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-02. **APPROVED.**
+
+Every number below is from the reviewer's own run.
+
+- **The move is exact.** After renaming (`self._x` to `ports.x`, `collaborators.x` or `turn.x`),
+  the five methods of `TurnUnderstanding`, put back in call order, have the same syntax tree as
+  the old section: 20 of 20 statements. 1,666 of the section's 1,711 tokens match in order; the
+  rest are method headers and returns. `brain.py` changed only in the section (old lines 7500 to
+  7869), the port class, four imports and three constants. No name is left undefined, and no
+  test patches a moved name through `voice_runtime.brain`.
+- **Live state, writes in place.** The port reads the five values from the brain at every
+  access, hands over the same history list, and assigns the open-turn markers and the pending
+  clarification where the old code did. The eight collaborators and the two values that only
+  `__init__` assigns are read once per turn.
+- **Freeze.** The 288 earlier recordings are byte-identical; 9 were added (one in item 1, eight
+  in item 2a). Recordings, harness and cases did not change after `0994d4b4`.
+  `record.py --check`: 297 cases, SHA-256 `32f0cdfa...`.
+- **M45 to M50.** On the old code Codex's 50 entries produce the same text as the reviewer's.
+  The reviewer's own copy of the tool on `0994d4b4`: 50 of 50 (the six were MISSED on
+  `bc358d50`). On the moved code: 50 of 50.
+- **`auto_mutations.py` on the moved code:** 344 generated, 320 caught, 24 accepted, 0 MISSED,
+  0 invalid. All 253 mutations of the old section reappear in the module; 45 more come from its
+  types and method headers and 46 from the port and glue in `brain.py`. The 24 accepted entries
+  name the same clauses after the same three preceding lines; one id changed with its spelling.
+- **Hold-outs:** 39 of 40. The survivor is H09, which is accepted entry `clause-c80f7899`. H08
+  is now caught.
+- **Differential replay**, a new reviewer's tool committed with this review
+  (`tests/golden/brain/differential_replay.py`): 20,000 random turns from two seeds, replayed
+  on `0994d4b4` and on `a146dd63`, give identical results. Two runs of the old commit are
+  identical as well, and seeding fault M45 into the new code changes 38 of 1,500 results.
+- **Suites.** Fast check: 1,746 goldens; 219 unit and ratchet tests. Full check with `.env`:
+  10,063 passed, 4 skipped, 0 failed in 940 s. Two-phase run with no `.env` in a fresh worktree,
+  while three other jobs were running: 9,915 passed, 28 skipped; timing 124 passed on the first
+  attempt. F6 and F7 failed in neither run. They are wall-clock ambience tests that do not
+  import the brain; Step 6 item 0 gives them the `timing` marker.
+
+Notes.
+
+- **Lines.** `brain.py` 11,978 to 11,735, `_handle_turn` 1,125 to 776, new module 571 and
+  tracked by the ratchet. The sum grew by 328: the port adapter is 115 lines, types, protocol and
+  imports about 135, the rest method headers and glue. A port cannot be had for less, and the
+  recipe's "totals do not grow" was meant for literals. Recipe item 6 now says so.
+- **The "Owner clarification" paragraph at the top of this step** was not written by the
+  reviewer. Codex added it to the working tree while it worked, and it entered the history
+  inside the reviewer's commit `910c85dd`, which committed the whole file. The reviewer asked
+  the owner to confirm it. This approval does not depend on it.
+- **The port has 30 members.** That is this section's real coupling to the brain (18 methods,
+  six state values, three recorder calls), now written down in one place. Narrowing it is
+  recorded under "Deferred work".
+
+Changes made by this review: Step 6 no longer restructures the methods, starts with the event's
+consumers, forbids caller words in the event and proves its re-record by SHA-256; recipe item 6
+separates lines from literals and adds the differential replay; the differential tool is
+committed.
 
 ### Step 6: Named stages and one trace event
 
-**Goal:** make the order of precedence readable in code and visible on every call. The only
-permitted behaviour change is one new recorder event per turn.
+Tightened by the Step 5 review on 2026-12-02. Step 5 already left the logic as five named
+methods in today's order (`_route`, `_guardrail`, `_understand`, `_reconcile_signal`,
+`_resolve_clarification`), so this step no longer restructures anything.
 
-**Do:**
+**Goal:** make the order of precedence visible on every call. The only permitted behaviour change
+is one new recorder event per turn.
 
-1. In `TurnUnderstanding`, express the logic as an ordered list of stages. Each stage returns a
-   small typed outcome: decided or passed, with source and reason. Today's order, to be confirmed
-   against the code: platform commands (call control, handoff, safety) → guardrail → identifier
-   capture → deterministic fast path → deterministic answer → decision engine → fallback
-   classifier → regex signal fallback → hold reconciliation → context-clarification return.
-   Same order and same conditions as today.
-2. Emit one event `turn_understanding` per turn: the stage that decided, the stages that ran, any
-   result that was overruled and by which stage (for example a model `hold` label rejected for
-   lack of wording), and the decision and classifier latency.
-3. Add a section "Turn understanding: order of precedence" to
+**Do, in this order, one commit per item:**
+
+0. **Mark F6 and F7.** In `test_presets_at_full_volume_on_the_wire` give the `fork` value of
+   `kind` the `timing` marker (`pytest.param("fork", marks=pytest.mark.timing)`), and correct the
+   counts in `docs/TESTING.md`. Nothing else in that test file changes.
+1. **Consumers first, no code.** List in the report every reader of recorder events in
+   `backend/`, `shared/`, `voice_runtime/` and `frontend/` (summaries, analytics, billing,
+   exports, API responses, pages). For each one, say what it does with an event kind it does not
+   know. If any reader would count, show or bill the new event, stop and report it.
+2. **Trace, with no change to control flow.** Do not turn the methods into stage objects, and do
+   not move, reorder or rewrite a condition. `run` creates one small trace object; each method
+   adds an entry at the place where a stage decides or passes: stage name, `decided` or
+   `passed`, source, reason. The stages in today's order, to be confirmed against the code:
+   route (call control, handoff, safety) → guardrail → identifier capture → deterministic fast
+   path → deterministic answer → identity rule → decision engine → fallback classifier → regex
+   signal fallback → hold reconciliation → wording-only wait → context-clarification return →
+   context-clarification follow-up → ambiguous workflow answer → entry fallback.
+3. **Event.** Emit exactly one `turn_understanding` event per turn through `ports.add_event`: at
+   the end of `run`, and on a blocked turn before the safe reply is spoken. It holds the stage
+   that decided the route, the stages that ran, any result that was overruled and by which stage
+   (for example a model `hold` label rejected for lack of wording), and the decision and
+   classifier latency in milliseconds.
+   - Stage names, reasons, signal labels, booleans and numbers only. No caller words, no
+     identifier, no slot value.
+   - No new `await`, and no new statement between an existing `await` and the statements that
+     follow it other than adding to the trace. The rules of Step 5 about time still hold.
+   - The clock is read only around the two awaits, through the module's own `time` import. Add
+     the module to the harness's list of frozen clocks; that and adding the event kind to the
+     recorded kinds are the only harness changes.
+4. **Docs.** Add "Turn understanding: order of precedence" to
    `docs/architecture/orchestration-layering.md`.
 
-**Done when:** `tests/golden/brain` differs only by the added `turn_understanding` event
-(re-record, and show that the diff contains nothing else), and the checks are green.
+**Done when:**
+
+- Re-record once. A test removes every `turn_understanding` event from the new recordings,
+  serialises them the way `record.py` does, and gets SHA-256
+  `32f0cdfa3b30775e1e1f50fb6b3f436ff9846cbabef5845c08135f5ecb782d17`, the recordings of Step 5.
+- `differential_replay.py` with `DIFF_DROP_EVENTS=turn_understanding`, on the last commit of
+  Step 5 and on the new code: identical.
+- Every existing test that had to change is listed in the report, and its change only adds the
+  new event to an expected list.
+- `mutation_check.py`: 50 of 50, re-spelled only where the text moved. `auto_mutations.py`:
+  nothing MISSED, the same 24 accepted clauses, and every mutation of the new trace code caught.
+- The fast check, the full check and the two-phase run with no `.env` are green.
 
 **Codex report:**
 
@@ -1302,3 +1393,12 @@ step when its turn comes.
   removal proven by the same tools.
 - **Language content outside the language packs.** 1,285 Indic-script literals in core files, led
   by `visit_datetime.py`, `spoken_numbers.py` and `identifier_confirmation.py` (Step 2 review).
+- **The understanding port is wide.** `UnderstandingPorts` has 30 members: 18 brain methods, six
+  state values and three recorder calls, plus the collaborators and history. Each is a way the
+  understanding code still depends on the rest of the brain. Narrowing it (for example by moving
+  the deterministic resolvers behind one object, or by returning events instead of recording
+  them) changes structure, not behaviour, and is safest after Steps 8 to 12 have shown which
+  members other parts need as well (Step 5 review).
+- **F6 and F7 and the rest of the ambience wall-clock tests.** `test_background_ambience.py` has
+  more tests of the same construction as F3, F6 and F7 (real sleeps, gaps measured in the audio
+  stream). They belong to the same fix as the latency filler clock above.

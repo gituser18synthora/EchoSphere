@@ -40,6 +40,16 @@ literal allowance remains 1,285; tenant-literal allowances do not change.
 The only edit to an existing test file is adding the new module to
 `test_core_ratchet.py::SIZE_TRACKED`; existing test functions are unchanged.
 
+### Differential replay (reviewer's tool, added by the Step 5 review)
+
+`differential_replay.py` builds random turns from the golden cases (other words,
+other pending question, other decision, state that changes during a wait) and
+replays them through the harness. It is run on the commit before a move and on
+the commit after it, and the two result files must be identical. A normal test
+run does not collect it; its docstring has the commands. Step 5: 20,000 turns
+from two seeds, `0994d4b4` against `a146dd63`, identical; fault M45 seeded into
+the new code changes 38 of 1,500 results.
+
 ### Mutation gates before and after the move
 
 The default tools now select the whole understanding module, the whole
