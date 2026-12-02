@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import sys
 import time
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from tests.unit.test_held_segment_guard import make_brain
 from tests.unit.test_turn_endpointing import transcript
 from voice_runtime import brain as runtime
 from voice_runtime.recording import TurnRecord
+from .actors import Actors
 from .clock import VirtualLoop
 
 
@@ -42,7 +44,7 @@ def isolated(loop):
 
     with ExitStack() as stack:
         for module, name in ((socket.socket, "connect"), (socket.socket, "connect_ex"),
-                             (socket, "getaddrinfo"), (Pool, "connect"), (time, "sleep")):
+                             (socket, "getaddrinfo"), (Pool, "connect"), (sqlite3, "connect"), (time, "sleep")):
             stack.enter_context(patch.object(module, name, deny(name)))
         for module in (io, builtins):
             stack.enter_context(patch.object(module, "open", guarded_open(module.open)))
@@ -97,8 +99,11 @@ class Replay:
         self.releases = {}
         self.claims = []
         self.closed = False
-        self.outbound = []
+        self.peers = Actors(self)
         b = self.brain
+        self.strategy = None
+        if "strategy" in case.initial:
+            self.strategy = self.peers.make_strategy(case.initial["strategy"])
         b._handle_turn = self.handle_turn
         b.push_frame = self.push
         b._notify_client = self.notify
@@ -141,6 +146,9 @@ class Replay:
         mode = self.case.initial.get("generation", "complete")
         if mode == "workflow":
             b._open_turn_workflow = ("booking", "booking", text)
+        if mode == "self_cancel":
+            await b._cancel_generation("hangup")
+            self.loop.note("self.cancel.returned")
         if mode in ("blocked", "workflow"):
             await self.barrier("generation")
         if mode == "workflow":
@@ -161,11 +169,20 @@ class Replay:
             "clarification": deepcopy(b._pending_context_clarification), "language": b._conversation_language,
             "missing": b._pending_missing_stt_generation, "history": deepcopy(b._history),
             "turns": [[t.role, t.text, t.audio_started_at] for t in b._recorder.turns],
+            "open_record_in_turns": any(t is b._open_turn_record for t in b._recorder.turns),
+            "pending_ask": deepcopy(b._pending_ask_shape), "reply": b._last_bot_reply,
+            "greeting_heard": (b._opening_greeting or {}).get("heard"),
+            "pending_close": b._pending_workflow_close,
+            "smart_closed": b._smart_turn_closed, "committed": b._open_turn_workflow_committed,
+            "side_effects": b._open_turn_workflow_side_effects,
             "detached": sorted(self.loop.tasks[t] for t in b._detached_segment_tasks),
         }
 
     async def operate(self, event):
         b, op, data = self.brain, event.op, dict(event.payload)
+        if op in ("gate", "verdict", "claim", "rewind", "preload_tasks", "inspect"):
+            await getattr(self.peers, op)(**data)
+            return
         if op == "set":
             for name, value in data.items():
                 self.set_field(name, value)
@@ -182,7 +199,10 @@ class Replay:
             await b.cleanup()
             self.closed = True
             return
-        if op == "final":
+        if op == "flux":
+            from tests.unit.test_brain_turn_dedup import flux_final
+            frame = flux_final(**data)
+        elif op == "final":
             self.serial += 1
             data.setdefault("timestamp", f"segment-{self.serial}")
             data.setdefault("metrics", {"audio_duration": 1 + self.serial / 100})
@@ -196,6 +216,9 @@ class Replay:
             if op == "interim":
                 data.update(user_id="caller", timestamp="partial")
             frame = FRAME_TYPES[op](**data)
+        if self.strategy is not None:
+            verdict = await self.strategy.process_frame(frame)
+            self.loop.note("barge.strategy", verdict.name, self.strategy.provisional)
         await b.process_frame(frame, FrameDirection.DOWNSTREAM)
 
     def run(self):
