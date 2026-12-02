@@ -39,7 +39,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -413,7 +414,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -729,7 +731,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -1064,7 +1067,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -1364,7 +1368,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -1651,7 +1656,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -1936,7 +1942,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -2288,7 +2295,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -2590,7 +2598,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -2957,7 +2966,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -3266,7 +3276,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -3594,7 +3605,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -3894,7 +3906,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -4250,7 +4263,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -4533,7 +4547,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -4763,7 +4778,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -5062,7 +5078,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -5354,7 +5371,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -5659,7 +5677,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -5987,7 +6006,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -6287,7 +6307,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -6636,7 +6657,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -6912,7 +6934,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -7204,7 +7227,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -7504,7 +7528,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -7877,7 +7902,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -8119,7 +8145,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -8453,7 +8480,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -8821,7 +8849,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -9169,7 +9198,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -9459,7 +9489,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -9810,7 +9841,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -10111,7 +10143,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -10477,7 +10510,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -10785,7 +10819,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -11112,7 +11147,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -11411,7 +11447,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -11697,7 +11734,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -11994,7 +12032,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -12352,7 +12391,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -12738,7 +12778,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -13104,7 +13145,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -13412,7 +13454,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -13739,7 +13782,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -14038,7 +14082,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -14386,7 +14431,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -14676,7 +14722,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -14946,7 +14993,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -15247,7 +15295,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -15535,7 +15584,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -15777,7 +15827,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -16111,7 +16162,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -16479,7 +16531,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -16827,7 +16880,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -17117,7 +17171,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -17387,7 +17442,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -17688,7 +17744,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -17976,7 +18033,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -18223,7 +18281,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -18550,7 +18609,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -18849,7 +18909,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -19135,7 +19196,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -19369,7 +19431,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -19639,7 +19702,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -19940,7 +20004,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -20228,7 +20293,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -20470,7 +20536,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -20732,7 +20799,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -21031,7 +21099,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -21317,7 +21386,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -21551,7 +21621,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -21821,7 +21892,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -22109,7 +22181,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -22301,7 +22374,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -22497,7 +22571,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -22687,7 +22762,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -22877,7 +22953,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -23067,7 +23144,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -23261,7 +23339,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -23453,7 +23532,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -23645,7 +23725,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -23837,7 +23918,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24033,7 +24115,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24223,7 +24306,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24413,7 +24497,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24603,7 +24688,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24797,7 +24883,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -24989,7 +25076,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -25181,7 +25269,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -25373,7 +25462,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -25569,7 +25659,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -25759,7 +25850,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -25949,7 +26041,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -26139,7 +26232,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -26333,7 +26427,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -26525,7 +26620,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -26717,7 +26813,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -26901,7 +26998,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -27089,7 +27187,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -27265,7 +27364,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -27454,7 +27554,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -27740,7 +27841,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -28024,7 +28126,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -28287,7 +28390,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -28581,7 +28685,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -28862,7 +28967,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -29097,7 +29203,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -29424,7 +29531,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -29785,7 +29893,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -30071,7 +30180,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -30368,7 +30478,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -30638,7 +30749,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -31024,7 +31136,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -31312,7 +31425,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -31620,7 +31734,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -31947,7 +32062,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -32246,7 +32362,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -32532,7 +32649,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -32822,7 +32940,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -33173,7 +33292,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -33474,7 +33594,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -33762,7 +33883,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -34015,7 +34137,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -34349,7 +34472,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -34717,7 +34841,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -35065,7 +35190,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -35355,7 +35481,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -35625,7 +35752,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -35926,7 +36054,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -36214,7 +36343,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -36456,7 +36586,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -36783,7 +36914,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -37083,7 +37215,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -37380,7 +37513,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -37678,7 +37812,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -37949,7 +38084,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -38251,7 +38387,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -38540,7 +38677,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -38783,7 +38921,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -39111,7 +39250,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -39411,7 +39551,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -39761,7 +39902,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -40052,7 +40194,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -40323,7 +40466,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -40624,7 +40768,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -40912,7 +41057,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -41154,7 +41300,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -41488,7 +41635,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -41856,7 +42004,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -42204,7 +42353,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -42494,7 +42644,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -42764,7 +42915,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -43065,7 +43217,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -43353,7 +43506,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -43600,7 +43754,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -43927,7 +44082,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -44220,7 +44376,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -44354,7 +44511,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -44492,7 +44650,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -44626,7 +44785,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -44760,7 +44920,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -44894,7 +45055,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45032,7 +45194,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45166,7 +45329,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45300,7 +45464,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45434,7 +45599,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45572,7 +45738,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45706,7 +45873,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -45847,7 +46015,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -46156,7 +46325,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -46472,7 +46642,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -46844,7 +47015,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -47214,7 +47386,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -47518,7 +47691,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -47822,7 +47996,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -48126,7 +48301,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -48430,7 +48606,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -48734,7 +48911,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -49038,7 +49216,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -49337,7 +49516,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -49636,7 +49816,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -49942,7 +50123,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -50319,7 +50501,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -50623,7 +50806,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -50927,7 +51111,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -51237,7 +51422,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -51584,7 +51770,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -51853,7 +52040,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -52223,7 +52411,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -52527,7 +52716,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -52831,7 +53021,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -53141,7 +53332,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -53481,7 +53673,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -53750,7 +53943,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -54120,7 +54314,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -54424,7 +54619,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -54728,7 +54924,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -55038,7 +55235,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -55378,7 +55576,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -55650,7 +55849,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -56030,7 +56230,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -56339,7 +56540,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -56712,7 +56914,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -57021,7 +57224,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -57394,7 +57598,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -57703,7 +57908,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -58066,7 +58272,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -58429,7 +58636,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -58792,7 +59000,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -59155,7 +59364,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -59537,7 +59747,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -59884,7 +60095,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identifier_capture",
+            "route_decided_by": "route",
+            "understood_by": "identifier_capture",
             "stages": [
               {
                 "stage": "route",
@@ -60161,7 +60373,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identifier_capture",
+            "route_decided_by": "route",
+            "understood_by": "identifier_capture",
             "stages": [
               {
                 "stage": "route",
@@ -60453,7 +60666,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identity_rule",
+            "route_decided_by": "route",
+            "understood_by": "identity_rule",
             "stages": [
               {
                 "stage": "route",
@@ -60762,7 +60976,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identity_rule",
+            "route_decided_by": "route",
+            "understood_by": "identity_rule",
             "stages": [
               {
                 "stage": "route",
@@ -61058,7 +61273,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identity_rule",
+            "route_decided_by": "identity_rule",
+            "understood_by": "identity_rule",
             "stages": [
               {
                 "stage": "route",
@@ -61290,7 +61506,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_return",
+            "route_decided_by": "context_clarification_return",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -61675,7 +61892,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -62013,7 +62231,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -62361,7 +62580,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -62698,7 +62918,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -62988,7 +63209,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "ambiguous_workflow_answer",
+            "route_decided_by": "ambiguous_workflow_answer",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -63267,7 +63489,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "ambiguous_workflow_answer",
+            "route_decided_by": "ambiguous_workflow_answer",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -63537,7 +63760,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "wording_only_wait",
+            "route_decided_by": "route",
+            "understood_by": "wording_only_wait",
             "stages": [
               {
                 "stage": "route",
@@ -63781,7 +64005,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -64052,7 +64277,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -64241,7 +64467,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -64417,7 +64644,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -64595,7 +64823,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -64894,7 +65123,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -65235,7 +65465,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_return",
+            "route_decided_by": "context_clarification_return",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -65626,7 +65857,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -65938,7 +66170,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -66247,7 +66480,8 @@
               },
               {
                 "event": "turn_understanding",
-                "decided_by": "guardrail",
+                "route_decided_by": "guardrail",
+                "understood_by": null,
                 "stages": [
                   {
                     "stage": "route",
@@ -66367,7 +66601,8 @@
               },
               {
                 "event": "turn_understanding",
-                "decided_by": "decision_engine",
+                "route_decided_by": "route",
+                "understood_by": "decision_engine",
                 "stages": [
                   {
                     "stage": "route",
@@ -66722,7 +66957,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -67103,7 +67339,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -67489,7 +67726,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -67836,7 +68074,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "hold_reconciliation",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -68198,7 +68437,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -68511,7 +68751,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -68886,7 +69127,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -69229,7 +69471,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "wording_only_wait",
+            "route_decided_by": "route",
+            "understood_by": "wording_only_wait",
             "stages": [
               {
                 "stage": "route",
@@ -69507,7 +69750,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "wording_only_wait",
+            "route_decided_by": "route",
+            "understood_by": "wording_only_wait",
             "stages": [
               {
                 "stage": "route",
@@ -69780,7 +70024,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -70115,7 +70360,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -70425,7 +70671,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -70822,7 +71069,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -71118,7 +71366,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -71415,7 +71664,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -71753,7 +72003,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -72092,7 +72343,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -72471,7 +72723,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -72809,7 +73062,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -73193,7 +73447,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -73503,7 +73758,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -73841,7 +74097,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -74151,7 +74408,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -74535,7 +74793,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -74723,7 +74982,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -74910,7 +75170,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -75111,7 +75372,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -75421,7 +75683,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -75811,7 +76074,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -76220,7 +76484,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -76599,7 +76864,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -76978,7 +77244,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -77344,7 +77611,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -77622,7 +77890,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -77901,7 +78170,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -78240,7 +78510,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "context_clarification_followup",
+            "route_decided_by": "context_clarification_followup",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -78532,7 +78803,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "ambiguous_workflow_answer",
+            "route_decided_by": "ambiguous_workflow_answer",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -78813,7 +79085,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "ambiguous_workflow_answer",
+            "route_decided_by": "ambiguous_workflow_answer",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -79102,7 +79375,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -79471,7 +79745,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "decision_engine",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -79843,7 +80118,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -80151,7 +80427,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -80443,7 +80720,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -80723,7 +81001,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -81019,7 +81298,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -81321,7 +81601,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -81618,7 +81899,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -81846,7 +82128,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "route",
+            "route_decided_by": "route",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -82084,7 +82367,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "regex_signal_fallback",
+            "route_decided_by": "route",
+            "understood_by": "regex_signal_fallback",
             "stages": [
               {
                 "stage": "route",
@@ -82358,7 +82642,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_fast_path",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_fast_path",
             "stages": [
               {
                 "stage": "route",
@@ -82580,7 +82865,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "identifier_capture",
+            "route_decided_by": "route",
+            "understood_by": "identifier_capture",
             "stages": [
               {
                 "stage": "route",
@@ -82870,7 +83156,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "deterministic_answer",
+            "route_decided_by": "route",
+            "understood_by": "deterministic_answer",
             "stages": [
               {
                 "stage": "route",
@@ -83274,7 +83561,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "fallback_classifier",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -83642,7 +83930,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -84099,7 +84388,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -84321,7 +84611,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -84700,7 +84991,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -85001,7 +85293,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -85310,7 +85603,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -85694,7 +85988,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "decision_engine",
+            "route_decided_by": "route",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -86007,7 +86302,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -86361,7 +86657,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "fallback_classifier",
+            "route_decided_by": "route",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",
@@ -86690,7 +86987,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "guardrail",
+            "route_decided_by": "guardrail",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -86852,7 +87150,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "entry_fallback",
+            "route_decided_by": "entry_fallback",
+            "understood_by": "decision_engine",
             "stages": [
               {
                 "stage": "route",
@@ -87145,7 +87444,8 @@
         "events": [
           {
             "event": "turn_understanding",
-            "decided_by": "entry_fallback",
+            "route_decided_by": "entry_fallback",
+            "understood_by": null,
             "stages": [
               {
                 "stage": "route",
@@ -87389,7 +87689,8 @@
           },
           {
             "event": "turn_understanding",
-            "decided_by": "entry_fallback",
+            "route_decided_by": "entry_fallback",
+            "understood_by": "fallback_classifier",
             "stages": [
               {
                 "stage": "route",

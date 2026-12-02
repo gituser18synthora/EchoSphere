@@ -139,7 +139,9 @@ class _UnderstandingTrace:
     def __init__(self) -> None:
         self.stages: list[dict[str, str]] = []
         self.overruled: list[dict[str, str]] = []
-        self.decided_by: str | None = None
+        self.route_decided_by: str = "route"
+        self.understood_by: str | None = None
+        self._last_decided: str | None = None
         self.decision_latency_ms: float | None = None
         self.classifier_latency_ms: float | None = None
 
@@ -149,13 +151,24 @@ class _UnderstandingTrace:
             "source": source, "reason": reason,
         })
         if decided:
-            if self.decided_by is not None:
-                self.overruled.append({"stage": self.decided_by, "by": stage})
-            self.decided_by = stage
+            if self._last_decided is not None:
+                self.overruled.append({"stage": self._last_decided, "by": stage})
+            self._last_decided = stage
+            if stage in (
+                "identifier_capture", "deterministic_fast_path", "deterministic_answer",
+                "identity_rule", "decision_engine", "fallback_classifier",
+                "regex_signal_fallback", "wording_only_wait",
+            ):
+                self.understood_by = stage
+
+    def route_change(self, before: RouteDecision, after: RouteDecision, stage: str) -> None:
+        if (before.kind, before.action, before.reason) != (after.kind, after.action, after.reason):
+            self.route_decided_by = stage
 
     def as_event(self) -> dict[str, Any]:
         return {
-            "decided_by": self.decided_by,
+            "route_decided_by": self.route_decided_by,
+            "understood_by": self.understood_by,
             "stages": self.stages,
             "overruled": self.overruled,
             "decision_latency_ms": self.decision_latency_ms,
@@ -192,10 +205,12 @@ class TurnUnderstanding:
         ) = self._resolve_clarification(
             turn, ports, collaborators, decision, classification, orchestrated, signal, trace,
         )
+        trace_before = decision
         decision = collaborators.router.apply_entry_fallback(
             decision, active_workflow=ports.active_workflow,
             allow_affirm_entry=not ports.workflow_ever_routed,
         )
+        trace.route_change(trace_before, decision, "entry_fallback")
         trace.add("entry_fallback", decision.reason == "entry_reprompt", "router", "entry_reprompt_or_unchanged")
         ports.add_event("turn_understanding", **trace.as_event())
         return UnderstandingResult(
@@ -228,10 +243,12 @@ class TurnUnderstanding:
             # must neither hijack it (a generic check-in-policy article) nor
             # fail it into the canned KB-miss phrase. prompt_values() already
             # hides gated facts until the verification workflow succeeds.
+            trace_before = decision
             decision = RouteDecision(
                 kind=RouteKind.CHAT, confidence=1.0,
                 reason="context_fact_question", considered_kb=True,
             )
+            trace.route_change(trace_before, decision, "route")
             trace.add("route", True, "runtime_context", "context_fact_question")
         if (
             decision.kind == RouteKind.KNOWLEDGE
@@ -241,10 +258,12 @@ class TurnUnderstanding:
             # "What is today's date?" is answered by the runtime's current
             # date/time context — tenant knowledge would miss and dead-end
             # in the canned KB-miss phrase.
+            trace_before = decision
             decision = RouteDecision(
                 kind=RouteKind.CHAT, confidence=1.0,
                 reason="time_context_question", considered_kb=True,
             )
+            trace.route_change(trace_before, decision, "route")
             trace.add("route", True, "time_context", "time_context_question")
         return decision
 
@@ -265,6 +284,7 @@ class TurnUnderstanding:
         if guard_input.blocked and decision.kind not in (
             RouteKind.CALL_CONTROL, RouteKind.HANDOFF,
         ):
+            trace.route_decided_by = "guardrail"
             trace.add("guardrail", True, "guardrail", "blocked")
             collaborators.naturalness.set_turn_criticality(True, "compliance_route")
             # The blocked utterance enters the turn record and LLM history
@@ -389,10 +409,12 @@ class TurnUnderstanding:
                         # then runs exactly as a confirmed decision would.
                         orchestrated = ports.identity_rule_decision()
                     else:
+                        trace_before = decision
                         decision = RouteDecision(
                             kind=RouteKind.CHAT, confidence=1.0,
                             reason="identity_explicit_reask", signal="affirm",
                         )
+                        trace.route_change(trace_before, decision, "identity_rule")
                 else:
                     trace.add("identity_rule", False, "identity", "not_identity_rule")
             else:
@@ -415,7 +437,9 @@ class TurnUnderstanding:
                 ports.add_event(
                     "intent_classified", **classification.as_event()
                 )
+                trace_before = decision
                 decision = ports.apply_classification(decision, classification)
+                trace.route_change(trace_before, decision, trace.understood_by)
             elif fast_path is None and not collaborators.goal_engine.enabled and not (
                 collaborators.policy is not None and collaborators.policy.preempts_turn(text)
             ):
@@ -427,7 +451,9 @@ class TurnUnderstanding:
                 classification = await ports.classify_turn(text)
                 trace.classifier_latency_ms = classification.latency_ms
                 trace.add("fallback_classifier", True, "classifier", "classification")
+                trace_before = decision
                 decision = ports.apply_classification(decision, classification)
+                trace.route_change(trace_before, decision, "fallback_classifier")
         return decision, classification, orchestrated, fast_path
 
     def _reconcile_signal(
@@ -577,10 +603,12 @@ class TurnUnderstanding:
             # owned by the clarification and cannot grant business consent.
             ports.snapshot_context_clarification(text)
             ports.pending_context_clarification = None
+            trace_before = decision
             decision = replace(
                 decision, kind=RouteKind.WORKFLOW, action=ports.active_workflow,
                 reason="context_clarification_return_to_business",
             )
+            trace.route_change(trace_before, decision, "context_clarification_return")
             ports.add_event("context_clarification_return_to_business")
             trace.add("context_clarification_return", True, "context", "return_to_business")
         else:
@@ -607,10 +635,12 @@ class TurnUnderstanding:
             # meant. Even an affirmative cannot answer the business step
             # underneath it. Control, scope and explicit tool routes retain
             # their ordinary priority below.
+            trace_before = decision
             decision = replace(
                 decision, kind=RouteKind.CHAT, action=None, signal="question",
                 reason="context_clarification_followup",
             )
+            trace.route_change(trace_before, decision, "context_clarification_followup")
             signal = "question"
             if orchestrated is not None and orchestrated.scope == SCOPE_IN:
                 orchestrated = ConversationDecision(
@@ -637,10 +667,12 @@ class TurnUnderstanding:
             # validated decision explicitly says the answer is unclear.
             # Keep the pending step and its side effects untouched.
             signal = None
+            trace_before = decision
             decision = replace(
                 decision, kind=RouteKind.CHAT, signal=None,
                 reason="workflow_answer_ambiguous",
             )
+            trace.route_change(trace_before, decision, "ambiguous_workflow_answer")
             if classification is not None:
                 classification.signal = None
             ports.add_event("workflow_answer_needs_clarification")

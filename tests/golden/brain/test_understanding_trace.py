@@ -20,6 +20,11 @@ _STAGES = (
     "context_clarification_return", "context_clarification_followup",
     "ambiguous_workflow_answer", "entry_fallback",
 )
+_UNDERSTANDING_STAGES = {
+    "identifier_capture", "deterministic_fast_path", "deterministic_answer",
+    "identity_rule", "decision_engine", "fallback_classifier",
+    "regex_signal_fallback", "wording_only_wait",
+}
 
 
 def _case(name):
@@ -61,10 +66,10 @@ def _capture_trace(monkeypatch, *, configure=None, say_entries=None):
 
 def _assert_schema(event):
     assert set(event) == {
-        "decided_by", "stages", "overruled", "decision_latency_ms",
+        "route_decided_by", "understood_by", "stages", "overruled", "decision_latency_ms",
         "classifier_latency_ms",
     }
-    assert isinstance(event["decided_by"], str) and event["decided_by"]
+    assert event["route_decided_by"] in _STAGES
     assert isinstance(event["stages"], list) and event["stages"]
     positions = []
     for entry in event["stages"]:
@@ -74,7 +79,8 @@ def _assert_schema(event):
         positions.append(_STAGES.index(entry["stage"]))
     assert positions == sorted(positions), "Trace order must follow execution precedence"
     decided = [entry["stage"] for entry in event["stages"] if entry["outcome"] == "decided"]
-    assert decided and event["decided_by"] == decided[-1]
+    understood = [stage for stage in decided if stage in _UNDERSTANDING_STAGES]
+    assert event["understood_by"] == (understood[-1] if understood else None)
     assert isinstance(event["overruled"], list)
     for entry in event["overruled"]:
         assert set(entry) == {"stage", "by"}
@@ -128,7 +134,8 @@ async def test_blocked_trace_is_recorded_before_the_safe_reply(monkeypatch):
     assert observed["caller_route"] == "guardrail"
     assert len(captured) == 1
     assert say_entries == [captured]
-    assert captured[0]["decided_by"] == "guardrail"
+    assert captured[0]["route_decided_by"] == "guardrail"
+    assert captured[0]["understood_by"] is None
     assert captured[0]["decision_latency_ms"] is None
     assert captured[0]["classifier_latency_ms"] is None
 
@@ -189,7 +196,8 @@ async def test_rejected_model_hold_identifies_the_overruling_stage(monkeypatch):
     assert observed["decision_llm"] and observed["caller_signal"] != "hold"
     assert len(captured) == 1
     assert {"stage": "decision_engine", "by": "hold_reconciliation"} in captured[0]["overruled"]
-    assert captured[0]["decided_by"] == "hold_reconciliation"
+    assert captured[0]["route_decided_by"] == "route"
+    assert captured[0]["understood_by"] == "decision_engine"
 
 
 @pytest.mark.parametrize("engine", ["decision", "disabled"])
