@@ -1,0 +1,21 @@
+{
+  "_open_turn_pending_question": "_open_turn.pending_question",
+  "_open_turn_pending_identifier_confirmation": "_open_turn.pending_identifier_confirmation",
+  "_open_turn_pending_ask_shape": "_open_turn.pending_ask_shape",
+  "_open_turn_pending_hub_signals": "_open_turn.pending_hub_signals",
+  "_open_turn_pending_hub_edges": "_open_turn.pending_hub_edges",
+  "_open_turn_pending_hub_options": "_open_turn.pending_hub_options",
+  "_open_turn_pending_hub_plain_yes": "_open_turn.pending_hub_plain_yes",
+  "_open_turn_pending_exact_ahead": "_open_turn.pending_exact_ahead",
+  "_open_turn_workflow": "_open_turn.workflow",
+  "_open_turn_workflow_committed": "_open_turn.workflow_committed",
+  "_open_turn_audio_start": "_open_turn.audio_start",
+  "_open_turn_audio": "_open_turn.audio",
+  "_open_turn_completed_at": "_open_turn.completed_at",
+  "_open_turn_level_samples": "_open_turn.level_samples",
+  "_open_turn_text": "_open_turn.text",
+  "_open_turn_record": "_open_turn.record",
+  "_open_turn_semantic_snapshot": "_open_turn.semantic_snapshot",
+  "_open_turn_workflow_side_effects": "_open_turn.workflow_side_effects",
+  "_open_turn_vad_episode": "_open_turn.vad_episode"
+}
