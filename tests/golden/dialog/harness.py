@@ -19,6 +19,16 @@ from shared.orchestration.naturalness import SpeechNaturalnessPlanner
 from shared.orchestration.tool_executor import ToolResult
 
 
+def serializable(value):
+    if isinstance(value, (set, frozenset)):
+        return sorted(map(serializable, value))
+    if isinstance(value, (list, tuple)):
+        return list(map(serializable, value))
+    if isinstance(value, dict):
+        return {key: serializable(item) for key, item in value.items()}
+    return value
+
+
 class DialogPeers(Providers):
     def __init__(self, scene):
         super().__init__(scene)
@@ -144,7 +154,36 @@ class Dialog(Scene):
             await self.brain.process_frame(frame, FrameDirection.DOWNSTREAM)
 
     def snapshot(self):
-        return {"turn_counter": self.brain._turn_counter}
+        brain = self.brain
+        recorder = brain._recorder
+        policy = brain._policy
+        fields = (
+            "turn_counter conversation_language closing transfer_requested active_workflow "
+            "completed_workflow completed_workflow_id workflow_ever_routed pending_workflow_question "
+            "pending_ask_shape pending_identifier_confirmation pending_hub_signals pending_hub_edges "
+            "pending_hub_options pending_hub_plain_yes pending_exact_ahead pending_context_clarification "
+            "terminal_turn closing_followups workflow_farewell_active open_turn_text open_turn_workflow "
+            "open_turn_workflow_committed turn_reply_queued last_bot_reply reply_nodes heard_nodes "
+            "unheard_reply reply_marker history"
+        ).split()
+        state = {name: getattr(brain, "_" + name) for name in fields}
+        turn_fields = ("role", "text", "route", "kb_used", "kb_sources", "latency_ms")
+        state.update(
+            hold_active=brain._hold_active(),
+            open_turn_record_index=next((i for i, turn in enumerate(recorder.turns)
+                                         if turn is brain._open_turn_record), None),
+            turns=[{k: getattr(turn, k) for k in turn_fields} for turn in recorder.turns],
+            usage=recorder.usage, llm_service_tiers=recorder.llm_service_tiers,
+            workflow_slots=recorder.workflow_slots, disposition=recorder.disposition,
+            identity={k: getattr(brain._identity, k) for k in ("confirmed", "denied", "reasks")},
+            recording_notice_given=policy.recording_notice_given if policy else None,
+            policy=None if policy is None else {
+                "phase": policy.phase, "state": policy.conversation_state(),
+                "disposition": policy.disposition(), "blockers": policy.blockers(),
+                "verified": policy.verified},
+            goal_identity=brain._goal_session.identity_state if brain._goal_session else None,
+        )
+        return serializable(state)
 
     def run(self):
         loop, brain = self.loop, self.brain
