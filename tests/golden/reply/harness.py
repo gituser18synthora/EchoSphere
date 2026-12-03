@@ -1,6 +1,6 @@
 """Drive one real reply through virtual provider and transport boundaries."""
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -33,13 +33,13 @@ class Providers:
         self.last_stream_usage = None
         self.last_response_meta = scene.case.setup.get("response_meta")
 
-    def request(self, messages, system, temperature, max_tokens):
+    def request(self, kind, messages, system, temperature, max_tokens):
         self.ordinal += 1
         self.scene.note("llm.request", self.ordinal, messages, system, temperature, max_tokens)
         return self.ordinal
 
     def stream(self, messages, **options):
-        number = self.request(messages, **options)
+        number = self.request("stream", messages, **options)
         script = next(self.scripts)
         self.last_stream_usage = None
 
@@ -64,9 +64,12 @@ class Providers:
                 self.scene.note("llm.end", number, outcome)
         return tokens()
 
+    def completion(self, max_tokens):
+        return next(self.responses)
+
     async def generate(self, messages, **options):
-        number = self.request(messages, **options)
-        delay, answer = next(self.responses)
+        number = self.request("generate", messages, **options)
+        delay, answer = self.completion(options.get("max_tokens"))
         await asyncio.sleep(delay / 1000)
         self.scene.note("input", "completion", number, answer)
         if answer is None:
@@ -266,8 +269,8 @@ class Scene:
         return recorded
 
 
-def replay(case, entered=None):
-    loop = VirtualLoop()
+@contextmanager
+def environment(loop, entered=None):
 
     def virtual_time(zone):
         return time_context_section(zone, now=datetime.fromtimestamp(loop.wall(), timezone.utc))
@@ -277,15 +280,21 @@ def replay(case, entered=None):
         def now(cls, tz=None):
             return datetime.fromtimestamp(loop.wall(), tz)
 
+    # Monitor construction as well as generation. Some prompt sections are
+    # assembled only once at call setup. Monitoring never writes golden rows.
+    monitor = (method_calls(object.__new__(runtime.ConversationBrain),
+                            lambda _, name: entered.add(name)) if entered is not None else nullcontext())
+    with isolated(loop), patch.object(config, "get_settings", return_value=SimpleNamespace(retrieval_min_score=.45)), \
+            patch.object(runtime, "time_context_section", virtual_time), \
+            patch.object(runtime, "provider_health", provider_health.ProviderHealth()), \
+            patch.object(provider_health, "datetime", ClockDateTime), monitor:
+        yield ClockDateTime
+
+
+def replay(case, entered=None):
+    loop = VirtualLoop()
     try:
-        # Monitor construction as well as generation. Some prompt sections are
-        # assembled only once at call setup. Monitoring never writes golden rows.
-        monitor = (method_calls(object.__new__(runtime.ConversationBrain),
-                                lambda _, name: entered.add(name)) if entered is not None else nullcontext())
-        with isolated(loop), patch.object(config, "get_settings", return_value=SimpleNamespace(retrieval_min_score=.45)), \
-                patch.object(runtime, "time_context_section", virtual_time), \
-                patch.object(runtime, "provider_health", provider_health.ProviderHealth()), \
-                patch.object(provider_health, "datetime", ClockDateTime), monitor:
+        with environment(loop, entered):
             scene = Scene(loop, case)
             return scene.run()
     finally:
