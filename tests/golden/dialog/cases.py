@@ -1,6 +1,8 @@
 """Conversation inputs in milliseconds from call start."""
 from dataclasses import dataclass, field
 
+from voice_runtime.identity_confirmation import identity_reask
+
 
 @dataclass
 class Case:
@@ -606,4 +608,49 @@ CASES.extend([
                  greeting=IDENTITY, context=ID_DATA, decisions=[None, ANSWER], replies=[IDENTITY, REPLY]),
     conversation("verified_context_without_classification", [BOOKING, OWN_FACT], bot="workflow",
                  context={"customer_verified": False}, steps=[VERIFY_STEP], decisions=[CONTINUE, None, None]),
+])
+
+
+
+def previously_asked_identity(locale):
+    # Authored call scripts can contain several sentences. The ladder counts
+    # each identity question separately, including repetitions in one greeting.
+    return " ".join(identity_reask(rung, locale, "Ramesh Kumar") for rung in range(3) for _ in range(2))
+
+
+CASES.extend([
+    conversation("evidence_gate_has_no_retention_api", ["मेरी बात सुनिए"], audio_gate="evidence_only"),
+    conversation("goal_explained_before_clarify_reask", ["कृपया मेरी बात समझिए"], greeting=IDENTITY,
+                 intents=[OPEN_INTENT], decisions=[dict(UNCLEAR, intent=None)], context=ID_DATA),
+    conversation("identity_gate_does_not_change_tool_reason", ["status dekhna hai"], greeting=IDENTITY,
+                 intents=[{**CHECK, "samples": ["status dekhna hai"]}], decisions=[UNCLEAR],
+                 execute=[(30, STATUS)], context=ID_DATA),
+    conversation("identity_entry_needs_clarification", ["मेरी बात ठीक से सुनिए"], greeting=IDENTITY,
+                 bot="workflow", intents=[BOOK], steps=[step()], decisions=[dict(BOOK_DECISION, needs_clarification=True)]),
+    conversation("collections_workflow_identity_owned_by_policy", [BOOKING, "मेरी बात ठीक से सुनिए"],
+                 bot="collections", intents=[BOOK], workflows=True, steps=[ASK_ID, step()],
+                 call_control_target=[(20, None)], decisions=[CONTINUE, CONFIRMED]),
+    conversation("goal_workflow_reopen_route_argument", [BOOKING, "कल के लिए", "नहीं नहीं मुझे service चाहिए"],
+                 bot="workflow", steps=[ASK, DONE, step()], rollback_last_turn=[(20, True)], speaker=True,
+                 decisions=[CONTINUE, dict(CONTINUE, option="no"), dict(CONTINUE, option="yes")]),
+    conversation("unbound_correction_before_workflow", ["मेरी बात समझिए"], decisions=[CORRECTION]),
+    conversation("identity_ladder_previously_spoken", ["किससे बात करनी थी"], greeting=previously_asked_identity("hi"),
+                 context=ID_DATA, decisions=[UNCLEAR]),
+    conversation("identity_ladder_previously_spoken_untranslated", ["Please explain who is calling"],
+                 greeting=previously_asked_identity("en"), config={"language": "fr-FR", "languages": ["fr-FR"]},
+                 context=ID_DATA, decisions=[UNCLEAR], replies=[REPLY]),
+    conversation("terminal_at_late_dispatch", [], bot="workflow", decisions=[CONTINUE, ANSWER, CONTINUE, ANSWER],
+                 filler_cancel={}, filler_arm={2: 1300}, steps=[step(), step(CLOSED, done=True), step()],
+                 rollback_last_turn=[(10, True)], replies=[REPLY, FEES], events=[final(0, BOOKING),
+                    (900, "bot_start", {}), (2200, "bot_stop", {}), final(4100, "धन्यवाद"),
+                    final(4500, "कमरा शुक्रवार के लिए बुक कीजिए")]),
+    conversation("closing_policy_with_unresolved_followup", [BOOKING, "कल के लिए", "दूसरा खाता देखिए"],
+                 bot="collections", workflows=True, intents=[BOOK], call_control_target=[(10, None)],
+                 steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE,
+                    dict(ANSWER, signal="wrong_person")]),
+    conversation("context_question_and_ambiguous_gate", [BOOKING, DETAILS], bot="workflow",
+                 steps=[step(), OFF_SCRIPT], decisions=[CONTINUE, dict(QUESTION, needs_clarification=True)],
+                 intents=[BOOK, {"name": "purpose", "samples": [DETAILS], "context_question": True}]),
+    conversation("generated_unspoken_tool_preface", [STATUS_QUERY], intents=[CHECK], decisions=[TICKET],
+                 naturalness=SPEECH, config=FEMALE, execute=[(100, STATUS)], notice_delay={2: 200}),
 ])

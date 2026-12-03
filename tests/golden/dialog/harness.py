@@ -10,7 +10,7 @@ from tests.golden.assembly.harness import FRAME_TYPES, FrameDirection, VirtualLo
 from tests.golden.reply.harness import Providers, Scene, environment
 from tests.unit.test_agentic_orchestration import make_agentic_brain
 from tests.unit.test_brain_collection_policy import snapshot
-from tests.unit.test_turn_endpointing import transcript
+from tests.unit.test_turn_endpointing import _GateStub as EvidenceGate, transcript
 from tests.unit.test_identifier_capture_runtime import _GateStub
 from voice_runtime.caller_level import CallerLevelBaseline
 from voice_runtime.speaker_consistency import SpeakerConsistency
@@ -119,9 +119,14 @@ class ExtractionPeers(DialogPeers):
 class LatencyFiller:
     def __init__(self, scene):
         self.scene = scene
+        self.arms = 0
 
     async def arm(self, **options):
         self.scene.note("latency_filler.arm", options)
+        self.arms += 1
+        delay = self.scene.case.setup.get("filler_arm", {}).get(self.arms)
+        if delay:
+            await asyncio.sleep(delay / 1000)
 
     async def cancel(self, reason):
         self.scene.note("latency_filler.cancel", reason)
@@ -130,9 +135,16 @@ class LatencyFiller:
             await asyncio.sleep(delay / 1000)
 
 
+class ListeningGate(EvidenceGate):
+    """Speech evidence and backchannel windows, without audio retention."""
+    begin_backchannel_window = _GateStub.begin_backchannel_window
+    end_backchannel_window = _GateStub.end_backchannel_window
+
+
 class AudioGate:
     def __init__(self, scene):
-        self.scene, self.gate = scene, _GateStub()
+        self.scene = scene
+        self.gate = ListeningGate() if scene.case.setup.get("audio_gate") == "evidence_only" else _GateStub()
         if scene.case.setup.get("caller_level"):
             self.gate.live_speech_ms = 650.
             self.gate._snapshot.update(speech_dbfs=-23., segment_ms=650., live=True)
