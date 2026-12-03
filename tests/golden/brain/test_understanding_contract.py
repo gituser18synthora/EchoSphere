@@ -47,13 +47,13 @@ async def test_blocked_turn_clears_existing_merge_record_before_safe_reply(monke
 
         @wraps(original_handle)
         async def handle_with_record(text):
-            brain._open_turn_record = TurnRecord(role="user", text=text)
+            brain._open_turn.record = TurnRecord(role="user", text=text)
             return await original_handle(text)
 
         @wraps(original_say)
         async def check_safe_reply_entry(*args, **kwargs):
-            assert brain._open_turn_text is None
-            assert brain._open_turn_record is None
+            assert brain._open_turn.text is None
+            assert brain._open_turn.record is None
             safe_reply_entries.append(True)
             return await original_say(*args, **kwargs)
 

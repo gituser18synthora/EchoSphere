@@ -241,6 +241,7 @@ from voice_runtime.identifier_capture import (
     resolve_pause_window,
 )
 from voice_runtime.announcements import strip_recording_announcement
+from voice_runtime.open_turn import OpenTurn
 from voice_runtime.recording import SessionRecorder, TurnRecord
 from voice_runtime.provider_health import provider_health
 from voice_runtime.speculative_reply import SpeculativeReply
@@ -807,12 +808,12 @@ class _BrainUnderstandingPorts:
         return self._brain._history
 
     def _set_open_turn_text(self, value: str | None) -> None:
-        self._brain._open_turn_text = value
+        self._brain._open_turn.text = value
 
     open_turn_text = property(fset=_set_open_turn_text)
 
     def _set_open_turn_record(self, value: TurnRecord | None) -> None:
-        self._brain._open_turn_record = value
+        self._brain._open_turn.record = value
 
     open_turn_record = property(fset=_set_open_turn_record)
 
@@ -1243,35 +1244,28 @@ class ConversationBrain(FrameProcessor):
         # "theek hai" after the flow closed must never restart it.
         self._workflow_ever_routed = False
         self._pending_workflow_question = ""
-        self._open_turn_pending_question = ""
+        self._open_turn = OpenTurn()
         # {kind, options} of the paused workflow ask (engine ``awaitingAsk``);
         # None while no ask is pending. Snapshotted with the question so a
         # rewound turn restores both.
         self._pending_ask_shape: dict | None = None
         self._pending_identifier_confirmation = False
-        self._open_turn_pending_identifier_confirmation = False
-        self._open_turn_pending_ask_shape: dict | None = None
         # Signals the edges of the paused workflow INTENT hub carry (engine
         # ``awaitingSignals``); None while the flow waits elsewhere.
         self._pending_hub_signals: frozenset[str] | None = None
-        self._open_turn_pending_hub_signals: frozenset[str] | None = None
         # The paused hub's edges ({tokens, signals}; engine ``awaitingEdges``).
         self._pending_hub_edges: list[dict] | None = None
-        self._open_turn_pending_hub_edges: list[dict] | None = None
         # The paused hub's semantic answer options ({id, meaning}; engine
         # ``awaitingOptions``): offered to the decision model, which returns
         # the id of the option the caller's reply means.
         self._pending_hub_options: list[dict] | None = None
-        self._open_turn_pending_hub_options: list[dict] | None = None
         # How that hub reads a plain yes: "agreement" (a proposal: "ठीक है" /
         # "ok" agree) or "explicit" (only yes / haan / ji do); engine
         # ``awaitingPlainYes``.
         self._pending_hub_plain_yes: str | None = None
-        self._open_turn_pending_hub_plain_yes: str | None = None
         # Whether an exact-wording / compliance line can follow the paused
         # workflow step (engine ``awaitingExactAhead``).
         self._pending_exact_ahead = False
-        self._open_turn_pending_exact_ahead = False
         self._last_bot_reply: str = ""
         self._conversation_language: str = config.language
         # Language continuity: the previous call's dominant customer language
@@ -1388,15 +1382,6 @@ class ConversationBrain(FrameProcessor):
         self._reply_pause_started_at: float | None = None
         self._reply_paused_seconds = 0.0
         self._reply_cut: dict | None = None
-        # The workflow turn the open (rewindable) user turn ran, if any:
-        # (workflow name, previous active workflow) — restored on rollback.
-        # (workflow name, previously active workflow, the turn's text) for the
-        # dispatched turn that reached the workflow this turn — None otherwise.
-        self._open_turn_workflow: tuple[str, str | None, str] | None = None
-        # Whether the open turn's workflow step has COMMITTED (the engine
-        # returned): until then the caller's answer lives only in the turn
-        # text, and a newer utterance must merge with it, never supersede it.
-        self._open_turn_workflow_committed = False
         # Turn taking: STT segments buffered until the turn controller closes
         # the user's turn (see module docstring). Finalization is debounced by
         # ``finalize_grace`` so straggler STT finals merge into ONE turn.
@@ -1414,7 +1399,6 @@ class ConversationBrain(FrameProcessor):
         from contextvars import ContextVar
         self._transcript_timing = TranscriptSpeechTiming()
         self._turn_audio_start = ContextVar("transcript_audio_start", default=None)
-        self._open_turn_audio_start: float | None = None
         self._claimed_audio_starts: dict[int, float | None] = {}
         self._pending_language: str | None = None
         self._finalize_grace = max(0.0, float(finalize_grace))
@@ -1464,7 +1448,6 @@ class ConversationBrain(FrameProcessor):
         self._speaker = speaker_consistency
         self._speaker_tap = speaker_tap
         self._pending_turn_audio: list[dict] = []
-        self._open_turn_audio: list[dict] = []
         self._speaker_tasks: set = set()
         self._last_speaker_attribution: str | None = None
         self._suspect_segments: list[dict] = []
@@ -1479,7 +1462,6 @@ class ConversationBrain(FrameProcessor):
         # its generation finished with that reply still unheard (see
         # _UNHEARD_REPLY_MERGE_WINDOW_S).
         self._turn_reply_queued = False
-        self._open_turn_completed_at: float | None = None
         self._last_gate_snapshot: dict | None = None
         self._vad_started_at: float | None = None
         self._last_vad_speech_s: float | None = None
@@ -1504,7 +1486,6 @@ class ConversationBrain(FrameProcessor):
         # later vouches for (identity confirmed, identifier validated,
         # workflow advanced on-script) can seed the caller baseline.
         self._pending_level_samples: list[dict] = []
-        self._open_turn_level_samples: list[dict] = []
         # The bot turn whose latency row is completed once its audio starts.
         self._pending_latency_record: TurnRecord | None = None
         # Whether any audio of the CURRENT open turn's reply has started
@@ -1521,10 +1502,6 @@ class ConversationBrain(FrameProcessor):
         # Partial hypotheses seen for the utterance in progress; the final's
         # agreement with them is one weak transcript-stability signal.
         self._interim_texts: list[str] = []
-        # The user turn the in-flight generation is answering — a late STT
-        # final for the same utterance rolls it back and re-runs combined.
-        self._open_turn_text: str | None = None
-        self._open_turn_record: TurnRecord | None = None
         # (fragment, user record, bot record, deadline) of the last canned
         # clarification, so the rest of a split utterance can rewind it.
         self._clarify_rollback: tuple[str, TurnRecord, TurnRecord, float] | None = None
@@ -1606,7 +1583,6 @@ class ConversationBrain(FrameProcessor):
         self._completed_workflow: str | None = None
         self._completed_workflow_id: str | None = None
         self._terminal_outcome_slots: set[str] = set()
-        self._open_turn_semantic_snapshot: dict | None = None
         self._claimed_semantic_snapshots: dict[int, dict] = {}
         # A clarification of the caller's question temporarily owns the next
         # answer. It must never be consumed as consent at the paused graph.
@@ -1629,13 +1605,9 @@ class ConversationBrain(FrameProcessor):
         # The call's workflow uses the answer contract (it declares answer
         # options / closingFollowups): learnt from its first result.
         self._flow_answer_contract = False
-        self._open_turn_workflow_side_effects = False
         # Markers of the workflow turn whose reply has just started to play
         # (kept for the reply's first moments, see ``early_cut``).
         self._early_cut_turn: dict | None = None
-        # The speech episode count when the open turn was dispatched: a later
-        # episode is speech the turn did not contain.
-        self._open_turn_vad_episode = 0
         # Segments finishing in a task of their own (see _on_transcription).
         self._detached_segment_tasks: set[asyncio.Task] = set()
         # Human speech naturalness: how the reply is DELIVERED (occasional
@@ -1989,20 +1961,20 @@ class ConversationBrain(FrameProcessor):
                 self._flow_answer_contract and self._completed_workflow is None
                 and self._reply_cut_early()
             ):
-                if self._open_turn_text is None and kept is not None:
-                    self._open_turn_text, self._open_turn_record = kept["text"], kept["record"]
-                    self._open_turn_workflow = kept["workflow"]
-                    if self._open_turn_semantic_snapshot is None:
-                        self._open_turn_semantic_snapshot = kept["snapshot"]
+                if self._open_turn.text is None and kept is not None:
+                    self._open_turn.text, self._open_turn.record = kept["text"], kept["record"]
+                    self._open_turn.workflow = kept["workflow"]
+                    if self._open_turn.semantic_snapshot is None:
+                        self._open_turn.semantic_snapshot = kept["snapshot"]
                 early_cut = bool(
-                    self._open_turn_text is not None
-                    and self._open_turn_workflow is not None
-                    and self._open_turn_workflow_committed
-                    and not self._open_turn_workflow_side_effects
+                    self._open_turn.text is not None
+                    and self._open_turn.workflow is not None
+                    and self._open_turn.workflow_committed
+                    and not self._open_turn.workflow_side_effects
                 )
         unheard_reply_pending = (
             isinstance(frame, UserStartedSpeakingFrame)
-            and self._open_turn_text is not None
+            and self._open_turn.text is not None
             # The turn that COMPLETED a workflow is never rewound (its
             # outcome is committed). A follow-up turn after the closing
             # line is ordinary speech: a caller still talking when its
@@ -2012,7 +1984,7 @@ class ConversationBrain(FrameProcessor):
             # they had: nothing is merged once a workflow has completed).
             and (
                 self._completed_workflow is None
-                or (self._open_turn_workflow is None
+                or (self._open_turn.workflow is None
                     and self._closing_followup_limit is not None)
             )
             and (not self._reply_audio_started or early_cut)
@@ -2036,7 +2008,7 @@ class ConversationBrain(FrameProcessor):
         uncommitted_workflow_turn = (
             unheard_reply_pending
             and self._active_workflow is not None
-            and not self._open_turn_workflow_committed
+            and not self._open_turn.workflow_committed
         )
         if uncommitted_workflow_turn and not continuation:
             self._recorder.add_event(
@@ -2058,20 +2030,20 @@ class ConversationBrain(FrameProcessor):
             and not continuation
             and not uncommitted_workflow_turn
             and self._flow_answer_contract
-            and self._open_turn_workflow is not None
-            and self._open_turn_workflow_committed
-            and not self._open_turn_workflow_side_effects
+            and self._open_turn.workflow is not None
+            and self._open_turn.workflow_committed
+            and not self._open_turn.workflow_side_effects
         )
         if unheard_committed_turn:
             self._recorder.add_event(
                 "unheard_turn_merged_committed",
                 gap_s=None if gap is None else round(gap, 2),
-                workflow=self._open_turn_workflow[0],
+                workflow=self._open_turn.workflow[0],
             )
         if early_cut and unheard_reply_pending:
             self._recorder.add_event(
                 "early_cut_turn_merged", played_s=round(self._reply_played_seconds(), 2),
-                workflow=self._open_turn_workflow[0],
+                workflow=self._open_turn.workflow[0],
             )
             # The cut reply asked nothing: it is neither heard nor "unheard
             # and to be repeated" — the rewound turn produces it afresh.
@@ -2198,7 +2170,7 @@ class ConversationBrain(FrameProcessor):
         # caller stops waiting, so it closes the turn's latency measurement.
         self._reply_audio_started = True
         self._bot_speaking = True
-        self._open_turn_completed_at = None
+        self._open_turn.completed_at = None
         if not self._generation_in_flight():
             # The turn's reply is audible now: speech from here is a
             # barge-in of THIS reply, never a merge into the turn that
@@ -2207,14 +2179,14 @@ class ConversationBrain(FrameProcessor):
             # the answer contract keeps them aside for the reply's first
             # moments (see ``early_cut``).
             self._early_cut_turn = (
-                {"text": self._open_turn_text, "record": self._open_turn_record,
-                 "workflow": self._open_turn_workflow,
-                 "snapshot": self._open_turn_semantic_snapshot}
-                if self._flow_answer_contract and self._open_turn_text is not None
-                and self._open_turn_workflow is not None else None
+                {"text": self._open_turn.text, "record": self._open_turn.record,
+                 "workflow": self._open_turn.workflow,
+                 "snapshot": self._open_turn.semantic_snapshot}
+                if self._flow_answer_contract and self._open_turn.text is not None
+                and self._open_turn.workflow is not None else None
             )
-            self._open_turn_text = self._open_turn_record = None
-            self._open_turn_workflow = None
+            self._open_turn.text = self._open_turn.record = None
+            self._open_turn.workflow = None
         if self._last_buffered_final is not None:
             # A new audible reply is a question boundary. The previous
             # caller episode may no longer admit an overlapping tail.
@@ -2357,8 +2329,8 @@ class ConversationBrain(FrameProcessor):
         genuinely repeating themselves is untouched.
         """
         candidates: list[str] = []
-        if self._open_turn_text:
-            candidates.append(self._open_turn_text)
+        if self._open_turn.text:
+            candidates.append(self._open_turn.text)
         last = self._last_dispatched_turn
         if last is not None and (
             time.monotonic() - last[1] <= self._ANSWERED_PREFIX_WINDOW
@@ -2662,7 +2634,7 @@ class ConversationBrain(FrameProcessor):
         if self._reply_played_seconds() < _REPLY_HEARD_MIN_S:
             return True
         spoke = self._last_vad_started_at
-        if spoke is None or self._vad_episode <= self._open_turn_vad_episode:
+        if spoke is None or self._vad_episode <= self._open_turn.vad_episode:
             # These words have no speech episode of their own on record (a
             # turn start confirmed by its transcript alone): when they began
             # is unknown, and the start of the utterance that produced this
@@ -2963,13 +2935,13 @@ class ConversationBrain(FrameProcessor):
     def _seed_speaker_reference(self, reason: str) -> None:
         """The call vouched for the turn being handled: its bot-quiet,
         plainly accepted segments become (or refine) the caller reference."""
-        if self._speaker is None or not self._open_turn_audio:
+        if self._speaker is None or not self._open_turn.audio:
             return
         samples = [
-            e for e in self._open_turn_audio
+            e for e in self._open_turn.audio
             if not e["during_bot_audio"] and e["reason"] == "ok" and e["seconds"] >= 0.8
         ]
-        self._open_turn_audio = []
+        self._open_turn.audio = []
         if not samples:
             return
         task = self.create_task(self._add_speaker_references(samples, reason))
@@ -2992,7 +2964,7 @@ class ConversationBrain(FrameProcessor):
         if self._speaker is None:
             return
         try:
-            attributions = [e["attribution"] for e in self._open_turn_audio] or None
+            attributions = [e["attribution"] for e in self._open_turn.audio] or None
             self._recorder.add_event(
                 "speaker_turn_context",
                 turn_index=self._turn_counter,
@@ -3002,7 +2974,7 @@ class ConversationBrain(FrameProcessor):
                 action=str(getattr(decision, "action", "") or ""),
                 signal=signal,
                 plan_action=str(getattr(plan, "action", "") or ""),
-                question_open=bool(self._open_turn_pending_question),
+                question_open=bool(self._open_turn.pending_question),
                 reference_available=self._speaker.reference_available,
                 reference_seconds=round(self._speaker.reference_seconds, 2),
             )
@@ -3019,10 +2991,10 @@ class ConversationBrain(FrameProcessor):
         """
         self._seed_speaker_reference(reason)
         baseline = self._caller_level
-        if baseline is None or not self._open_turn_level_samples:
+        if baseline is None or not self._open_turn.level_samples:
             return
         applied = 0
-        for sample in self._open_turn_level_samples:
+        for sample in self._open_turn.level_samples:
             if sample["during_bot_audio"] or sample["suspect"] or sample["reason"] != "ok":
                 continue
             segment_ms = sample["segment_ms"]
@@ -3043,7 +3015,7 @@ class ConversationBrain(FrameProcessor):
                 trusted_segments=baseline.trusted_segments,
             )
         if applied:
-            self._open_turn_level_samples = []
+            self._open_turn.level_samples = []
 
     def _discard_suspects(self, reason: str) -> None:
         """Drop held background-suspect segments (evidence event only)."""
@@ -3405,7 +3377,7 @@ class ConversationBrain(FrameProcessor):
             text = verdict.normalized_text
         if (
             self._latency.dispatched_at is not None and self._latency.speech_marks_stale()
-            and not self._pending_segments and self._open_turn_text is None
+            and not self._pending_segments and self._open_turn.text is None
             and not self._generation_in_flight()
         ):
             # A new accepted final may arrive without any VAD/turn-start
@@ -4568,7 +4540,7 @@ class ConversationBrain(FrameProcessor):
             # call is short and the discard is on record.
             self._discard_decision_prefetch("speech_resumed")
         if (
-            self._open_turn_text is not None
+            self._open_turn.text is not None
             and not self._reply_audio_started
             and self._generation_in_flight()
         ):
@@ -4591,20 +4563,20 @@ class ConversationBrain(FrameProcessor):
         (cv_3dbf25aa5a8f / cv_7912421c502a, 2026-09-23). Claiming before the
         await makes the rewind all-or-nothing.
         """
-        text, record = self._open_turn_text, self._open_turn_record
-        workflow_turn = self._open_turn_workflow
-        self._open_turn_text = self._open_turn_record = None
-        self._open_turn_workflow = None
+        text, record = self._open_turn.text, self._open_turn.record
+        workflow_turn = self._open_turn.workflow
+        self._open_turn.text = self._open_turn.record = None
+        self._open_turn.workflow = None
         claimed = (text, record, workflow_turn)
-        snapshot, self._open_turn_semantic_snapshot = self._open_turn_semantic_snapshot, None
+        snapshot, self._open_turn.semantic_snapshot = self._open_turn.semantic_snapshot, None
         if snapshot is not None and snapshot.get("text") == text:
             self._claimed_semantic_snapshots[id(claimed)] = snapshot
             if len(self._claimed_semantic_snapshots) > 16:
                 del self._claimed_semantic_snapshots[next(iter(self._claimed_semantic_snapshots))]
         # Keep timing with this exact claim, including cancellation before a
         # TurnRecord exists. Repeated "yes"/IDs must never match by text.
-        self._claimed_audio_starts[id(claimed)] = self._open_turn_audio_start
-        self._open_turn_audio_start = None
+        self._claimed_audio_starts[id(claimed)] = self._open_turn.audio_start
+        self._open_turn.audio_start = None
         if len(self._claimed_audio_starts) > 16:
             del self._claimed_audio_starts[next(iter(self._claimed_audio_starts))]
         return claimed
@@ -4673,14 +4645,14 @@ class ConversationBrain(FrameProcessor):
                 rolled = False
             if rolled:
                 self._active_workflow = previous_active
-                self._pending_workflow_question = self._open_turn_pending_question
-                self._pending_ask_shape = self._open_turn_pending_ask_shape
-                self._pending_identifier_confirmation = self._open_turn_pending_identifier_confirmation
-                self._pending_hub_signals = self._open_turn_pending_hub_signals
-                self._pending_hub_edges = self._open_turn_pending_hub_edges
-                self._pending_hub_options = self._open_turn_pending_hub_options
-                self._pending_hub_plain_yes = self._open_turn_pending_hub_plain_yes
-                self._pending_exact_ahead = self._open_turn_pending_exact_ahead
+                self._pending_workflow_question = self._open_turn.pending_question
+                self._pending_ask_shape = self._open_turn.pending_ask_shape
+                self._pending_identifier_confirmation = self._open_turn.pending_identifier_confirmation
+                self._pending_hub_signals = self._open_turn.pending_hub_signals
+                self._pending_hub_edges = self._open_turn.pending_hub_edges
+                self._pending_hub_options = self._open_turn.pending_hub_options
+                self._pending_hub_plain_yes = self._open_turn.pending_hub_plain_yes
+                self._pending_exact_ahead = self._open_turn.pending_exact_ahead
                 self._recorder.add_event("workflow_turn_rolled_back", workflow=name)
                 # The reply whose turn was just rewound no longer belongs to
                 # the workflow's position: nothing of it is left to repeat.
@@ -4822,12 +4794,12 @@ class ConversationBrain(FrameProcessor):
             return
         generation = self._generation
         pickup_reply_pending = bool(
-            self._open_turn_record is not None
-            and self._open_turn_record.route == "pickup_greeting"
+            self._open_turn.record is not None
+            and self._open_turn.record.route == "pickup_greeting"
             and not self._reply_audio_started
             and self._unheard_reply_merge_window_open()
         )
-        if (self._open_turn_text and (
+        if (self._open_turn.text and (
                 (generation is not None and not generation.done()) or pickup_reply_pending)):
             # Straggler finals for the utterance we are ALREADY answering (no
             # barge-in happened — the caller is silent and the reply is still
@@ -4863,9 +4835,9 @@ class ConversationBrain(FrameProcessor):
         # Level samples of the segments in THIS turn travel with it, so a
         # trusted signal raised while handling the turn can seed the caller
         # baseline from the right audio.
-        self._open_turn_level_samples = list(self._pending_level_samples)
+        self._open_turn.level_samples = list(self._pending_level_samples)
         self._pending_level_samples.clear()
-        self._open_turn_audio = list(self._pending_turn_audio)
+        self._open_turn.audio = list(self._pending_turn_audio)
         self._pending_turn_audio.clear()
         if not text:
             return
@@ -4906,7 +4878,7 @@ class ConversationBrain(FrameProcessor):
         await self._maybe_switch_language(text, pending_language)
         self._latency.mark_dispatched()
         self._smart_turn_closed = False
-        self._open_turn_workflow_committed = False
+        self._open_turn.workflow_committed = False
         # The reply for THIS turn has produced no audio yet.
         self._reply_audio_started = False
         self._begin_reply_tracking()
@@ -4926,10 +4898,10 @@ class ConversationBrain(FrameProcessor):
         # turn — with the marker set only after the decision, the dispatched
         # text existed nowhere and the continuation ran without its first
         # half. The turn record fills in once _handle_turn builds it.
-        self._open_turn_text, self._open_turn_record = text, None
-        self._open_turn_vad_episode = self._vad_episode
-        self._open_turn_semantic_snapshot = None
-        self._open_turn_completed_at = None
+        self._open_turn.text, self._open_turn.record = text, None
+        self._open_turn.vad_episode = self._vad_episode
+        self._open_turn.semantic_snapshot = None
+        self._open_turn.completed_at = None
         # The workflow marker belongs to ONE dispatched turn: it is set only
         # when THIS turn reaches the workflow. A marker left over from an
         # earlier turn made a late-final merge rewind the flow to a state
@@ -4937,8 +4909,8 @@ class ConversationBrain(FrameProcessor):
         # first fragment was cancelled during classification, the stale
         # entry-turn marker rolled the workflow back to before entry, and
         # the merged story re-entered the flow — ticket readout spoken twice).
-        self._open_turn_workflow = None
-        self._open_turn_audio_start = audio_started_at
+        self._open_turn.workflow = None
+        self._open_turn.audio_start = audio_started_at
         # Freeze this utterance's anchor in the generation's task context.
         # New VAD/final frames may arrive while routing is awaiting a tool.
         timing_token = self._turn_audio_start.set(audio_started_at)
@@ -5241,8 +5213,8 @@ class ConversationBrain(FrameProcessor):
             # Only a late-final merge may rewind the cancelled turn; any other
             # cancellation (barge-in, hang-up, cleanup) must not leave markers
             # a later merge could mistake for the current utterance.
-            self._open_turn_text = self._open_turn_record = None
-            self._open_turn_workflow = None
+            self._open_turn.text = self._open_turn.record = None
+            self._open_turn.workflow = None
         if generation is None or generation.done():
             return
         if generation is asyncio.current_task():
@@ -6064,7 +6036,7 @@ class ConversationBrain(FrameProcessor):
         self._active_workflow = None
         self._end_identifier_capture()
         self._clarify_rollback = None
-        self._open_turn_text = self._open_turn_record = None
+        self._open_turn.text = self._open_turn.record = None
         self._discard_decision_prefetch("hangup")
         await self._cancel_finalize()
         await self._cancel_generation("hangup")
@@ -6104,7 +6076,7 @@ class ConversationBrain(FrameProcessor):
         self._active_workflow = None
         self._end_identifier_capture()
         self._clarify_rollback = None
-        self._open_turn_text = self._open_turn_record = None
+        self._open_turn.text = self._open_turn.record = None
         self._discard_decision_prefetch("do_not_call")
         await self._cancel_finalize()
         await self._cancel_generation("do_not_call")
@@ -6557,11 +6529,11 @@ class ConversationBrain(FrameProcessor):
             # completed journey's tool action.
             return True
         old = (getattr(self._recorder, "call_state", {}) or {}).get(CORRECTION_STATE_KEY) or {}
-        self._open_turn_semantic_snapshot = {
+        self._open_turn.semantic_snapshot = {
             "text": text, "workflow_slots": dict(slots), "correction": old or None,
         }
         if self._runtime_context is not None:
-            self._open_turn_semantic_snapshot["runtime_values"] = (
+            self._open_turn.semantic_snapshot["runtime_values"] = (
                 self._runtime_context.invalidate_workflow_values(invalidated)
             )
             self._verified_runtime_context_block = self._runtime_context.prompt_section()
@@ -6612,7 +6584,7 @@ class ConversationBrain(FrameProcessor):
 
     async def _answer_hearing_probe(self, text: str, audio_started_at: float | None) -> None:
         probe, self._hearing_probe_pending = self._hearing_probe_pending, None
-        self._open_turn_semantic_snapshot = {"text": text, "hearing_probe": probe}
+        self._open_turn.semantic_snapshot = {"text": text, "hearing_probe": probe}
         self._turn_counter += 1
         self._latency.turn_id = self._turn_counter
         self._turn_reply_queued = False
@@ -6635,7 +6607,7 @@ class ConversationBrain(FrameProcessor):
             route="presence_check_answer",
         )
         self._recorder.add_turn(record)
-        self._open_turn_text, self._open_turn_record = text, record
+        self._open_turn.text, self._open_turn.record = text, record
         await self._notify_client({
             "type": "transcript", "text": text, "at": turn_time_iso(time.time()),
         })
@@ -6651,7 +6623,7 @@ class ConversationBrain(FrameProcessor):
             canned("ack", self._conversation_language), question,
         ) if part))
         if self._turn_reply_queued and not self._reply_audio_started:
-            self._open_turn_completed_at = time.monotonic()
+            self._open_turn.completed_at = time.monotonic()
 
     async def _finish_workflow_close(self, pending: tuple[int, str]) -> None:
         await asyncio.sleep(_WORKFLOW_CLOSE_GRACE_S)
@@ -7297,7 +7269,7 @@ class ConversationBrain(FrameProcessor):
         self._language_instruction_cache.clear()
         self._static_system = ""
         self._last_bot_reply = ""
-        self._open_turn_text = self._open_turn_record = None
+        self._open_turn.text = self._open_turn.record = None
         self._clarify_rollback = None
         self._seen_finals.clear()
         self._interim_texts.clear()
@@ -7533,7 +7505,7 @@ class ConversationBrain(FrameProcessor):
 
     async def _answer_pickup_hello(self, text: str, audio_started_at: float | None) -> None:
         opening = self._opening_greeting
-        self._open_turn_semantic_snapshot = {"text": text, "opening_greeting": dict(opening)}
+        self._open_turn.semantic_snapshot = {"text": text, "opening_greeting": dict(opening)}
         self._turn_counter += 1
         self._latency.turn_id = self._turn_counter
         self._turn_reply_queued = False
@@ -7544,7 +7516,7 @@ class ConversationBrain(FrameProcessor):
         record = TurnRecord(role="user", text=text, audio_started_at=audio_started_at,
                             route="pickup_greeting")
         self._recorder.add_turn(record)
-        self._open_turn_record = record
+        self._open_turn.record = record
         self._history.append({"role": "user", "content": text})
         del self._history[:-_HISTORY_MAX_TURNS]
         await self._notify_client({"type": "transcript", "text": text,
@@ -7554,7 +7526,7 @@ class ConversationBrain(FrameProcessor):
             # The existing opening is still queued/playing: let it finish,
             # rather than queueing a second identity question behind it.
             self._recorder.add_event("pickup_hello_answered", opening_continues=True)
-            self._open_turn_text = self._open_turn_record = None
+            self._open_turn.text = self._open_turn.record = None
             return
         self._begin_reply_tracking()
         from shared.orchestration.phrases import entry_question
@@ -7583,7 +7555,7 @@ class ConversationBrain(FrameProcessor):
             await self._ensure_session_setup()
             await self._say(reply)
         if self._turn_reply_queued and not self._reply_audio_started:
-            self._open_turn_completed_at = time.monotonic()
+            self._open_turn.completed_at = time.monotonic()
 
     async def _handle_turn(self, text: str) -> None:
         started = time.perf_counter()
@@ -7594,7 +7566,7 @@ class ConversationBrain(FrameProcessor):
                 await self._answer_hearing_probe(text, audio_started_at)
                 return
             # A substantive response still answers the pending business ask.
-            self._open_turn_semantic_snapshot = {
+            self._open_turn.semantic_snapshot = {
                 "text": text, "hearing_probe": self._hearing_probe_pending,
             }
             self._hearing_probe_pending = None
@@ -7956,7 +7928,7 @@ class ConversationBrain(FrameProcessor):
         # The text marker was set at dispatch (merge protection covers the
         # decision stage too); the record joins it now that it exists, so a
         # rewind can also drop the transcript entry.
-        self._open_turn_record = turn
+        self._open_turn.record = turn
         unheard = None if completed_followup else self._take_unheard_reply(text, signal)
         # The wait the caller asked for ends with their next real turn. A
         # bare "haan" / "ji" right after the acknowledgement only answers the
@@ -8348,8 +8320,8 @@ class ConversationBrain(FrameProcessor):
         # markers must survive so a late-final merge can rewind this turn.
         # A record of None means this turn errored before its record was
         # built — the text marker set at dispatch must still be cleared.
-        if self._open_turn_record is turn or (
-            self._open_turn_record is None and self._open_turn_text == text
+        if self._open_turn.record is turn or (
+            self._open_turn.record is None and self._open_turn.text == text
         ):
             if self._turn_reply_queued and not self._reply_audio_started:
                 # The reply is queued for synthesis but nothing has reached
@@ -8358,13 +8330,13 @@ class ConversationBrain(FrameProcessor):
                 # unheard turn (transcript, history, workflow) and merges,
                 # instead of an interruption killing the queued audio while
                 # the state keeps a reply nobody heard.
-                self._open_turn_completed_at = time.monotonic()
+                self._open_turn.completed_at = time.monotonic()
             else:
-                self._open_turn_text = self._open_turn_record = None
+                self._open_turn.text = self._open_turn.record = None
 
     def _unheard_reply_merge_window_open(self) -> bool:
         """Whether a finished turn's reply is queued but not yet audible."""
-        completed_at = self._open_turn_completed_at
+        completed_at = self._open_turn.completed_at
         return (
             completed_at is not None
             and time.monotonic() - completed_at <= _UNHEARD_REPLY_MERGE_WINDOW_S
@@ -9561,10 +9533,10 @@ class ConversationBrain(FrameProcessor):
         if self._policy is None and (
             self._workflow_identity_pending() or self._identity.pending(self._last_bot_reply)
         ):
-            snapshot = self._open_turn_semantic_snapshot
+            snapshot = self._open_turn.semantic_snapshot
             if snapshot is None or snapshot.get("text") != text:
                 snapshot = {"text": text}
-                self._open_turn_semantic_snapshot = snapshot
+                self._open_turn.semantic_snapshot = snapshot
             snapshot.setdefault("workflow_identity", {
                 "confirmed": self._identity.confirmed,
                 "denied": self._identity.denied,
@@ -9584,15 +9556,15 @@ class ConversationBrain(FrameProcessor):
         elif ahead is not None:
             self._extraction_ahead = ahead
             self._discard_extraction_ahead()
-        self._open_turn_workflow = (workflow_name, self._active_workflow, text)
-        self._open_turn_pending_question = self._pending_workflow_question
-        self._open_turn_pending_ask_shape = self._pending_ask_shape
-        self._open_turn_pending_identifier_confirmation = self._pending_identifier_confirmation
-        self._open_turn_pending_hub_signals = self._pending_hub_signals
-        self._open_turn_pending_hub_edges = self._pending_hub_edges
-        self._open_turn_pending_hub_options = self._pending_hub_options
-        self._open_turn_pending_hub_plain_yes = self._pending_hub_plain_yes
-        self._open_turn_pending_exact_ahead = self._pending_exact_ahead
+        self._open_turn.workflow = (workflow_name, self._active_workflow, text)
+        self._open_turn.pending_question = self._pending_workflow_question
+        self._open_turn.pending_ask_shape = self._pending_ask_shape
+        self._open_turn.pending_identifier_confirmation = self._pending_identifier_confirmation
+        self._open_turn.pending_hub_signals = self._pending_hub_signals
+        self._open_turn.pending_hub_edges = self._pending_hub_edges
+        self._open_turn.pending_hub_options = self._pending_hub_options
+        self._open_turn.pending_hub_plain_yes = self._pending_hub_plain_yes
+        self._open_turn.pending_exact_ahead = self._pending_exact_ahead
         workflow_started = time.perf_counter()
         result = await self._workflows.handle_turn_detailed(
             signal=signal if signal_authoritative else signal or decision.signal,
@@ -9621,8 +9593,8 @@ class ConversationBrain(FrameProcessor):
                and classification.context_question else {}),
             **({"extraction_ahead": extraction_ahead} if extraction_ahead is not None else {}),
         )
-        self._open_turn_workflow_committed = True
-        self._open_turn_workflow_side_effects = bool(result.get("turnSideEffects"))
+        self._open_turn.workflow_committed = True
+        self._open_turn.workflow_side_effects = bool(result.get("turnSideEffects"))
         if result.get("closingFollowups") is not None or result.get("awaitingOptions"):
             self._flow_answer_contract = True
         if workflow_name not in self._flow_dnc_targets and workflow_name not in self._flow_dnc_lookups:
@@ -9731,15 +9703,15 @@ class ConversationBrain(FrameProcessor):
             previous_terminal = self._terminal_turn
             self._terminal_turn = {
                 "workflow": workflow_name,
-                "question": self._open_turn_pending_question,
+                "question": self._open_turn.pending_question,
                 # A stop-calling request answered no question: nothing the
                 # caller says after that closing re-enters the flow.
                 "options": ([] if result.get("callControlHandled")
-                            else list(self._open_turn_pending_hub_options or [])),
-                "plain_yes": self._open_turn_pending_hub_plain_yes,
-                "signals": self._open_turn_pending_hub_signals,
-                "edges": self._open_turn_pending_hub_edges,
-                "exact_ahead": self._open_turn_pending_exact_ahead,
+                            else list(self._open_turn.pending_hub_options or [])),
+                "plain_yes": self._open_turn.pending_hub_plain_yes,
+                "signals": self._open_turn.pending_hub_signals,
+                "edges": self._open_turn.pending_hub_edges,
+                "exact_ahead": self._open_turn.pending_exact_ahead,
                 "option": result.get("answeredOption"),
                 "side_effects": bool(result.get("turnSideEffects")),
                 # One reopening per call: a second change of mind is answered
@@ -10792,10 +10764,10 @@ class ConversationBrain(FrameProcessor):
         return system, turn_instruction, bool(opening_pending), pending_question
 
     def _snapshot_context_clarification(self, text: str) -> None:
-        snapshot = self._open_turn_semantic_snapshot
+        snapshot = self._open_turn.semantic_snapshot
         if snapshot is None or snapshot.get("text") != text:
             snapshot = {"text": text}
-            self._open_turn_semantic_snapshot = snapshot
+            self._open_turn.semantic_snapshot = snapshot
         if "context_clarification" not in snapshot:
             previous = self._pending_context_clarification
             snapshot["context_clarification"] = dict(previous) if previous is not None else None

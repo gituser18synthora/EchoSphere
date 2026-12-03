@@ -279,8 +279,8 @@ async def test_late_final_rollback_restores_identity_before_interpreting_denial_
     partial = "हाँ बोलो।"
     # A completed early endpoint whose generated reply has not been delivered.
     # Reproduce the real graph commit, then the late-final merge's rewind.
-    brain._open_turn_text = partial
-    brain._open_turn_semantic_snapshot = {
+    brain._open_turn.text = partial
+    brain._open_turn.semantic_snapshot = {
         "text": partial, "hearing_probe": None, "context_clarification": None,
     }
     await brain._handle_turn(partial)

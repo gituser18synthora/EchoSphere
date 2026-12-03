@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests.golden.assembly.clock import VirtualLoop
-from tests.golden.assembly.harness import FRAME_TYPES, FrameDirection, config, isolated, make_brain, method_calls, runtime
+from tests.golden.assembly.harness import FRAME_TYPES, FrameDirection, config, isolated, make_brain, method_calls, runtime, set_brain_field
 from shared.guardrails import EffectiveGuardrails, GuardrailEngine, GuardrailRule, MANDATORY_FLOOR
 from shared.knowledge.schemas import RetrievalRequest, RetrievalResult
 from shared.orchestration.naturalness import SpeechNaturalnessPlanner, TurnSpeechPlan
@@ -128,9 +128,7 @@ class Scene:
         b._recorder.usage.setdefault("llm_input_tokens", 0)
         b._history.append({"role": "user", "content": case.text})
         for key, value in opts.get("state", {}).items():
-            if not hasattr(b, key):
-                raise ValueError(key)
-            setattr(b, key, deepcopy(value))
+            set_brain_field(b, key, value)
         b.push_frame, b._notify_client = self.push, self.notify
         b._recorder.add_event = b._recorder.flush_event_soon = self.event
         b._recorder.flush_event = self.flush

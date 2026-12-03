@@ -42,11 +42,11 @@ def test_late_segment_of_an_active_episode_keeps_its_original_onset():
 async def test_claim_identity_keeps_repeated_short_text_onsets_separate_before_record_creation():
     brain = make_brain()
     try:
-        brain._open_turn_text = "yes"
-        brain._open_turn_audio_start = 1_800_000_010
+        brain._open_turn.text = "yes"
+        brain._open_turn.audio_start = 1_800_000_010
         first = brain._claim_open_turn()
-        brain._open_turn_text = "yes"
-        brain._open_turn_audio_start = 1_800_000_030
+        brain._open_turn.text = "yes"
+        brain._open_turn.audio_start = 1_800_000_030
         second = brain._claim_open_turn()
         await brain._rollback_open_turn(first)
         assert brain._transcript_timing.take_start() == 1_800_000_010

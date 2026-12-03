@@ -102,6 +102,17 @@ def method_calls(brain, note):
         monitor.free_tool_id(tool)
 
 
+def set_brain_field(brain, name, value):
+    """Apply a case fixture to an existing brain or open-turn attribute."""
+    if name.startswith("_open_turn."):
+        target, field = brain._open_turn, name.removeprefix("_open_turn.")
+    else:
+        target, field = brain, name
+    if not hasattr(target, field):
+        raise ValueError(f"unknown brain field: {name}")
+    setattr(target, field, deepcopy(value))
+
+
 class Replay:
     def __init__(self, loop, case):
         self.loop = loop
@@ -132,9 +143,7 @@ class Replay:
         b._recorder.flush_event = flush
 
     def set_field(self, name, value):
-        if not hasattr(self.brain, name):
-            raise ValueError(f"unknown brain field: {name}")
-        setattr(self.brain, name, deepcopy(value))
+        set_brain_field(self.brain, name, value)
 
     def barrier(self, name):
         if name not in self.releases:
@@ -157,12 +166,12 @@ class Replay:
         anchor = b._turn_audio_start.get()
         self.loop.note("dispatch", text, anchor, b._latency.endpoint_by, self.snapshot())
         record = TurnRecord(role="user", text=text, timestamp=self.loop.wall(), audio_started_at=anchor)
-        b._open_turn_record = record
+        b._open_turn.record = record
         b._recorder.add_turn(record)
         b._history.append({"role": "user", "content": text})
         mode = self.case.initial.get("generation", "complete")
         if mode == "workflow":
-            b._open_turn_workflow = ("booking", "booking", text)
+            b._open_turn.workflow = ("booking", "booking", text)
         if mode == "self_cancel":
             await b._cancel_generation("hangup")
             self.loop.note("self.cancel.returned")
@@ -173,8 +182,8 @@ class Replay:
             b._recorder.add_turn(TurnRecord(role="bot", text=reply, timestamp=self.loop.wall()))
             b._history.append({"role": "assistant", "content": reply})
             b._last_bot_reply = reply
-        if b._open_turn_record is record:
-            b._open_turn_record = b._open_turn_text = None
+        if b._open_turn.record is record:
+            b._open_turn.record = b._open_turn.text = None
 
     def snapshot(self):
         b = self.brain
@@ -182,18 +191,18 @@ class Replay:
             "recorded_interruption": (getattr(b._recorder, "call_state", None) or {}).get("interruption_detected"),
             "segments": list(b._pending_segments), "held": deepcopy(b._held_multiword),
             "active": b._turn_active, "physical": b._physical_speech_active,
-            "closing": b._closing, "open": b._open_turn_text, "reply_audio": b._reply_audio_started,
+            "closing": b._closing, "open": b._open_turn.text, "reply_audio": b._reply_audio_started,
             "question": b._pending_workflow_question, "workflow": b._active_workflow,
             "clarification": deepcopy(b._pending_context_clarification), "language": b._conversation_language,
             "generation": self.loop.tasks.get(b._generation),
             "missing": b._pending_missing_stt_generation, "history": deepcopy(b._history),
             "turns": [[t.role, t.text, t.timestamp, t.audio_started_at] for t in b._recorder.turns],
-            "open_record_in_turns": any(t is b._open_turn_record for t in b._recorder.turns),
+            "open_record_in_turns": any(t is b._open_turn.record for t in b._recorder.turns),
             "pending_ask": deepcopy(b._pending_ask_shape), "reply": b._last_bot_reply,
             "greeting_heard": (b._opening_greeting or {}).get("heard"),
             "pending_close": b._pending_workflow_close,
-            "smart_closed": b._smart_turn_closed, "committed": b._open_turn_workflow_committed,
-            "side_effects": b._open_turn_workflow_side_effects,
+            "smart_closed": b._smart_turn_closed, "committed": b._open_turn.workflow_committed,
+            "side_effects": b._open_turn.workflow_side_effects,
             "detached": sorted(self.loop.tasks[t] for t in b._detached_segment_tasks),
         }
 

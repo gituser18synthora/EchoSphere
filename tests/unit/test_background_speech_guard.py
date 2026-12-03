@@ -450,7 +450,7 @@ class TestSpeakerConsistencyShadow:
         brain._note_trusted_turn("workflow_advanced", min_words=2)
         await _drain(brain)
         assert spk.references and spk.references[0][2] == "workflow_advanced" and spk.references[0][3] is False
-        assert brain._open_turn_audio == []
+        assert brain._open_turn.audio == []
         # The next turn is attributed against it; still no behavioural effect.
         await say(brain, gate, "मुझे पेमेंट के बारे में बताइए", -31.0)
         await settle_turn()

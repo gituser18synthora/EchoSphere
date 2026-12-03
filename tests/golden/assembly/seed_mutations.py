@@ -20,8 +20,8 @@ MUTATIONS = [
      '            await self._cancel_generation("late_transcript_merge")\n            claimed = self._claim_open_turn()'),
     ("A02 copy the pending workflow question before awaiting rollback", "", replace_all(
         ("name, previous_active, turn_text = workflow_turn",
-         "name, previous_active, turn_text = workflow_turn\n            cached_question = self._open_turn_pending_question"),
-        ("self._pending_workflow_question = self._open_turn_pending_question",
+         "name, previous_active, turn_text = workflow_turn\n            cached_question = self._open_turn.pending_question"),
+        ("self._pending_workflow_question = self._open_turn.pending_question",
          "self._pending_workflow_question = cached_question"))),
     ("A03 leave the generation marker live through the filler cancellation", "", replace_all(
         ("generation, self._generation = self._generation, None", "generation = self._generation"),

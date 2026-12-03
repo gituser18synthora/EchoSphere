@@ -58,17 +58,17 @@ def _finishing_generation(brain, text, release, user_record):
     async def _generation():
         brain._recorder.add_turn(user_record)
         brain._history.append({"role": "user", "content": text})
-        brain._open_turn_record = user_record
-        brain._open_turn_workflow = ("wf_x", "wf_x", text)
+        brain._open_turn.record = user_record
+        brain._open_turn.workflow = ("wf_x", "wf_x", text)
         await release.wait()
         brain._last_bot_reply = REPLY
         brain._pending_workflow_question = REPLY
         brain._history.append({"role": "assistant", "content": REPLY})
         brain._recorder.add_turn(TurnRecord(role="bot", text=REPLY))
-        if brain._open_turn_record is user_record or (
-            brain._open_turn_record is None and brain._open_turn_text == text
+        if brain._open_turn.record is user_record or (
+            brain._open_turn.record is None and brain._open_turn.text == text
         ):
-            brain._open_turn_text = brain._open_turn_record = None
+            brain._open_turn.text = brain._open_turn.record = None
 
     return _generation
 
@@ -77,17 +77,17 @@ class TestGenerationFinishesInsideTheCancelAwait:
     async def test_speech_resume_rewinds_and_requeues_the_whole_turn(self):
         brain = make_brain()
         brain._workflows = _Workflows()
-        brain._open_turn_pending_question = "क्या आप location पर पहुंचे थे?"
+        brain._open_turn.pending_question = "क्या आप location पर पहुंचे थे?"
         release = asyncio.Event()
         user_record = TurnRecord(role="user", text=STORY, timestamp=1.0, route="workflow")
-        brain._open_turn_text = STORY
+        brain._open_turn.text = STORY
         brain._turn_active = True
         brain._reply_audio_started = False
         brain._generation = asyncio.get_event_loop().create_task(
             _finishing_generation(brain, STORY, release, user_record)()
         )
         await settle()
-        assert brain._open_turn_record is user_record
+        assert brain._open_turn.record is user_record
         _release_during_cancel(brain, release)
 
         await brain._on_physical_speech_resumed()
@@ -107,14 +107,14 @@ class TestGenerationFinishesInsideTheCancelAwait:
         assert brain._last_bot_reply == ""
         assert brain._notified[-1] == {"type": "turn_rewound", "user_text": STORY}
         # Markers are consumed: a second resume cannot rewind twice.
-        assert (brain._open_turn_text, brain._open_turn_record, brain._open_turn_workflow) == (None, None, None)
+        assert (brain._open_turn.text, brain._open_turn.record, brain._open_turn.workflow) == (None, None, None)
 
     async def test_straggler_final_path_is_race_safe_too(self):
         brain = make_brain()
         brain._workflows = _Workflows()
         release = asyncio.Event()
         user_record = TurnRecord(role="user", text=STORY, timestamp=1.0, route="workflow")
-        brain._open_turn_text = STORY
+        brain._open_turn.text = STORY
         brain._generation = asyncio.get_event_loop().create_task(
             _finishing_generation(brain, STORY, release, user_record)()
         )
@@ -151,13 +151,13 @@ class TestGenerationFinishesInsideTheCancelAwait:
             record = TurnRecord(role="user", text=text, timestamp=1.0, route="workflow")
             brain._recorder.add_turn(record)
             brain._history.append({"role": "user", "content": text})
-            brain._open_turn_record = record
-            brain._open_turn_workflow = ("wf_x", "wf_x", text)
+            brain._open_turn.record = record
+            brain._open_turn.workflow = ("wf_x", "wf_x", text)
             await release.wait()
             brain._recorder.add_turn(TurnRecord(role="bot", text=REPLY))
             brain._history.append({"role": "assistant", "content": REPLY})
-            if brain._open_turn_record is record:
-                brain._open_turn_text = brain._open_turn_record = None
+            if brain._open_turn.record is record:
+                brain._open_turn.text = brain._open_turn.record = None
 
         brain._handle_turn = _handle
         await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
@@ -192,14 +192,14 @@ class TestRollbackWithoutAClaim:
     async def test_markers_are_read_at_call_time_when_nothing_was_claimed(self):
         brain = make_brain()
         brain._workflows = _Workflows()
-        brain._open_turn_text = STORY
-        brain._open_turn_workflow = ("wf_x", None, STORY)
+        brain._open_turn.text = STORY
+        brain._open_turn.workflow = ("wf_x", None, STORY)
         await brain._rollback_open_turn()
         kinds = brain._recorder.event_kinds()
         assert "workflow_turn_rolled_back" in kinds
         assert "turn_merged_late_final" in kinds
         assert brain._pending_segments == [STORY]
-        assert (brain._open_turn_text, brain._open_turn_workflow) == (None, None)
+        assert (brain._open_turn.text, brain._open_turn.workflow) == (None, None)
 
     async def test_nothing_claimed_is_a_no_op(self):
         brain = make_brain()

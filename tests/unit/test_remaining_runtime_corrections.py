@@ -168,7 +168,7 @@ async def test_correction_from_unheard_partial_turn_rolls_back_for_full_turn_rei
     brain._terminal_outcome_slots = {"outcome"}
     brain._recorder.workflow_slots = {"outcome": "cancel_no_service", "technician_contact": "yes"}
     brain._recorder.call_state = {"independent": "retained"}
-    brain._open_turn_text = "cancel mat karo"
+    brain._open_turn.text = "cancel mat karo"
     brain._record_late_workflow_correction("cancel mat karo", correction("cancel mat karo"))
     assert "outcome" not in brain._recorder.workflow_slots
     await brain._rollback_open_turn(brain._claim_open_turn())
@@ -189,7 +189,7 @@ async def test_contested_workflow_fact_is_removed_from_verified_prompt_and_rollb
     brain._recorder.workflow_slots = {"outcome": "cancel_no_service", "payment_verified": "yes"}
     brain._verified_runtime_context_block = context.prompt_section()
     assert "cancel_no_service" in brain._verified_runtime_context_block
-    brain._open_turn_text = "cancel mat karo"
+    brain._open_turn.text = "cancel mat karo"
     brain._record_late_workflow_correction("cancel mat karo", correction("cancel mat karo"))
     assert context.is_session_verified()
     assert "outcome" not in context.prompt_values()
@@ -318,7 +318,7 @@ async def test_stale_held_probe_answer_remains_presence_response(reply):
 async def test_unheard_partial_presence_answer_keeps_probe_context_when_final_is_merged():
     brain, workflow = await probe_brain()
     try:
-        brain._open_turn_text = "haan"
+        brain._open_turn.text = "haan"
         await brain._handle_turn("haan")
         await brain._rollback_open_turn(brain._claim_open_turn())
         assert brain._hearing_probe_pending is not None

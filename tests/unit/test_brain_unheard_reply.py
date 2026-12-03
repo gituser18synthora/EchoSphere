@@ -59,19 +59,19 @@ async def dispatch_and_finish(brain, text=USER, *, with_workflow=True):
         brain._turn_reply_queued = False
         brain._recorder.add_turn(record)
         brain._history.append({"role": "user", "content": text})
-        brain._open_turn_record = record
+        brain._open_turn.record = record
         if with_workflow:
-            brain._open_turn_workflow = ("wf_x", "wf_x", text)
+            brain._open_turn.workflow = ("wf_x", "wf_x", text)
         await brain._say(REPLY)
         # The real _handle_turn completion cleanup (kept in sync with brain.py).
-        if brain._open_turn_record is record or (
-            brain._open_turn_record is None and brain._open_turn_text == text
+        if brain._open_turn.record is record or (
+            brain._open_turn.record is None and brain._open_turn.text == text
         ):
             if brain._turn_reply_queued and not brain._reply_audio_started:
                 import time
-                brain._open_turn_completed_at = time.monotonic()
+                brain._open_turn.completed_at = time.monotonic()
             else:
-                brain._open_turn_text = brain._open_turn_record = None
+                brain._open_turn.text = brain._open_turn.record = None
 
     brain._pending_segments.append(text)
     brain._handle_turn = lambda t: _generation()
@@ -87,7 +87,7 @@ class TestGhostReply:
         brain._workflows = _Workflows()
         await dispatch_and_finish(brain)
         # Reply queued, no BotStarted yet: markers must still be armed.
-        assert brain._open_turn_text == USER
+        assert brain._open_turn.text == USER
         assert brain._recorder.turns[-1].text == REPLY
         assert brain._last_bot_reply == REPLY
 
@@ -105,14 +105,14 @@ class TestGhostReply:
         assert brain._last_bot_reply == ""
         assert brain._pending_segments == [USER]           # re-queued for the merged turn
         assert {"type": "turn_rewound", "user_text": USER} in brain._notified
-        assert (brain._open_turn_text, brain._open_turn_record, brain._open_turn_workflow) == (None, None, None)
+        assert (brain._open_turn.text, brain._open_turn.record, brain._open_turn.workflow) == (None, None, None)
 
     async def test_first_audio_closes_the_window_so_later_speech_is_a_barge_in(self):
         brain = make_brain()
         brain._workflows = _Workflows()
         await dispatch_and_finish(brain)
         await brain.process_frame(BotStartedSpeakingFrame(), DOWN)
-        assert brain._open_turn_text is None and brain._open_turn_workflow is None
+        assert brain._open_turn.text is None and brain._open_turn.workflow is None
 
         await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
         await settle()
@@ -126,13 +126,13 @@ class TestGhostReply:
         brain = make_brain()
         brain._workflows = _Workflows()
         await dispatch_and_finish(brain)
-        brain._open_turn_completed_at -= 60.0                # provider never produced audio
+        brain._open_turn.completed_at -= 60.0                # provider never produced audio
         await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
         await settle()
         assert "turn_merged_late_final" not in brain._recorder.event_kinds()
         assert brain._workflows.rollbacks == []
         # The stale markers are cleared by the ordinary (non-merge) cancel.
-        assert brain._open_turn_text is None
+        assert brain._open_turn.text is None
 
     async def test_turn_without_a_spoken_reply_clears_markers_at_completion(self):
         brain = make_brain()
@@ -141,19 +141,19 @@ class TestGhostReply:
         async def _silent_generation():
             brain._turn_reply_queued = False
             brain._recorder.add_turn(record)
-            brain._open_turn_record = record
-            if brain._open_turn_record is record:
+            brain._open_turn.record = record
+            if brain._open_turn.record is record:
                 if brain._turn_reply_queued and not brain._reply_audio_started:
                     import time
-                    brain._open_turn_completed_at = time.monotonic()
+                    brain._open_turn.completed_at = time.monotonic()
                 else:
-                    brain._open_turn_text = brain._open_turn_record = None
+                    brain._open_turn.text = brain._open_turn.record = None
 
         brain._pending_segments.append(USER)
         brain._handle_turn = lambda t: _silent_generation()
         await brain._consume_pending_turn()
         await settle()
-        assert brain._open_turn_text is None and brain._open_turn_completed_at is None
+        assert brain._open_turn.text is None and brain._open_turn.completed_at is None
 
 
 class TestReplyFinishedState:
@@ -393,7 +393,7 @@ class TestContinuationVersusNewTurn:
         assert brain._last_bot_reply == ""
         assert brain._workflows.rollbacks == []                    # no workflow rewind
         assert brain._pending_segments == []                       # nothing re-queued
-        assert (brain._open_turn_text, brain._open_turn_record, brain._open_turn_workflow) == (None, None, None)
+        assert (brain._open_turn.text, brain._open_turn.record, brain._open_turn.workflow) == (None, None, None)
 
     async def test_long_gap_while_generation_in_flight_cancels_it_as_a_new_turn(self):
         import time
@@ -404,7 +404,7 @@ class TestContinuationVersusNewTurn:
         async def _slow_generation():
             brain._recorder.add_turn(record)
             brain._history.append({"role": "user", "content": USER})
-            brain._open_turn_record = record
+            brain._open_turn.record = record
             await release.wait()
 
         brain._pending_segments.append(USER)
@@ -442,14 +442,14 @@ class TestContinuationVersusNewTurn:
         async def _slow_generation():
             brain._recorder.add_turn(record)
             brain._history.append({"role": "user", "content": USER})
-            brain._open_turn_record = record
+            brain._open_turn.record = record
             await release.wait()
 
         brain._pending_segments.append(USER)
         brain._handle_turn = lambda t: _slow_generation()
         await brain._consume_pending_turn()
         await settle()
-        assert brain._generation_in_flight() and brain._open_turn_workflow_committed is False
+        assert brain._generation_in_flight() and brain._open_turn.workflow_committed is False
         brain._last_vad_stopped_at = time.monotonic() - 3.0        # well past the continuation gap
         await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
         await settle()
@@ -474,8 +474,8 @@ class TestContinuationVersusNewTurn:
         async def _slow_generation():
             brain._recorder.add_turn(record)
             brain._history.append({"role": "user", "content": USER})
-            brain._open_turn_record = record
-            brain._open_turn_workflow_committed = True             # the engine consumed the answer
+            brain._open_turn.record = record
+            brain._open_turn.workflow_committed = True             # the engine consumed the answer
             await release.wait()
 
         brain._pending_segments.append(USER)
@@ -503,10 +503,10 @@ class TestContinuationVersusNewTurn:
         async def _slow_generation():
             brain._recorder.add_turn(record)
             brain._history.append({"role": "user", "content": USER})
-            brain._open_turn_record = record
-            brain._open_turn_workflow = ("wf", "wf", USER)
-            brain._open_turn_workflow_committed = True
-            brain._open_turn_workflow_side_effects = side_effects
+            brain._open_turn.record = record
+            brain._open_turn.workflow = ("wf", "wf", USER)
+            brain._open_turn.workflow_committed = True
+            brain._open_turn.workflow_side_effects = side_effects
             await release.wait()
 
         brain._pending_segments.append(USER)
@@ -552,12 +552,12 @@ class TestContinuationVersusNewTurn:
         record = TurnRecord(role="user", text=USER, timestamp=1.0, route="workflow")
         brain._recorder.add_turn(record)
         brain._history.append({"role": "user", "content": USER})
-        brain._open_turn_text, brain._open_turn_record = USER, record
-        brain._open_turn_workflow = ("wf", "wf", USER)
-        brain._open_turn_workflow_committed = True
-        brain._open_turn_workflow_side_effects = side_effects
+        brain._open_turn.text, brain._open_turn.record = USER, record
+        brain._open_turn.workflow = ("wf", "wf", USER)
+        brain._open_turn.workflow_committed = True
+        brain._open_turn.workflow_side_effects = side_effects
         await brain.process_frame(BotStartedSpeakingFrame(), DOWN)   # the reply becomes audible
-        assert brain._open_turn_text is None                         # ordinary barge-in rules from here
+        assert brain._open_turn.text is None                         # ordinary barge-in rules from here
         now = time.monotonic()
         brain._reply_audio_started_at = now - played_s
         brain._last_vad_started_at = brain._reply_audio_started_at + speech_after_s

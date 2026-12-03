@@ -283,6 +283,6 @@ CASES.extend([
 ])
 
 CASES.append(Case("rewind_workflow_on_early_barge", setup={
-    "state": {**MARKED, "_flow_answer_contract": True, "_open_turn_text": QUERY,
-              "_open_turn_workflow": ("booking", None, QUERY), "_open_turn_workflow_committed": True}},
+    "state": {**MARKED, "_flow_answer_contract": True, "_open_turn.text": QUERY,
+              "_open_turn.workflow": ("booking", None, QUERY), "_open_turn.workflow_committed": True}},
     events=(frame(10, "bot_start"), frame(20, "start"))))

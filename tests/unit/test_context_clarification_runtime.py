@@ -168,7 +168,7 @@ async def test_unheard_clarification_rollback_restores_previous_question_owner()
     brain, engine, _ = setup()
     try:
         text = "Where did it happen?"
-        brain._open_turn_text = text
+        brain._open_turn.text = text
         await brain._handle_turn(text)
         assert brain._pending_context_clarification is not None
         engine.rollback_last_turn = AsyncMock()

@@ -87,12 +87,12 @@ class Actors:
 
     async def claim(self, text, onset):
         b = self.b
-        b._open_turn_text = text
-        b._open_turn_audio_start = onset
+        b._open_turn.text = text
+        b._open_turn.audio_start = onset
         claim = b._claim_open_turn()
         self.scene.claims.append(claim)
-        self.loop.note("claim", len(self.scene.claims), claim[0], b._open_turn_text,
-                       id(claim) in b._claimed_audio_starts, b._open_turn_audio_start)
+        self.loop.note("claim", len(self.scene.claims), claim[0], b._open_turn.text,
+                       id(claim) in b._claimed_audio_starts, b._open_turn.audio_start)
 
     async def rewind_unclaimed(self):
         await self.b._rollback_open_turn()

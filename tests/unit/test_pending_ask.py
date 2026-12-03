@@ -111,11 +111,11 @@ class TestWorkflowAsk:
         brain = make_brain()
         brain._pending_workflow_question = "Q1?"
         brain._pending_ask_shape = {"kind": "yes_no", "options": []}
-        brain._open_turn_pending_question = brain._pending_workflow_question
-        brain._open_turn_pending_ask_shape = brain._pending_ask_shape
+        brain._open_turn.pending_question = brain._pending_workflow_question
+        brain._open_turn.pending_ask_shape = brain._pending_ask_shape
         brain._pending_workflow_question, brain._pending_ask_shape = "Q2?", {"kind": "number", "options": []}
-        brain._pending_workflow_question = brain._open_turn_pending_question
-        brain._pending_ask_shape = brain._open_turn_pending_ask_shape
+        brain._pending_workflow_question = brain._open_turn.pending_question
+        brain._pending_ask_shape = brain._open_turn.pending_ask_shape
         assert brain._pending_ask_shape == {"kind": "yes_no", "options": []}
 
 

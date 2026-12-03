@@ -273,8 +273,8 @@ async def replay_case(case):
             @wraps(original_say)
             async def say(*args, **kwargs):
                 say_entries.append(normalized({
-                    "open_turn_text": brain._open_turn_text,
-                    "open_turn_record_is_none": brain._open_turn_record is None,
+                    "open_turn_text": brain._open_turn.text,
+                    "open_turn_record_is_none": brain._open_turn.record is None,
                     "history_tail": brain._history[-brain_module._HISTORY_MAX_TURNS:],
                 }))
                 return await original_say(*args, **kwargs)
@@ -302,8 +302,8 @@ async def replay_case(case):
             for text in case.get("turns", [case["text"]]):
                 # Match dispatch: a blocked early return must clear its live
                 # merge marker just as a normally answered turn does.
-                brain._open_turn_text = text
-                brain._open_turn_record = None
+                brain._open_turn.text = text
+                brain._open_turn.record = None
                 called.update(decision_llm=False, fallback_classifier=False)
                 seam = None
                 pending = brain._pending_ask()
@@ -340,8 +340,8 @@ async def replay_case(case):
                     "state": {
                         "caller_turn": normalized(user_turns[0]),
                         "history_tail": brain._history[-brain_module._HISTORY_MAX_TURNS:],
-                        "open_turn_text": brain._open_turn_text,
-                        "open_turn_record_is_none": brain._open_turn_record is None,
+                        "open_turn_text": brain._open_turn.text,
+                        "open_turn_record_is_none": brain._open_turn.record is None,
                         "pending_context_clarification": brain._pending_context_clarification,
                         "guardrail_turn_blocked": brain._guardrails.turn_blocked,
                     },

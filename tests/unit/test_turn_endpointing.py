@@ -398,7 +398,7 @@ class TestAdaptiveEndpointing:
         await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         await brain.process_frame(transcript("हाँ"), FrameDirection.DOWNSTREAM)
         await asyncio.wait_for(started.wait(), 2)
-        brain._open_turn_text = "हाँ"           # as _handle_turn would mark it
+        brain._open_turn.text = "हाँ"           # as _handle_turn would mark it
         started.clear()
         await brain.process_frame(transcript("मैं कल कर दूंगा"), FrameDirection.DOWNSTREAM)
         await brain.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
@@ -415,7 +415,7 @@ class TestAdaptiveEndpointing:
         await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         await brain.process_frame(transcript("हाँ"), FrameDirection.DOWNSTREAM)
         await asyncio.wait_for(started.wait(), 2)
-        brain._open_turn_text = "हाँ"           # as _handle_turn marks it
+        brain._open_turn.text = "हाँ"           # as _handle_turn marks it
         brain._history.append({"role": "user", "content": "हाँ"})
         started.clear()
 
@@ -434,7 +434,7 @@ class TestAdaptiveEndpointing:
         handled, started = stub_turn_handler(brain, block=True)
         await brain.process_frame(transcript("मुझे जानकारी चाहिए"), FrameDirection.DOWNSTREAM)
         await asyncio.wait_for(started.wait(), 2)
-        brain._open_turn_text = "मुझे जानकारी चाहिए"
+        brain._open_turn.text = "मुझे जानकारी चाहिए"
         brain._history.append({"role": "user", "content": "मुझे जानकारी चाहिए"})
         # The caller heard the reply: its first audio reached the wire.
         await brain.process_frame(BotStartedSpeakingFrame(), FrameDirection.UPSTREAM)
