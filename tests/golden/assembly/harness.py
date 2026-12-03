@@ -174,6 +174,7 @@ class Replay:
     def snapshot(self):
         b = self.brain
         return {
+            "recorded_interruption": (getattr(b._recorder, "call_state", None) or {}).get("interruption_detected"),
             "segments": list(b._pending_segments), "held": deepcopy(b._held_multiword),
             "active": b._turn_active, "physical": b._physical_speech_active,
             "closing": b._closing, "open": b._open_turn_text, "reply_audio": b._reply_audio_started,

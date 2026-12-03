@@ -14,6 +14,8 @@ env/bin/python -m pytest tests/golden/assembly -q
 
 Each JSONL case starts with its name. Each following row gives virtual milliseconds, the operation, and its arguments. Method names come from Python's method-entry monitor. Task labels identify coroutine functions. The task and timer ordinals start over in every case. Dispatch includes the ContextVar audio anchor, endpoint owner, pending flags and recorder/history state. Workflow requests and responses capture that state on opposite sides of the wait. The final two snapshots bracket application cleanup.
 
+The `recorded_interruption` snapshot field is the collections interruption flag in the recorder’s post-call payload. Brain cleanup copies it from `CollectionCallPolicy.call_state_updates`, and `SessionRecorder.finalize` reads that payload to persist the customer context after the pipeline ends. Replay stops after cleanup, so later frames cannot expose this write-back.
+
 ## Mutation and method map
 
 The method selection comes from the 62 names in `tests/golden/assembly/corridor_methods.txt`. The seed check also targets two lifecycle callbacks that assembly calls. Run the mutation tools from the main checkout with a separate linked worktree as their positional argument.
