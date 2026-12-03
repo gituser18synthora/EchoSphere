@@ -68,7 +68,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
-| 10 | Reply generation: freeze with scripted providers | BLOCKED | b2671bfb, ae75776f | |
+| 10 | Reply generation: freeze with scripted providers | CHANGES REQUESTED | b2671bfb, ae75776f | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
@@ -1861,7 +1861,7 @@ it, when its evidence exists. **If the step you are about to start has no "Do" l
 `BLOCKED` and stop.** Steps 11 and 12 below carry only a direction, so that nobody prepares the
 wrong thing.
 
-Three rules for these steps, from the Step 8 review and the Step 9 block:
+Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and 10:
 
 - **Method-entry rows.** The assembly recording lists every entry into a method of the brain. A
   step that adds, renames or moves brain methods therefore changes the recording even when
@@ -1878,6 +1878,14 @@ Three rules for these steps, from the Step 8 review and the Step 9 block:
   match zero times or more than once, extend its old and its new text by the same unchanged
   neighbouring lines until it matches once. The statement that is replaced and its replacement
   stay as they are. Say so in the report. This is not a reason for `BLOCKED`.
+- **Log lines are not frozen.** The recordings do not hold what the brain writes to the
+  application log, and they are not to be extended for it: a log line is a diagnostic, and
+  its wording must stay free to change. So a generated change that can only alter the log
+  cannot be caught. From Step 10 on it is accepted with a fourth kind of reason, which starts
+  with `Log only:`. It is valid when both hold: (a) the changed text is inside a statement
+  that is nothing but a call on the module's `logger`, or it is the test of an `if` whose
+  branches contain nothing but such statements; (b) the arguments of those calls only read
+  values. The reason gives the line of each log statement concerned.
 
 ### Step 9: Turn assembly: one handler per frame kind; close the freeze on the handlers
 
@@ -2351,7 +2359,8 @@ real clock read. All four are in item 1.
    value in the `end` row only when no input can show it (one commit, README lists the value
    and its reader); never by a new kind of row or by observing the shape of the code; by
    acceptance with one of the three kinds of reason, in
-   `tests/golden/reply/accepted_survivors.json`.
+   `tests/golden/reply/accepted_survivors.json`. Amended on 2026-12-03: the fourth kind,
+   `Log only:`, applies too (rule "Log lines are not frozen" at the top of "Steps 9 to 12").
 6. **Map.** One run over all 29 methods, in shards, with `--report`. Commit
    `tests/golden/reply/mutation_map.tsv` and the README table. `mutation_table.py` gets the
    folder as an argument for this, and leaves the example column out when the recording has no
@@ -2370,7 +2379,7 @@ real clock read. All four are in item 1.
 - The README lists, for each of the 29 methods, one case that enters it (the `--entered`
   output), or says why no case can.
 - Thirteen of thirteen seed mutations are caught. The command of item 5 exits 0. Every
-  accepted id has a reason of the three kinds.
+  accepted id has a reason of the three kinds, or `Log only:`.
 - No existing test changed. The understanding goldens and the assembly goldens pass with no
   re-record. The fast check and the full check are green, run alone (rule 10).
 
@@ -2414,7 +2423,38 @@ or allow a documented acceptance reason for mutations whose only effect is on th
 - The committed replay has one case and 9,035 bytes. The reply test passed, and `record --check` passed with `PYTHONHASHSEED` 0, 1 and 31337. The only settings field is `retrieval_min_score` (0.45). The assembly recording still has the specified SHA-256 and byte count.
 - The case matrix, 13 seed mutations, full G/F run, 29-method map and final regression gates remain pending. The counts above cover only the four IDs tested. No item 5 snapshot field was added.
 
-**Review:**
+**Review:** Claude, 2026-12-03. **CHANGES REQUESTED.** This resolves the `BLOCKED` status. It
+is not the review of the step: that comes when the step is `READY FOR REVIEW`.
+
+Stopping was right, and it was right to stop before writing the cases. The gap is in my text:
+the three kinds of reason come from Step 9, whose thirteen methods contain no log statement.
+
+The decision: the freeze does not observe the application log. A change that can only alter
+the log is accepted with a fourth kind of reason, `Log only:`. The rule is now the fourth one
+at the top of "Steps 9 to 12", so that Steps 11 and 12 have it as well, and item 5 above names
+it.
+
+What I looked at in the two commits so far: `b2671bfb` changes one line of
+`tests/golden/assembly/clock.py` (the label fallback), and `assembly.jsonl` still has SHA-256
+`d2117b77…bd58c89`. The one case in `reply.jsonl` has only row kinds that item 2 lists. The
+rest I read in the full review.
+
+Do this:
+
+1. Continue with items 3 to 6 and the "Done when" list as written. Keep the report lines above
+   and add to them.
+2. In item 5, accept the changes that can only alter the log, each with a `Log only:` reason.
+   My script (a statement that is only a `logger` call, or an `if` with nothing else in its
+   branches) finds seven of them in groups G and F:
+   - at the end of `_generate_reply`: `negate-c59bdf56.2` (line 11055), `drop-call-55426c1b`
+     (11056), `drop-call-506ff714` (11060), `clause-6c4f50ba` and `clause-293c02e4` (both in
+     the argument `first_token_ms or -1.0`, line 11063);
+   - `drop-call-1c6f6884` in `_stream_llm_tokens` (11425);
+   - `drop-call-4d04be6b` in `_record_bot_text` (11530).
+
+   Your report named four of these. If your final list for G and F is not these seven, say
+   which differ and why. Group W has two more (`drop-call-2bf8d9df`, `drop-call-c2c6c3d0`);
+   they need no entry in this step, because W has no limit on MISSED.
 
 ### Step 11: Dialog control
 
