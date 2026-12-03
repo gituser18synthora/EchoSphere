@@ -66,8 +66,8 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 5 | Extract turn understanding | APPROVED | bc358d50, 9aec288e, 0994d4b4, c7fb1780, 011ab767 | Claude 2026-12-02 |
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
-| 8 | Turn assembly: freeze with a virtual clock | READY FOR REVIEW | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | |
-| 9 | Turn assembly: first structural change (text written in the Step 8 review) | TODO | | |
+| 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
+| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | TODO | | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
@@ -214,7 +214,7 @@ Unsure about: <anything the reviewer should look at first>
 
 ---
 
-## Extraction recipe (used by Steps 5, 8, 10, 12)
+## Extraction recipe (used by Step 5; later steps name the parts they use)
 
 1. **Freeze.** A replay harness under `tests/golden/brain/` records today's behaviour of the code to
    be moved. It is deterministic: no network, no real clock, and three runs give identical output.
@@ -1750,7 +1750,107 @@ Method map: tests/golden/assembly/README.md records all 50 methods and an observ
 Unsure about: _held_continuation_watch remains pending after the real cleanup in 11 cases. The final driver drain cancels it and verifies zero pending tasks and active deadlines.
 ```
 
-**Review:**
+**Review:** Claude, 2026-12-02. **APPROVED.** Every "Done when" point holds, the numbers of the
+report are reproduced, and my own mutation driver gives the same map for all 50 methods. The
+freeze is partial, exactly as the map says: 664 of 1,494 generated changes go unnoticed. This
+step allowed that, and it decides what Step 9 is.
+
+What I ran on `cbb7e569`:
+
+- **Scope.** `git diff --stat fd69e79c..cbb7e569` shows 14 files, all under `tests/` and
+  `docs/`: ten new files in `tests/golden/assembly/`, the two mutation tools, `docs/TESTING.md`
+  and this plan. No existing test and no existing recording changed.
+- **Determinism.** Six record runs, three of them with `PYTHONHASHSEED` 0, 1 and 31337:
+  684,138 bytes each, SHA-256 `5b08e326…cb3b2`. `--check` exits 0. I then shifted every real
+  clock (`time.monotonic`, `perf_counter`, `time` and their `_ns` forms) by 100,000 seconds
+  before the application was imported: the same bytes. So no value of a real clock reaches the
+  recording. One real read is left and is harmless: the default `timestamp` of the 25
+  `VADUserStoppedSpeakingFrame` inputs, a field the brain never reads (Step 9, item 2).
+- **Schedules production can produce.** Pipecat handles system frames on one task and data
+  frames on another, one frame at a time on each. I checked every case for two frames of the
+  same kind inside `process_frame` at once: none in 119 cases.
+- **Speed and markers.** 119 passed in 1.8 s (4.5 s with start-up). No `timing` marker. The
+  only sleep is `asyncio.sleep(0)` in a scripted peer.
+- **README.** Its 50 method names are the manifest's 50. For 48 the example case really enters
+  the method (checked against the recording). The other two, `_retranscribe_unsupported` and
+  `_retranscribe_short_mislabel`, have no caller anywhere in the repository, tests included.
+  They are listed under "Deferred work".
+- **Cases.** All 21 families of "Mandatory cases include" are there, and two same-instant
+  pairs. The pair is worth having: with the final first, `deadline_input_first` gives one turn
+  ("please check the booking then call tomorrow"); with the timer first,
+  `deadline_timer_first` gives two.
+- **Seed mutations.** 13 of 13 caught in my run, and each is the change its line in the design
+  describes.
+- **Tools.** The default candidate list is byte-identical to the one before the step (444
+  lines). `--methods` over the manifest gives 1,494.
+- **Mutation map.** Rebuilt with my own driver: the tool's generator, but the replay called
+  directly, one process per mutation, with a 300 s limit. 1,494 generated, 830 caught, 664
+  MISSED, none invalid, none hung. The numbers are the README's for each of the 50 methods.
+- **Checks**, with nothing else on the machine, `.env` not loaded, in a fresh worktree: ordinary
+  phase 10,004 passed, 28 skipped, 0 failed (576 s); timing phase 192 passed at the first
+  attempt (294 s); `tests/golden` 1,903 passed (19.6 s). The 24 skips above the report's 4 are
+  tests that need private local files, which a fresh worktree does not have.
+
+The question under "Unsure about": `cleanup()` does not cancel the held-continuation watcher.
+The watcher wakes at most 5 seconds later, sees `_closing` and returns without doing anything
+(`brain.py`, lines 2869 to 2874). It is harmless, and the driver is right to show it and to
+cancel it. Listed under "Deferred work".
+
+What the freeze is, measured. None of this asks for rework: the step set no limit on MISSED,
+and the map exists so that the gaps are known by method.
+
+1. **What the rows are.** The recording has 12,330 rows. 8,550 of them (69%) are method-entry
+   rows from the monitor, and 5,169 of those are for 61 brain methods outside the corridor. I
+   ran every mutation at three levels:
+
+   | What is compared | Caught of 1,494 |
+   |---|---:|
+   | All rows (what the test does) | 830 |
+   | Without the method-entry rows | 764 |
+   | Only rows that something outside the brain can see | 751 |
+
+   So the method-entry rows do little of the catching (66 mutations). They have a cost for
+   every later step: adding, renaming or moving a brain method changes the recording even when
+   nothing else changes. The first rule at the top of "Steps 9 to 12" deals with that.
+   Also: 221 of the 830 are caught because the changed code raises, for example a dropped
+   assignment that leaves a name undefined. They show that a line runs, not that its result is
+   checked.
+2. **Where the gaps are.** Of the 664 survivors, 329 are on lines that no case runs, and 335
+   are on lines that run but whose effect no row shows. `process_frame` has 137. Three methods
+   are entered and left at once in every case: `_maybe_recover_identifier` (41 of 45 survive),
+   `_rescue_language` (24 of 27) and `_merge_clarified_fragment` (24 of 27). Five methods are
+   entered by at most four cases.
+3. **Item 2 is done in part.** The cases cover the mandatory families. They do not carry "the
+   input sequences of the existing turn-taking, held-segment, late-merge and barge-in unit
+   tests": 34 unit files on these themes hold 715 tests, and the freeze has 119 cases.
+   I measured what that costs on a random sample of 72 of the 664 survivors (48 from
+   `process_frame`, 24 from the other methods), each run against those 34 files without the
+   timing tests. The unit tests catch 15 of the 48 (14 by a failing test, one by a hang: with
+   the last `push_frame` of `process_frame` dropped they never finish) and 2 of the 24. So the
+   unit sequences that Step 9, item 4 ports can close about a third of the `process_frame`
+   survivors, and the rest need new cases. The other 55 of the 72 changes are noticed neither
+   by the freeze nor by these unit tests.
+4. **The table cannot be rebuilt by a command.** The tool prints a line number per mutation,
+   the table is per method, and the list of survivors was not committed. Step 9, item 3.
+5. **What the harness does not replay.** `_handle_turn`, `push_frame`, `_notify_client` and the
+   recorder are the harness's own. `create_task` and `cancel_task` are the unit fixture's, not
+   Pipecat's. A warning the brain logs inside a broad `except` is not a row. Listed under
+   "Deferred work".
+
+**The decision for Step 9**, from these numbers:
+
+- The first structural change is the split of `process_frame` by frame kind. Each branch of it
+  ends in `return` and shares no local variable with another branch, so the split is a move
+  that can be proven statement by statement. I wrote the proof script and ran it on my own
+  split: 530 lines become 79 plus twelve handlers, the proof passes, and it fails on each of
+  three deliberate deviations. The re-recorded file differs from Step 8's by 276 method-entry
+  rows and by nothing else.
+- The state-owning object does not come first. Tests set and read the corridor's own
+  attributes directly (about 70 references to the 30 names), so it needs the "same-named
+  property" device of the extraction recipe. It belongs with Step 12.
+- For a move proven that way, the mutation map is not the gate. For every other change it is.
+  So Step 9 goes on to close the freeze on the thirteen methods the split leaves, which hold
+  the 137 survivors and are where later steps and later fixes will work.
 
 ### Steps 9 to 12: re-planned by the Step 7 review
 
@@ -1758,15 +1858,197 @@ The Step 7 numbers show that moving a group of methods behind a port does not se
 here (see the Step 7 review). So these four steps are not the "proposal, then extract" pairs that
 stood here before. The reviewer writes the full text of each one in the review of the step before
 it, when its evidence exists. **If the step you are about to start has no "Do" list below, set
-`BLOCKED` and stop.** The direction, so that nobody prepares the wrong thing:
+`BLOCKED` and stop.** Steps 10 to 12 below carry only a direction, so that nobody prepares the
+wrong thing.
 
-### Step 9: Turn assembly: first structural change
+Two rules for these steps, from the Step 8 review:
 
-Text written in the Step 8 review, from the mutation map. No port with 126 state members. The
-candidates are: a small object that owns the state only the corridor uses (30 attributes, 16
-methods today), and splitting `process_frame` (530 lines, one branch per kind of frame) into one
-handler per kind inside the brain. The methods a change touches must first reach zero MISSED in
-the mutation map.
+- **Method-entry rows.** The assembly recording lists every entry into a method of the brain. A
+  step that adds, renames or moves brain methods therefore changes the recording even when
+  nothing else changes. Such a step names those methods. Its gate: with the method-entry rows of
+  exactly those names removed, the recording is byte-identical to the one before. Nothing else
+  may differ.
+- **A change needs a closed freeze.** A corridor method may be changed in a way the tree proof
+  of Step 9 does not cover (anything other than moving whole statements unchanged) only after
+  every generated mutation of that method is caught or accepted. The numbers per method are in
+  `tests/golden/assembly/mutation_map.tsv` (from Step 9 on).
+
+### Step 9: Turn assembly: one handler per frame kind; close the freeze on the handlers
+
+Written by the Step 8 review on 2026-12-02. Read that review first: it says why the split comes
+first and what the numbers below are.
+
+**Goal:** `process_frame` (530 lines) becomes a dispatcher of 79 lines and twelve handler
+methods, with behaviour unchanged and proven so. Then the replay harness is tightened until no
+generated change to those thirteen methods goes unnoticed.
+
+Item 1 changes `voice_runtime/brain.py`. Items 2 to 5 change tests, tools and docs only.
+
+**Do, one commit per item, in this order:**
+
+1. **The split.** One commit with exactly these files: `voice_runtime/brain.py`,
+   `tests/golden/assembly/assembly.jsonl`, `tests/golden/assembly/seed_mutations.py`,
+   `tests/unit/test_core_ratchet.py`, `tests/unit/core_ratchet_baseline.json`.
+
+   Twelve top-level `if` statements of `process_frame` move. Each is named here by its test and
+   by its line in commit `cbb7e569`:
+
+   | Test of the `if` | Line | Handler |
+   |---|---:|---|
+   | `isinstance(frame, StartFrame)` | 1744 | `_on_pipeline_start` |
+   | `isinstance(frame, InterimTranscriptionFrame)` | 1755 | `_on_interim_transcription` |
+   | `isinstance(frame, STTEagerEndOfTurnFrame)` | 1771 | `_on_stt_eager_end_of_turn` |
+   | `isinstance(frame, GreetingPlayedFrame)` | 1793 | `_on_greeting_played` |
+   | `isinstance(frame, WorkflowClosingPlayedFrame)` | 1802 | `_on_workflow_closing_played` |
+   | `self._closing` | 1817 | `_on_frame_while_closing` |
+   | `isinstance(frame, VADUserStartedSpeakingFrame)` | 1833 | `_on_vad_speech_started` |
+   | `isinstance(frame, VADUserStoppedSpeakingFrame)` | 1845 | `_on_vad_speech_stopped` |
+   | `isinstance(frame, (InterruptionFrame, UserStartedSpeakingFrame))` | 1866 | `_on_user_started_speaking` |
+   | `isinstance(frame, UserStoppedSpeakingFrame)` | 2079 | `_on_user_stopped_speaking` |
+   | `isinstance(frame, BotStartedSpeakingFrame)` | 2141 | `_on_bot_started_speaking` |
+   | `isinstance(frame, BotStoppedSpeakingFrame)` | 2194 | `_on_bot_stopped_speaking` |
+
+   None of the twelve names exists today in the brain, in its base classes or in a test.
+
+   For each of the twelve:
+   - The handler is `async def <name>(self, frame: Frame, direction: FrameDirection):`. Its
+     body is the body of the `if`: every statement and every comment, in the same order,
+     unchanged. One exception: the bare `return` that ends the body is left out, because it
+     would be the last statement of the handler. A `return` in the middle stays.
+   - In `process_frame` the `if` keeps its test, and its body becomes exactly:
+
+     ```python
+     await self.<name>(frame, direction)
+     return
+     ```
+   - The twelve handlers stand directly after `process_frame`, in the order of the table, with
+     one blank line between methods.
+
+   Nothing else in the file changes: no docstring, no rename, no reordering, no reformatting.
+   The other statements of `process_frame` stay as they are: the `super()` call, the branches
+   for `STTFinalMissingFrame`, `STTTurnResumedFrame`, `ReplyTTSCompleteFrame` and
+   `ReplyTTSInterruptedFrame`, both `TranscriptionFrame` branches, and the last `push_frame`.
+
+   The reviewer proves the move with a script on the syntax trees of the old and the new file.
+   Each handler body must equal the old branch body without its last `return`. With the
+   handlers taken out and the twelve branch bodies put back, the two files must have the same
+   tree. One statement that differs fails the step. Comments and blank lines are not in the
+   tree, so check by eye that every comment moved with its code.
+
+   In the same commit:
+   - Re-record the assembly goldens. The only difference must be new method-entry rows for the
+     twelve names. Check it: delete every row `[time, "call", <one of the twelve names>]` from
+     the new file. The result must be byte-identical to the Step 8 file (684,138 bytes, SHA-256
+     `5b08e326189306d6fafa86b335fb488d512d66f56478049450de6158bf3cb3b2`). The reviewer's own
+     split by this rule gives 276 such rows and a recording of 695,340 bytes with SHA-256
+     `9a021c3be44e9056179486aebb314336fab38b7be628b70b7c28366490566c6d`. Put your three numbers
+     in the report. If they differ from these, say so and stop. Do not adjust code or cases to
+     match.
+   - `seed_mutations.py`: A06 names text inside a moved branch. After the move the tool reports
+     "text found 0 times" for it. Re-indent its two texts, change nothing else. All thirteen
+     must be caught again (add the twelve names to `--methods` for this run).
+   - Ratchet baseline, edited by hand: `method_count` 254 to 266, `total_lines` 11,735 to
+     11,771 (three lines per handler: the `def` line, a blank line, and one line more in the
+     dispatcher than the `return` that left). Add a metric `process_frame_lines` to
+     `test_core_ratchet.py`, measured like `handle_turn_lines`, with baseline 79, so that the
+     method cannot grow back. If your numbers differ, say so in the report.
+
+2. **Corridor list and two small repairs.** Tests and docs only. This commit must leave
+   `assembly.jsonl` byte-identical.
+   - Add `tests/golden/assembly/corridor_methods.txt`, one method name per line: the 50 names
+     of the manifest and the twelve handlers. The mutation commands in the README read this
+     file. `docs/architecture/brain-seams.md` gets one sentence under its title: since Step 9
+     its line numbers and counts are those of `ea143d63`, and the corridor list is this file.
+   - The `vad_stop` input gets `timestamp=self.loop.wall()`, as `vad_start` has. It is the one
+     real clock read left in the harness. The brain does not read the field.
+   - The record command prints its summary line and nothing else. Today it also prints about
+     100 lines of tracebacks from the scripted failures.
+
+3. **The mutation map by command.**
+   - `auto_mutations.py` gets `--report PATH`: one tab-separated line per mutation with id,
+     enclosing method, line, kind and outcome. It gets `--shard I/N`: every N-th mutation of
+     the generated list, starting at position I. Both tools stop a test run that takes more
+     than ten times the baseline run, count it as caught and print `caught (timeout)`.
+   - Defaults do not change. Check on one tree: the default `--list` output of the changed tool
+     equals the output of the tool before the change.
+   - The README gives the commands that turn the merged reports into the per-method table.
+
+4. **Close the freeze on the thirteen methods:** `process_frame` and the twelve handlers. The
+   target is that this command ends with nothing MISSED:
+
+   ```bash
+   env/bin/python tests/golden/brain/auto_mutations.py "$tree" --tests tests/golden/assembly \
+     --target voice_runtime/brain.py --methods "ConversationBrain:process_frame,<the twelve>"
+   ```
+
+   Where it starts (reviewer's run on `cbb7e569`, each mutation counted under the branch it is
+   in; after the split the tool generates 372, because the dispatcher has twelve new calls):
+
+   | Method after the split | Generated | MISSED | MISSED on a line no case runs |
+   |---|---:|---:|---:|
+   | `process_frame` (what stays) | 31 | 5 | 5 |
+   | `_on_pipeline_start` | 6 | 2 | 0 |
+   | `_on_interim_transcription` | 11 | 6 | 0 |
+   | `_on_stt_eager_end_of_turn` | 6 | 3 | 0 |
+   | `_on_greeting_played` | 10 | 4 | 0 |
+   | `_on_workflow_closing_played` | 8 | 2 | 0 |
+   | `_on_frame_while_closing` | 7 | 4 | 4 |
+   | `_on_vad_speech_started` | 10 | 2 | 0 |
+   | `_on_vad_speech_stopped` | 16 | 3 | 0 |
+   | `_on_user_started_speaking` | 140 | 58 | 21 |
+   | `_on_user_stopped_speaking` | 39 | 17 | 3 |
+   | `_on_bot_started_speaking` | 37 | 17 | 5 |
+   | `_on_bot_stopped_speaking` | 39 | 14 | 13 |
+   | **Sum** | **360** | **137** | **51** |
+
+   How a survivor is removed:
+   - **By a case.** An input sequence after which the changed code gives different rows. New
+     cases are appended after the existing 119. No existing case changes. Where an existing
+     unit test already drives the situation, take its input sequence: this is the part of
+     Step 8 item 2 that was left open (see the Step 8 review, point 3).
+   - **By a value in the snapshot, only when no case can do it.** Some survivors change a
+     value that no row shows; examples from today's list are `self._pipeline_started = True`
+     (line 1748) and `self._last_vad_started_at = self._vad_started_at` (line 1839). First
+     look for a later input that makes the value matter inside the replay. Only if the value is
+     read solely by code the harness does not run, add it to the snapshot. All such additions
+     go into **one commit before the new cases**, and the README lists each added value and the
+     method that reads it. In that commit the recording changes only by the new keys: with
+     them removed it must be byte-identical to the file before.
+   - **Not allowed:** a new kind of row; tracing lines or branches; recording state wholesale;
+     any other observation that follows the shape of the code instead of its effects; weakening
+     or removing an existing row; editing an existing case.
+   - **By acceptance, rarely.** A survivor that no input can ever show goes into
+     `tests/golden/assembly/accepted_survivors.json` as `{"<id>": "<reason>"}`. The reason is
+     one of three: the line cannot be reached (say what prevents it); another clause of the
+     same condition already implies it (name the clause); the replaced value is equal in every
+     use (name the uses). "No case shows it" is not a reason. The understanding section needed
+     24 for 444.
+
+   The other 49 corridor methods are out of scope. Their 527 survivors are closed by the step
+   that first changes each method (second rule at the top of this section).
+
+5. **Map again.** One run of `auto_mutations.py` over all 62 methods of
+   `corridor_methods.txt`, in shards, with `--report`. Commit the merged report as
+   `tests/golden/assembly/mutation_map.tsv` and the README table made from it. Update the test
+   count in `docs/TESTING.md`.
+
+**Done when:**
+
+- At the commit of item 1: the tree proof passes; the recording with the twelve names' rows
+  removed is the Step 8 file; thirteen of thirteen seed mutations are caught; the understanding
+  goldens pass with no re-record; the ratchet numbers are as given or explained.
+- At the commit of item 2: `assembly.jsonl` is unchanged.
+- At the end: the command of item 4 exits 0; every accepted id has a reason of the three kinds;
+  the first 119 cases of the recording, with the snapshot keys added in item 4 removed, are
+  byte-identical to the item 1 recording; three record runs are byte-identical, `--check`
+  passes, and the folder runs in under 60 seconds with no `timing` marker and no real sleep.
+- Outside `tests/golden/assembly/` and the two mutation tools, the only existing test file
+  edited is `tests/unit/test_core_ratchet.py` (one metric). The fast check and the full check
+  are green, run with nothing else on the machine (rule 10).
+
+**Report additions:** the three recording numbers of item 1; for each of the thirteen methods:
+generated, caught, accepted; the number of new cases and the size of the recording; every value
+added to the snapshot with its reader.
 
 **Codex report:**
 
@@ -1920,3 +2202,17 @@ step when its turn comes.
   the timing phase. That stops the noise in the ordinary phase. It does not fix the clock. The
   rework runs found three more (F10 to F12); Step 7 item 0 moves `test_call_recording_wire.py` and
   one adaptive-cue test as well. In a loaded run the timing phase itself needed all three attempts.
+- **Two methods nobody calls.** `_retranscribe_unsupported` and `_retranscribe_short_mislabel`
+  (four lines each) have no caller in the repository, tests included (Step 8 review). Removing
+  them is a clean-up for the step that next changes the reread code.
+- **A timer that outlives `cleanup()`.** `cleanup()` does not cancel the held-continuation
+  watcher. The watcher wakes at most 5 seconds later, sees `_closing` and returns, so nothing
+  goes wrong; a clean shutdown would cancel it (Step 8, "Unsure about").
+- **The rest of the assembly freeze.** After Step 9 closes the thirteen frame-handling methods,
+  49 corridor methods still have 527 generated changes that no replay case notices (Step 8
+  map). Each is closed by the step that first changes the method. Three methods are entered and
+  left at once in every case today: `_maybe_recover_identifier`, `_rescue_language` and
+  `_merge_clarified_fragment`.
+- **What the assembly harness does not replay.** `create_task` and `cancel_task` are the unit
+  fixture's, not Pipecat's, so Pipecat's cancel timeout is not exercised. A warning that the
+  brain logs inside one of the corridor's seven broad `except` blocks is not a row.
