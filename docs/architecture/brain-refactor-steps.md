@@ -68,7 +68,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
-| 10 | Reply generation: freeze with scripted providers | TODO | | |
+| 10 | Reply generation: freeze with scripted providers | BLOCKED | b2671bfb, ae75776f | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
@@ -2380,6 +2380,39 @@ harness provides; per group: generated, caught, accepted, MISSED; every value ad
 write the cases (describe it, do not fix it).
 
 **Codex report:**
+
+Blocked on the item 5 acceptance rule. Four generated mutations each delete a reachable
+application log statement. Each statement sends its message directly to Python logging and
+discards the return value. No statement updates the session recorder or any later-read brain
+state. Item 2 records session-recorder events. Step 9 item 4 allows an extra snapshot field
+only for a value read later outside the replay. The three permitted acceptance reasons also
+do not cover deleting an emitted diagnostic.
+
+| Group | Mutation | brain.py line | Input reaching the statement | Diagnostic lost |
+|---|---|---:|---|---|
+| G | `drop-call-55426c1b` | 11056 | Stream exhausts with zero tokens | Empty-reply warning |
+| G | `drop-call-506ff714` | 11060 | Two tokens form “Nine to six.” | Reply-ready info |
+| G | `drop-call-1c6f6884` | 11425 | Timeout before first token, then retry succeeds | Stream-retry warning |
+| F | `drop-call-4d04be6b` | 11530 | `_say("Open today.")` | Fixed-phrase queued info |
+
+On a detached local worktree at `ae75776f`, the item 5 command restricted to those four IDs
+exited 1 with **4 MISSED**, zero caught, accepted or invalid. The proof used the committed
+`plain_stream` case followed by three temporary cases. Those cases drove an empty stream,
+a provider error at 10 ms followed by “Open today.” after 40 ms on the retry, and the fixed
+phrase above. All four entry tasks completed. The baseline and each deletion
+produced the same 35,355 recording bytes, SHA-256
+`bbedd369f9a09ef275f781fdc9569aa2dd8a2e73a750e8a1dcb2a007ddcbd0e7`.
+A separate diagnostic attached a standard logging handler at INFO level and compared the
+actual messages across those same runs. Each deletion removed its listed message.
+The committed case alone reproduces `drop-call-506ff714` with the item 5 command and
+`--ids drop-call-506ff714`.
+
+The reviewer decision needed is whether the reply freeze should observe application logs
+or allow a documented acceptance reason for mutations whose only effect is on those logs.
+
+- Item 1, `b2671bfb`, added the virtual-clock reply harness and the assembly clock's task-name fallback. Item 2, `ae75776f`, added timed provider inputs and named delivery state to the recording.
+- The committed replay has one case and 9,035 bytes. The reply test passed, and `record --check` passed with `PYTHONHASHSEED` 0, 1 and 31337. The only settings field is `retrieval_min_score` (0.45). The assembly recording still has the specified SHA-256 and byte count.
+- The case matrix, 13 seed mutations, full G/F run, 29-method map and final regression gates remain pending. The counts above cover only the four IDs tested. No item 5 snapshot field was added.
 
 **Review:**
 
