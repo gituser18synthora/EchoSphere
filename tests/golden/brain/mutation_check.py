@@ -44,6 +44,7 @@ import pathlib
 import secrets
 import subprocess
 import sys
+import time
 
 TARGET = "voice_runtime/turn_understanding.py"
 SECTION_START = '"""Understand one caller turn through live conversation-state ports.'
@@ -364,6 +365,18 @@ def write_variant(path, source):
     pathlib.Path(importlib.util.cache_from_source(str(path))).unlink(missing_ok=True)
 
 
+def run_goldens(worktree, tests, env, timeout=None):
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", tests, "-q", "--no-header",
+             "-p", "no:cacheprovider", "-x"],
+            cwd=worktree, env=env, capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "caught (timeout)"
+    return result.returncode, result.stdout.strip().split("\n")[-1]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     target_arguments(parser)
@@ -384,15 +397,9 @@ def main(argv: list[str]) -> int:
     for name in STARTUP_NAMES:
         env.setdefault(name, secrets.token_hex(16))
 
-    def run_goldens() -> tuple[int, str]:
-        result = subprocess.run(
-            [sys.executable, "-m", "pytest", args.tests, "-q", "--no-header",
-             "-p", "no:cacheprovider", "-x"],
-            cwd=worktree, env=env, capture_output=True, text=True,
-        )
-        return result.returncode, (result.stdout.strip().split("\n") or [""])[-1]
-
-    code, summary = run_goldens()
+    started = time.monotonic()
+    code, summary = run_goldens(worktree, args.tests, env)
+    timeout = 10 * (time.monotonic() - started)
     print(f"baseline: {summary}")
     if code != 0:
         print("the goldens do not pass unmutated; fix that first.")
@@ -429,13 +436,14 @@ def main(argv: list[str]) -> int:
                 print(f"SKIPPED  {name}: mutation does not compile ({error.msg})")
                 continue
             write_variant(target.path, mutated)
-            code, summary = run_goldens()
+            code, summary = run_goldens(worktree, args.tests, env, timeout)
             write_variant(target.path, target.source)
-            if args.tests != "tests/golden/brain" and code not in (0, 1):
+            if args.tests != "tests/golden/brain" and code not in (None, 0, 1):
                 raise RuntimeError(f"pytest exited {code} for {name}: {summary}")
             if code != 0:
                 caught += 1
-                print(f"caught   {name}")
+                label = "caught (timeout)" if code is None else "caught"
+                print(f"{label}   {name}")
             else:
                 missed += 1
                 print(f"MISSED   {name}")

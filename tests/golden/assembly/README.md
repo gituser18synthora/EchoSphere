@@ -31,7 +31,27 @@ env/bin/python tests/golden/brain/auto_mutations.py "$tree" --tests "$suite" --t
 git worktree remove "$tree"
 ```
 
-For shards, run the same automatic command with `--list`, retain the first word of each line containing ` line NUMBER:`, and distribute those IDs into disjoint comma-separated lists. Pass one list with `--ids` to each worker and give it its own worktree. Each valid variant must run after an unmutated baseline passes. An automatic run exits 1 when it finds a survivor.
+Shard indices start at zero. Each worker needs a separate linked worktree and writes a TSV only after it completes. Exit 1 reports surviving mutations; exit 2 or a traceback requires investigation. A timed-out variant counts as caught after ten times that worker's passing baseline duration. Named selections disambiguate repeated source text using its occurrence in the entire target file, so the same mutation has one ID in both the dispatcher check and the corridor map.
+
+Run the following from Bash with the variables above, choosing one directory for the shard reports. Each loop iteration can run on a separate worker with its own tree.
+
+```bash
+reports=$(mktemp -d)
+for i in {0..5}; do
+    tree=$(mktemp -d)
+    git worktree add --detach "$tree" HEAD || exit 2
+    env/bin/python tests/golden/brain/auto_mutations.py "$tree" --tests "$suite" --target "$target" \
+        --methods "$methods" --shard "$i/6" --report "$reports/$i.tsv"
+    status=$?
+    [[ $status -le 1 && -s "$reports/$i.tsv" ]] || exit 2
+    git worktree remove "$tree" || exit 2
+done
+env/bin/python tests/golden/brain/auto_mutations.py . --target "$target" --methods "$methods" --list > "$reports/list"
+{ head -1 "$reports/0.tsv"; awk 'FNR>1' "$reports"/*.tsv | LC_ALL=C sort -t $'\t' -k3,3n -k1,1; } > "$suite/mutation_map.tsv"
+diff <(awk '/ line [0-9]+:/ {print $1}' "$reports/list" | LC_ALL=C sort) \
+     <(tail -n +2 "$suite/mutation_map.tsv" | cut -f1 | LC_ALL=C sort) || exit 2
+env/bin/python -m tests.golden.assembly.mutation_table "$suite/mutation_map.tsv"
+```
 
 The table counts distinct generated mutations by the original statement's enclosing method. Caught means that pytest failed on the variant. MISSED means that the assembly goldens still passed. Invalid counts generated replacements Python could not compile. The example column comes from actual method entries in the saved trace.
 

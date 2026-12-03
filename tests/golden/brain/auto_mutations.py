@@ -51,13 +51,14 @@ methods by name. `--tests PATH` runs that golden suite (default: tests/golden/br
 from __future__ import annotations
 
 import ast
+import csv
 import argparse
 import hashlib
 import json
 import os
 import pathlib
 import secrets
-import subprocess
+import time
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -159,6 +160,31 @@ def describe(mutation: dict) -> str:
     return f"{mutation['id']:24s} line {mutation['line']}: {old}  =>  {new}"
 
 
+def shard(value):
+    try:
+        index, count = map(int, value.split("/"))
+        if 0 <= index < count:
+            return index, count
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("expected I/N with 0 <= I < N")
+
+
+def enclosing_methods(source):
+    """Attribute nested callbacks to the method that defines them."""
+    owners = {}
+
+    def visit(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            owners.update(dict.fromkeys(range(node.lineno, node.end_lineno + 1), node.name))
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+    visit(ast.parse(source))
+    return owners
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     hand.target_arguments(parser)
@@ -166,6 +192,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--verbose", action="store_true", help="Report each mutation, including caught and invalid")
     parser.add_argument("--kinds", help="Comma-separated mutation kinds")
     parser.add_argument("--ids", help="Comma-separated mutation IDs")
+    parser.add_argument("--report", type=pathlib.Path, help="Write a tab-separated mutation report")
+    parser.add_argument("--shard", type=shard, metavar="I/N", help="Run every Nth generated mutation from index I")
     args = parser.parse_args(argv)
     kinds = set(args.kinds.split(",")) if args.kinds else None
     ids = set(args.ids.split(",")) if args.ids else None
@@ -176,12 +204,26 @@ def main(argv: list[str]) -> int:
         parser.error(str(error))
     mutations = []
     for index, target in enumerate(targets):
-        for mutation in generate(target.source, target.ranges):
+        owners = enclosing_methods(target.source)
+        # Count repeated mutation texts in the whole file for named selections.
+        # A focused check and its full corridor must identify the same mutation.
+        named = args.methods and index == 0
+        ranges = ((1, len(target.source.splitlines())),) if named else target.ranges
+        for mutation in generate(target.source, ranges):
+            if named and not any(lo <= mutation["line"] <= hi for lo, hi in target.ranges):
+                continue
+            mutation["method"] = owners.get(mutation["line"], "<module>")
             if index:
                 mutation["id"] = target.name + "::" + mutation["id"]
-            if (not kinds or mutation["kind"] in kinds) and (not ids or mutation["id"] in ids):
-                mutation["target"] = target
-                mutations.append(mutation)
+            mutation["target"] = target
+            mutations.append(mutation)
+    if args.shard:
+        index, count = args.shard
+        mutations = mutations[index::count]
+    if kinds:
+        mutations = [m for m in mutations if m["kind"] in kinds]
+    if ids:
+        mutations = [m for m in mutations if m["id"] in ids]
     if args.list:
         for mutation in mutations:
             print(describe(mutation), f"[{mutation['target'].name}]")
@@ -196,19 +238,16 @@ def main(argv: list[str]) -> int:
     for name in hand.STARTUP_NAMES:
         env.setdefault(name, secrets.token_hex(16))
 
-    def run_goldens() -> int:
-        return subprocess.run(
-            [sys.executable, "-m", "pytest", args.tests, "-q", "--no-header",
-             "-p", "no:cacheprovider", "-x"],
-            cwd=worktree, env=env, capture_output=True, text=True,
-        ).returncode
-
-    if run_goldens() != 0:
+    started = time.monotonic()
+    code, _ = hand.run_goldens(worktree, args.tests, env)
+    timeout = 10 * (time.monotonic() - started)
+    if code != 0:
         print("the goldens do not pass unmutated; fix that first.")
         return 2
     totals: dict[str, dict[str, int]] = {}
     missed: list[dict] = []
     used_accepted: set[str] = set()
+    rows = []
     try:
         for mutation in mutations:
             target = mutation["target"]
@@ -223,12 +262,13 @@ def main(argv: list[str]) -> int:
             except SyntaxError:
                 if args.verbose:
                     print(f"invalid  {describe(mutation)}", flush=True)
+                rows.append((mutation, "invalid"))
                 bucket["invalid"] += 1
                 continue
             hand.write_variant(target.path, mutated)
-            code = run_goldens()
+            code, _ = hand.run_goldens(worktree, args.tests, env, timeout)
             hand.write_variant(target.path, original)
-            if args.tests != "tests/golden/brain" and code not in (0, 1):
+            if args.tests != "tests/golden/brain" and code not in (None, 0, 1):
                 raise RuntimeError(f"pytest exited {code} for {mutation['id']}")
             if code != 0:
                 outcome = "caught"
@@ -239,11 +279,19 @@ def main(argv: list[str]) -> int:
                 outcome = "MISSED"
                 missed.append(mutation)
             bucket[outcome] += 1
-            if args.verbose or outcome != "caught":
-                print(f"{outcome:8s} {describe(mutation)}", flush=True)
+            label = "caught (timeout)" if code is None else outcome
+            rows.append((mutation, label))
+            if args.verbose or label != "caught":
+                print(f"{label:8s} {describe(mutation)}", flush=True)
     finally:
         for target in targets:
             hand.write_variant(target.path, target.source)
+    if args.report:
+        with args.report.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow(("id", "method", "line", "kind", "outcome"))
+            for m, outcome in rows:
+                writer.writerow((m["id"], m["method"], m["line"], m["kind"], outcome))
     print("\nkind          caught  accepted  MISSED  invalid")
     for kind in sorted(totals):
         row = totals[kind]
@@ -252,7 +300,10 @@ def main(argv: list[str]) -> int:
              for key in ("caught", "accepted", "MISSED", "invalid")}
     print(f"{'total':12s} {total['caught']:7d} {total['accepted']:9d} {total['MISSED']:7d} "
           f"{total['invalid']:8d}")
-    stale = sorted(set(accepted) - used_accepted) if not kinds and not ids else []
+    expected = set(accepted)
+    if args.shard:
+        expected.intersection_update(m["id"] for m in mutations)
+    stale = sorted(expected - used_accepted) if not kinds and not ids else []
     if stale:
         print("\naccepted ids that are no longer surviving mutations (remove them):")
         for item in stale:
