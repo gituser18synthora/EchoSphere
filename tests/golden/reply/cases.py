@@ -162,3 +162,127 @@ for mode, parallel in (("stream", True), ("completion", False)):
     CASES.append(grounded(f"grounded_{mode}_rejected", parallel=parallel, answer="Please wait."))
 CASES.append(Case("grounded_informational", entry="_deliver_grounded_workflow_reply",
                   args={"result": {"reply": "Opening hours are nine to six."}}))
+
+
+# Additional inputs exercise the effects left open by the first mutation run.
+QUERY = "What are the opening hours?"
+WAIVER = {"compliance": ["waiver"], "authorize_waiver": True}
+IDENTITY_ASK = "क्या मेरी बात gaurav जी से हो रही है?"
+IDENTITY = {"context": {"name": "gaurav"}, "prior_bot_asks": [IDENTITY_ASK]}
+CORRECTION = {"naturalness": {"enabled": True, "self_correction": True, "self_correction_probability": 1.0},
+              "state": ENGLISH}
+# An eager affirmation can start a decision prefetch after a short greeting.
+# The same affirmation over a long introduction is a pickup response.
+EAGER = (frame(10, "bot_start"), frame(750, "start"), frame(760, "bot_stop"),
+         frame(800, "eager", text="हाँ"), frame(820, "resumed"))
+PREFETCH = {"decision_provider": True, "config": {"intents": [{"name": "hours"}]},
+            "responses": [(100, '{"intent":"hours"}')]}
+LONG_INTRO = "Welcome to the branch and thank you for taking the time to speak to us. Ready?"
+
+CASES.extend([
+    Case("chat_with_knowledge_available", setup={**knowledge(True, .9, [SOURCE]), "route": "chat"}),
+    Case("knowledge_service_unavailable", setup={"route": "knowledge"}),
+    Case("configured_knowledge_ids", setup=knowledge(True, .34, [dict(SOURCE, document_name=None, page_number=None)],
+                                                    config={"kb_ids": ["hours"]}, decision={"intent": "hours"})),
+    Case("knowledge_between_thresholds", setup=knowledge(True, .34, [SOURCE])),
+    Case("knowledge_high_score_unanswerable", setup=knowledge(False, .9, [SOURCE])),
+    Case("knowledge_high_score_no_sources", setup=knowledge(True, .9, [])),
+    Case("knowledge_empty_context", setup=knowledge(False, 0, [], context={})),
+    Case("knowledge_clock_context", setup=knowledge(False, 0, [], state={"_time_context_enabled": True})),
+    Case("inflight_prefetch_match", setup=knowledge(True, .75, [SOURCE], prefetch=QUERY, prefetch_lead=20)),
+    Case("inflight_prefetch_mismatch", setup=knowledge(True, .75, [SOURCE], prefetch="Yesterday", prefetch_lead=20)),
+    Case("cancelled_prefetch_replaced", setup=knowledge(True, .75, [SOURCE], prefetch=QUERY),
+         events=(frame(10, "cancel_prefetch"),)),
+    Case("generation_cancelled_awaiting_prefetch", setup=knowledge(True, .75, [SOURCE], prefetch=QUERY),
+         events=(frame(10, "cancel"),)),
+    Case("latency_backfilled_on_playback", setup={"latency": True}, events=(frame(90, "bot_start"),)),
+    Case("ready_speculation", setup={"state": {"_speculative_reply": True}, "speculation_lead": 100, "latency": True},
+         events=(frame(210, "bot_start"),)),
+    Case("outage_opens", streams=(((20, None),),) * 2, setup={"prior_failed_calls": 2, "error_category": "upstream"}),
+    Case("outage_recovers", setup={"prior_failed_calls": 3}),
+    Case("zero_latency_token", streams=tokens((0, "Hello."))),
+    Case("plan_records_notice", streams=tokens((20, "This call may be recorded.")), setup={"collections": True}),
+    fixed("fixed_notice", "This call may be recorded.", setup={"collections": True}),
+    Case("locked_without_pending", args={"lock_workflow_question": True}),
+    Case("empty_context_answer", streams=((),), args=RESUME),
+    Case("pending_without_instruction", args={"pending_question": ASK}),
+    Case("context_without_pending", args={"question_response": True}),
+    Case("clarify_referent", args={**RESUME, "clarify_context_question": True}),
+    Case("adapt_bot_default_indic_script", setup={"config": {"language": "ta-IN"}, "responses": [(10, "தொடரலாமா?")]},
+         args=RESUME),
+    Case("history_without_user", args=RESUME, setup={"state": {"_history": []}}),
+    Case("history_ends_with_assistant", args=RESUME, setup={"state": {"_history": [{"role": "assistant", "content": "Hi."}]}}),
+    Case("unknown_caller_language", setup={"state": {"_conversation_language": ""}}),
+    Case("suppress_non_courtesy_prefix", streams=tokens((10, "The office is open, what would you like to say?")), args=LOCK),
+    Case("locked_separate_tokens", streams=tokens((10, "Thank you. "), (70, "Is there anything else?")), args=LOCK),
+    Case("locked_pause", streams=tokens((10, "Sorry, "), (900, "what would you like to say?")), args=LOCK),
+    Case("internal_sentence_boundary", streams=tokens((10, "Yes. Next words"), (100, " overnight.")), setup=MEDICAL),
+    Case("boundary_then_long_tail", streams=tokens((10, "Yes. " + "more " * 52 + "tail"), (100, ".")), setup=MEDICAL),
+    Case("subthreshold_held_text", streams=tokens((10, "daily " * 30), (50, "hours.")), setup=MEDICAL),
+    Case("long_unbroken_word", streams=tokens((10, "a" * 251), (100, ".")), setup=MEDICAL),
+    Case("one_letter_before_break", streams=tokens((10, "a " + "b" * 250), (100, ".")), setup=MEDICAL),
+    Case("stall_after_deadline", streams=tokens((20, "Open "), (4600, "today.")), end=4800),
+    Case("literal_unclosed_bracket", streams=tokens((10, "Read [real prose. printed here"))),
+    Case("one_character_remaining", streams=tokens((10, "abc"), (20, "d")), setup={"state": {"_llm_max_characters": 4}}),
+    Case("first_word_is_one_letter", streams=tokens((20, "I can help")), setup={"state": {"_llm_max_characters": 4}}),
+    Case("authorized_waiver_held_stall", streams=tokens((10, "We can waive the fee"), (1000, " today")), setup=WAIVER, end=1200),
+    Case("authorized_waiver_force_at_cap", streams=tokens((10, "We can waive the fee"), (20, " later"), (20, ".")),
+         setup={**WAIVER, "state": {"_llm_max_characters": len("We can waive the fee")}}),
+    Case("authorized_waiver_word_cut", streams=tokens((10, "We can waive the fee now"), (10, ".")),
+         setup={**WAIVER, "state": {"_llm_max_characters": len("We can waive the fee ")}}),
+    Case("authorized_waiver_after_sentence", streams=tokens((20, "We can waive the fee."), (1300, " Fine.")),
+         setup=WAIVER, end=1500),
+    Case("unmarked_fixed_redaction", entry="_say", text="Please mask 4111 1111 1111 1111."),
+    fixed("approved_wording", "Before we continue. {{wording:recovery_notice}}", setup={"compliance": ["wording"], "state": ENGLISH}),
+    fixed("wording_named_context_without_policy", "Here is {{wording:notice}}.", setup={"context": {"wording_notice": "the message"}}),
+    fixed("female_authored_grammar", "मैं समझ गया हूँ", setup={"config": {"tts": {"voice_gender": "female", "voice_name": "Ritu"}}}),
+    fixed("rephrased_third_identity_ask", IDENTITY_ASK, setup={**IDENTITY, "prior_bot_asks": [IDENTITY_ASK] * 2}),
+    Case("locked_identity_clause", streams=tokens((10, IDENTITY_ASK.rstrip("?") + "।")),
+         args={"lock_workflow_question": True, "pending_question": IDENTITY_ASK},
+         setup=IDENTITY),
+    fixed("fixed_identity_then_opening", IDENTITY_ASK,
+          setup={**IDENTITY, "config": {"greeting": IDENTITY_ASK}, "state": {"_pending_greeting": True}},
+          events=(frame(80, "pipeline_start"),)),
+    fixed("exempt_suppresses_decoration", "We can talk about the opening hours.",
+          args={"authored": False, "guardrail_exempt": True},
+          setup={**CORRECTION, "plan": {"preface": "Right.", "allow_self_correction": True}}),
+    fixed("unplanned_plain_fixed", "Open today.", args={"authored": False}),
+    fixed("self_correction_not_planned", "We can talk about the opening hours.", args={"authored": False},
+          setup={**CORRECTION, "plan": {"allow_self_correction": False}}),
+    Case("marked_pending_one_marker", args=RESUME, setup={"state": MARKED}),
+    fixed("opening_acknowledged", "Hello {{name}}.", setup={**SCENE_CONTEXT, "opening": "Hello {{name}}."},
+          events=(frame(20, "bot_start"), frame(50, "greeting", marker=1))),
+    fixed("rendered_opening_interrupted_at_notice", "Hi.", setup={
+        **SCENE_CONTEXT, **PREFETCH, "opening": LONG_INTRO, "notice_delay": {1: 1200},
+        "state": {"_flow_answer_contract": True}}, events=EAGER),
+    fixed("prepared_greeting_outside_opening", "Hi.", setup={**PREFETCH,
+        "state": {"_flow_answer_contract": True, "_opening_greeting": dict(marker=None, text=LONG_INTRO, heard=False,
+                                           audio_seen=False, interrupted=False, failed=False, played=0.,
+                                           recovered=False, authored=True)}}, events=EAGER),
+    Case("cut_report_while_resuming", args=RESUME, setup={"state": dict(MARKED,
+         _reply_cut_report=None), "notice_delay": {1: 130}},
+         events=(frame(10, "bot_start"), cut_report(20, [.8, 1, 2]), frame(100, "start"))),
+])
+
+CASES.extend([
+    Case("prefetched_different_answer_already_complete", setup=knowledge(True, .75, [SOURCE],
+         prefetch="Yesterday", prefetch_lead=75)),
+    Case("finished_unbroken_release", streams=tokens((30, "a" * 260)), setup=MEDICAL),
+    Case("authorization_expires_during_stall", streams=tokens((10, "We can waive the fee"), (1000, " tomorrow")),
+         setup={**WAIVER, "waiver_duration_ms": 200}, end=1250),
+    Case("generated_identity_then_opening", streams=tokens((30, IDENTITY_ASK)), setup={
+        **IDENTITY, "config": {"greeting": IDENTITY_ASK}, "state": {"_pending_greeting": True}},
+         events=(frame(80, "pipeline_start"),)),
+    fixed("stale_measurement_before_marker", VOUCHER, setup={"state": MARKED, "notice_delay": {1: 200}},
+          events=(cut_report(50, [.8, 1, 2]), frame(250, "bot_start"), frame(400, "start"))),
+    Case("queued_opening_uses_rendered_text", setup={
+        **PREFETCH, "opening": LONG_INTRO, "state": {"_last_bot_reply": "Hi.", "_flow_answer_contract": True}},
+         events=EAGER),
+    fixed("opening_setup_already_consumed", "Open today.", setup={"state": {
+        "_queuing_opening_greeting": True, "_opening_greeting": None, "_reply_marker_pushed": True}}),
+])
+
+CASES.append(Case("rewind_workflow_on_early_barge", setup={
+    "state": {**MARKED, "_flow_answer_contract": True, "_open_turn_text": QUERY,
+              "_open_turn_workflow": ("booking", None, QUERY), "_open_turn_workflow_committed": True}},
+    events=(frame(10, "bot_start"), frame(20, "start"))))

@@ -2,7 +2,7 @@
 import asyncio
 from contextlib import nullcontext
 from copy import deepcopy
-from functools import partial
+from dataclasses import replace
 from datetime import datetime, timezone
 import random
 import time
@@ -18,7 +18,10 @@ from shared.orchestration.router import RouteDecision, RouteKind
 from shared.orchestration.time_context import time_context_section
 from shared.providers.base import ProviderError
 from shared.runtime_context import RuntimeContext
+from tests.unit.test_brain_guardrails import WORDING_POLICY
+from tests.unit.test_compliance_policy import WAIVER_POLICY
 from voice_runtime import provider_health
+from voice_runtime.call_policy import CollectionCallPolicy
 
 
 class Providers:
@@ -48,7 +51,7 @@ class Providers:
                         await asyncio.sleep(delay / 1000)
                     self.scene.note("input", "stream_error" if token is None else "token", number, token)
                     if token is None:
-                        raise ProviderError("llm", "timeout", "scripted stream error")
+                        raise ProviderError("llm", self.scene.case.setup.get("error_category", "timeout"), "scripted stream error")
                     yield token
                 usage = self.scene.case.setup.get("usage")
                 if usage is not None:
@@ -91,15 +94,25 @@ class Scene:
             for key, value in opts["context"].items():
                 ctx.set_workflow_value(key, value)
             constructor.update(runtime_context=ctx, call_context=ctx.prompt_values())
-        if "guard_rules" in opts:
-            rules = tuple(GuardrailRule(**r) for r in opts["guard_rules"])
+        if "guard_rules" in opts or "compliance" in opts:
+            rules = tuple(GuardrailRule(**r) for r in opts.get("guard_rules", ()))
+            policies = {"waiver": WAIVER_POLICY, "wording": WORDING_POLICY}
+            compliance = tuple(policies[name] for name in opts.get("compliance", ()))
             constructor["guardrails"] = GuardrailEngine(
-                EffectiveGuardrails(rules=MANDATORY_FLOOR + rules, profile_id="replay"))
-        with patch("tests.unit.test_held_segment_guard.ConversationBrain",
-                   partial(runtime.ConversationBrain, **constructor)):
+                EffectiveGuardrails(rules=MANDATORY_FLOOR + rules, profile_id="replay"),
+                compliance=compliance, on_hit=self.guardrail_hit if compliance else None)
+
+        self.providers = Providers(self)
+
+        def configured_brain(config, **fixture):
+            if opts.get("decision_provider"):
+                fixture["llm"] = self.providers
+            return runtime.ConversationBrain(config=replace(config, **opts.get("config", {})),
+                                             **constructor, **fixture)
+
+        with patch("tests.unit.test_held_segment_guard.ConversationBrain", configured_brain):
             self.brain, _, _ = make_brain()
         b = self.brain
-        self.providers = Providers(self)
         b._llm = self.providers
         b._knowledge = self.providers if "kb" in opts else None
         if "naturalness" in opts:
@@ -119,6 +132,31 @@ class Scene:
         b._recorder.add_event = b._recorder.flush_event_soon = self.event
         b._recorder.flush_event = self.flush
         self.notices = 0
+        if opts.get("authorize_waiver"):
+            duration = opts.get("waiver_duration_ms")
+            expires = None if duration is None else self.loop.wall() + duration / 1000
+            b._guardrails.record_waiver_authorization(reference="APR-1201", expires_at=expires)
+        if opts.get("collections"):
+            b._recorder.call_state = {}
+            b._policy = CollectionCallPolicy(language=b._config.language)
+        for utterance in opts.get("prior_bot_asks", ()):
+            b._identity.observe_bot(utterance)
+        if "opening" in opts:
+            b._prepare_opening_greeting(opts["opening"])
+            b._queuing_opening_greeting = True
+        if opts.get("latency"):
+            b._latency.mark_speech_started()
+            b._latency.mark_speech_stopped()
+            b._latency.mark_dispatched()
+        error = ProviderError("llm", "upstream", "prior call failed")
+        for index in range(opts.get("prior_failed_calls", 0)):
+            runtime.provider_health.failed(f"prior-{index}", error, stage="decision")
+
+    def guardrail_hit(self, hit):
+        # Fields emitted by the session engine's on_hit callback in voice_runtime.app.
+        self.brain._recorder.add_event("guardrail_trigger", code=hit.rule.code, action=hit.action,
+                                      stage=hit.stage, detail=hit.detail, policy_code=hit.policy_code,
+                                      policy_version=hit.policy_version, outcome=hit.outcome)
 
     def note(self, kind, *values):
         self.rows.append([round((self.loop.time() - self.loop.origin) * 1000, 6),
@@ -149,10 +187,19 @@ class Scene:
             return await b._say(c.text, **args)
         decision = RouteDecision(kind=RouteKind(c.setup.get("route", "chat")),
                                  **c.setup.get("decision", {}))
+        if "speculation_lead" in c.setup:
+            # Dispatch speculates before the decided caller message enters history.
+            user = b._history.pop()
+            b._start_speculative_reply(c.text, decision)
+            await asyncio.sleep(c.setup["speculation_lead"] / 1000)
+            b._history.append(user)
         if "prefetch" in c.setup:
             query = c.setup["prefetch"]
             b._kb_prefetch = (query, b.create_task(self.providers.search(
                 RetrievalRequest(query=query, tenant_id=b._config.tenant_id, bot_id=b._config.bot_id))))
+            self.prefetch_task = b._kb_prefetch[1]
+            if c.setup.get("prefetch_lead"):
+                await asyncio.sleep(c.setup["prefetch_lead"] / 1000)
         if c.entry == "_deliver_grounded_workflow_reply":
             return await b._deliver_grounded_workflow_reply(decision=decision, text=c.text,
                 started=time.perf_counter(), workflow_name="booking", **args)
@@ -164,6 +211,8 @@ class Scene:
         self.note("input", op, data)
         if op == "playback_pause":
             self.brain._note_reply_playback_pause(data["active"])
+        elif op == "cancel_prefetch":
+            self.prefetch_task.cancel()
         elif op == "cancel":
             await self.brain._cancel_generation("barge_in")
         else:
@@ -211,6 +260,8 @@ class Scene:
         })
         recorded = list(self.rows)
         loop.run_until_complete(b.cleanup())
+        if loop.pending() or loop.deadline() != float("inf"):
+            raise AssertionError(f"reply {self.case.name} left work after cleanup")
         loop.finish()
         return recorded
 
