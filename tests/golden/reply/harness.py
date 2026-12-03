@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import nullcontext
 from copy import deepcopy
+from functools import partial
 from datetime import datetime, timezone
 import random
 import time
@@ -12,10 +13,12 @@ from tests.golden.assembly.clock import VirtualLoop
 from tests.golden.assembly.harness import FRAME_TYPES, FrameDirection, config, isolated, make_brain, method_calls, runtime
 from shared.guardrails import EffectiveGuardrails, GuardrailEngine, GuardrailRule, MANDATORY_FLOOR
 from shared.knowledge.schemas import RetrievalRequest, RetrievalResult
-from shared.orchestration.naturalness import TurnSpeechPlan
+from shared.orchestration.naturalness import SpeechNaturalnessPlanner, TurnSpeechPlan
 from shared.orchestration.router import RouteDecision, RouteKind
 from shared.orchestration.time_context import time_context_section
 from shared.providers.base import ProviderError
+from shared.runtime_context import RuntimeContext
+from voice_runtime import provider_health
 
 
 class Providers:
@@ -81,17 +84,28 @@ class Scene:
     def __init__(self, loop, case):
         self.loop, self.case = loop, case
         self.rows = []
-        self.brain, _, _ = make_brain()
-        b = self.brain
         opts = case.setup
+        constructor = {}
+        if "context" in opts:
+            ctx = RuntimeContext("tn-x", "bot-x")
+            for key, value in opts["context"].items():
+                ctx.set_workflow_value(key, value)
+            constructor.update(runtime_context=ctx, call_context=ctx.prompt_values())
+        if "guard_rules" in opts:
+            rules = tuple(GuardrailRule(**r) for r in opts["guard_rules"])
+            constructor["guardrails"] = GuardrailEngine(
+                EffectiveGuardrails(rules=MANDATORY_FLOOR + rules, profile_id="replay"))
+        with patch("tests.unit.test_held_segment_guard.ConversationBrain",
+                   partial(runtime.ConversationBrain, **constructor)):
+            self.brain, _, _ = make_brain()
+        b = self.brain
         self.providers = Providers(self)
         b._llm = self.providers
         b._knowledge = self.providers if "kb" in opts else None
-        b._naturalness._rng = random.Random(7)
-        if "guard_rules" in opts:
-            rules = tuple(GuardrailRule(**r) for r in opts["guard_rules"])
-            b._guardrails = GuardrailEngine(EffectiveGuardrails(rules=MANDATORY_FLOOR + rules,
-                                                               profile_id="replay"))
+        if "naturalness" in opts:
+            b._naturalness = SpeechNaturalnessPlanner(opts["naturalness"], rng=random.Random(7))
+        else:
+            b._naturalness._rng = random.Random(7)
         if "plan" in opts:
             b._turn_speech_plan = TurnSpeechPlan(**opts["plan"])
         b._recorder.usage.setdefault("llm_input_tokens", 0)
@@ -147,7 +161,9 @@ class Scene:
 
     async def input(self, op, data):
         self.note("input", op, data)
-        if op == "cancel":
+        if op == "playback_pause":
+            self.brain._note_reply_playback_pause(data["active"])
+        elif op == "cancel":
             await self.brain._cancel_generation("barge_in")
         else:
             await self.brain.process_frame(FRAME_TYPES[op](**data), FrameDirection.DOWNSTREAM)
@@ -198,13 +214,20 @@ def replay(case, entered=None):
     def virtual_time(zone):
         return time_context_section(zone, now=datetime.fromtimestamp(loop.wall(), timezone.utc))
 
+    class ClockDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(loop.wall(), tz)
+
     try:
         # Monitor construction as well as generation. Some prompt sections are
         # assembled only once at call setup. Monitoring never writes golden rows.
         monitor = (method_calls(object.__new__(runtime.ConversationBrain),
                                 lambda _, name: entered.add(name)) if entered is not None else nullcontext())
         with isolated(loop), patch.object(config, "get_settings", return_value=SimpleNamespace(retrieval_min_score=.45)), \
-                patch.object(runtime, "time_context_section", virtual_time), monitor:
+                patch.object(runtime, "time_context_section", virtual_time), \
+                patch.object(runtime, "provider_health", provider_health.ProviderHealth()), \
+                patch.object(provider_health, "datetime", ClockDateTime), monitor:
             scene = Scene(loop, case)
             return scene.run()
     finally:
