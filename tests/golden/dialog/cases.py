@@ -296,3 +296,314 @@ CASES.extend([
                  events=[final(0, "दुकान कब"), (260, "start", {}),
                          final(530, "खुलती है बताइए"), (550, "stop", {})]),
 ])
+
+# Boundaries left indistinguishable by the first conversations.
+CHECK = {"name": "ticket_status", "route": "tool:status"}
+CASUAL = {"name": "conversation", "route": "", "samples": ["feedback dena hai"]}
+TICKET = dict(ANSWER, intent="ticket_status")
+STATUS = {"ok": True, "status": "ok", "mapped": {"ticket": "ready"}}
+SPEECH = {"enabled": True, "filler_words": True, "tool_ack_probability": 1.,
+          "self_correction": True, "self_correction_probability": 1.}
+VOICEMAIL = "Please leave a message after the beep."
+ENTRY = dict(ANSWER, intent="conversation", signal="affirm")
+ENTRY_OPTS = {"intents": [{**OPEN_INTENT, "fallback_behavior": "chat"}, CASUAL],
+              "config": {"greeting": "Can we discuss the booking?"}}
+for name, extras in [
+    ("resume", {}), ("slot", {"slots": {"guest": {"status": "provided", "value": "Ana"}}}),
+    ("tool", {"tool_request": "lookup"}), ("off_goal", {"scope": "out_of_scope"}),
+    ("no_signal", {"signal": None}),
+]:
+    CASES.append(conversation("opening_confirmation_" + name, ["मेरी बात सुन लीजिए"],
+                              decisions=[{**ENTRY, **extras}], **ENTRY_OPTS))
+for name, decision in [
+    ("moderate_confidence", dict(CONFIRMED, confidence=.7)),
+    ("needs_clarification", dict(CONFIRMED, needs_clarification=True)),
+    ("other_decision", dict(CONTINUE, decision="unrelated")),
+    ("no_decision", None),
+    ("unbound_deny", dict(CONFIRMED, decision="denied")),
+    ("unbound_confirm", CONFIRMED),
+]:
+    CASES.append(conversation("workflow_identity_gate_" + name, [BOOKING, "मेरी बात ठीक से सुनिए"],
+                 bot="workflow", steps=[step("एक बात और बताइए", awaitingAsk={
+                     "kind": "choice", "confirmationRole": "identity", "options": ["हाँ", "नहीं"]}),
+                     step("धन्यवाद।", identityGateEncountered=True)],
+                 decisions=[CONTINUE, decision, ANSWER]))
+for name, decision in [
+    ("unrelated", dict(ANSWER, decision="unrelated", next_action="clarify")),
+    ("needs_clarification", dict(ANSWER, decision="needs_clarification", next_action="clarify")),
+    ("action_answer", dict(UNCLEAR, next_action="answer")),
+    ("failed", None),
+]:
+    CASES.append(conversation("identity_question_" + name, ["सही से सुनिए मेरी बात"],
+                              greeting=IDENTITY, decisions=[decision, ANSWER]))
+CASES.extend([
+    conversation("strict_identity_reask", ["बोलिए", "बोलिए जी", "जी बताइए", "हाँ बोलिए", "जी बोलिए"],
+                 greeting=IDENTITY, identity_mode="strict", decisions=[UNCLEAR] * 6),
+    conversation("identity_denial_outside_question", ["यह मेरा सवाल था"], decisions=[dict(CONFIRMED, decision="denied")]),
+    conversation("identity_confirm_outside_question", ["यह मेरा सवाल था"], decisions=[CONFIRMED]),
+    conversation("slow_generic_lookup", ["मुझे आवेदन की स्थिति बताइए"], intents=[CHECK], decisions=[TICKET],
+                 execute=[(400, STATUS)], naturalness=SPEECH, speaker=True),
+    conversation("speculation_generic_lookup", ["मुझे आवेदन की स्थिति बताइए"], intents=[CHECK], decisions=[TICKET],
+                 execute=[(400, STATUS)], config=SPEC, replies=[REPLY, FEES], naturalness=SPEECH),
+    conversation("generic_tool_on_financial_signal", ["कृपया मेरी बात सुनिए"], intents=[PAYMENT],
+                 decisions=[dict(PAID, intent=None)], execute=[(150, GOOD)], naturalness=SPEECH),
+    conversation("direct_uses_no_template_expansion", ["मुझे जवाब चाहिए"],
+                 decisions=[dict(ANSWER, response_text="जी, मेरा नाम {{name}} है।")],
+                 context={"name": "Mira"}, naturalness=SPEECH),
+    conversation("classified_direct_intent", ["feedback dena hai"], intents=[CASUAL],
+                 decisions=[dict(ANSWER, intent="conversation", response_text="जी, मेरा नाम {{name}} है।")],
+                 context={"name": "Mira"}),
+    conversation("caller_level_at_identity", ["हाँ जी मैं ही बोल रहा हूँ", "मेरी बात सुनिए"],
+                 greeting=IDENTITY, bot="collections", audio_gate=True, caller_level=True, decisions=[ANSWER]),
+    conversation("machine_after_verified_identity", ["हाँ जी मैं ही बोल रहा हूँ", VOICEMAIL],
+                 greeting=IDENTITY, decisions=[CONFIRMED, ANSWER]),
+    conversation("machine_in_active_workflow", [BOOKING, VOICEMAIL], bot="workflow",
+                 steps=[step(), step()], decisions=[CONTINUE, CONTINUE]),
+    conversation("machine_after_workflow", [BOOKING, "कल के लिए", VOICEMAIL], bot="workflow",
+                 steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, QUESTION]),
+    conversation("plain_without_context", ["कृपया मेरी बात सुनिए"], no_context=True),
+    conversation("workflow_without_context", [BOOKING, OWN_FACT], bot="workflow", no_context=True,
+                 steps=[step(), step()], decisions=[CONTINUE, QUESTION]),
+    conversation("workflow_fact_without_verification", [BOOKING, OWN_FACT], bot="workflow",
+                 context={"check_in_date": "2027-01-15"}, steps=[step(), step()], decisions=[CONTINUE, QUESTION]),
+    conversation("verified_workflow_nonfact", [BOOKING, "मुझे इस विषय में जानकारी दीजिए"], bot="workflow",
+                 context={"customer_verified": False}, steps=[VERIFY_STEP, step()], decisions=[CONTINUE, QUESTION]),
+    conversation("verified_context_intent", [BOOKING, OWN_FACT], bot="workflow", intents=[BOOK, CASUAL],
+                 context={"customer_verified": False}, steps=[VERIFY_STEP],
+                 decisions=[CONTINUE, dict(QUESTION, intent="conversation")]),
+    conversation("reopened_workflow_answers_again", [BOOKING, "कल के लिए", "दूसरे दिन के लिए बुक कीजिए"],
+                 bot="workflow", steps=[ASK, DONE, step()], rollback_last_turn=[(20, True)],
+                 decisions=[CONTINUE, dict(CONTINUE, option="no"), dict(CONTINUE, option="yes")]),
+    conversation("completed_workflow_id_route", [BOOKING, "कल के लिए", "मेरी booking बताइए"], bot="workflow",
+                 intents=[BOOK, {"name": "check_booking", "route": "workflow:wf-booking"}],
+                 steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE,
+                     dict(QUESTION, intent="check_booking", next_action="answer_from_knowledge")]),
+    conversation("terminal_correction_binds_tool", [BOOKING, "कल के लिए", CORRECT], bot="workflow",
+                 intents=[BOOK, CHECK], steps=[step(), {**DONE, "turnSideEffects": True}],
+                 decisions=[CONTINUE, CONTINUE, dict(CORRECTION, intent="ticket_status")]),
+    conversation("terminal_reaffirm_with_contested_value", [BOOKING, "कल के लिए", CORRECT], bot="workflow",
+                 steps=[ASK, DONE], decisions=[CONTINUE, dict(CONTINUE, option="no"), dict(CORRECTION, option="no")]),
+    conversation("goal_close_during_workflow", [BOOKING, "मेरी बात सुनिए"], bot="workflow",
+                 steps=[step(), step()], decisions=[CONTINUE, WRONG], goal_policy=SURVEY),
+    conversation("goal_close_after_workflow", [BOOKING, "कल के लिए", "मेरी बात सुनिए"], bot="workflow",
+                 steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, WRONG], goal_policy=SURVEY),
+    conversation("goal_close_with_transfer_pending", ["मुझे ऑपरेटर से बात करनी है", "मेरी बात सुनिए"],
+                 intents=[{"name": "operator", "route": "handoff"}], goal_policy=SURVEY,
+                 decisions=[dict(ANSWER, intent="operator"), WRONG]),
+    conversation("goal_close_with_tool", ["मेरी बात सुनिए"], intents=[CHECK], goal_policy=SURVEY,
+                 decisions=[dict(WRONG, intent="ticket_status", scope="in_scope")], naturalness=SPEECH),
+    conversation("goal_close_on_hold_is_deferred", ["एक मिनट रुकिए"], goal_policy={"endCall": {
+        "enabled": True, "signals": ["wrong_person", "hold"]}},
+        decisions=[dict(ANSWER, signal="hold", next_action="end_call")]),
+    conversation("speculative_direct_answer", ["बहुत अच्छी लगी"], config=SPEC,
+                 decisions=[dict(ANSWER, response_text="जी, बहुत अच्छा।")]),
+    conversation("detected_language_differs", [], decisions=[ANSWER], replies=[REPLY],
+                 events=[(0, "final", {"text": "Please listen to what I have to say", "language": "en-IN"})]),
+    conversation("fallback_intent", ["मुझे जानकारी चाहिए"], intents=[CASUAL], decisions=[None,
+                 {"intent": "conversation", "signal": "question", "confidence": .77}]),
+    conversation("second_hold_request", ["एक मिनट रुकिए", "मुझे थोड़ा और समय दीजिए"],
+                 decisions=[dict(ANSWER, signal="hold")] * 2, constructor={"hold_trust_decision": True}),
+    conversation("hearing_probe_business_then_hello", [], greeting=DATE_ASK, decisions=[ANSWER] * 3,
+                 replies=[REPLY, FEES], events=[final(19000, "दुकान कब खुलेगी"), (19950, "bot_start", {}),
+                     (21000, "bot_stop", {}), final(23000, "हेलो")]),
+    conversation("limit_conversation_history", [f"Please check booking for guest number {i}" for i in range(12)],
+                 decisions=[dict(ANSWER, response_text="जी, देखती हूँ।")] * 12),
+])
+
+FEMALE = {"tts": {"voice_gender": "female", "voice_name": "Ritu"}}
+DIRECT = "मैं समझ गया हूँ।"
+ID_DATA = {"customer_name": "Ramesh Kumar"}
+ASK_ID = step(IDENTITY, awaitingAsk={"kind": "yes_no", "confirmationRole": "identity"})
+BOOK_DECISION = dict(CONFIRMED, intent="booking")
+STATUS_QUERY = "मुझे आवेदन की स्थिति बताइए"
+SHORT = "hm"
+for name, decision, greeting, text, kind, extra in [
+    ("declared_at_entry", BOOK_DECISION, IDENTITY, "मेरी बात ठीक से सुनिए", "workflow", {}),
+    ("policy_at_entry", BOOK_DECISION, IDENTITY, "मेरी बात ठीक से सुनिए", "collections", {"workflows": True}),
+    ("without_service", BOOK_DECISION, IDENTITY, "मेरी बात ठीक से सुनिए", "plain", {}),
+    ("off_route", CONFIRMED, IDENTITY, "मेरी बात ठीक से सुनिए", "workflow", {}),
+    ("without_identity_ask", BOOK_DECISION, DATE_ASK, "मेरी बात ठीक से सुनिए", "workflow", {}),
+    ("clarify_route", dict(UNCLEAR, next_action="clarify"), IDENTITY, "hm", "plain", {}),
+    ("intent_route", UNCLEAR, IDENTITY, "feedback dena hai", "plain", {}),
+]:
+    CASES.append(conversation("identity_boundary_" + name, [text], greeting=greeting, decisions=[decision],
+                 bot=kind, steps=[step("अगला प्रश्न")], context=ID_DATA, intents=[BOOK, CASUAL],
+                 call_control_target=[(20, None)], **extra))
+
+for name, reply in [("translated", "Veuillez confirmer votre nom."), ("unavailable", "")]:
+    CASES.append(conversation("identity_reask_" + name, ["सही से सुनिए मेरी बात"], greeting=IDENTITY,
+                              context=ID_DATA, config={"language": "fr-FR", "languages": ["fr-FR"]},
+                              decisions=[UNCLEAR, reply], replies=[REPLY]))
+for name, reply in [("translated", "Can we discuss your booking?"), ("unavailable", "")]:
+    CASES.append(conversation("entry_resume_" + name, [], intents=ENTRY_OPTS["intents"],
+                              config={"greeting": "क्या हम आपकी बुकिंग पर बात कर सकते हैं?",
+                                      "languages": ["hi-IN", "en-IN"]},
+                              events=[(0, "final", {"text": "I am here and you have my attention", "language": "en-IN"})],
+                              decisions=[ENTRY, reply], replies=[REPLY]))
+for name, text, decision, opts in [
+    ("intent", "feedback dena hai", dict(ANSWER, signal="hold", intent="conversation"), {"intents": [CASUAL]}),
+    ("tool", "status dekhna hai", dict(TICKET, signal="hold"), {"intents": [
+        {**CHECK, "samples": ["status dekhna hai"]}], "execute": [(100, STATUS)]}),
+    ("knowledge", "office hours kya hain", dict(ANSWER, signal="hold"), {"intents": [
+        {"name": "hours", "samples": ["office hours kya hain"], "route": "knowledge"}],
+        "config": {"kb_ids": ["hours"]}, "search": [(100, KB)]}),
+    ("clarify", SHORT, dict(ANSWER, signal="hold"), {}),
+    ("active_workflow", "मुझे थोड़ा समय दीजिए", dict(CONTINUE, signal="hold"), {"bot": "workflow"}),
+]:
+    active = name == "active_workflow"
+    CASES.append(conversation("hold_route_" + name, ([BOOKING] if active else []) + [text],
+                 decisions=([CONTINUE] if active else []) + [decision], steps=[step()] if active else [],
+                 constructor={"hold_trust_decision": True}, **opts))
+for name, second, policy in [("instruction", None, True), ("force", "question", True), ("plain", None, False)]:
+    first = ["हाँ जी मैं बोल रहा हूँ"] if policy else []
+    CASES.append(conversation("authored_gender_" + name, first + ["मैं आपसे बात करना चाहता हूँ"],
+                 bot="collections" if policy else "plain", greeting=IDENTITY if policy else None,
+                 decisions=[dict(ANSWER, signal=second, response_text=DIRECT)], config=FEMALE))
+CASES.extend([
+    conversation("authored_gender_script", ["हाँ जी मैं बोल रहा हूँ", CLAIM], greeting=IDENTITY,
+                 bot="collections", config=FEMALE, decisions=[dict(PAID, next_action="request_slot_value",
+                 response_text="मैं समझ गया हूँ। कृपया नंबर बताइए।")]),
+    conversation("audible_check_before_lookup", [STATUS_QUERY], intents=[CHECK], decisions=[TICKET],
+                 execute=[(400, STATUS)], naturalness=SPEECH, config=FEMALE),
+    conversation("audible_check_before_refresh", ["हाँ जी मैं बोल रहा हूँ", "कितना payment करना है?"],
+                 greeting=IDENTITY, bot="collections", intents=[ACCOUNT], decisions=[QUESTION], config=FEMALE,
+                 naturalness=SPEECH, execute=[(400, STATUS)]),
+    conversation("strict_opening_go_ahead", ["हाँ जी बोलिए।"], greeting=IDENTITY, context=ID_DATA,
+                 identity_mode="strict", intents=ENTRY_OPTS["intents"]),
+    conversation("nonworkflow_account_dispute", ["हाँ जी मैं बोल रहा हूँ", "मैं यह payment नहीं करूंगा"],
+                 intents=[BOOK], bot="collections", workflows=True, greeting=IDENTITY,
+                 decisions=[dict(ANSWER, signal="refusal")]),
+    conversation("tool_by_signal_after_regular_turn", ["मेरी बात सुनिए"], bot="collections",
+                 intents=[PAYMENT], decisions=[ANSWER]),
+    conversation("active_workflow_account_question", [BOOKING, "हाँ जी मैं बोल रहा हूँ", "कितना payment करना है?"],
+                 bot="collections", intents=[BOOK, ACCOUNT], workflows=True, steps=[ASK_ID, step(), step()],
+                 decisions=[CONTINUE, CONFIRMED, QUESTION], call_control_target=[(10, None)]),
+    conversation("unverified_baseline_stays_untrusted", ["मुझे यह समझाइए"], bot="collections",
+                 audio_gate=True, caller_level=True, decisions=[QUESTION]),
+    conversation("terminal_followup_then_thanks", [BOOKING, "कल के लिए", "मेरी request का क्या हुआ?", "धन्यवाद"],
+                 bot="workflow", steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, QUESTION, ANSWER],
+                 replies=["क्या और जानकारी चाहिए?", REPLY]),
+    conversation("reopen_then_new_business_turn", [BOOKING, "कल के लिए", "अब service चाहिए", "शुक्रवार के लिए"],
+                 bot="workflow", steps=[ASK, DONE, step(), step()], rollback_last_turn=[(20, True)],
+                 decisions=[CONTINUE, dict(CONTINUE, option="no"), dict(CONTINUE, option="yes"), CONTINUE]),
+    conversation("ambiguous_workflow_tool_classification", [BOOKING, STATUS_QUERY], bot="workflow",
+                 intents=[BOOK, CHECK], steps=[step()], decisions=[CONTINUE, dict(AMBIGUOUS, intent="ticket_status")]),
+    conversation("unclear_while_no_question_spoken", [BOOKING, "Possibly next week"], bot="workflow",
+                 steps=[step("आपकी बुकिंग तैयार है।", nodePrompt="")], decisions=[CONTINUE, AMBIGUOUS]),
+    conversation("unclear_after_implicit_question", [BOOKING, "Possibly next week"], bot="workflow",
+                 steps=[step("आप कब जा रहे हैं?", nodePrompt="")], decisions=[CONTINUE, AMBIGUOUS]),
+    conversation("goal_close_instead_of_retrieval", ["What are the office opening hours?"], goal_policy=SURVEY,
+                 intents=[{"name": "hours", "samples": ["What are the office opening hours?"], "route": "knowledge"}],
+                 config={"kb_ids": ["hours"]}, search=[(1400, KB)], decisions=[WRONG]),
+    conversation("heard_while_workflow_reply_waits_for_client", [], bot="workflow", decisions=[CONTINUE],
+                 steps=[step()], notice_delay={3: 500}, events=[final(0, BOOKING), (280, "bot_start", {})]),
+    conversation("closing_fence_then_speech", [], bot="workflow", decisions=[CONTINUE, CONTINUE],
+                 steps=[step(), step(CLOSED, done=True)], events=[final(0, BOOKING), (1000, "bot_start", {}),
+                     (2500, "bot_stop", {}), final(4000, "कल के लिए"), (5000, "bot_start", {}),
+                     (6200, "bot_stop", {}), (6250, "closing_played", {"token": 1}), final(10000, "धन्यवाद")]),
+])
+for name, text, decision, opts in [
+    ("generic_lookup", STATUS_QUERY, TICKET, {"intents": [CHECK], "execute": [(50, STATUS)]}),
+    ("account_refresh", "कितना payment करना है?", QUESTION, {"intents": [ACCOUNT], "execute": [(50, STATUS)]}),
+    ("payment_reference", "मैंने कल ही 123456789012 से payment किया", PAID,
+     {"intents": [PAYMENT], "execute": [(50, FAILED), (40, GOOD)]}),
+]:
+    account = name == "account_refresh"
+    start = 7700 if account else 0
+    events = [final(3200, "हाँ जी मैं बोल रहा हूँ"), (4150, "bot_start", {}), (5600, "bot_stop", {})] if account else []
+    CASES.append(conversation("hangup_during_" + name, [], bot="plain" if name == "generic_lookup" else "collections",
+                 greeting=IDENTITY if account else None, decisions=[(320, decision)], replies=[REPLY, FEES],
+                 events=events + [final(start, text), final(start + 175, "call kaat do")],
+                 filler_cancel={"hangup": 800}, **opts))
+
+CASES.extend([
+    conversation("discard_unused_workflow_extraction", [BOOKING, OWN_FACT], bot="workflow",
+                 steps=[VERIFY_STEP], context={"customer_verified": False}, decisions=[CONTINUE, QUESTION],
+                 config={"llm": {"settings": {"parallel_extraction": True}}},
+                 start_extraction=[(15, "booking-dates")]),
+    conversation("hearing_probe_answer_rewound", [], greeting=DATE_ASK, decisions=[(700, ANSWER), ANSWER],
+                 replies=[FEES], events=[final(19000, "मेरी बात ठीक से सुनिए"), (19290, "start", {}),
+                     final(19600, "आप सुन रहे हैं"), (19620, "stop", {})]),
+    conversation("business_over_greeting_then_hello", ["पहले मुझे अपना परिचय दीजिए", "हेलो जी"], greeting=IDENTITY),
+    conversation("classified_hold_over_kb_route", ["pause one moment please"], config={"kb_ids": ["hours"]},
+                 intents=[{"name": "hours", "samples": ["pause one moment please"], "route": "knowledge"}],
+                 search=[(90, KB)], decisions=[dict(ANSWER, signal="hold", confidence=1)],
+                 constructor={"hold_trust_decision": True}),
+    conversation("serious_signal_on_later_audio_gap", ["मेरी बात सुनिए", "एक सवाल और पूछना है"],
+                 decisions=[dict(ANSWER, signal="complaint"), QUESTION], filler_cancel={}),
+    conversation("reset_serious_signal_on_next_turn", ["मेरी बात सुनिए", "फिर मेरी बात सुनिए", "कुछ और बताइए"],
+                 decisions=[dict(ANSWER, signal="complaint"), ANSWER, QUESTION], filler_cancel={}),
+    conversation("dnc_flow_receives_other_control", [BOOKING, "यह बातचीत समाप्त कर दीजिए"],
+                 bot="workflow", steps=[step(), step()], intents=[BOOK, {"name": "finish", "route": "hangup"}],
+                 decisions=[CONTINUE, dict(ANSWER, intent="finish")], call_control_target=[(20, "stop-calling")]),
+    conversation("gate_report_without_retention", ["दुकान कब खुलेगी"], audio_gate=True),
+    conversation("goal_engine_disabled", ["मेरी बात सुनिए"],
+                 config={"llm": {"settings": {"goal_engine_enabled": False}}}, decisions=[ANSWER]),
+    conversation("context_question_without_ambiguity", [BOOKING, DETAILS], bot="workflow",
+                 steps=[step(), OFF_SCRIPT], decisions=[CONTINUE, dict(QUESTION, context_question=True)]),
+    conversation("policy_identity_plan_closes_off_goal", ["दूसरी बार कॉल करना", "किसकी बात हो रही है",
+                 "यह क्या पूछ रहे हैं", "किसको ढूंढ रहे हैं", "फिर बताइए मेरी बात समझिए"],
+                 bot="collections", decisions=[dict(ANSWER, signal="callback"), UNCLEAR, UNCLEAR, UNCLEAR,
+                 dict(OFF_GOAL, signal="wrong_person")], replies=[IDENTITY, REPLY]),
+    conversation("real_workflow_checkpoint_before_pickup", [BOOKING, "हेलो", "मेरी बात सुनिए"],
+                 bot="workflow", steps=[step(), step(), step()], decisions=[CONTINUE] * 3),
+])
+
+REQUIRE_ID = {"identity": {"requireConfirmation": True}}
+PAYMENT_QUESTION = "कितना payment करना है?"
+NOTICED = "यह कॉल रिकॉर्ड की जा रही है। " + IDENTITY
+CASES.extend([
+    conversation("workflow_context_response_prompt", [BOOKING, DETAILS], bot="workflow",
+                 steps=[step(), dict(OFF_SCRIPT, contextResponse=True)], decisions=[CONTINUE, CONTEXT_ASK]),
+    conversation("workflow_identity_deferred_to_graph", [BOOKING, "मेरी बात ठीक से सुनिए"], bot="workflow",
+                 steps=[ASK_ID, step(identityGateEncountered=True)], decisions=[CONTINUE, CONFIRMED],
+                 goal_policy=REQUIRE_ID),
+    conversation("generic_goal_identity_required", ["मेरी बात ठीक से सुनिए"], greeting=IDENTITY,
+                 decisions=[CONFIRMED], goal_policy=REQUIRE_ID),
+    conversation("generic_goal_identity_with_no_workflow", ["मेरी बात ठीक से सुनिए"], bot="workflow",
+                 greeting=IDENTITY, decisions=[CONFIRMED], goal_policy=REQUIRE_ID),
+    conversation("verified_after_workflow_completed", [BOOKING, OWN_FACT], bot="workflow",
+                 steps=[step(CLOSED, done=True, slots={"customer_verified": True, "check_in_date": "2027-01-15"})],
+                 context={"customer_verified": False}, decisions=[CONTINUE, QUESTION]),
+    conversation("rollback_completed_before_playout", [], bot="workflow", decisions=[CONTINUE] * 4, replies=[REPLY],
+                 rollback_last_turn=[(30, True)], steps=[step(), step(CLOSED, done=True), step()],
+                 events=[final(0, BOOKING), (1000, "bot_start", {}), (2400, "bot_stop", {}),
+                         final(4200, "कल के लिए बुक कीजिए"), (4480, "start", {}),
+                         final(4700, "नहीं परसों के लिए"), (4710, "stop", {})]),
+    conversation("identity_ambiguous_after_workflow_ask", [BOOKING, "सही से सुनिए मेरी बात"],
+                 bot="workflow", steps=[ASK_ID], decisions=[CONTINUE, UNCLEAR]),
+    conversation("semantic_out_of_scope_before_policy_close", ["मैं कल वापस बात करूंगा"],
+                 bot="collections", decisions=[dict(OFF_GOAL, signal="callback")]),
+    conversation("classified_payment_opener_with_notice", ["हाँ मैं बोल रहा हूँ"],
+                 bot="collections", greeting=NOTICED),
+    conversation("policy_opened_then_workflow_owns_refusal", ["हाँ मैं बोल रहा हूँ", BOOKING, "बाद में देखेंगे"],
+                 bot="collections", workflows=True, greeting=IDENTITY, intents=[BOOK],
+                 steps=[step(), step()], call_control_target=[(20, None)],
+                 decisions=[dict(CONTINUE, intent="booking"), dict(CONTINUE, signal="refusal")]),
+    conversation("collection_enters_flow_on_refusal", ["हाँ मैं बोल रहा हूँ", BOOKING], bot="collections",
+                 workflows=True, greeting=IDENTITY, intents=[BOOK], steps=[step()], call_control_target=[(20, None)],
+                 decisions=[dict(CONTINUE, intent="booking", signal="refusal")]),
+    conversation("absent_workflow_on_refusal", ["हाँ मैं बोल रहा हूँ", BOOKING], bot="collections",
+                 greeting=IDENTITY, intents=[BOOK], decisions=[dict(CONTINUE, intent="booking", signal="refusal")]),
+    conversation("correction_after_reanswerable_question", [BOOKING, "कल के लिए", CORRECT], bot="workflow",
+                 steps=[ASK, DONE], decisions=[CONTINUE, dict(CONTINUE, option="no"), CORRECTION]),
+    conversation("followup_without_closing_farewell", [BOOKING, "कल के लिए", "मुझे कुछ समझ नहीं आया", "धन्यवाद"],
+                 bot="workflow", steps=[step(), DONE], decisions=[CONTINUE, CONTINUE,
+                     dict(QUESTION, needs_clarification=True), ANSWER]),
+    conversation("context_question_needs_no_clarification", [BOOKING, DETAILS], bot="workflow",
+                 steps=[step(), OFF_SCRIPT], decisions=[CONTINUE, dict(QUESTION, context_question=True)]),
+    conversation("prompt_tool_floor", ["हाँ मैं बोल रहा हूँ", CLAIM], bot="collections", greeting=IDENTITY,
+                 intents=[PAYMENT], execute=[(80, FAILED)], decisions=[PAID]),
+    conversation("closing_behind_pending_reply", [], bot="workflow", steps=[step()],
+                 decisions=[CONTINUE], notice_delay={2: 650},
+                 events=[final(0, BOOKING), (280, "bot_start", {})]),
+    conversation("classification_fallback_on_entry", [BOOKING, "कल के लिए", BOOKING], bot="workflow",
+                 steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, None, None]),
+    conversation("held_by_declared_control", [], intents=[OPEN_INTENT, {"name": "finish", "route": "hangup"}],
+                 bot="workflow", greeting=DATE_ASK, call_control_target=[(20, "stop-calling")],
+                 events=[final(3200, "कृपया यह बातचीत समाप्त कीजिए")], decisions=[dict(ANSWER, intent="finish")]),
+    conversation("decision_fails_then_fast_identity", ["सही से सुनिए मेरी बात", "हाँ मैं ही बोल रहा हूँ"],
+                 greeting=IDENTITY, context=ID_DATA, decisions=[None, ANSWER], replies=[IDENTITY, REPLY]),
+    conversation("verified_context_without_classification", [BOOKING, OWN_FACT], bot="workflow",
+                 context={"customer_verified": False}, steps=[VERIFY_STEP], decisions=[CONTINUE, None, None]),
+])

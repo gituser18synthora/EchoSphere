@@ -12,12 +12,16 @@ from tests.unit.test_agentic_orchestration import make_agentic_brain
 from tests.unit.test_brain_collection_policy import snapshot
 from tests.unit.test_turn_endpointing import transcript
 from tests.unit.test_identifier_capture_runtime import _GateStub
+from voice_runtime.caller_level import CallerLevelBaseline
+from voice_runtime.speaker_consistency import SpeakerConsistency
 from shared import runtime_context
 from shared.guardrails import EffectiveGuardrails, GuardrailEngine, GuardrailRule, MANDATORY_FLOOR
 from shared.orchestration import visit_datetime
 from shared.orchestration.goal_engine import _WARMUP_MAX_TOKENS
 from shared.orchestration.naturalness import SpeechNaturalnessPlanner
 from shared.orchestration.tool_executor import ToolResult
+from shared.orchestration.workflow_engine import PreparedExtraction
+from shared.providers.base import ProviderError
 
 
 def serializable(value):
@@ -41,7 +45,7 @@ class DialogPeers(Providers):
             method: self.script(method, scene.case.setup.get(method, ()), (0, fallback))
             for method, fallback in [
                 ("handle_turn_detailed", {"reply": "", "done": False}), ("rollback_last_turn", False),
-                ("call_control_target", None), ("execute", {"ok": False, "status": "error"}),
+                ("call_control_target", None), ("start_extraction", None), ("execute", {"ok": False, "status": "error"}),
                 ("search", {"used_knowledge_base": False, "answerable": False, "confidence": 0, "kb_ids": []}),
             ]
         }
@@ -97,9 +101,41 @@ class DialogPeers(Providers):
         return RetrievalResult(query=request.query, duration_ms=delay, **data)
 
 
+class ExtractionPeers(DialogPeers):
+    async def start_extraction(self, *, llm, **kwargs):
+        _, key = await self.result("start_extraction", "workflow.start_extraction", **kwargs)
+        if key is None:
+            return None
+        return PreparedExtraction(key=key, task=asyncio.create_task(asyncio.sleep(0)))
+
+    async def handle_turn_detailed(self, *, llm, extraction_ahead=None, **kwargs):
+        if extraction_ahead is not None:
+            # The brain passes a task only on a matching workflow/text pair.
+            # Identify the corresponding request without copying a task object.
+            kwargs["extraction_ahead"] = [kwargs["workflow_name"], kwargs["user_text"]]
+        return await super().handle_turn_detailed(llm=llm, **kwargs)
+
+
+class LatencyFiller:
+    def __init__(self, scene):
+        self.scene = scene
+
+    async def arm(self, **options):
+        self.scene.note("latency_filler.arm", options)
+
+    async def cancel(self, reason):
+        self.scene.note("latency_filler.cancel", reason)
+        delay = self.scene.case.setup["filler_cancel"].get(reason, 0)
+        if delay:
+            await asyncio.sleep(delay / 1000)
+
+
 class AudioGate:
     def __init__(self, scene):
         self.scene, self.gate = scene, _GateStub()
+        if scene.case.setup.get("caller_level"):
+            self.gate.live_speech_ms = 650.
+            self.gate._snapshot.update(speech_dbfs=-23., segment_ms=650., live=True)
 
     def __getattr__(self, name):
         value = getattr(self.gate, name)
@@ -116,7 +152,7 @@ class Dialog(Scene):
     def __init__(self, loop, case):
         self.loop, self.case, self.rows = loop, case, []
         self.notices = self.finals = 0
-        self.providers = DialogPeers(self)
+        self.providers = ExtractionPeers(self) if "start_extraction" in case.setup else DialogPeers(self)
         opts = case.setup
         rules = tuple(GuardrailRule(**rule) for rule in opts.get("guard_rules", ()))
         guard = GuardrailEngine(EffectiveGuardrails(rules=MANDATORY_FLOOR + rules, profile_id="dialog"),
@@ -133,16 +169,20 @@ class Dialog(Scene):
                 knowledge_service=self.providers if "search" in opts else None,
                 naturalness=SpeechNaturalnessPlanner(opts.get("naturalness"), rng=random.Random(7)),
                 audio_gate=AudioGate(self) if opts.get("audio_gate") else None,
+                latency_filler=LatencyFiller(self) if "filler_cancel" in opts else None,
+                caller_level=CallerLevelBaseline() if opts.get("caller_level") else None,
+                speaker_consistency=SpeakerConsistency(backend=None) if opts.get("speaker") else None,
                 guardrails=guard, **opts.get("constructor", {}), **fixture)
 
         ctx = runtime_context.build_runtime_context(tenant_id="tn-x", bot_id="bot-x",
-            payload=opts.get("context", {}), payload_source="test")
+            payload=opts.get("context", {}), payload_source="test",
+            identity_confirmation_mode=opts.get("identity_mode"))
         collections = case.bot == "collections"
         with patch.object(runtime, "get_tool_executor", return_value=self.providers), \
                 patch("tests.unit.test_agentic_orchestration.ConversationBrain", configured):
             self.brain = make_agentic_brain(
                 context=snapshot(**opts.get("customer", {})) if collections else None,
-                runtime_context=None if collections else ctx, llm=self.providers,
+                runtime_context=None if collections or opts.get("no_context") else ctx, llm=self.providers,
                 workflows=self.providers if case.bot == "workflow" or opts.get("workflows") else None,
                 intents=opts.get("intents"), goal_policy=opts.get("goal_policy", {"enabled": True}))
         self.brain.push_frame, self.brain._notify_client = self.push, self.notify
@@ -226,6 +266,11 @@ class Dialog(Scene):
         loop.run_until_complete(loop.shutdown_asyncgens())
         if self.providers.missing:
             raise AssertionError(f"{self.case.name} exhausted scripts: {self.providers.missing!r}")
+        for finished in loop.tasks:
+            if finished.done() and not finished.cancelled():
+                error = finished.exception()
+                if error and not isinstance(error, (StopAsyncIteration, ProviderError)):
+                    finished.result()
         if loop.pending() or loop.deadline() != float("inf") or loop.errors:
             raise AssertionError(f"{self.case.name} left work: {loop.pending()}, {loop.errors}")
         return recorded

@@ -21,3 +21,10 @@ Rows named `audio_gate.<method>` contain positional and keyword arguments for
 the gate calls, including speech snapshots and the utterance-retention lifecycle.
 The clock also fixes the date used by workflow visit validation and overdue-day
 calculation. Per-case STT metrics and timestamps identify finals on one connection.
+
+The optional `latency_filler` argument records `latency_filler.arm` and
+`latency_filler.cancel`. The delay in a hangup cancellation allows a decision
+already in flight to return after the closing flag is set. The
+`workflow_engine` can start a real asyncio task for a scripted prepared
+extraction. Workflow request arguments identify that task by its originating
+workflow and caller text. Method-entry monitoring is used only by `--entered`.
