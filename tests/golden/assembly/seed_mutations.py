@@ -31,9 +31,9 @@ MUTATIONS = [
     ("A05 count a previous episode's final at Smart Turn close",
      "if self._pending_segments and self._episode_final_in():", "if self._pending_segments:"),
     ("A06 dispatch held multiword text when bot playback stops",
-     "            self._start_held_continuation_timer()",
+     "            self._start_held_continuation_timer()\n        if (",
      '            self._pending_segments.extend(item["text"] for item in self._held_multiword)\n'
-     "            self._held_multiword.clear()"),
+     "            self._held_multiword.clear()\n        if ("),
     ("A07 accept a timing-only cumulative guess for identifier digits",
      'if self._identifier_capture is not None and self._identifier_capture.is_dictation(\n',
      'if False and self._identifier_capture is not None and self._identifier_capture.is_dictation(\n'),
