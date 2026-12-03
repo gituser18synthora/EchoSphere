@@ -68,8 +68,8 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
-| 10 | Reply generation: freeze with scripted providers | READY FOR REVIEW | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | |
-| 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
+| 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
+| 11 | Dialog control: freeze whole conversations | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
@@ -1858,7 +1858,7 @@ The Step 7 numbers show that moving a group of methods behind a port does not se
 here (see the Step 7 review). So these four steps are not the "proposal, then extract" pairs that
 stood here before. The reviewer writes the full text of each one in the review of the step before
 it, when its evidence exists. **If the step you are about to start has no "Do" list below, set
-`BLOCKED` and stop.** Steps 11 and 12 below carry only a direction, so that nobody prepares the
+`BLOCKED` and stop.** Step 12 below carries only a direction, so that nobody prepares the
 wrong thing.
 
 Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and 10:
@@ -1872,7 +1872,8 @@ Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and
 - **A change needs a closed freeze.** A corridor method may be changed in a way the tree proof
   of Step 9 does not cover (anything other than moving whole statements unchanged) only after
   every generated mutation of that method is caught or accepted. The numbers per method are in
-  `tests/golden/assembly/mutation_map.tsv` (from Step 9 on).
+  `tests/golden/assembly/mutation_map.tsv` (from Step 9 on) and
+  `tests/golden/reply/mutation_map.tsv` (from Step 10 on).
 - **A seed text after a move.** A hand-written mutation names its place by text that must be
   found exactly once in the selected methods. When a move of the same step makes that text
   match zero times or more than once, extend its old and its new text by the same unchanged
@@ -2489,14 +2490,425 @@ Do this:
    which differ and why. Group W has two more (`drop-call-2bf8d9df`, `drop-call-c2c6c3d0`);
    they need no entry in this step, because W has no limit on MISSED.
 
-### Step 11: Dialog control
+**Review of the finished step:** Claude, 2026-12-03. **APPROVED.**
 
-Text rewritten in the Step 10 review. Expect a freeze first: multi-turn conversations per bot
-type (workflow bot, collections-policy bot, bot with neither); record per turn the workflow node
-before and after, the policy plan, tool calls with arguments, the reply text, and whether the call
-closed and why. The understanding goldens already record part of this. This freeze runs the real
-`_handle_turn`, so the open-turn and workflow fields that the assembly cases set by hand (Step 9
-review, point 1) are reached from inputs here.
+All points of "Done when" hold. What I checked, on `3e7d70de`:
+
+- **Scope.** The step changes `tests/golden/reply/` (new), two files in
+  `tests/golden/assembly/`, and `docs/`. In `clock.py` it is the one line of the label
+  fallback. `mutation_table.py` gained `--folder`; its output for the assembly folder is the
+  table in the assembly README, character for character, and that README did not change.
+  `assembly.jsonl` has SHA-256 `d2117b77…bd58c89`, and its `--check` passes. The two mutation
+  tools did not change. No existing test changed.
+- **Harness.** The brain is the real one from the held-segment fixture, with the real
+  guardrail engine; `_handle_turn` is not replaced and no case enters it. The LLM, the
+  knowledge service and the client are scripted on the virtual clock. The settings object
+  has one field, `retrieval_min_score`. The naturalness generator is `Random(7)` per case,
+  and the time-context section gets the virtual clock through `now`. You found the third
+  source that the step asked you to look for: the process-wide provider-health tracker, which
+  carried state from one case into the next and stamped real UTC times. Each case now has its
+  own tracker on the virtual clock. That is the right fix, in the right place.
+- **Recording.** 134 cases, 1,548 rows, only the eight kinds of item 2. 116 entry tasks end
+  `done`, 15 `cancelled`, 3 with a `ProviderError`. Five record runs (hash seed unset, 0, 1,
+  31337, and the committed file) have one SHA-256, `cb9a801e…22e0b` (1,168,110 bytes).
+  `--check` passes. The folder runs its 134 tests in 2.0 s (5.0 s wall), with no
+  `timing` marker and no real sleep.
+- **The file through the commits.** The item 3 file starts with the item 2 file. The file of
+  `5516ab51`, with the four new keys removed from its 67 `end` rows, is the file of
+  `84340803` byte for byte (571,622 bytes). The final file starts with the file of `5516ab51`
+  (67 cases, 579,631 bytes). So no case changed after it was recorded.
+- **The four values added to the `end` row** (`5516ab51`, one commit, listed in the README).
+  I looked up each reader. `_turn_reply_queued` is read by `_handle_turn`,
+  `_answer_pickup_hello` and `_answer_hearing_probe`, none of which the harness runs;
+  `llm_service_tiers` by `SessionRecorder.configured_models` (`recording.py:248`);
+  `recording_notice_given` by the policy's `turn_instruction` (`call_policy.py:2124`); the returned
+  record by the clarify branch (`brain.py:8172`). No input of this harness can show any of
+  the four. Accepted.
+- **Cases.** Every family of item 3 is there. The six cut points exist as a cancel and as a
+  real `UserStartedSpeakingFrame` while the bot speaks.
+- **Method coverage.** `--entered` gives the README list: 27 of 29. The two others,
+  `_workflow_context_instruction` and `_context_response_instruction`, are called only by
+  `_handle_workflow` (`brain.py:9803`), which hands their text to `_generate_reply`. That
+  they are in the reply corridor is my listing error. Step 11 reaches them.
+- **Seeds.** With the README command: baseline 134 passed, caught 13, missed 0, skipped 0.
+- **The 23 accepted ids.** The seven `Log only:` ids are the seven of my note. I read the
+  code for the other sixteen:
+  - A value nobody reads before it is written again: `drop-assign-4f6cbcae` (every path
+    that skips the stream returns before line 11063), `drop-assign-58701ebf` (`hinted` is
+    read only when `reply_parts` is not empty, and the first token sets it first;
+    `_stream_llm_tokens` has one caller, which passes an empty list).
+  - A line that cannot be reached: `drop-return-92eb2bff.194` (the only unforced
+    `_release_held()` is behind `not suppress_questions`).
+  - Implied by another clause: `clause-ca94d784`, `clause-dd66f9ff`, `clause-d3ae65d7.2`.
+  - Always true, or equal in every use: `clause-cbc2f93c` and `.2` (nothing awaits before
+    `pending` is assigned, and the retry sleep is outside the `try`), `clause-c90e0605` and
+    `.2` (`cancel()` on a finished task does nothing), `text-523a4d34.2` (the success path
+    does not pass `stage` on), `clause-3e105b63` (`substitute_wordings` returns a text
+    without `{{` unchanged), `clause-d3ae65d7.3` (`check_output_text("")` returns at once),
+    `clause-e23c8bb0.84` (both callers only test the result for truth),
+    `drop-assign-71286ad8` (see point 3 below).
+  - `drop-return-14325386.2` fits none of the four kinds as they are worded: with the
+    `return` gone, the next branch does the same and returns the same value. I checked the
+    three facts it rests on (the remaining length can only be zero there, because the limit
+    is at least 120 in a real call and positive in the cases; a second drain of a closed
+    generator does nothing; the first forced release emptied the hold buffer). All four
+    providers and the speculative replay are async generators. Accepted, as "equal in every
+    use".
+- **The freeze on groups G and F.** The command of item 5, in eight
+  shards: every shard exits 0. 428 ids: 405 caught, 23 accepted, none MISSED, none invalid.
+  Every id has the outcome it has in the committed map.
+- **My own driver** (own selection of the 29 methods, own comparison, one process per
+  change, eight worktrees). Its outcome agrees with the committed map for 808 of the 809
+  ids. The one that differs is `clause-55a624ac.7` (line 11086, `0.0` replaced by
+  `False`): the transcript turn of `zero_latency_token` then holds `0` where it held
+  `0.0`. The test compares bytes and catches it; my driver compares values and does not.
+  The map is right. For groups G and F that gives 405 of 428 caught, 23 accepted, none
+  missed. Of the 405, 371 show in a row before `end` or in the outcome of the entry task.
+  The other 34 show only in the state of the `end` row: 26 in the state that item 2 lists
+  (history, transcript, usage, delivery state) and 8 only in the four values added in
+  `5516ab51` (the queued flag, the returned record, the tier count, the policy's notice
+  flag). Four are caught because the harness fails the case (the entry never ends, or a
+  task is left behind). A change that makes the entry task raise shows as the exception's
+  name in the `end` row; I did not count those separately this time. Over all 29 methods:
+  647 caught, 582 of them before the state of the `end` row.
+- **The map** (`53f62d58`): the committed file has 809 ids: 646 caught, 1 caught by the
+  timeout, 23 accepted, 2 invalid, 137 MISSED. The table in the README is the output of
+  `mutation_table.py --folder`, character for character.
+- **Checks**, in a fresh worktree with no `.env`, alone on the machine. Ordinary phase: 10,219
+  passed, 28 skipped, 0 failed, 614 s. Timing phase: 192 passed on the first attempt, 294 s.
+  `docs/TESTING.md` gives the same total, 10,439.
+
+Four things to know about this freeze. None of them blocks the step.
+
+1. **26 of the 134 cases start from dialog state that is set by hand** (another 17 set only
+   configuration-like values: the language, the character limit). Seventeen of the 26 are
+   the delivery-tracking cases, which need a marked workflow reply. The reason is the same
+   as in Step 9: `_handle_turn` and `_handle_workflow`, which set this state in a call, do
+   not run here. Step 11 runs them.
+2. **The guardrail callback is wired only in the compliance cases.** In a call every
+   guardrail hit sends a `guardrail_trigger` event (`voice_runtime/app.py:358`). The harness
+   passes that callback only when a case has a compliance policy, so `redact_stored_card`
+   records no event for its redaction. The corridor is frozen all the same, because the
+   redacted history shows the hit. Step 11 wires the callback in every case.
+3. **Your observations are real, and I confirmed each one in the code or the recording.**
+   They are behaviour of the product, not of the harness, so nothing changes in this step.
+   They are now in "Deferred work":
+   - The character limit is not a limit for the last piece: the text that the placeholder
+     filter releases at the end of the stream is appended without the check (lines 11364 to
+     11367).
+   - "Prefer a complete sentence" does nothing. `_SENTENCE_END_RE` is anchored at the end of
+     the candidate, so line 11398 never shortens it (the accepted id `drop-assign-71286ad8`
+     is the proof). A reply over the limit is cut at a word.
+   - A reply that is cancelled while the client is being told about it has been sent to TTS
+     in full and is in neither `_history` nor the transcript (`cancel_during_notice`).
+   - The opposite: a pending question that is cancelled at the same point is in `_history`
+     and the transcript and was never sent to TTS (`cancel_during_pending`).
+   - One authorized waiver sentence gives five `waiver_promise_authorized` events, one per
+     check of the held text (`authorized_waiver_held_stall`).
+4. **Groups P, T and W** have 137 survivors (39, 57 and 41). The rule stays: a method is
+   closed by the step that first changes it.
+
+**Step 11 is written below**, in full. Before writing it I ran a prototype of its harness;
+what it showed is in the step text.
+
+### Step 11: Dialog control: freeze whole conversations
+
+Written by the Step 10 review on 2026-12-03. Read that review first.
+
+**Goal:** a deterministic replay of whole conversations, from the caller's frames to what the
+bot says and what state it keeps, with the real `_handle_turn`. Tests and tools only. No file
+under `voice_runtime/`, `shared/` or `backend/` changes.
+
+This is the first freeze in which a turn travels the whole way: the real turn assembly
+dispatches it, the real understanding interprets it, the real dialog control decides, the real
+reply code speaks. So the state that the assembly cases set by hand (Step 9 review, point 1)
+comes from inputs here.
+
+"The dialog corridor" is the 37 methods of group D in `docs/architecture/brain-seams.md`, in
+six groups. Put them into `corridor_methods.txt` in this order:
+
+| Group | Methods | Lines | Generated mutations today |
+|---|---|---:|---:|
+| T the turn | `_handle_turn`, `_conversation_stage`, `_bare_yes_no_turn` | 815 | 528 |
+| W workflow step | `_handle_workflow`, `_workflow_turn_inputs`, `_sync_identifier_capture`, `_end_identifier_capture`, `_start_extraction_ahead`, `_discard_extraction_ahead` | 589 | 439 |
+| C after the workflow closed | `_answer_workflow_closing_followup`, `_answer_closing_followup_bounded`, `_closing_acknowledgement`, `_closing_reanswer_option`, `_retain_completed_close`, `_reopen_completed_workflow`, `_terminal_turn_reanswerable`, `_record_late_workflow_correction` | 345 | 196 |
+| X call control, hand-off, do-not-call | `_handle_call_control`, `_handle_handoff`, `_close_with_flow_do_not_call`, `_do_not_call_flow`, `_do_not_call_flow_name`, `_known_do_not_call_flow`, `_learn_do_not_call_target`, `_start_do_not_call_lookup` | 126 | 97 |
+| P hold and presence | `_acknowledge_hold`, `_end_hold`, `_hold_ack_reply`, `_hold_active`, `_answer_hearing_probe`, `_presence_check_only`, `_attention_only_turn`, `_attention_reaction`, `_answering_machine_prompt` | 183 | 148 |
+| Y tools | `_run_intent_tool`, `_refresh_account_amounts`, `_verify_payment_reference` | 213 | 110 |
+| **Sum** | 37 methods | 2,271 | 1,518 |
+
+`_handle_turn` alone has 495 of the 1,518. This step closes the freeze on `_handle_turn` and
+maps the rest.
+
+The reviewer ran a prototype of this harness on `3e7d70de` before writing the step: the brain
+from `make_agentic_brain` (`tests/unit/test_agentic_orchestration.py`), nothing replaced inside
+it, on the assembly `VirtualLoop` inside the assembly `isolated()`, with a scripted LLM
+(`generate` and `stream`), a scripted workflow service and a scripted tool executor. Caller
+turns entered as final transcript frames through `process_frame`. Nine conversations ran and
+were byte-identical with `PYTHONHASHSEED` unset, 0, 1 and 31337:
+
+- a bot with no workflow and no policy, two turns, and the same bot with its opening greeting;
+- a workflow bot: the first turn enters the workflow through a configured intent
+  (`{"name": "booking", "samples": [...], "route": "workflow:booking"}`), the second ends it,
+  and "thank you" after the closing line is taken as a closing acknowledgement;
+- the same bot with a question that the workflow does not consume (`offScript`): the reply is
+  generated and the pending question is spoken after it;
+- a collections bot (`context=snapshot()` from `tests/unit/test_brain_collection_policy.py`):
+  identity, then "already paid"; and one with the intent `already_paid` routed to
+  `tool:payment_status`: the tool runs, the policy marks the payment verified and closes the
+  call (`call_completed_by_policy`, an `EndWorkerFrame` is pushed);
+- a caller who speaks again 60 ms into the decision: the generation is cancelled, the two
+  fragments are merged and the merged turn is answered;
+- a caller who speaks again while the workflow service is working: the brain calls
+  `rollback_last_turn`, and the merged turn goes to the workflow service again;
+- a hold request, a bare "yes" after the acknowledgement (no reply, `hold_ack_reply_ignored`)
+  and the next real turn (`hold_ended`).
+
+What the prototype showed, so that you do not have to find it again: the decision request
+leaves at the moment the final transcript arrives (the decision prefetch), and the turn is
+dispatched 50 ms later. The decision engine's warm-up request (`max_tokens` equal to
+`_WARMUP_MAX_TOKENS` in `shared/orchestration/goal_engine.py`) is sent when the greeting is
+spoken; the scripted LLM must answer it without using up a scripted answer. The tool executor
+is read once, in the constructor, through `get_tool_executor()`.
+
+**Do, one commit per item:**
+
+1. **Harness**, under `tests/golden/dialog/` (new folder: `harness.py`, `cases.py`,
+   `record.py`, `test_replay.py`, `dialog.jsonl`, `README.md`, `corridor_methods.txt`).
+   - Import `VirtualLoop`, `isolated` and `FRAME_TYPES` from the assembly folder. Reuse the
+     scripted peers of the reply harness by importing or subclassing them; do not copy them.
+     `tests/golden/reply/harness.py` may change only as far as that reuse needs.
+     `assembly.jsonl` (995,483 bytes, SHA-256
+     `d2117b773dd4bc5d3d1e9d94e8c52ebafe031c764436c28682cd71c63bd58c89`) and `reply.jsonl`
+     (1,168,110 bytes, SHA-256
+     `cb9a801e34d08215ccf0ed0b62e2d46f0e108b424f2091cf14e5c722c6622e0b`) must stay
+     byte-identical.
+   - The brain is the real `ConversationBrain`, built with `make_agentic_brain` or another
+     builder the unit tests use, with the bot's configuration given the way the reply harness
+     gives it. Three kinds of bot: with a workflow, with the collections policy (the real
+     `CollectionCallPolicy`), with neither. Real, and not replaced: `_handle_turn` and every
+     other method of the brain, the router, the understanding module, the decision engine and
+     the intent pipeline (they call the scripted LLM), the guardrail engine, the identity
+     ladder, the goal session, the naturalness planner. The guardrail engine gets the
+     `on_hit` callback of `voice_runtime/app.py` (line 358) in every case, not only in the
+     compliance cases (Step 10 review, point 2).
+   - Scripted, on the virtual clock, each with a delay and a result or an error:
+     the LLM (`stream`, `generate`, and the warm-up); the workflow service
+     (`handle_turn_detailed`, `rollback_last_turn`, and `call_control_target` for the cases
+     that need it); the tool executor (`execute`, returning a real `ToolResult`; the brain
+     reads it through `get_tool_executor()` in its constructor, so patch that name in
+     `voice_runtime.brain` while the brain is built); the knowledge service; the client.
+   - The brain catches every exception of a turn and says the error phrase, and the decision
+     engine falls back when its call fails. A script that runs out must therefore not raise
+     into the brain: a peer that is asked for more than its script holds fails the case after
+     the run, with the request it could not answer. The error phrase and the engine's
+     fallback appear only in the cases that are about them.
+   - **A turn enters only as frames.** The harness calls `process_frame`, `speak_greeting`
+     and `cleanup`, and the playback-pause callback that the reply harness already uses. It
+     never calls `_handle_turn`, `_handle_workflow` or any other method of the brain. Caller
+     speech is a final transcript frame (with the `start` and `stop` frames where the case is
+     about them); the bot's audio is `bot_start`, `tts_complete`, `tts_cut`, `bot_stop`,
+     `greeting`, `closing_played`.
+   - **State comes from inputs.** A case may set configuration (the bot config, the intents,
+     the customer context, guardrail rules). Everything the pipeline gives the brain
+     (`voice_runtime/pipeline.py`, line 1272) goes through the constructor: `knowledge_service`,
+     `workflow_engine`, `guardrails`, `naturalness` (a planner with the seeded generator),
+     `audio_gate`, `unheard_reply_guard`, `hold_trust_decision` and the others. A case does
+     not set a field of the brain after construction. Replacing the outward boundaries
+     (`push_frame`, `_notify_client`, the recorder's event methods) is not meant by that.
+     The one exception: when no input of this harness can produce a state, the case may set
+     it, and the README lists the field, the case and the reason. The report gives the
+     number of such cases. I expect it to be small.
+   - The sources of non-determinism that the reply harness handles are handled the same way
+     here (seeded naturalness generator, `time_context_section`, the settings object, the
+     provider-health tracker). Two more are in this corridor: `now_in()` in
+     `shared/orchestration/visit_datetime.py` and `_days_overdue_from()` in
+     `shared/runtime_context.py` both call `datetime.now()`. Put them on the virtual clock in
+     the harness. If you find another one, handle it the same way and report it.
+2. **Recording.** Rows are `[virtual ms, kind, ...]`. The kinds of the reply recording, with
+   these changes and additions:
+   - `llm.request`: ordinal, the call (`stream`, `generate` or `warmup`), the messages, the
+     system prompt, temperature, max tokens, and the names of any other options. A system
+     prompt that is byte-identical to one already recorded in the same case is written as
+     `{"same_as": <ordinal>}`: the decision prompt has 12,000 characters and is the same on
+     every turn.
+   - `workflow.<method>`: a call on the workflow service with its arguments (without the
+     `llm` object; `history` as a copy). `tool.request`: the arguments of `execute` (without
+     the guardrail engine). Their scripted results are `input` rows, like tokens.
+   - `end`, once per case, before `cleanup`: what the reply `end` row holds (without
+     `returned_transcript_index`), and the dialog state a later turn reads:
+     `_turn_counter`, `_conversation_language`, `_closing`, `_transfer_requested`,
+     `_hold_active()`; `_active_workflow`, `_completed_workflow`, `_completed_workflow_id`,
+     `_workflow_ever_routed`, `_pending_workflow_question`, `_pending_ask_shape`,
+     `_pending_identifier_confirmation`, the four `_pending_hub_*` fields,
+     `_pending_exact_ahead`, `_pending_context_clarification`, `_terminal_turn`,
+     `_closing_followups`, `_workflow_farewell_active`, the recorder's `workflow_slots` and
+     `disposition`; `_open_turn_text`, the transcript index of `_open_turn_record`,
+     `_open_turn_workflow`, `_open_turn_workflow_committed`; the identity ladder's
+     `confirmed`, `denied` and `reasks`; with a policy, its `phase`,
+     `conversation_state()`, `disposition()`, `blockers()` and `verified`; with a goal
+     session, its `identity_state`. Sets are written as sorted lists. All of these exist and
+     serialise; the prototype wrote them.
+   - No method-entry rows, no task rows, no timer rows, as in Step 10. The harness still
+     fails a case that leaves a task or a timer behind after `cleanup`.
+   - One more kind of row is allowed without asking: a call the brain makes on an object that
+     the pipeline hands to its constructor and that is not in the list above (the audio gate
+     is one). Name it `<object>.<method>`, record its arguments, and list it in the README
+     with the constructor parameter it comes through.
+   - `env/bin/python -m tests.golden.dialog.record` with `--check` and `--entered`, as in the
+     reply folder.
+3. **Cases.** A case is a conversation: the bot kind, its configuration, and timed inputs. To
+   show the state after turn N, end a case there; conversations may share their first turns.
+   Where an existing unit test or an understanding case (`tests/golden/brain/cases.py`)
+   drives the situation, take its inputs. Every family below, with the input that shows each
+   side of it:
+   - **Before routing:** an opening greeting, then the first turn; a hello while the greeting
+     is still unheard; a presence-only answer to the hearing probe, and a substantive one; an
+     answering-machine prompt as the first thing heard.
+   - **Each branch of the reply chain in `_handle_turn`** (the `if`/`elif` chain that starts
+     with `decision.kind == RouteKind.CALL_CONTROL`, lines 7969 to 8208): one conversation
+     that takes the branch and one that just misses it. In the order of the code: call
+     control, with and without a do-not-call flow; hand-off; a bare "yes" right after a hold
+     acknowledgement; a hold request; a yes or no spoken over a reply that was not heard; the
+     policy's hand-off; the safety route; an end-call decision of the goal session; an
+     off-goal turn; the four follow-ups after a finished workflow (same answer again, a
+     changed answer that reopens it, a question about the outcome, a different workflow); the
+     context clarification reply; an ambiguous workflow answer; the policy's scripted reply
+     in its three forms (a rejected action; no decision this turn; generated under the plan,
+     with and without a co-generated direct reply) and its `force_llm` form, also with and
+     without one; the identity re-ask ladder until it is used up; a workflow turn; the
+     entry re-prompt and the entry resume; clarify with and without a policy; the plan
+     instruction; the direct reply of a plain bot; the default generated reply.
+   - **Before the chain:** a verified caller asking for one of their own facts during a
+     workflow; identity confirmed, denied and unclear on a bot without a policy; a tool from
+     the classification, the payment tool on "already paid", a failing tool, the reference
+     check, the account refresh, each followed by the re-plan; the speculative reply kept
+     and dropped for each of its four reasons.
+   - **After the chain:** the policy's close accepted and rejected by the completion check;
+     the goal session's close; an exception inside the chain (a scripted peer raises) and the
+     error phrase; a reply that is queued and not yet audible when the next caller speech
+     arrives, and the same after its audio started.
+   - **Cut points:** the caller speaks again during the decision, during the workflow call,
+     during a tool call and during the reply. Each time the merged turn that follows is part
+     of the case.
+   - **Group W:** a workflow that advances, one that finishes, one that reports an error; an
+     off-script turn with and without a knowledge question; the identity gate accepted and
+     denied; hub options; an identifier capture that starts and ends.
+4. **Seed mutations**, in `tests/golden/dialog/seed_mutations.py`, run with
+   `mutation_check.py --tests tests/golden/dialog`. All fifteen must be caught. I checked
+   that each old text is found exactly once in the 37 methods and that the changed file
+   compiles. The list with the exact texts is in the box below this step.
+5. **Close the freeze on `_handle_turn`.** This command must end with nothing MISSED:
+
+   ```bash
+   env/bin/python tests/golden/brain/auto_mutations.py "$tree" --tests tests/golden/dialog \
+     --target voice_runtime/brain.py --methods "ConversationBrain:_handle_turn"
+   ```
+
+   It generates 495 changes today. The rules of Step 9, item 4 apply as in Step 10: a
+   survivor is removed by a case; by a value in the `end` row only when no input can show it
+   (one commit, the README lists the value and its reader); never by observing the shape of
+   the code; or by acceptance with one of the four kinds of reason, in
+   `tests/golden/dialog/accepted_survivors.json`. A removed statement whose effect the
+   following code repeats in every case counts as "equal in every use", as in the Step 10
+   review. Three notes:
+   - My script finds 15 changes that can only alter the log, in three statements (lines
+     7933, 8274 and 8341): `drop-call-05c5e756`, `negate-a1a989b0.2`, `drop-call-80a464bd`,
+     `clause-d6d367e5.3`, `clause-e23c8bb0.66`, `clause-26ebbec0`, `clause-8ec669fe`,
+     `clause-13c09d1e.2`, `negate-9d76fab7`, `negate-20fa3f73`, `negate-2be4c3da`,
+     `bound-13737ee3.5`, `negate-a0ccde2e`, `flag-b3e6ffb6.10`, `drop-call-98538a37`. If your
+     list differs, say which and why.
+   - The lines that build the understanding input and read its result are already frozen by
+     `tests/golden/brain/`. A change there that the understanding list
+     (`tests/golden/brain/accepted_survivors.json`) accepts may be accepted here with the same
+     reason, quoted.
+   - A transcript that arrives while the call is closing is dropped before dispatch
+     (`_on_frame_while_closing`). So the four `not self._closing` tests in `_handle_turn`
+     matter only if the call starts to close while the turn is running. Find the input that
+     does that, or show that none can.
+
+   **If a change can neither be caught under these rules nor accepted with one of the four
+   kinds of reason, do not stop.** Leave it MISSED and list it in the report under "Open":
+   the id, the line, and why no row shows it. With up to ten such ids the step is
+   `READY FOR REVIEW` and I decide each one. With more than ten a rule is missing: set
+   `BLOCKED` and show the list.
+6. **Map.** One run over all 37 methods, in shards, with `--report`. Commit
+   `tests/golden/dialog/mutation_map.tsv` and the README table (from
+   `mutation_table.py --folder`). The 36 methods other than `_handle_turn` have no limit on
+   MISSED in this step. Update the test count in `docs/TESTING.md`.
+
+   The off-script cases of group W also enter `_workflow_context_instruction` and
+   `_context_response_instruction`, the two prompt builders that the reply freeze could not
+   reach (Step 10 review). Run the tool once more on those two names with
+   `--tests tests/golden/dialog` and give the result in the report. They have ten generated
+   changes; there is no limit on MISSED for them either.
+
+**Done when:**
+
+- `git diff --stat` for the step shows only `tests/` and `docs/`. Among the test files
+  outside `tests/golden/dialog/`, only `tests/golden/reply/harness.py` may change, and only
+  for the reuse. `assembly.jsonl` and `reply.jsonl` are byte-identical. The two mutation
+  tools change only if the new folder needs it; say what and why.
+- Three record runs are byte-identical, also with `PYTHONHASHSEED` 0, 1 and 31337; `--check`
+  passes; the folder runs in under 120 seconds with no `timing` marker and no real sleep.
+- The recording has only the row kinds of item 2.
+- The README lists, for each of the 37 methods, one case that enters it (the `--entered`
+  output), or says why no case can; and every field a case sets by hand, with its reason.
+- Fifteen of fifteen seed mutations are caught. The command of item 5 exits 0, or the report
+  has the "Open" list of at most ten ids. Every accepted id has a reason of the four kinds.
+- No existing test changed. The understanding, assembly and reply goldens pass with no
+  re-record. The fast check and the full check are green, run alone (rule 10).
+
+**Report additions:** number of cases, of caller turns, and size of the recording; the number
+of cases per kind of bot; the cases that set a field by hand; per group: generated, caught,
+accepted, MISSED; every value added to the `end` row in item 5 with its reader; the "Open"
+list; anything in the corridor that looks wrong to you while you write the cases (describe
+it, do not fix it).
+
+The fifteen seed mutations of item 4 (`\n` is a line break followed by the indentation shown):
+
+```python
+MUTATIONS = [
+    ("D01 a wait request is answered like any other turn",
+     'elif signal == "hold" and decision.kind in (', 'elif False and decision.kind in ('),
+    ("D02 an off-goal turn is answered on its own terms",
+     "elif scope != SCOPE_IN and not (plan is not None and plan.close_after_reply):", "elif False:"),
+    ("D03 a question after the closing line re-enters the finished workflow",
+     "if decision.action in (self._completed_workflow, self._completed_workflow_id):", "if False:"),
+    ("D04 a yes spoken over an unheard reply is taken as its answer",
+     "elif unheard is not None:", "elif False:"),
+    ("D05 the policy's close skips the completion check",
+     "if complete:\n                    await self._close_call_completed(reason)",
+     "if True:\n                    await self._close_call_completed(reason)"),
+    ("D06 the reply ignores what the tool returned",
+     "extra_system=plan.instruction + tool_instruction,\n                            fallback_text=plan.scripted_reply,",
+     "extra_system=plan.instruction,\n                            fallback_text=plan.scripted_reply,"),
+    ("D07 the caller's turn is missing from the model's history",
+     'self._history.append({"role": "user", "content": text})\n        del self._history[:-_HISTORY_MAX_TURNS]\n        # The text marker was set at dispatch',
+     "del self._history[:-_HISTORY_MAX_TURNS]\n        # The text marker was set at dispatch"),
+    ("D08 the open-turn markers are dropped while the reply is still unheard",
+     "if self._turn_reply_queued and not self._reply_audio_started:\n                # The reply is queued for synthesis",
+     "if False:\n                # The reply is queued for synthesis"),
+    ("D09 an unclear identity answer gets the decision's wording, not the next rung",
+     'decision = replace(decision, reason="identity_reask")', "pass"),
+    ("D10 an end-call decision says goodbye and stays on the line",
+     "elif goal_close:\n                await self._close_call_by_decision(goal_close)",
+     "elif False:\n                await self._close_call_by_decision(goal_close)"),
+    ("D11 a verified caller's question about their own data goes to the workflow",
+     "and asks_about_context_fact(text, self._runtime_context.prompt_values())\n        ):", "and False\n        ):"),
+    ("D12 the policy's hand-off is not carried out",
+     "elif plan is not None and plan.handoff:", "elif False:"),
+    ("D13 a failed turn is silent",
+     'await self._say(canned("error", self._conversation_language))', "pass"),
+    ("D14 the collections policy does not see the caller's turn",
+     "self._policy.observe_user(text, signal, decision=orchestrated)", "pass"),
+    ("D15 a finished workflow stays active",
+     'self._active_workflow = None if result["done"] else workflow_name', "self._active_workflow = workflow_name"),
+]
+```
+
+If no input of the harness can reach the situation of a seed, say so in the report with the
+reason and write the nearest one that can be reached.
 
 **Codex report:**
 
@@ -2507,7 +2919,7 @@ review, point 1) are reached from inputs here.
 Text written in the Step 11 review. The brain has 214 instance attributes, and 126 of them are
 used by more than one group of methods. This step is expected to group them into a few named
 state objects (the open turn, the pending question, the reply being played, the speech episode),
-starting with one group, with the three freezes as its safety net.
+starting with one group, with the four freezes as its safety net.
 
 **Codex report:**
 
@@ -2652,3 +3064,29 @@ step when its turn comes.
 - **What the assembly harness does not replay.** `create_task` and `cancel_task` are the unit
   fixture's, not Pipecat's, so Pipecat's cancel timeout is not exercised. A warning that the
   brain logs inside one of the corridor's seven broad `except` blocks is not a row.
+- **The rest of the reply freeze.** Step 10 closed the eight methods of generation and fixed
+  phrases. The other 21 methods of the reply corridor have 137 generated changes that no
+  case notices (`tests/golden/reply/mutation_map.tsv`): 39 in the prompt builders, 57 in
+  delivery tracking, 41 in the grounded workflow reply. Each is closed by the step that first
+  changes the method.
+- **The character limit of a reply** (Step 10 review, point 3). Two things. The last piece
+  that the placeholder filter releases is appended without the check, so a reply can be
+  longer than the limit. And "prefer a complete sentence" never shortens anything, because
+  `_SENTENCE_END_RE` is anchored at the end of the text: a long reply is cut at a word even
+  when a complete sentence ended earlier. Changing either changes what callers hear, so it
+  needs the owner's word.
+- **A reply cancelled while the client is told.** `_generate_reply` sends the text to TTS,
+  tells the client, and only then writes history and the transcript. A cancel in between
+  leaves a spoken reply that the bot does not remember. A fixed phrase has the opposite
+  order: recorded first, sent to TTS after, so a cancel leaves a remembered question that
+  was never spoken. Step 11's cut-point cases show whether the unheard-reply bookkeeping
+  repairs this in a whole call.
+- **Repeated compliance events.** An authorized waiver sentence is checked once per check of
+  the held text, and each check logs `waiver_promise_authorized` (five times in the case
+  `authorized_waiver_held_stall`). A report that counts these events counts checks, not
+  sentences.
+- **Clauses that never decide, in the reply code.** From the accepted list of Step 10: the
+  assignment at line 11398, the two `"pending" in locals()` tests and the two
+  `not pending.done()` tests in `_stream_llm_tokens`, `prefix and` at line 11251,
+  `hold_sentences and` at line 11354, `text and` at lines 11485 and 11515. Removing them is a
+  clean-up for the step that next changes those methods.
