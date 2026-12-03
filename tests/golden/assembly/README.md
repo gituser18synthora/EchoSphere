@@ -55,62 +55,74 @@ diff <(awk '/ line [0-9]+:/ {print $1}' "$reports/list" | LC_ALL=C sort) \
 env/bin/python -m tests.golden.assembly.mutation_table "$suite/mutation_map.tsv"
 ```
 
-The table counts distinct generated mutations by the original statement's enclosing method. Caught means that pytest failed on the variant. MISSED means that the assembly goldens still passed. Invalid counts generated replacements Python could not compile. The example column comes from actual method entries in the saved trace.
+Each row counts the generated changes in one method. Caught includes variants whose pytest subprocess timed out. Accepted variants have individual proofs in `accepted_survivors.json`. A MISSED variant passed the goldens, and an invalid variant could not compile. A dash indicates a compatibility wrapper without a production caller. Frames reach the planner and the reread coroutine directly. The example column names the first recorded case that enters the method.
 
-| Method | Example replay that enters the method | Generated | Caught | MISSED | Invalid |
-|---|---|---:|---:|---:|---:|
-| `_append_segment` | `orphan_final` | 32 | 24 | 8 | 0 |
-| `_attach_local_evidence` | `orphan_final` | 14 | 8 | 6 | 0 |
-| `_cancel_finalize` | `orphan_final` | 5 | 4 | 1 | 0 |
-| `_cancel_held_continuation_timer` | `hangup_during_bot_audio` | 5 | 4 | 1 | 0 |
-| `_captured_during_bot_audio` | `orphan_final` | 6 | 6 | 0 | 0 |
-| `_claim_open_turn` | `new_turn_cancels_generation` | 19 | 10 | 9 | 0 |
-| `_confirmed_buffer_continuation` | `orphan_final` | 24 | 14 | 10 | 0 |
-| `_consume_pending_turn` | `orphan_final` | 90 | 40 | 50 | 0 |
-| `_discard_held_multiword` | `held_expires` | 7 | 5 | 2 | 0 |
-| `_drop_filler_only_held_text` | `authoritative_during_reply` | 23 | 13 | 10 | 0 |
-| `_drop_stale_held_short_text` | `authoritative_during_reply` | 49 | 22 | 27 | 0 |
-| `_episode_final_in` | `adaptive_resume` | 16 | 9 | 7 | 0 |
-| `_final_is_late` | `orphan_final` | 24 | 17 | 7 | 0 |
-| `_final_provenance` | `orphan_final` | 18 | 15 | 3 | 0 |
-| `_finalize_after_grace` | `orphan_final` | 21 | 13 | 8 | 0 |
-| `_finalize_pending` | `orphan_final` | 4 | 3 | 1 | 0 |
-| `_finish_interrupted_segment` | `reread_unsupported_cancel` | 12 | 8 | 4 | 0 |
-| `_held_answer_window` | `held_short_question_age_400` | 12 | 7 | 5 | 0 |
-| `_held_continuation_watch` | `held_expires` | 5 | 4 | 1 | 0 |
-| `_hold_multiword_segment` | `held_expires` | 12 | 8 | 4 | 0 |
-| `_interim_agreement` | `orphan_final` | 10 | 2 | 8 | 0 |
-| `_is_duplicate_final` | `orphan_final` | 13 | 9 | 4 | 0 |
-| `_maybe_recover_identifier` | `orphan_final` | 45 | 4 | 41 | 0 |
-| `_merge_clarified_fragment` | `orphan_final` | 27 | 3 | 24 | 0 |
-| `_on_physical_speech_resumed` | `adaptive_resume` | 18 | 15 | 3 | 0 |
-| `_on_transcription` | `orphan_final` | 22 | 18 | 4 | 0 |
-| `_plan_short_mislabel_reread` | `orphan_final` | 57 | 29 | 28 | 0 |
-| `_plan_unsupported_reread` | `reread_unsupported_success` | 41 | 19 | 22 | 0 |
-| `_proven_cumulative` | `cumulative_same_open_segment` | 23 | 12 | 11 | 0 |
-| `_reclaim_held_for_confirmed_barge_in` | `late_held_reclaim_same` | 32 | 20 | 12 | 0 |
-| `_recognizable_reply` | `recognizable_two_word_language_switch` | 9 | 5 | 4 | 0 |
-| `_reject_segment` | `reread_unsupported_failure` | 33 | 13 | 20 | 0 |
-| `_reread_short_mislabel` | `reread_mislabel_success` | 24 | 12 | 12 | 0 |
-| `_reread_unsupported` | `reread_unsupported_success` | 22 | 13 | 9 | 0 |
-| `_rescue_language` | `reread_unsupported_success` | 27 | 3 | 24 | 0 |
-| `_retranscribe_short_mislabel` | Compatibility wrapper with no production call site. Frames enter the planner and reread coroutine directly. | 3 | 0 | 3 | 0 |
-| `_retranscribe_unsupported` | Compatibility wrapper with no production call site. Frames enter the planner and reread coroutine directly. | 3 | 0 | 3 | 0 |
-| `_rollback_open_turn` | `new_turn_cancels_generation` | 74 | 32 | 42 | 0 |
-| `_schedule_finalize` | `orphan_final` | 7 | 7 | 0 | 0 |
-| `_settle_transcription` | `orphan_final` | 133 | 86 | 47 | 0 |
-| `_settled_grace` | `open_turn_mid_sentence_pause` | 6 | 3 | 3 | 0 |
-| `_should_hold_multiword` | `orphan_final` | 10 | 9 | 1 | 0 |
-| `_smart_turn_says_complete` | `empty_turn_then_late_final` | 17 | 8 | 9 | 0 |
-| `_smart_turn_short_circuit` | `final_inside_vad_stop_window` | 26 | 11 | 15 | 0 |
-| `_start_held_continuation_timer` | `held_expires` | 4 | 3 | 1 | 0 |
-| `_strip_answered_prefix` | `orphan_final` | 21 | 18 | 3 | 0 |
-| `_supersede_held_multiword` | `orphan_final` | 8 | 7 | 1 | 0 |
-| `_tokens_casefold` | `open_turn_mid_sentence_pause` | 3 | 2 | 1 | 0 |
-| `_unrecognized_latin_fragment` | `reread_mislabel_success` | 18 | 10 | 8 | 0 |
-| `process_frame` | `orphan_final` | 360 | 223 | 137 | 0 |
-| **Total** | **48 of 50 entered** | **1494** | **830** | **664** | **0** |
+| Method | Example replay | Generated | Caught | Accepted | MISSED | Invalid |
+|---|---|---:|---:|---:|---:|---:|
+| `_append_segment` | `orphan_final` | 32 | 24 | 0 | 8 | 0 |
+| `_attach_local_evidence` | `orphan_final` | 14 | 8 | 0 | 6 | 0 |
+| `_cancel_finalize` | `orphan_final` | 5 | 4 | 0 | 1 | 0 |
+| `_cancel_held_continuation_timer` | `hangup_during_bot_audio` | 5 | 4 | 0 | 1 | 0 |
+| `_captured_during_bot_audio` | `orphan_final` | 6 | 6 | 0 | 0 | 0 |
+| `_claim_open_turn` | `new_turn_cancels_generation` | 19 | 14 | 0 | 5 | 0 |
+| `_confirmed_buffer_continuation` | `orphan_final` | 24 | 14 | 0 | 10 | 0 |
+| `_consume_pending_turn` | `orphan_final` | 90 | 40 | 0 | 50 | 0 |
+| `_discard_held_multiword` | `held_expires` | 7 | 5 | 0 | 2 | 0 |
+| `_drop_filler_only_held_text` | `authoritative_during_reply` | 23 | 13 | 0 | 10 | 0 |
+| `_drop_stale_held_short_text` | `authoritative_during_reply` | 49 | 26 | 0 | 23 | 0 |
+| `_episode_final_in` | `adaptive_resume` | 16 | 10 | 0 | 6 | 0 |
+| `_final_is_late` | `orphan_final` | 24 | 17 | 0 | 7 | 0 |
+| `_final_provenance` | `orphan_final` | 18 | 15 | 0 | 3 | 0 |
+| `_finalize_after_grace` | `orphan_final` | 21 | 13 | 0 | 8 | 0 |
+| `_finalize_pending` | `orphan_final` | 4 | 3 | 0 | 1 | 0 |
+| `_finish_interrupted_segment` | `reread_unsupported_cancel` | 12 | 8 | 0 | 4 | 0 |
+| `_held_answer_window` | `held_short_question_age_400` | 12 | 7 | 0 | 5 | 0 |
+| `_held_continuation_watch` | `held_expires` | 5 | 4 | 0 | 1 | 0 |
+| `_hold_multiword_segment` | `held_expires` | 12 | 8 | 0 | 4 | 0 |
+| `_interim_agreement` | `orphan_final` | 10 | 7 | 0 | 3 | 0 |
+| `_is_duplicate_final` | `orphan_final` | 13 | 9 | 0 | 4 | 0 |
+| `_maybe_recover_identifier` | `orphan_final` | 45 | 4 | 0 | 41 | 0 |
+| `_merge_clarified_fragment` | `orphan_final` | 27 | 3 | 0 | 24 | 0 |
+| `_on_physical_speech_resumed` | `adaptive_resume` | 18 | 15 | 0 | 3 | 0 |
+| `_on_transcription` | `orphan_final` | 22 | 18 | 0 | 4 | 0 |
+| `_plan_short_mislabel_reread` | `orphan_final` | 57 | 29 | 0 | 28 | 0 |
+| `_plan_unsupported_reread` | `reread_unsupported_success` | 41 | 19 | 0 | 22 | 0 |
+| `_proven_cumulative` | `cumulative_same_open_segment` | 23 | 12 | 0 | 11 | 0 |
+| `_reclaim_held_for_confirmed_barge_in` | `late_held_reclaim_same` | 32 | 20 | 0 | 12 | 0 |
+| `_recognizable_reply` | `recognizable_two_word_language_switch` | 9 | 5 | 0 | 4 | 0 |
+| `_reject_segment` | `reread_unsupported_failure` | 33 | 13 | 0 | 20 | 0 |
+| `_reread_short_mislabel` | `reread_mislabel_success` | 24 | 12 | 0 | 12 | 0 |
+| `_reread_unsupported` | `reread_unsupported_success` | 22 | 13 | 0 | 9 | 0 |
+| `_rescue_language` | `reread_unsupported_success` | 27 | 3 | 0 | 24 | 0 |
+| `_retranscribe_short_mislabel` | — | 3 | 0 | 0 | 3 | 0 |
+| `_retranscribe_unsupported` | — | 3 | 0 | 0 | 3 | 0 |
+| `_rollback_open_turn` | `new_turn_cancels_generation` | 74 | 40 | 0 | 34 | 0 |
+| `_schedule_finalize` | `orphan_final` | 7 | 7 | 0 | 0 | 0 |
+| `_settle_transcription` | `orphan_final` | 133 | 87 | 0 | 46 | 0 |
+| `_settled_grace` | `open_turn_mid_sentence_pause` | 6 | 4 | 0 | 2 | 0 |
+| `_should_hold_multiword` | `orphan_final` | 10 | 9 | 0 | 1 | 0 |
+| `_smart_turn_says_complete` | `empty_turn_then_late_final` | 17 | 9 | 0 | 8 | 0 |
+| `_smart_turn_short_circuit` | `final_inside_vad_stop_window` | 26 | 11 | 0 | 15 | 0 |
+| `_start_held_continuation_timer` | `held_expires` | 4 | 3 | 0 | 1 | 0 |
+| `_strip_answered_prefix` | `orphan_final` | 21 | 18 | 0 | 3 | 0 |
+| `_supersede_held_multiword` | `orphan_final` | 8 | 7 | 0 | 1 | 0 |
+| `_tokens_casefold` | `open_turn_mid_sentence_pause` | 3 | 2 | 0 | 1 | 0 |
+| `_unrecognized_latin_fragment` | `reread_mislabel_success` | 18 | 10 | 0 | 8 | 0 |
+| `process_frame` | `orphan_final` | 55 | 55 | 0 | 0 | 0 |
+| `_on_pipeline_start` | `cleanup_during_opening_session_setup` | 5 | 5 | 0 | 0 | 0 |
+| `_on_interim_transcription` | `interim_eager_resume_and_final` | 10 | 10 | 0 | 0 | 0 |
+| `_on_stt_eager_end_of_turn` | `interim_eager_resume_and_final` | 5 | 5 | 0 | 0 | 0 |
+| `_on_greeting_played` | `greeting_and_completed_flow_fences` | 9 | 9 | 0 | 0 | 0 |
+| `_on_workflow_closing_played` | `greeting_and_completed_flow_fences` | 7 | 7 | 0 | 0 | 0 |
+| `_on_frame_while_closing` | `hangup_during_bot_audio` | 6 | 6 | 0 | 0 | 0 |
+| `_on_vad_speech_started` | `adaptive_resume` | 9 | 9 | 0 | 0 | 0 |
+| `_on_vad_speech_stopped` | `adaptive_resume` | 15 | 14 | 1 | 0 | 0 |
+| `_on_user_started_speaking` | `empty_turn_then_late_final` | 139 | 133 | 6 | 0 | 0 |
+| `_on_user_stopped_speaking` | `empty_turn_then_late_final` | 38 | 38 | 0 | 0 | 0 |
+| `_on_bot_started_speaking` | `actual_barge_in_after_reply` | 36 | 35 | 1 | 0 | 0 |
+| `_on_bot_stopped_speaking` | `actual_barge_in_after_reply` | 38 | 37 | 1 | 0 | 0 |
+| **Total** | 60 of 62 entered | 1506 | 995 | 9 | 502 | 0 |
 
-Eleven recordings still have a held-continuation watcher after the brain's own cleanup. The `held_cleanup` case shows its timer deadline, the pending task in the cleanup snapshot and the driver's subsequent cancellation. Every replay checks for zero remaining tasks and active deadlines after the final drain.
+11 recordings still have a held-continuation watcher after the brain's own cleanup. The `held_cleanup` case shows its timer deadline, the pending task in the cleanup snapshot and the driver's subsequent cancellation. Every replay checks for zero remaining tasks and active deadlines after the final drain.
 
-The largest groups of surviving changes are in `process_frame` (137), `_consume_pending_turn` (50), `_settle_transcription` (47), `_rollback_open_turn` (42) and `_maybe_recover_identifier` (41). In the identifier recovery method, four of 45 generated changes affected the recorded cases.
+The dispatcher and its twelve frame handlers have zero MISSED variants. The other 49 corridor methods have 502 surviving variants. Their next behavioral changes require closing the corresponding gaps.
