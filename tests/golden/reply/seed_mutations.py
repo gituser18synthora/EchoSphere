@@ -1,0 +1,25 @@
+"""Handwritten delivery regressions for the Step 10 replay."""
+
+MUTATIONS = [
+    ("R01 restart after partial audio", "if reply_parts or attempts > self._llm_max_retries:",
+     "if attempts > self._llm_max_retries:"),
+    ("R02 ignore first-token deadline", ">= _LLM_FIRST_TOKEN_DEADLINE_S", ">= float('inf')"),
+    ("R03 forward held text without checking", "held.append(chunk)\n            _guard_check()", "held.append(chunk)"),
+    ("R04 forget the already-spoken prefix", "if spoken:\n                self._history.append",
+     "if False:\n                self._history.append"),
+    ("R05 keep sensitive text after the output check", 'reply = "" if out_check.blocked else out_check.text',
+     'reply = "" if out_check.blocked else reply'),
+    ("R06 release generated questions in locked mode", '{"suppress_questions": True, "spoken_reply_parts": locked_spoken_parts}',
+     '{"suppress_questions": False, "spoken_reply_parts": locked_spoken_parts}'),
+    ("R07 repeat the flush hint within one stall", "if reply_parts and not hinted:", "if reply_parts:"),
+    ("R08 speak a blocked fixed phrase", "text = guardrail_reply(check.reply_key, self._conversation_language)",
+     "pass"),
+    ("R09 ignore the configured character limit", "remaining = self._llm_max_characters - used",
+     "remaining = len(speakable)"),
+    ("R10 use knowledge below the score gate", "result.confidence >= gate", "True"),
+    ("R11 store the delivery preface", 'generated_reply = "".join(reply_parts).strip()',
+     'if preface:\n            reply_parts.insert(0, preface + " ")\n        generated_reply = "".join(reply_parts).strip()'),
+    ("R12 interrupt a fully played reply", "if self._reply_heard and not self._bot_speaking:", "if False:"),
+    ("R13 count failed synthesis as heard", "if frame.failed:\n            # No audio",
+     "if False:\n            # No audio"),
+]
