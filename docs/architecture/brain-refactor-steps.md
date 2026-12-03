@@ -70,7 +70,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
-| 12 | Shared state: the open turn becomes one object | TODO | | |
+| 12 | Shared state: the open turn becomes one object | BLOCKED | 3bd62bfe, bb506402, d166f598, 41997a98 | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
@@ -3312,6 +3312,132 @@ runtime line beyond the rename, or if a recording changes. A test that needs a b
 is not a reason for `BLOCKED`; an assertion that would have to change is.
 
 **Codex report:**
+
+The open-turn rename is in `d166f598`. The AST proof covers 124 attribute accesses in 25 methods (23 on the brain and two on its understanding ports) and all 19 constructor initializers. The seam-map command counts 214 assigned instance attributes before the rename and 196 after. All roots, including class attributes and unassigned references, went from 222 to 204. The only runtime files in the step diff are `voice_runtime/brain.py` and `voice_runtime/open_turn.py`.
+
+#### Mutation gates
+
+**BLOCKED on item 4's assembly acceptance criterion.** It requires every changed ID to be caught or accepted, and also requires preserving the existing outcomes and README totals. Of the 66 renamed assembly IDs, 17 were already MISSED outside the 13 frozen frame handlers. Independent runs on both sides of the rename confirm all 17 still pass the golden tests. Reclassifying them would falsify the map. Review needs to decide whether unchanged historical misses outside the frozen handlers satisfy this gate.
+
+The two added conversations showed the reviewed outcomes. `criticality_reset_when_decision_is_cut` ends with an empty planner critical reason. `ambiguous_hold_during_clarification` speaks the original workflow question “किस तारीख के लिए?”. The entire 495-mutation dialog run passed both before and after the rename, each time with 457 caught, 38 accepted and zero MISSED, invalid or timed out. The item 1 map changes six outcomes. The 36 other dialog methods retain their Step 11 outcomes.
+
+| Selection | IDs before and after | Changed IDs | Caught on rerun | Accepted | MISSED |
+|---|---:|---:|---:|---:|---:|
+| Understanding | 444 | 2 | 2 | 0 | 0 |
+| Assembly, full map | 1,506 | 66 | 48 | 1 | 17 |
+| Of those, Step 9's 13 closed methods | 372 | 31 | 30 | 1 | 0 |
+| Reply, eight closed methods | 428 | 0 | 0 | 0 | 0 |
+| Dialog, `_handle_turn` | 495 | 9 | 9 | 0 | 0 |
+
+Across all accepted lists, only the assembly key `clause-7dc56c2b` became `clause-72eb5f38`. All acceptance keys occur in the post-rename lists. The three map selections paired by position and method, with 1,506 assembly rows, 809 reply rows and 1,518 dialog rows. The generated README tables still match their maps. All actual seed checks passed with zero missed or skipped: understanding 50 (the stated 44 plus M45–M50 introduced in Step 5), assembly 13, reply 13 and dialog 15.
+
+<details>
+<summary>Assembly mutations confirmed MISSED both before and after the rename</summary>
+
+| Method | Before | After |
+|---|---|---|
+| `_claim_open_turn` | `drop-assign-3e2845f2.2` | `drop-assign-a16a8282.2` |
+| `_rollback_open_turn` | `drop-assign-2c75d351` | `drop-assign-acbd66f7` |
+| `_rollback_open_turn` | `drop-assign-0250544a` | `drop-assign-f7d57a9e` |
+| `_rollback_open_turn` | `drop-assign-cf37a443` | `drop-assign-d158f05f` |
+| `_rollback_open_turn` | `drop-assign-98c509b3` | `drop-assign-2a5806c9` |
+| `_rollback_open_turn` | `drop-assign-4b26fd0d` | `drop-assign-61080cbf` |
+| `_rollback_open_turn` | `drop-assign-abe24ecc` | `drop-assign-c4786e32` |
+| `_consume_pending_turn` | `drop-assign-75eaf505` | `drop-assign-6530fec2` |
+| `_consume_pending_turn` | `clause-6b7af228` | `clause-e9dc0c5a` |
+| `_consume_pending_turn` | `drop-assign-ff86dd89` | `drop-assign-db08c1c6` |
+| `_consume_pending_turn` | `drop-assign-a9ab63e6` | `drop-assign-6c5d5a84` |
+| `_consume_pending_turn` | `drop-assign-3d4da820.2` | `drop-assign-b1f951fe` |
+| `_consume_pending_turn` | `drop-assign-681a3ca3` | `drop-assign-f08a93c1` |
+| `_consume_pending_turn` | `drop-assign-7789e4f8` | `drop-assign-ae8f0d4e` |
+| `_consume_pending_turn` | `drop-assign-8b1114bb.2` | `drop-assign-aaa6502a.2` |
+| `_consume_pending_turn` | `drop-assign-3e2845f2.3` | `drop-assign-a16a8282.3` |
+| `_consume_pending_turn` | `drop-assign-8700fa9b` | `drop-assign-6c128ae3` |
+
+</details>
+
+#### Proof and edited tests
+
+The proof was run against `bb506402` over `voice_runtime/`, `shared/`, `scripts/` and `tests/`. Its nine tests passed. At the proof-tool commit before the rename, the negative control exited 1 with `constructor differs` and cited `voice_runtime/brain.py:1246: self._open_turn_pending_question = ""` on both sides. The positive proof exited 0 at the rename commit. All 644 Python files passed. The 180 shared modules and ten scripts each reported zero renamed places.
+
+<details>
+<summary>Proof output for voice_runtime</summary>
+
+```text
+voice_runtime/__init__.py: 0 renamed places
+voice_runtime/aggregator.py: 0 renamed places
+voice_runtime/ambience.py: 0 renamed places
+voice_runtime/announcements.py: 0 renamed places
+voice_runtime/app.py: 0 renamed places
+voice_runtime/audio_gate.py: 0 renamed places
+voice_runtime/barge_in.py: 0 renamed places
+voice_runtime/brain.py: 124 renamed places, 19 initial values
+voice_runtime/call_policy.py: 0 renamed places
+voice_runtime/caller_level.py: 0 renamed places
+voice_runtime/closing.py: 0 renamed places
+voice_runtime/deepgram_stt.py: 0 renamed places
+voice_runtime/echo_reference.py: 0 renamed places
+voice_runtime/endpointing.py: 0 renamed places
+voice_runtime/filler_transport.py: 0 renamed places
+voice_runtime/frames.py: 0 renamed places
+voice_runtime/freeswitch.py: 0 renamed places
+voice_runtime/gateway.py: 0 renamed places
+voice_runtime/identifier_capture.py: 0 renamed places
+voice_runtime/identity_confirmation.py: 0 renamed places
+voice_runtime/language_evidence.py: 0 renamed places
+voice_runtime/latency_breakdown.py: 0 renamed places
+voice_runtime/latency_filler.py: 0 renamed places
+voice_runtime/open_turn.py: 0 renamed places
+voice_runtime/pipeline.py: 0 renamed places
+voice_runtime/playback_duck.py: 0 renamed places
+voice_runtime/provider_health.py: 0 renamed places
+voice_runtime/recording.py: 0 renamed places
+voice_runtime/sarvam_realtime_stt.py: 0 renamed places
+voice_runtime/sarvam_stt.py: 0 renamed places
+voice_runtime/serializer.py: 0 renamed places
+voice_runtime/services.py: 0 renamed places
+voice_runtime/silence_policy.py: 0 renamed places
+voice_runtime/smart_turn.py: 0 renamed places
+voice_runtime/speaker_consistency.py: 0 renamed places
+voice_runtime/speculative_reply.py: 0 renamed places
+voice_runtime/spoken_text.py: 0 renamed places
+voice_runtime/stt_events.py: 0 renamed places
+voice_runtime/stt_recovery.py: 0 renamed places
+voice_runtime/telephony.py: 0 renamed places
+voice_runtime/transcript_gate.py: 0 renamed places
+voice_runtime/transcript_playout.py: 0 renamed places
+voice_runtime/transcript_timing.py: 0 renamed places
+voice_runtime/tts_router.py: 0 renamed places
+voice_runtime/turn_metrics.py: 0 renamed places
+voice_runtime/turn_stop.py: 0 renamed places
+voice_runtime/turn_understanding.py: 0 renamed places
+voice_runtime/vad_confidence.py: 0 renamed places
+voice_runtime/voiced_cues.py: 0 renamed places
+```
+
+</details>
+
+| Hand-edited file under tests/ | Lines added / removed | Reason |
+|---|---:|---|
+| `golden/assembly/cases.py` | 37 / 37 | Dotted fixture keys, including two peer input calls that formerly used keyword syntax. |
+| `golden/assembly/harness.py` | 20 / 11 | Resolve an open-turn fixture key against the holder and keep the unknown-field error. |
+| `golden/assembly/seed_mutations.py` | 2 / 2 | Update the two literal source snippets for the question-rewind seed. |
+| `golden/reply/cases.py` | 2 / 2 | Use dotted names in the workflow-interruption state. |
+| `golden/reply/harness.py` | 2 / 4 | Use the same checked setter for reply fixtures. |
+| `golden/dialog/harness.py` | 9 / 9 | Read named fields from the holder and keep the original recording keys. |
+
+The other Python test edits were proved mechanical. Existing assertions retain the same expressions under the name mapping. The ratchet baseline lowers `brain.py` from 11,771 to 11,743 lines. All 19 fields have a reader. The eight saved workflow-question fields are written together when the workflow checkpoint is taken. In contrast, dispatch sets the text before a transcript record exists, and the record is attached later. A rollback has to preserve that interval.
+
+#### Recording and regression results
+
+Removing the 16 new end-row keys from the original 225 cases reproduces all Step 11 bytes (SHA-256 `eb6556ecb95eed3344bfecdcc0ca1b2d843d9299fa52ff6e244ffb6116148de3`). The 227-case dialog file has 7,471,044 bytes, SHA-256 `5cacb25578f705e7dbd2ae2252a353291786afbcd7684ce63d012984962bdf61`. The file is identical from item 1 through the final checks, including hash seeds 0, 1 and 31337. The other three recordings are byte-identical to `0993ad04`. All four recorder checks passed.
+
+- Fast golden suites (29.23 s wall time). 2354 passed, 1 warning in 25.50s.
+- Five required unit modules (15.66 s wall time). 217 passed, 1 warning in 12.77s.
+- Full ordinary suite (597.73 s wall time). 10455 passed, 28 skipped, 192 deselected, 1060 warnings in 590.46s (0:09:50).
+- Full timing attempt 1 (308.54 s wall time). 192 passed, 10483 deselected, 1 warning in 303.12s (0:05:03).
+
+The four item commits are `3bd62bfe`, `bb506402`, `d166f598`, `41997a98`.
 
 **Review:**
 
