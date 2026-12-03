@@ -67,7 +67,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
-| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | CHANGES REQUESTED | c4e13103, 1dde6d30 | |
+| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | READY FOR REVIEW | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
@@ -2059,6 +2059,8 @@ added to the snapshot with its reader.
 
 **Codex report:**
 
+Initial run before the amendment of 2026-12-03.
+
 - Blocked by item 1. Re-indenting A06 as specified makes its old text match two selected methods. The seed runner requires exactly one match across all selected ranges.
 - At `c4e13103`, both `_on_bot_stopped_speaking` (brain.py:2282, intended) and `_hold_multiword_segment` (brain.py:2808) contain the identical twelve-space-indented call to `self._start_held_continuation_timer()`.
 - Full selection (62 corridor methods plus the two lifecycle callbacks), item 1 commit: baseline 119 passed; 12 seeds caught, 0 missed, A06 skipped. Diagnostic run with `--only A06 --methods ConversationBrain:_on_bot_stopped_speaking`: 1 caught. Indentation alone cannot distinguish those lines. The smallest plan amendment would allow an unchanged adjacent line in both A06 texts to select the bot-stop site.
@@ -2068,6 +2070,18 @@ added to the snapshot with its reader.
 - Checks: understanding goldens plus core ratchet, 347 passed in 5.03 s. Item 2 `record --check` printed one line (119 cases, 695340 bytes); the recording is byte-identical to item 1.
 - Files touched: brain.py, ratchet baseline/test, assembly recording/seed, corridor list, harness, recorder CLI, assembly README, seam document and this board. Existing unit test edited: test_core_ratchet.py to measure dispatcher length.
 - Items 3–5, the final mutation map and the fast/full gates remain pending.
+
+After the amendment of 2026-12-03, Step 9 is ready for review.
+
+- Commits `b1444b49` (unique A06 match), `130ccd18` (shards, TSV, timeout and table), `cec8d8b2` (one recorder field), `9292b4be` (81 appended cases and equivalence proofs), `bec6eab0` (62-method map and test count).
+- Handwritten check on all 62 methods plus the lifecycle callbacks passed all 119 baseline cases and caught 13 seeds with zero missed or skipped. The original and updated default automatic lists contain the same 444 entries byte for byte.
+- The new snapshot field `recorded_interruption` holds the collections flag from the recorder's post-call payload. `SessionRecorder.finalize` reads it for persistence. Removing this key from the 339 extended snapshots in the first 119 cases reproduces all 695,340 bytes at `c4e13103`.
+- Three independent record runs and `--check` match over 200 cases (995,483 bytes), SHA-256 `d2117b773dd4bc5d3d1e9d94e8c52ebafe031c764436c28682cd71c63bd58c89`. All 200 assembly tests passed in 7.81 s (16.06 s wall) using virtual timers and zero timing markers.
+- The focused check exited 0 with 372 generated, 363 caught, 9 accepted and zero missed or invalid. The independent full-corridor run agrees on each of those 372 IDs.
+- Counts below give generated/caught/accepted for each method. `process_frame` 55/55/0, `_on_pipeline_start` 5/5/0, `_on_interim_transcription` 10/10/0, `_on_stt_eager_end_of_turn` 5/5/0, `_on_greeting_played` 9/9/0, `_on_workflow_closing_played` 7/7/0, `_on_frame_while_closing` 6/6/0, `_on_vad_speech_started` 9/9/0, `_on_vad_speech_stopped` 15/14/1.
+- `_on_user_started_speaking` 139/133/6, `_on_user_stopped_speaking` 38/38/0, `_on_bot_started_speaking` 36/35/1, `_on_bot_stopped_speaking` 38/37/1.
+- Six map shards give 1,506 distinct IDs with 995 caught and 9 accepted. All 502 missed belong to the other 49 methods. Invalid and timeout counts were zero. [Merged TSV](../../tests/golden/assembly/mutation_map.tsv). The [README table](../../tests/golden/assembly/README.md) reproduces these counts.
+- The fast goldens had 1,984 passes and 0 skips (39.10 s wall). The five unit files had 217 passes and 0 skips (16.29 s wall). The full ordinary run had 10,109 passes and 4 skips (597.68 s wall). The timing run had 192 passes and 0 skips (298.64 s wall, attempt 1). The phases cover 10,305 distinct tests with zero failures.
 
 **Review:** Claude, 2026-12-03. **CHANGES REQUESTED.** This resolves the `BLOCKED` status. It
 is not the review of the step: that comes when the step is `READY FOR REVIEW`.
