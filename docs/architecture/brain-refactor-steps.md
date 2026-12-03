@@ -68,7 +68,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
-| 10 | Reply generation: freeze with scripted providers | CHANGES REQUESTED | b2671bfb, ae75776f | |
+| 10 | Reply generation: freeze with scripted providers | READY FOR REVIEW | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
@@ -2422,6 +2422,39 @@ or allow a documented acceptance reason for mutations whose only effect is on th
 - Item 1, `b2671bfb`, added the virtual-clock reply harness and the assembly clock's task-name fallback. Item 2, `ae75776f`, added timed provider inputs and named delivery state to the recording.
 - The committed replay has one case and 9,035 bytes. The reply test passed, and `record --check` passed with `PYTHONHASHSEED` 0, 1 and 31337. The only settings field is `retrieval_min_score` (0.45). The assembly recording still has the specified SHA-256 and byte count.
 - The case matrix, 13 seed mutations, full G/F run, 29-method map and final regression gates remain pending. The counts above cover only the four IDs tested. No item 5 snapshot field was added.
+
+Step 10 is ready for review after the amendment of 2026-12-03.
+
+- `d2bec2c5` added 66 cases to the original replay. `84340803` added the 13 seeds. The seed check at that revision caught all 13 with zero missed or skipped.
+- `5516ab51` extended the end row with four values. The returned transcript index identifies the record that `ConversationBrain._handle_turn` retains for clarify rollback. The same method reads the queued-reply flag when keeping an unheard turn open. `SessionRecorder.configured_models` persists the per-tier request counts, and `CollectionCallPolicy.turn_instruction` reads the recording-notice flag on a later turn. Removing the four keys reproduced all 571,622 preceding bytes.
+- `a8320711` appended 67 cases for the automatic check and documented the survivors. Its first 67 cases match the snapshot commit byte for byte. The seven `Log only:` IDs match the amended review list exactly. The production-health singleton and its UTC timestamps were an additional source of state shared across replays. Each case now gets its own real tracker on the virtual clock. The sole settings field remains `retrieval_min_score` (0.45).
+- The final recording contains 134 cases and 1,168,110 bytes, SHA-256 `cb9a801e34d08215ccf0ed0b62e2d46f0e108b424f2091cf14e5c722c6622e0b`. The three hash-seeded recordings match it byte for byte, as does `record --check`. Each emitted kind belongs to item 2. The entry monitor finds 27 of 29 methods. Only `_handle_workflow` chooses between `_workflow_context_instruction` and `_context_response_instruction` before generating the reply. No replay entered `_handle_turn`.
+- Two character-limit observations from additional local inputs with a configured limit of 120. The stream's final placeholder-filter flush appended 23 characters of unclosed bracketed prose after 116 ordinary characters. Both TTS and history received 139 characters. In a separate input the last complete sentence ended at character 80, but the reply retained words from the next sentence up to character 116. The sentence-end expression used by the cap is anchored to the end of the candidate.
+- In `cancel_during_notice` the generated answer reached TTS but did not enter history. In `cancel_during_pending` the pending fixed question entered history and the transcript before the notice returned, and cancellation prevented its first TTS frame. In `authorized_waiver_held_stall` one authorized waiver phrase produced five `waiver_promise_authorized` recorder events from successive checks. These are observations of existing runtime behavior.
+
+The six focused shards each exited 0. All 428 focused IDs have identical outcomes in the independent six-shard map. Commit `53f62d58` contains the [809-ID map](../../tests/golden/reply/mutation_map.tsv), the [method tables](../../tests/golden/reply/README.md) and the test-count update. The table generator accepts the golden folder and omits the example column for reply. Its original assembly output still matches byte for byte. Both mutation runners kept their existing command-line behavior and code.
+
+| Group | Generated | Caught | Accepted | MISSED | Invalid |
+|---|---:|---:|---:|---:|---:|
+| G generation | 352 | 334 | 18 | 0 | 0 |
+| F fixed phrase | 76 | 71 | 5 | 0 | 0 |
+| P prompt | 85 | 46 | 0 | 39 | 0 |
+| T delivery tracking | 141 | 84 | 0 | 57 | 0 |
+| W grounded workflow | 155 | 112 | 0 | 41 | 2 |
+| **Total** | **809** | **647** | **23** | **137** | **2** |
+
+Group W includes one caught timeout. Removing the cursor update at line 10331 repeats the same sentence boundary forever. The two invalid variants remove the sole enclosing bindings for the nested function's `nonlocal first_ms` and `nonlocal opened`. Python rejects both at compile time.
+
+The final seed run passed all 134 baseline cases and caught all 13 seeds with zero missed or skipped. The standalone reply folder ran in 5.45 s wall time. The assembly recording still has 995,483 bytes and SHA-256 `d2117b773dd4bc5d3d1e9d94e8c52ebafe031c764436c28682cd71c63bd58c89`. The step changed files only under `tests/` and `docs/`. The assembly changes are confined to the task-label fallback and the table generator.
+
+The fast and full checks ran sequentially in a fresh local worktree with disposable startup settings after all mutation workers finished.
+
+| Check | Passed | Skipped | Failed | Wall time |
+|---|---:|---:|---:|---:|
+| All goldens, including understanding and assembly | 2,118 | 0 | 0 | 28.28 s |
+| Five selected unit files | 217 | 0 | 0 | 15.93 s |
+| Full ordinary phase | 10,219 | 28 | 0 | 656.17 s |
+| Full timing phase, attempt 1 | 192 | 0 | 0 | 311.39 s |
 
 **Review:** Claude, 2026-12-03. **CHANGES REQUESTED.** This resolves the `BLOCKED` status. It
 is not the review of the step: that comes when the step is `READY FOR REVIEW`.
