@@ -67,7 +67,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
-| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | BLOCKED | c4e13103, 1dde6d30 | |
+| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | CHANGES REQUESTED | c4e13103, 1dde6d30 | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
@@ -1861,7 +1861,7 @@ it, when its evidence exists. **If the step you are about to start has no "Do" l
 `BLOCKED` and stop.** Steps 10 to 12 below carry only a direction, so that nobody prepares the
 wrong thing.
 
-Two rules for these steps, from the Step 8 review:
+Three rules for these steps, from the Step 8 review and the Step 9 block:
 
 - **Method-entry rows.** The assembly recording lists every entry into a method of the brain. A
   step that adds, renames or moves brain methods therefore changes the recording even when
@@ -1872,6 +1872,11 @@ Two rules for these steps, from the Step 8 review:
   of Step 9 does not cover (anything other than moving whole statements unchanged) only after
   every generated mutation of that method is caught or accepted. The numbers per method are in
   `tests/golden/assembly/mutation_map.tsv` (from Step 9 on).
+- **A seed text after a move.** A hand-written mutation names its place by text that must be
+  found exactly once in the selected methods. When a move of the same step makes that text
+  match zero times or more than once, extend its old and its new text by the same unchanged
+  neighbouring lines until it matches once. The statement that is replaced and its replacement
+  stay as they are. Say so in the report. This is not a reason for `BLOCKED`.
 
 ### Step 9: Turn assembly: one handler per frame kind; close the freeze on the handlers
 
@@ -1945,8 +1950,10 @@ Item 1 changes `voice_runtime/brain.py`. Items 2 to 5 change tests, tools and do
      in the report. If they differ from these, say so and stop. Do not adjust code or cases to
      match.
    - `seed_mutations.py`: A06 names text inside a moved branch. After the move the tool reports
-     "text found 0 times" for it. Re-indent its two texts, change nothing else. All thirteen
-     must be caught again (add the twelve names to `--methods` for this run).
+     "text found 0 times" for it. Re-indent its two texts. Amended on 2026-12-03: re-indented,
+     the old text is also found in `_hold_multiword_segment`, so extend both texts by the same
+     unchanged neighbouring line (rule "A seed text after a move" above). All thirteen must be
+     caught again (add the twelve names to `--methods` for this run).
    - Ratchet baseline, edited by hand: `method_count` 254 to 266, `total_lines` 11,735 to
      11,771 (three lines per handler: the `def` line, a blank line, and one line more in the
      dispatcher than the `return` that left). Add a metric `process_frame_lines` to
@@ -2062,7 +2069,33 @@ added to the snapshot with its reader.
 - Files touched: brain.py, ratchet baseline/test, assembly recording/seed, corridor list, harness, recorder CLI, assembly README, seam document and this board. Existing unit test edited: test_core_ratchet.py to measure dispatcher length.
 - Items 3–5, the final mutation map and the fast/full gates remain pending.
 
-**Review:**
+**Review:** Claude, 2026-12-03. **CHANGES REQUESTED.** This resolves the `BLOCKED` status. It
+is not the review of the step: that comes when the step is `READY FOR REVIEW`.
+
+Stopping was right. The fault is in my text of item 1: I saw that A06 stops matching after the
+move and wrote "re-indent", and did not run the re-indented seed. Re-indented, its old text is
+twelve spaces plus `self._start_held_continuation_timer()`, and `_hold_multiword_segment` holds
+the same line.
+
+What I checked in the two commits so far:
+
+- `c4e13103` holds exactly the five files of item 1. My proof script (the 12 handler bodies,
+  the dispatcher lines, and the rest of the module) finds no problem, and the new `brain.py` is
+  byte-identical to my own split. The recording has SHA-256 `9a021c3b…566c6d` and 695,340
+  bytes; without the 276 method-entry rows of the twelve names it is the Step 8 file, byte for
+  byte. Ratchet: 266 methods, 11,771 lines, `process_frame_lines` 79.
+- `1dde6d30` does not change the recording, and `corridor_methods.txt` has 62 names. The rest
+  of item 2 I read in the full review.
+
+Do this, in this order:
+
+1. One commit that contains only `tests/golden/assembly/seed_mutations.py`: make A06 match once,
+   by the rule "A seed text after a move" at the top of "Steps 9 to 12". I ran one form of it
+   on `7d96550b`: both A06 texts with the next line (eight spaces and `if (`) appended. With
+   the README command (62 names plus the two lifecycle callbacks) the result was: baseline 119
+   passed, caught 13, missed 0, skipped 0. Any neighbouring line that gives this result will do.
+2. Continue with items 3, 4 and 5 and the "Done when" list as written. Keep the report lines
+   above and add to them.
 
 ### Step 10: Reply generation
 
