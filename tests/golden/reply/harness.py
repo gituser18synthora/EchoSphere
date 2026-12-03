@@ -108,6 +108,7 @@ class Scene:
             b._naturalness._rng = random.Random(7)
         if "plan" in opts:
             b._turn_speech_plan = TurnSpeechPlan(**opts["plan"])
+        b._recorder.llm_service_tiers = {}
         b._recorder.usage.setdefault("llm_input_tokens", 0)
         b._history.append({"role": "user", "content": case.text})
         for key, value in opts.get("state", {}).items():
@@ -195,7 +196,13 @@ class Scene:
                 actor.result()
         loop.run_until_complete(loop.shutdown_asyncgens())
         fields = ("role", "text", "route", "kb_used", "kb_sources", "latency_ms")
+        returned = task.result() if outcome == "done" else None
+        returned_index = next((i for i, turn in enumerate(b._recorder.turns) if turn is returned), None)
         self.note("end", outcome, {
+            "returned_transcript_index": returned_index,
+            "turn_reply_queued": b._turn_reply_queued,
+            "llm_service_tiers": b._recorder.llm_service_tiers,
+            "recording_notice_given": b._policy.recording_notice_given if b._policy is not None else None,
             "history": b._history,
             "turns": [{k: getattr(t, k) for k in fields} for t in b._recorder.turns],
             "usage": b._recorder.usage, "last_bot_reply": b._last_bot_reply,

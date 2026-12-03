@@ -16,3 +16,12 @@ The LLM peer records the actual request, including the full prompt. Each stream 
 Each JSONL case starts with its name. Its rows contain virtual milliseconds, the boundary name and its payload. `input` includes provider tokens, failures and results as well as transport input. `llm.request` contains the request ordinal, messages, system prompt, temperature and token cap. `llm.end` records stream termination. `kb.request` preserves retrieval filters. `push`, `notify` and `event` preserve delivery order. The final `end` row captures the task outcome, transcript, history, usage and delivery state before cleanup. The virtual loop checks its tasks, deadlines and exceptions after cleanup.
 
 The replay constructs the configured guardrail engine and caller context before the brain builds its static prompt. Each case also gets a fresh process-health tracker whose UTC reads use the virtual clock. Provider failures and recoveries therefore count independently of earlier replays. Delivery reports use real frames. The playback pause input calls the same callback as the pipeline transport.
+
+Four values in the end row preserve effects consumed outside a decided reply.
+
+| Value | Production reader |
+|---|---|
+| `returned_transcript_index` | The clarify branch of `ConversationBrain._handle_turn` saves the record returned by `_say` for rollback. The index identifies the returned turn even when the transcript contains the same wording twice. |
+| `turn_reply_queued` | After its reply returns, `ConversationBrain._handle_turn` uses this flag to keep a queued reply eligible for an unheard-turn merge before audio starts. |
+| `llm_service_tiers` | `SessionRecorder.configured_models` serializes these per-tier request counts when the call is finalized. |
+| `recording_notice_given` | `CollectionCallPolicy.turn_instruction` uses the flag to request the recording notice on a later decision. |
