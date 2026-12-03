@@ -69,7 +69,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
-| 11 | Dialog control: freeze whole conversations | TODO | | |
+| 11 | Dialog control: freeze whole conversations | READY FOR REVIEW | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
@@ -2911,6 +2911,58 @@ If no input of the harness can reach the situation of a seed, say so in the repo
 reason and write the nearest one that can be reached.
 
 **Codex report:**
+
+225 whole-call replays contain 416 caller finals. The end rows count 406 dispatched turns and retain 405 caller transcript records after merges, cancellations, and turns handled outside normal routing. There are 99 plain bots, 80 workflow bots, and 46 collections bots. Collections bots with a workflow are counted under collections. The dialog recording is 7,263,962 bytes, SHA-256 `eb6556ecb95eed3344bfecdcc0ca1b2d843d9299fa52ff6e244ffb6116148de3`. Three default recordings and separate runs with hash seeds 0, 1, and 31337 matched byte for byte. The recording check passed, and all 225 standalone tests passed in 5.59 s of pytest time.
+
+All 37 corridor methods have a first entering conversation in the [dialog README](../../tests/golden/dialog/README.md). The real turn enters from transcripts and playback frames. The external peers run on the assembly clock through the shared reply environment, including the two date readers. The guardrail hit callback is installed on every call. STT timestamps and segment metrics distinguish separate finals. The only hand-set semantic field is `CollectionCallPolicy.verification_outcome` in `policy_action_rejected`. A reference-check result ordinarily requires a reference, and a positive account lookup can only mark the payment verified. The one fixture supplies the otherwise inconsistent pending outcome to reach the executor's defensive refusal.
+
+No end-row field was added in item 5. Two cases end mid-generation while waiting for the client. The existing end-row outcome reports `pending` before normal cleanup cancels the task. Earlier recordings form a byte-identical prefix. The dialog recording contains only inputs, pushed frames, client notifications, recorder events, LLM requests and ends, tool, knowledge and workflow requests, calls on the constructor's audio gate and latency filler, and the case end.
+
+#### Mutation results
+
+| Group | Generated | Caught | Accepted | MISSED |
+|---|---:|---:|---:|---:|
+| T | 528 | 469 | 35 | 24 |
+| W | 439 | 214 | 0 | 225 |
+| C | 196 | 104 | 0 | 92 |
+| X | 97 | 52 | 0 | 45 |
+| P | 148 | 66 | 0 | 82 |
+| Y | 110 | 68 | 0 | 42 |
+| All | 1518 | 973 | 35 | 510 |
+
+The complete [mutation map](../../tests/golden/dialog/mutation_map.tsv) includes one row for each generated ID. Independent focused and corridor runs agreed for all 495 changes in `_handle_turn`. The focus result was 454 caught, 35 accepted and six MISSED. The other 36 methods account for the remaining 504 MISSED in the map. The six focused IDs are listed below. All fifteen hand-written seeds were caught, with zero missed or skipped. The two off-script prompt builders had 10 generated changes, 7 caught, 0 accepted and 3 missed (`clause-e23c8bb0.80`, `clause-352753cc.6`, `clause-b9042c3e.57`).
+
+Fourteen of the fifteen suggested log changes meet the log-only rule. The exception is `negate-a1a989b0.2` at the first caller-turn log. When classification is absent, the mutated log argument dereferences it before Python can call the logger. The tests catch the resulting failure. The similar telemetry conditional outside the later logger statement (`negate-34a6f2e6.2`) is also caught. An older reply can return from its client notification while a newer turn has cleared the speech plan. The 35 accepted changes and their individual reasons are in the [acceptance file](../../tests/golden/dialog/accepted_survivors.json).
+
+#### Open
+
+| ID | Line | Input and remaining observation gap |
+|---|---:|---|
+| `drop-assign-aa71a2c2` | 7597 | `hearing_probe_answer_rewound` interrupts a substantive reply to the hearing probe. Rollback joins the substantive caller words to the next transcript. Both runs consequently route the merged words as a business turn. The next replay observation does not distinguish whether rollback first restored the pending probe. |
+| `drop-call-0f8ddb83` | 7626 | The reset of speech criticality precedes the client and decision waits. The next `plan_turn` sets criticality again. Critical and noncritical replies, and a caller interrupting during the wait, agree at the recorded boundaries. The media renderer can consult the shared planner within that interval. |
+| `drop-assign-81d1bc96` | 7888 | The naturalness processing timer brackets synchronous planning. Both clock reads are identical in this replay, including for a real lookup with a spoken preface. The orchestration event therefore reports zero with or without the assignment. Elapsed CPU time in a live process can differ. |
+| `drop-call-19a7c8e7.2` | 7916 | In the reference-check cases the planner suppresses prefaces for payment verification. The recorded tool call, result and reply agree. A previous classified-tool await can interleave with another generation, so these cases do not establish that the shared speech plan must always be empty at this call. |
+| `clause-819ef777.3` | 8042 | With a paused workflow question, the ambiguous-answer retry falls back to the same text through `_pending_ask()`. The context-clarification cases with a different pending question take the clarification branch first. The tests do not settle every combination of pending clarification and a concurrent workflow change. |
+| `clause-13c09d1e` | 8256 | The slow-lookup, refresh, and client-delay cases consume the checking preface before the recorder emits `preface_spoken`. Suppressed plans have `filler_used=False`. None leaves a generated preface unconsumed at this event. |
+
+#### Behavior observed
+
+- A transcript arriving after closing is ignored. To exercise a close during dispatch, the caller requests a hangup 175 ms after a lookup, account refresh, or payment claim begins. The delayed filler cancellation lets the decision finish while the closing flag is already set. The recordings distinguish all four closing guards.
+- In `callback_pending_when_identity_ladder_ends`, the identity re-asks run out after a callback request that has no scheduled time. The policy proposes a close. The executor emits `completion_rejected` and keeps the call open.
+- In `workflow_results_return_out_of_dispatch_order`, two outstanding workflow calls return a terminal result followed by a collecting result. The end row has `booking` in both the active and completed fields. In `collections_tool_verified`, a successful payment lookup closes the call while the policy still reports the caller as unverified.
+
+#### Checks and scope
+
+The isolated local checks used a clean detached checkout and synthetic startup settings.
+
+- All golden suites (31.17 s wall time). 2343 passed, 1 warning in 27.65s.
+- Five required unit modules (15.63 s wall time). 217 passed, 1 warning in 12.67s.
+- Full ordinary phase (601.53 s wall time). 10444 passed, 28 skipped, 192 deselected, 1060 warnings in 594.36s (0:09:54).
+- Full timing phase, attempt 1 (308.24 s wall time). 192 passed, 10472 deselected, 1 warning in 303.14s (0:05:03).
+
+The assembly recording is 995,483 bytes, SHA-256 `d2117b773dd4bc5d3d1e9d94e8c52ebafe031c764436c28682cd71c63bd58c89`. The reply recording is 1,168,110 bytes, SHA-256 `cb9a801e34d08215ccf0ed0b62e2d46f0e108b424f2091cf14e5c722c6622e0b`. All existing test cases retain their original assertions and inputs. The only test file changed outside the new folder is the reply harness, which exposes its virtual environment and scripted peer hook for reuse. Both mutation tools are unchanged. All changes since `af5e0fd7` are under `tests/` and `docs/`.
+
+The implementation commits were `0d53f1f3` (harness), `cecc19bd` (recording), `48c28649` (initial case matrix), `05c93e01` (seeds), `74dbce73`, `dcab0356`, `1d853f57` (additional conversations), `c3871704` (acceptances), and `007bbb3d` (map, README and test counts).
 
 **Review:**
 
