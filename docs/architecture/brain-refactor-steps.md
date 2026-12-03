@@ -69,8 +69,8 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
-| 11 | Dialog control: freeze whole conversations | READY FOR REVIEW | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | |
-| 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
+| 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
+| 12 | Shared state: the open turn becomes one object | TODO | | |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
@@ -1858,10 +1858,9 @@ The Step 7 numbers show that moving a group of methods behind a port does not se
 here (see the Step 7 review). So these four steps are not the "proposal, then extract" pairs that
 stood here before. The reviewer writes the full text of each one in the review of the step before
 it, when its evidence exists. **If the step you are about to start has no "Do" list below, set
-`BLOCKED` and stop.** Step 12 below carries only a direction, so that nobody prepares the
-wrong thing.
+`BLOCKED` and stop.** All four have their text now.
 
-Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and 10:
+Five rules for these steps, from the reviews of Steps 8 and 11 and the blocks of Steps 9 and 10:
 
 - **Method-entry rows.** The assembly recording lists every entry into a method of the brain. A
   step that adds, renames or moves brain methods therefore changes the recording even when
@@ -1872,8 +1871,11 @@ Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and
 - **A change needs a closed freeze.** A corridor method may be changed in a way the tree proof
   of Step 9 does not cover (anything other than moving whole statements unchanged) only after
   every generated mutation of that method is caught or accepted. The numbers per method are in
-  `tests/golden/assembly/mutation_map.tsv` (from Step 9 on) and
-  `tests/golden/reply/mutation_map.tsv` (from Step 10 on).
+  `tests/golden/assembly/mutation_map.tsv` (from Step 9 on),
+  `tests/golden/reply/mutation_map.tsv` (from Step 10 on) and
+  `tests/golden/dialog/mutation_map.tsv` (from Step 11 on). A rename of attributes that the
+  proof tool of Step 12 accepts is covered like a move: the tool shows that the tree is the
+  old tree with the names replaced. It needs no closed freeze.
 - **A seed text after a move.** A hand-written mutation names its place by text that must be
   found exactly once in the selected methods. When a move of the same step makes that text
   match zero times or more than once, extend its old and its new text by the same unchanged
@@ -1887,6 +1889,15 @@ Four rules for these steps, from the Step 8 review and the blocks of Steps 9 and
   that is nothing but a call on the module's `logger`, or it is the test of an `if` whose
   branches contain nothing but such statements; (b) the arguments of those calls only read
   values. The reason gives the line of each log statement concerned.
+- **A duration of code that does not wait is not frozen.** The virtual clock moves only
+  while a task waits. Two readings of `time.perf_counter()` with no `await` between them are
+  therefore equal in every replay, and a generated change that only alters the duration
+  between them cannot be caught. From Step 12 on it is accepted with a fifth kind of
+  reason, which starts with `Duration only:`. It is valid when all three hold: (a) the
+  changed statement only computes or stores the difference of two clock readings; (b) no
+  `await` stands between the two readings; (c) the stored value is read only by recorder
+  events and log lines. The reason gives the lines of the two readings. A step that moves
+  such a statement keeps both readings around the same code.
 
 ### Step 9: Turn assembly: one handler per frame kind; close the freeze on the handlers
 
@@ -2964,14 +2975,341 @@ The assembly recording is 995,483 bytes, SHA-256 `d2117b773dd4bc5d3d1e9d94e8c52e
 
 The implementation commits were `0d53f1f3` (harness), `cecc19bd` (recording), `48c28649` (initial case matrix), `05c93e01` (seeds), `74dbce73`, `dcab0356`, `1d853f57` (additional conversations), `c3871704` (acceptances), and `007bbb3d` (map, README and test counts).
 
-**Review:**
+**Review of the finished step:** Claude, 2026-12-03. **APPROVED.**
 
-### Step 12: Shared state of the brain
+All points of "Done when" hold; item 5 ends with six open ids, inside the limit of ten. What I
+checked, on `0993ad04`:
 
-Text written in the Step 11 review. The brain has 214 instance attributes, and 126 of them are
-used by more than one group of methods. This step is expected to group them into a few named
-state objects (the open turn, the pending question, the reply being played, the speech episode),
-starting with one group, with the four freezes as its safety net.
+- **Scope.** The step changes `tests/golden/dialog/` (new), `tests/golden/reply/harness.py`
+  and `docs/`. In the reply harness the request gets its call kind, the scripted completion
+  becomes a method, and the patched environment becomes a context manager that the dialog
+  harness enters; `reply.jsonl` still has SHA-256 `cb9a801e…22e0b` and `assembly.jsonl`
+  `d2117b77…bd58c89`, and both `--check` commands pass. The two mutation tools did not change.
+  No existing test changed.
+- **Harness.** The brain is the real one from `make_agentic_brain`, and everything a case
+  sets goes through the constructor. A turn enters as a frame: the harness calls
+  `process_frame`, `speak_greeting`, the playback-pause callback and `cleanup`, nothing else.
+  `push_frame` and `_notify_client` are replaced as the transport boundary, as in Step 10.
+  The guardrail callback is wired in every case. A peer that is asked for more than its
+  script holds fails the case after the run. One field is set by hand, the policy's
+  `verification_outcome` in `policy_action_rejected`, and the README says why no input can
+  produce it. Two setup keys of the harness (`notice_errors`, `warmup`) are read but no case
+  sets them; that is dead code in a test file, not a fault.
+- **Recording.** 225 cases, 9,689 rows, 416 caller finals. The row kinds are those of item 2,
+  plus `audio_gate.<method>` and `latency_filler.<method>` for the two objects the pipeline
+  hands to the constructor, both listed in the README. Five record runs (hash seed unset, 0,
+  1, 31337, and the committed file) have one SHA-256, `eb6556ec…148de3` (7,263,962 bytes).
+  `--check` passes. 212 cases end with the last turn `done`, 11 with none, 2 with a turn
+  still waiting for the client.
+- **Method coverage.** `--entered` names a case for each of the 37 methods; it is the list
+  in the README.
+- **Seeds.** Baseline 225 passed, caught 15, missed 0, skipped 0.
+- **The 35 accepted ids.** Fourteen are `Log only:` ids of my list. The fifteenth of that
+  list, `negate-a1a989b0.2`, is not: with the test negated, the log argument reads
+  `classification.intent` on `None`, the turn raises before its `try`, and the cases catch
+  it. You were right and my list was wrong. I read the code for the other 21:
+  - Implied by another clause: `clause-335cb297.4` (nothing waits between lines 9722 and
+    9786, and a restore or a reopen needs an earlier route), `clause-76245610.2`,
+    `clause-871836ae`, `clause-920b374c`, `clause-920b374c.4` (`plan_turn` never returns
+    `None`), `clause-ad49aa6d` (with a decision the signal comes from `from_decision`, which
+    clears it off-goal; later steps only set `None`, `hold` or `question`),
+    `clause-ad49aa6d.2` (the schema turns an off-goal decision into `unrelated`),
+    `clause-b9042c3e.40` and `.41`, `clause-e282666f`, `clause-686cb569`
+    (`turn_instruction` always starts with its heading; the two empty plans are hand-offs),
+    `clause-06ce64ab` (its only reader also tests the classification's flag, which needs
+    the decision's).
+  - A line that cannot be reached: `clause-4e20a1fb` and `clause-8b7f0bee` (a speculative
+    reply is never started under a collections policy), `member-69fe884b` (no plan carries
+    `complete_call`), `member-d6bf69db` (a `verify_payment` plan has no scripted reply).
+  - Equal in every use: `clause-d1afb43f.2`, `clause-e23c8bb0.64`, `drop-assign-e44c72d9`,
+    `text-98b15967`, and `member-3c6a5b12`. For the last one I also checked that nothing
+    waits between the last `plan_turn` and line 8054 when the plan says
+    `mark_payment_verified`: every wait in the tool section is followed by a new plan, and
+    such a turn has no preface to speak.
+- **My own driver** (own selection of the 37 methods, one process per change, eight
+  worktrees, comparing the encoded rows). Its outcome agrees with the committed map for all
+  1,518 ids. For `_handle_turn`: 454 caught and 41 not caught, which are the 35 accepted
+  and the 6 open ids. Of the 454, 440 show before the state of the `end` row and 14 only in
+  that state; 85 are caught because the case fails outright (the turn raises, a script runs
+  out, or work is left behind). Over all 37 methods: 973 caught, 933 of them before the
+  `end` state, 200 by a case that fails outright.
+- **The tool on the 41 ids** (35 accepted, 6 open), run by me: 35 accepted, 6 MISSED, none
+  caught, exit 1, as the step allows.
+- **The map.** The committed file has 1,518 ids: 973 caught, 35 accepted, 510 MISSED, none
+  invalid. The table in the README is the output of `mutation_table.py --folder`, character
+  for character.
+- **Checks**, in a fresh worktree with no `.env`, alone on the machine. Ordinary phase: 10,444
+  passed, 28 skipped, 0 failed, 595 s. Timing phase: 192 passed on the first attempt, 294 s.
+  `docs/TESTING.md` gives the same total, 10,664.
+
+**The six open ids.** I ran each decision in a scratch worktree before writing it down; with
+all six applied, the command of item 5 exits 0. Step 12 item 1 puts them in.
+
+| ID | Line | Decision |
+|---|---:|---|
+| `drop-assign-aa71a2c2` | 7597 | **Catch.** The snapshot is not cleared when the turn ends, so the `end` row can show it. With `_open_turn_semantic_snapshot` in the row, `hearing_probe_business` and `hearing_probe_answer_rewound` catch the change. |
+| `drop-call-0f8ddb83` | 7626 | **Catch.** The planner is an object the pipeline hands to the constructor, and the TTS router reads this value. With the planner's `_turn_critical_reason` in the `end` row, a caller who starts to speak during the decision of the turn after a hold acknowledgement shows `""` against `"hold"`. |
+| `drop-assign-81d1bc96` | 7888 | **Accept**, with the new reason kind `Duration only:` (rule added above). The two clock readings at lines 7862 and 7888 have no `await` between them, and the value is read only by the `orchestration_turn` event and the log. |
+| `drop-call-19a7c8e7.2` | 7916 | **Accept.** The call never finds a preface. A preface is planned only for `route_kind == "tool"` (both places in `plan_turn` of the planner), and the turn that planned one takes it at line 7902 or 7928 before it waits for anything. So whenever another task can run, the shared plan has no preface left, whichever turn it belongs to. A turn that reaches line 7916 has either planned none (a reference check is critical for another reason than `tool_result`) or has taken its own at line 7902. Two turns running at once do not change this. |
+| `clause-819ef777.3` | 8042 | **Catch.** It can differ: a wait request that the model also marks as unclear, spoken while a clarification is pending, keeps the route on the workflow, and `_pending_ask()` then gives the clarification question, not the workflow's. The case is in Step 12 item 1. |
+| `clause-13c09d1e` | 8256 | **Accept.** Implied by `filler_used`, by the argument of line 7916: a plan that has `filler_used` has given up its preface before any other code can read it. |
+
+Four things to know about this freeze. None of them blocks the step.
+
+1. **Two turns can run at once, and the freeze now shows it.** In
+   `workflow_results_return_out_of_dispatch_order` two finals 400 ms apart both become
+   turns while the first is still waiting for the latency filler to be armed. The later
+   turn's workflow call goes out first, the results come back in the other order, and the
+   call ends with `booking` both active and completed. This is the product, not the harness.
+   It is in "Deferred work".
+2. **Two more of your observations are product behaviour**, confirmed in the recording and
+   listed in "Deferred work": a successful payment lookup closes the call while the policy
+   still says the caller is not verified (`collections_tool_verified`), and a close that the
+   executor rejects leaves the call open after the reply that the policy planned as the last
+   one (`callback_pending_when_identity_ladder_ends`).
+3. **The 36 other methods have 504 survivors**, 191 of them in `_handle_workflow`. The rule
+   stays: a method is closed by the step that first changes it in a way no proof covers.
+4. **The four tests of `not self._closing`** are all distinguished, by a hangup that the
+   caller asks for 175 ms after a lookup starts. That was the case I could not construct.
+
+**Step 12 is written below**, in full. It is a rename with a mechanical proof, so it does not
+need the 504 survivors closed. I ran its whole course as a prototype first; the numbers are
+in the step text.
+
+### Step 12: Shared state: the open turn becomes one object
+
+**Depends on:** Step 11 approved.
+
+**Goal:** the 19 attributes `_open_turn_*` of the brain become the fields of one object,
+`self._open_turn`. Nothing behaves differently. The step proves that with a tool, not with a
+replay: the syntax tree of the code after the rename is the tree before it with the 19 names
+replaced.
+
+**Why this group, and why only a rename.** The brain has 214 instance attributes, and 126 of
+them are used by more than one group of methods. These 19 are what a rewind of the open turn
+restores. Outside the constructor, 25 methods of six groups read or write them in 124
+places, so no group of methods can be given them as its own. Named as one object they can be
+handed over, copied and cleared as one thing in a later step. This step does none of that.
+It renames, so that the proof is complete: a tree proof covers all 25 methods, whether or
+not a freeze has closed them.
+
+**Not in this step:** no method is added, moved or removed in the brain. No statement
+is merged, reordered or simplified (the eight assignments that save the pending question stay
+eight assignments). `self._open_turn` is assigned once, in the constructor, and never replaced.
+No other attribute is renamed. No file under `voice_runtime/` or `shared/` changes except
+`voice_runtime/brain.py` and the new `voice_runtime/open_turn.py`.
+
+The 19 names and their new names:
+
+| Old | New |
+|---|---|
+| `_open_turn_text` | `_open_turn.text` |
+| `_open_turn_record` | `_open_turn.record` |
+| `_open_turn_semantic_snapshot` | `_open_turn.semantic_snapshot` |
+| `_open_turn_completed_at` | `_open_turn.completed_at` |
+| `_open_turn_workflow` | `_open_turn.workflow` |
+| `_open_turn_workflow_committed` | `_open_turn.workflow_committed` |
+| `_open_turn_workflow_side_effects` | `_open_turn.workflow_side_effects` |
+| `_open_turn_pending_question` | `_open_turn.pending_question` |
+| `_open_turn_pending_ask_shape` | `_open_turn.pending_ask_shape` |
+| `_open_turn_pending_identifier_confirmation` | `_open_turn.pending_identifier_confirmation` |
+| `_open_turn_pending_hub_signals` | `_open_turn.pending_hub_signals` |
+| `_open_turn_pending_hub_edges` | `_open_turn.pending_hub_edges` |
+| `_open_turn_pending_hub_options` | `_open_turn.pending_hub_options` |
+| `_open_turn_pending_hub_plain_yes` | `_open_turn.pending_hub_plain_yes` |
+| `_open_turn_pending_exact_ahead` | `_open_turn.pending_exact_ahead` |
+| `_open_turn_audio` | `_open_turn.audio` |
+| `_open_turn_audio_start` | `_open_turn.audio_start` |
+| `_open_turn_level_samples` | `_open_turn.level_samples` |
+| `_open_turn_vad_episode` | `_open_turn.vad_episode` |
+
+Names that only look similar stay as they are: the methods `_claim_open_turn`,
+`_rollback_open_turn`, `_set_open_turn_text` and `_set_open_turn_record`, the port properties
+`open_turn_text` and `open_turn_record`, the argument `ignore_open_turn`, and the keys of
+recorded rows such as `open_turn_text`.
+
+**What my prototype showed** (a scratch worktree at `0993ad04`; nothing of it is committed):
+
+- A plain textual rename of `voice_runtime/brain.py`, with the 19 constructor assignments
+  replaced by one, gives the same tree: 124 attribute places outside the constructor, in 25
+  methods (23 of the brain, 2 of `_BrainUnderstandingPorts`). The old and the new name have
+  the same length, so no line of the file needs to be wrapped again.
+- No recording contains one of the 19 names. All four must stay byte-identical.
+- Mutation ids are a hash of the changed text, so some change with the rename. With the
+  commands that closed each freeze: 66 of 1,506 ids change in the assembly list (one of them
+  is accepted: `clause-7dc56c2b` becomes `clause-72eb5f38`), none of 428 in the reply
+  list, 9 of 495 for `_handle_turn` (none accepted), 2 of 444 in the understanding list (none
+  accepted). The lists keep their length and order, so the old and the new id of a change
+  stand at the same position of the `--list` output before and after.
+- 17 files under `tests/` use the names (about 130 places). Two golden harnesses set brain
+  state by name from the case data (`set_field` in `tests/golden/assembly/harness.py`, the
+  `state` loop in `tests/golden/reply/harness.py`); both already refuse a name the brain does
+  not have, so an old name left in a case fails loudly.
+- With the rename in the runtime file and in the tests, and by-hand edits only in the two
+  case files, the two harness setters, the dialog harness and the assembly seed file, the
+  three replay recordings are byte-identical, the understanding goldens pass, and the
+  ordinary phase gives what it gave before: 10,444 passed, 28 skipped.
+- The six open ids of Step 11 close as described in item 1. With item 1 applied in a
+  scratch worktree the dialog file has 227 cases, the gate of item 1 holds, and the tool
+  reports three of the six caught and three accepted.
+
+**Do** (one commit per item; the tree is shippable after every commit):
+
+1. **Close `_handle_turn`** (tests only). The decisions on the six open ids are in the Step 11
+   review. In `tests/golden/dialog/`:
+   - The `end` row gains 16 values: the 15 open-turn attributes that are not in it yet
+     (`semantic_snapshot`, `completed_at`, `audio_start`, `audio`, `level_samples`,
+     `vad_episode`, `workflow_side_effects`, `pending_question`, `pending_ask_shape`,
+     `pending_identifier_confirmation`, `pending_hub_signals`, `pending_hub_edges`,
+     `pending_hub_options`, `pending_hub_plain_yes`, `pending_exact_ahead`), each under its
+     attribute name without the leading underscore, and `turn_critical_reason`, the
+     `_turn_critical_reason` of the planner that the harness hands to the constructor as
+     `naturalness`. Gate: with these 16 keys removed from every `end` row, the 225 cases of
+     the new file are byte for byte the file of `0993ad04` (SHA-256 `eb6556ec…148de3`).
+   - Two cases, appended after the existing ones:
+
+     ```python
+     conversation("criticality_reset_when_decision_is_cut", [],
+                  decisions=[dict(ANSWER, signal="hold"), (400, ANSWER)],
+                  events=[final(0, "एक मिनट रुकिए"), (850, "bot_start", {}), (2250, "bot_stop", {}),
+                          final(4200, "दुकान कब खुलती है"), (4350, "start", {})], end=5200),
+     conversation("ambiguous_hold_during_clarification",
+                  [BOOKING, "उसका क्या मतलब है?", "एक मिनट रुकिए"], bot="workflow",
+                  steps=[step(), OFF_SCRIPT],
+                  decisions=[CONTINUE, CONTEXT_ASK,
+                             dict(CONTINUE, signal="hold", needs_clarification=True)],
+                  replies=["आप किस तारीख की बात कर रहे हैं?"]),
+     ```
+
+     In the first, the caller starts to speak while the second turn's decision is awaited;
+     the turn is cancelled and the row shows `turn_critical_reason` as `""` (without line 7626
+     it stays `"hold"`). In the second, the third turn says the workflow's question
+     `किस तारीख के लिए?` (without the first operand at line 8042 it says the clarification
+     question). If a case does not behave like that in your run, report what it does; do not
+     bend the case until the id is caught.
+   - Three ids are added to `accepted_survivors.json`, with the reasons of the Step 11 review
+     (`drop-assign-81d1bc96`, `drop-call-19a7c8e7.2`, `clause-13c09d1e`). You may reword
+     them; the argument stays.
+   - Then the command of Step 11 item 5 must exit 0: 495 changes, 457 caught, 38 accepted,
+     none MISSED. Update the six rows of `mutation_map.tsv` and the two lines of the table in
+     the README that change (`_handle_turn` and the total). Rows of the 36 other methods that
+     the two new cases happen to catch may stay `MISSED` in the map; say how many if you
+     measure it, but do not rebuild the map for it.
+2. **The proof tool** (tests only): `tests/golden/brain/rename_proof.py`, with its own tests in
+   `tests/golden/brain/test_rename_proof.py`. It takes the commit before the rename, a
+   mapping file (commit it as `tests/golden/brain/open_turn_rename.json`: the 19 pairs of the
+   table above), and the directories to check. For every Python file under them it compares
+   the syntax tree at the old commit with the tree of the file in the working tree
+   (`ast.dump` without positions, so comments and layout are free):
+   - **Rename.** In the old tree every attribute access whose attribute is an old name,
+     whatever the object in front of it, becomes the access through the holder
+     (`X._open_turn_text` becomes `X._open_turn.text`, with the same load or store context).
+     The result must equal the new tree exactly.
+   - **Constructor.** Only in `ConversationBrain.__init__` of `voice_runtime/brain.py`: the
+     statements that assign an old name are taken out of the old tree, and
+     `self._open_turn = OpenTurn()` stands where the first of them stood. The file's only
+     other difference is the one import of `OpenTurn`.
+   - **Initial values.** The value of each removed assignment equals the default of the
+     field with the same name in `OpenTurn` (an empty list against
+     `field(default_factory=list)`), and `OpenTurn` has exactly the 19 fields.
+   - **Nothing left.** No old name remains in any checked file as an attribute, as a string
+     constant, as the name of a keyword argument or as a plain name. The mapping file and
+     the tool's own tests are the only exceptions.
+   - **Hand-edited files.** A file whose trees do not match can be passed as hand-edited;
+     the tool then skips the rename comparison for it, still applies "nothing left", and
+     prints its name. Only files under `tests/` may be passed that way.
+   - A file that does not exist at the old commit is checked for "nothing left" only.
+   - It prints, per file, the number of renamed places, and exits non-zero on the first
+     difference with both source lines.
+
+   The tool's tests feed it small sources and show that it refuses each of these: one place
+   not renamed; a renamed place whose expression also changed; two statements swapped; an
+   old name left in a string; an old name left as a keyword argument; an initial value that
+   differs from the field's default; the holder assigned at another place of the
+   constructor; a hand-edited file outside `tests/`. And that it accepts a correct rename.
+   Run on the tree of this commit, where nothing is renamed yet, the tool must fail for
+   `voice_runtime/brain.py`. Give its output line in the report.
+3. **The rename** (one commit that holds runtime and tests together, because either half
+   alone breaks the suite):
+   - `voice_runtime/open_turn.py`: `@dataclass(slots=True) class OpenTurn` with the 19
+     fields, in the order of their assignments in the constructor, with the annotation each
+     has there (where the constructor has none, the type of its initial value). The comment
+     that stands above an assignment in the constructor moves to the field. Where one
+     comment explains a renamed attribute together with a neighbour that stays, leave it in
+     the constructor and write one line at the field. The class has no methods and the
+     module imports nothing from `voice_runtime.brain`.
+   - `voice_runtime/brain.py`: the import, the holder in the constructor, and the 124
+     places. No other line changes.
+   - `tests/`: the same rename in every file. Where the tool cannot prove a file, edit it
+     by hand and pass it as hand-edited. Expected by-hand places: a case that names a field
+     as a string or as a keyword (`tests/golden/assembly/cases.py`,
+     `tests/golden/reply/cases.py`), the two harness setters, which now have to resolve
+     `_open_turn.text` to the holder and must still refuse a name that does not exist, the
+     attribute names that `tests/golden/dialog/harness.py` builds from word lists, the two
+     seed texts in `tests/golden/assembly/seed_mutations.py` that quote a renamed line (only
+     the name changes in them), and any stand-in for the brain that a test builds itself
+     (`SimpleNamespace`, `ConversationBrain.__new__`): give it an `OpenTurn()` under
+     `_open_turn`. No assertion changes. If a test needs another kind of edit, make the
+     smallest one that leaves its assertions alone and list it in the report.
+   - `tests/unit/core_ratchet_baseline.json`: lower `total_lines` of
+     `voice_runtime/brain.py` to the new number, as the guard's own message asks. The new
+     module needs no entry.
+   - Not allowed as a shortcut: a property or `__getattr__` on the brain that keeps an old
+     name working.
+4. **After the rename** (tests and docs; one commit):
+   - The seeds: all four seed checks pass with the counts they had (understanding 44,
+     assembly as in its README, reply 13, dialog 15).
+   - The accepted lists: for each of the four folders run `--list` with the folder's
+     closing command at the commit before the rename and after it. Where the id at the
+     same position changed and the old id is in `accepted_survivors.json`, replace the key;
+     the reason keeps its argument and gets the new attribute name. Report the pairs.
+   - The changed ids: run each folder's closing command with `--ids` for the new ids of
+     all changed positions (my count: 66, 0, 9 and 2). Every one must be caught or
+     accepted, as its old id was.
+   - The three maps: for each folder take the `--list` output of the map's method
+     selection before and after the rename; the two lists pair up row by row. In the map
+     replace the id and the line of each row by those of its pair, keep the outcome (the
+     fresh one for the rows you re-ran), and sort as the README's rebuild command does. The
+     README tables do not change. The README of each folder gets one sentence: since Step
+     12 the ids and lines are those of the rename commit, and the outcomes of rows whose id
+     did not change were carried over.
+   - `docs/architecture/brain-seams.md` gets one sentence under its title: since Step 12
+     the 19 `_open_turn_*` roots are fields of `OpenTurn`. Do not regenerate its tables.
+   - `docs/TESTING.md`: the new counts.
+
+**Done when:**
+
+- `git diff --stat 0993ad04..HEAD` outside `tests/` and `docs/` shows `voice_runtime/brain.py`
+  and `voice_runtime/open_turn.py` only.
+- The proof tool, run with the commit before the rename commit against the rename commit
+  over `voice_runtime/`, `shared/`, `scripts/` and `tests/`, exits 0. It reports 124 renamed
+  places for `voice_runtime/brain.py` and 19 initial values. Every hand-edited file is under
+  `tests/` and is listed in the report with the reason and its number of changed lines.
+- `git diff` of the rename commit for `voice_runtime/brain.py` shows no changed line that
+  does not contain `_open_turn` or the import, apart from the removed constructor
+  assignments and their moved comments.
+- `understanding.json`, `assembly.jsonl` and `reply.jsonl` are byte-identical to `0993ad04`
+  (the last two: SHA-256 `d2117b77…bd58c89` and `cb9a801e…22e0b`). `dialog.jsonl` changes in
+  item 1 only, passes the gate given there, and is byte-identical from the commit of item 1
+  to the end. All four `--check` commands pass. Three record runs of the dialog file with
+  `PYTHONHASHSEED` 0, 1 and 31337 are byte-identical.
+- The command of Step 11 item 5 exits 0 after item 1 and again after item 4.
+- All seeds are caught in all four folders. Every key of the four accepted lists is an id
+  of the `--list` output of its folder's closing command after the rename.
+- No existing test changed an assertion. Tests outside the new tool's own test file are
+  neither added nor removed, apart from the two dialog cases of item 1.
+- Fast checks and the full two-phase check are green, run alone on the machine (rule 10).
+
+**Report:** the list of hand-edited files with reasons; the tool's output line per runtime
+file; the id pairs that were re-keyed; the counts of changed ids per folder and their
+outcomes; the number of instance attributes of the brain before and after
+(`python3 scripts/brain_seam_map.py --json`); the numbers of the checks; and anything in the
+19 fields that looks wrong to you now that they stand together (two that always change
+together, one that nothing reads). Do not act on such an observation in this step.
+
+**Stop conditions.** Set `BLOCKED` if the proof cannot be made to pass without changing a
+runtime line beyond the rename, or if a recording changes. A test that needs a by-hand edit
+is not a reason for `BLOCKED`; an assertion that would have to change is.
 
 **Codex report:**
 
@@ -3142,3 +3480,34 @@ step when its turn comes.
   `not pending.done()` tests in `_stream_llm_tokens`, `prefix and` at line 11251,
   `hold_sentences and` at line 11354, `text and` at lines 11485 and 11515. Removing them is a
   clean-up for the step that next changes those methods.
+- **Two turns at once** (Step 11 review, point 1). Two finals a few hundred milliseconds
+  apart can both become turns while the first is still waiting for the latency filler to be
+  armed. Neither is cancelled. Both run `_handle_turn`, their workflow calls can go out and
+  come back in either order, and both write the shared turn state. In
+  `workflow_results_return_out_of_dispatch_order` the call ends with the same workflow
+  active and completed. Three more cases show the same overlap
+  (`client_wait_at_overlapping_dispatch`, `repeated_text_at_concurrent_dispatch`,
+  `audible_old_reply_during_new_decision`). Deciding which turn wins changes what callers
+  hear, so it needs the owner's word and a look at real calls first.
+- **A payment lookup closes the call for a caller who is not verified.** In
+  `collections_tool_verified` the caller claims a payment before confirming who they are.
+  The payment tool is asked with `customer_verified` false, answers "paid", and the policy
+  closes the call; its `verified` flag is still false at the end. Whether the tool may run,
+  and whether its answer may be spoken, before identity is confirmed is a policy question
+  for the owner.
+- **A rejected close leaves the call open.** In `callback_pending_when_identity_ladder_ends`
+  the policy plans the last reply and a close; the executor's completion check answers
+  `callback_time_not_captured`, logs `completion_rejected` and does not hang up. The reply
+  that was planned as the last one has been spoken, and the policy's phase is `closing`.
+- **The rest of the dialog freeze.** Steps 11 and 12 close `_handle_turn`. The 36 other
+  methods of the dialog corridor have 504 generated changes that no case notices
+  (`tests/golden/dialog/mutation_map.tsv`): 225 in the workflow step (191 of them in
+  `_handle_workflow`), 92 after the workflow closed, 45 in call control and hand-off, 82 in
+  hold and presence, 42 in the tools, 18 in the two small methods of the turn. Each is closed
+  by the step that first changes the method in a way no proof covers.
+- **More state groups.** Step 12 turns the 19 open-turn attributes into one object and
+  leaves a tool that proves such a rename. The next groups for the same tool: the pending
+  workflow question (eight attributes that are saved into the open turn one by one), the
+  reply being played, the speech episode. After the pending question is an object too, the
+  eight save and eight restore assignments can become one copy each; that is a change, not
+  a rename, and needs the methods that hold them closed first.
