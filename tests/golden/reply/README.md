@@ -1,5 +1,7 @@
 # Scripted reply replay
 
+Since Step 12, mutation IDs and lines refer to the OpenTurn rename at `d166f598`, and rows with unchanged IDs carry their previous outcomes.
+
 Run the recorder and the replay tests from the repository root.
 
 ```bash

@@ -1,5 +1,7 @@
 # Whole-conversation replay
 
+Since Step 12, mutation IDs and lines refer to the OpenTurn rename at `d166f598`, and rows with unchanged IDs carry their previous outcomes.
+
 The callers send transcript and audio frames through the assembly virtual loop.
 The agentic brain fixture supplies its normal asyncio task adapters. Bot configuration,
 customer data, workflow, tools, knowledge, guardrails and seeded speech planning enter

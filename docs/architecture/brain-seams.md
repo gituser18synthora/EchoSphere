@@ -1,5 +1,7 @@
 # Brain seams and turn assembly proposal
 
+Since Step 12, the 19 `_open_turn_*` roots are fields of `OpenTurn`.
+
 Since Step 9, the line numbers and counts below refer to `ea143d63`, and the current corridor methods are listed in [corridor_methods.txt](../../tests/golden/assembly/corridor_methods.txt).
 
 Step 7, measured against `ea143d63` on `brain-refactor`. The runtime is the
