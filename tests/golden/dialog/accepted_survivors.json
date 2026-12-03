@@ -1,6 +1,7 @@
 {
   "bound-13737ee3.5": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",
   "clause-06ce64ab": "Implied at its only use by classification.context_question. With an orchestrated decision, from_decision requires the decision's own context_question to set the classification flag. A clarification-followup replacement clears classification. _handle_workflow reads the argument only alongside a classification with that flag.",
+  "clause-13c09d1e": "Implied by filler_used. The planner creates prefaces only for tool turns, which consume them before yielding. By the time telemetry reads a plan with filler_used, even across overlapping turns, has_preface is false.",
   "clause-13c09d1e.2": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",
   "clause-26ebbec0": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",
   "clause-335cb297.4": "Implied by not self._workflow_ever_routed. Initially there is no active workflow. The first successful service result sets the workflow and its routed flag without yielding. Restoring or reopening a workflow requires a preceding route.",
@@ -21,8 +22,10 @@
   "clause-e23c8bb0.64": "Equal in every use. The only readers of _latest_caller_signal pass it to is_serious_caller_state or plan_backchannel's serious-signal membership check. False and the empty string both select the non-serious path.",
   "clause-e23c8bb0.66": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",
   "clause-e282666f": "Implied by the preceding policy branch being false. The constructor creates the GoalSession exactly when the policy is None. There is no subsequent assignment to either collaborator.",
+  "drop-assign-81d1bc96": "Duration only: time.perf_counter calls at brain.py:7862 and 7888 enclose synchronous planning. Only the orchestration_turn event and the naturalness_trace diagnostic read this duration.",
   "drop-assign-e44c72d9": "Equal in every use. Successful _reopen_completed_workflow clears both completed names and returns an active workflow. Before any await, the following WORKFLOW comparison with the cleared names fails for the reopened name, and its else writes completed_followup=False and clears the two already empty names.",
   "drop-call-05c5e756": "Log only: removes the caller-turn diagnostic at brain.py:7933.",
+  "drop-call-19a7c8e7.2": "Equal in every use. Only a tool route can create a preface. Its generating turn consumes it at the lookup or refresh before yielding. A reference check suppresses its own preface or has already consumed it at the classified lookup. An overlapping turn therefore also finds no preface here.",
   "drop-call-80a464bd": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",
   "drop-call-98538a37": "Log only: removes the exception diagnostic at brain.py:8341. The canned recovery reply follows it.",
   "flag-b3e6ffb6.10": "Log only: removes or changes read-only fields of the naturalness_trace logger.info call at brain.py:8274. The session-recorder event was already emitted above it.",

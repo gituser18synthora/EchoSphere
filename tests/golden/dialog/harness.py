@@ -235,12 +235,18 @@ class Dialog(Scene):
             "pending_ask_shape pending_identifier_confirmation pending_hub_signals pending_hub_edges "
             "pending_hub_options pending_hub_plain_yes pending_exact_ahead pending_context_clarification "
             "terminal_turn closing_followups workflow_farewell_active open_turn_text open_turn_workflow "
+            "open_turn_semantic_snapshot open_turn_completed_at open_turn_audio_start open_turn_audio "
+            "open_turn_level_samples open_turn_vad_episode open_turn_workflow_side_effects "
+            "open_turn_pending_question open_turn_pending_ask_shape open_turn_pending_identifier_confirmation "
+            "open_turn_pending_hub_signals open_turn_pending_hub_edges open_turn_pending_hub_options "
+            "open_turn_pending_hub_plain_yes open_turn_pending_exact_ahead "
             "open_turn_workflow_committed turn_reply_queued last_bot_reply reply_nodes heard_nodes "
             "unheard_reply reply_marker history"
         ).split()
         state = {name: getattr(brain, "_" + name) for name in fields}
         turn_fields = ("role", "text", "route", "kb_used", "kb_sources", "latency_ms")
         state.update(
+            turn_critical_reason=brain._naturalness._turn_critical_reason,
             hold_active=brain._hold_active(),
             open_turn_record_index=next((i for i, turn in enumerate(recorder.turns)
                                          if turn is brain._open_turn_record), None),

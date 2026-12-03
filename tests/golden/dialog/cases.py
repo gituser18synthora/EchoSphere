@@ -709,3 +709,16 @@ CASES.extend([
                  filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 800, 4: 1300},
                  events=[final(0, DETAILS), final(400, DETAILS), (1050, "bot_start", {})], end=1460),
 ])
+
+CASES.extend([
+    conversation("criticality_reset_when_decision_is_cut", [],
+                 decisions=[dict(ANSWER, signal="hold"), (400, ANSWER)],
+                 events=[final(0, "एक मिनट रुकिए"), (850, "bot_start", {}), (2250, "bot_stop", {}),
+                         final(4200, "दुकान कब खुलती है"), (4350, "start", {})], end=5200),
+    conversation("ambiguous_hold_during_clarification",
+                 [BOOKING, "उसका क्या मतलब है?", "एक मिनट रुकिए"], bot="workflow",
+                 steps=[step(), OFF_SCRIPT],
+                 decisions=[CONTINUE, CONTEXT_ASK,
+                            dict(CONTINUE, signal="hold", needs_clarification=True)],
+                 replies=["आप किस तारीख की बात कर रहे हैं?"]),
+])

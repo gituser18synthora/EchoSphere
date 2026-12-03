@@ -81,7 +81,7 @@ The first replay entering each method is taken from `record --entered`.
 
 | Method | Generated | Caught | Accepted | MISSED | Invalid |
 |---|---:|---:|---:|---:|---:|
-| `_handle_turn` | 495 | 454 | 35 | 6 | 0 |
+| `_handle_turn` | 495 | 457 | 38 | 0 | 0 |
 | `_conversation_stage` | 7 | 4 | 0 | 3 | 0 |
 | `_bare_yes_no_turn` | 26 | 11 | 0 | 15 | 0 |
 | `_handle_workflow` | 349 | 158 | 0 | 191 | 0 |
@@ -118,4 +118,4 @@ The first replay entering each method is taken from `record --entered`.
 | `_run_intent_tool` | 49 | 35 | 0 | 14 | 0 |
 | `_refresh_account_amounts` | 26 | 14 | 0 | 12 | 0 |
 | `_verify_payment_reference` | 35 | 19 | 0 | 16 | 0 |
-| **Total** | 1518 | 973 | 35 | 510 | 0 |
+| **Total** | 1518 | 976 | 38 | 504 | 0 |
