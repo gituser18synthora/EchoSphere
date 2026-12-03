@@ -11,6 +11,7 @@ from tests.golden.reply.harness import Providers, Scene, environment
 from tests.unit.test_agentic_orchestration import make_agentic_brain
 from tests.unit.test_brain_collection_policy import snapshot
 from tests.unit.test_turn_endpointing import transcript
+from tests.unit.test_identifier_capture_runtime import _GateStub
 from shared import runtime_context
 from shared.guardrails import EffectiveGuardrails, GuardrailEngine, GuardrailRule, MANDATORY_FLOOR
 from shared.orchestration import visit_datetime
@@ -41,7 +42,7 @@ class DialogPeers(Providers):
             for method, fallback in [
                 ("handle_turn_detailed", {"reply": "", "done": False}), ("rollback_last_turn", False),
                 ("call_control_target", None), ("execute", {"ok": False, "status": "error"}),
-                ("search", {"chunks": []}),
+                ("search", {"used_knowledge_base": False, "answerable": False, "confidence": 0, "kb_ids": []}),
             ]
         }
 
@@ -96,6 +97,21 @@ class DialogPeers(Providers):
         return RetrievalResult(query=request.query, duration_ms=delay, **data)
 
 
+class AudioGate:
+    def __init__(self, scene):
+        self.scene, self.gate = scene, _GateStub()
+
+    def __getattr__(self, name):
+        value = getattr(self.gate, name)
+        if not callable(value):
+            return value
+
+        def observed(*args, **kwargs):
+            self.scene.note("audio_gate." + name, args, kwargs)
+            return value(*args, **kwargs)
+        return observed
+
+
 class Dialog(Scene):
     def __init__(self, loop, case):
         self.loop, self.case, self.rows = loop, case, []
@@ -116,11 +132,11 @@ class Dialog(Scene):
                 config=replace(config, **opts.get("config", {})), recorder=recorder,
                 knowledge_service=self.providers if "search" in opts else None,
                 naturalness=SpeechNaturalnessPlanner(opts.get("naturalness"), rng=random.Random(7)),
+                audio_gate=AudioGate(self) if opts.get("audio_gate") else None,
                 guardrails=guard, **opts.get("constructor", {}), **fixture)
 
-        ctx = runtime_context.RuntimeContext("tn-x", "bot-x")
-        for key, value in opts.get("context", {}).items():
-            ctx.set_workflow_value(key, value)
+        ctx = runtime_context.build_runtime_context(tenant_id="tn-x", bot_id="bot-x",
+            payload=opts.get("context", {}), payload_source="test")
         collections = case.bot == "collections"
         with patch.object(runtime, "get_tool_executor", return_value=self.providers), \
                 patch("tests.unit.test_agentic_orchestration.ConversationBrain", configured):
@@ -130,6 +146,10 @@ class Dialog(Scene):
                 workflows=self.providers if case.bot == "workflow" or opts.get("workflows") else None,
                 intents=opts.get("intents"), goal_policy=opts.get("goal_policy", {"enabled": True}))
         self.brain.push_frame, self.brain._notify_client = self.push, self.notify
+        if opts.get("pending_without_reference"):
+            # A defensive policy branch requires a partial verification result
+            # that the real reference-check entry can never create (see README).
+            self.brain._policy.verification_outcome = "pending"
 
     async def notify(self, payload):
         await super().notify(payload)

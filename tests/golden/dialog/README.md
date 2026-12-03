@@ -8,3 +8,16 @@ record recorder events. A provider script that runs out fails after cleanup.
 
 Run `env/bin/python -m tests.golden.dialog.record --check` to verify the recording
 and `env/bin/python -m tests.golden.dialog.record --entered` to list method coverage.
+
+The sole hand-set policy field in `policy_action_rejected` is
+`CollectionCallPolicy.verification_outcome = "pending"`. The reference is still
+absent. An account lookup before a reference can only set a verified outcome.
+A pending outcome from the reference checker requires a captured reference.
+The inconsistent pair exercises the real executor's refusal to mark payment
+details recorded. The normal reference and account-check cases use real turns.
+
+The `audio_gate` constructor argument wraps the identifier tests' gate.
+Rows named `audio_gate.<method>` contain positional and keyword arguments for
+the gate calls, including speech snapshots and the utterance-retention lifecycle.
+The clock also fixes the date used by workflow visit validation and overdue-day
+calculation. Per-case STT metrics and timestamps identify finals on one connection.
