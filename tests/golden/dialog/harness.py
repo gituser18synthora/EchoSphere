@@ -269,9 +269,15 @@ class Dialog(Scene):
         for actor in actors:
             actor.result()
         task = brain._generation
-        outcome = "none" if task is None else "cancelled" if task.cancelled() else "done"
-        if task is not None and not task.cancelled():
-            task.result()
+        outcome = "none"
+        if task is not None:
+            if task.cancelled():
+                outcome = "cancelled"
+            elif task.done():
+                task.result()
+                outcome = "done"
+            else:
+                outcome = "pending"
         self.note("end", outcome, self.snapshot())
         recorded = list(self.rows)
         loop.run_until_complete(brain.cleanup())

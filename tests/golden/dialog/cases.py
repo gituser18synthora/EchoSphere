@@ -654,3 +654,58 @@ CASES.extend([
     conversation("generated_unspoken_tool_preface", [STATUS_QUERY], intents=[CHECK], decisions=[TICKET],
                  naturalness=SPEECH, config=FEMALE, execute=[(100, STATUS)], notice_delay={2: 200}),
 ])
+
+CASES.extend([
+    conversation("hold_wording_with_sensitive_input", ["hold on my OTP is 123456"]),
+    conversation("name_mismatch_on_off_goal_turn", ["my name is Suresh"], bot="collections",
+                 decisions=[OFF_GOAL]),
+    conversation("policy_opener_with_successful_lookup", ["अरे भाई मैं ही तो हूँ"], bot="collections",
+                 greeting=IDENTITY, customer={"recording_notice_required": False}, intents=[CHECK],
+                 decisions=[dict(CONFIRMED, intent="ticket_status")], execute=[(70, STATUS)]),
+    conversation("verified_policy_before_workflow_identity", ["हाँ मैं बोल रहा हूँ", BOOKING, "मेरी बात ठीक से सुनिए"],
+                 bot="collections", greeting=IDENTITY, intents=[BOOK], workflows=True, steps=[ASK_ID, step()],
+                 call_control_target=[(10, None)], decisions=[dict(CONTINUE, intent="booking"), CONFIRMED]),
+    conversation("goal_close_on_context_fact_in_active_workflow", [BOOKING, OWN_FACT], bot="workflow",
+                 context={"customer_verified": False}, steps=[VERIFY_STEP, step()], goal_policy=SURVEY,
+                 decisions=[CONTINUE, WRONG]),
+    conversation("decision_reply_on_knowledge_route", ["What are the office opening hours?"],
+                 intents=[{"name": "hours", "samples": ["What are the office opening hours?"], "route": "knowledge"}],
+                 config={"kb_ids": ["hours"]}, search=[(100, KB)],
+                 decisions=[dict(ANSWER, intent="hours", response_text="We open at nine.")]),
+    conversation("client_wait_at_overlapping_dispatch", [], decisions=[(220, ANSWER), ANSWER, ANSWER, ANSWER, ANSWER],
+                 filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 800, 3: 1100}, replies=[FEES, REPLY, REPLY],
+                 events=[final(0, BOOKING), final(400, "पहले मेरी बात ध्यान से सुनिए"), final(2500, DETAILS)]),
+])
+
+CASES.extend([
+    conversation("policy_fast_identity_after_decision_failure", ["पहले मेरी बात सुनिए", "हाँ मैं बोल रहा हूँ"],
+                 greeting=IDENTITY, bot="collections", decisions=[None, ANSWER], replies=[IDENTITY, REPLY]),
+    conversation("decision_failure_during_client_delivery", [], decisions=[ANSWER, ANSWER, None, ANSWER],
+                 filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 1500, 3: 300}, replies=[FEES, REPLY],
+                 events=[final(0, BOOKING), final(400, DETAILS)]),
+    conversation("repeated_text_at_concurrent_dispatch", [], decisions=[ANSWER] * 5,
+                 filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 800, 3: 1100}, replies=[FEES, REPLY, REPLY],
+                 events=[final(0, DETAILS), final(400, DETAILS), final(1460, "कोई और जानकारी है")]),
+    conversation("close_decision_during_finished_workflow_followup",
+                 ["हाँ मैं बोल रहा हूँ", BOOKING, "कल के लिए", "दूसरा खाता देखिए"], bot="collections",
+                 greeting=IDENTITY, intents=[BOOK], workflows=True, steps=[step(), step(CLOSED, done=True)],
+                 call_control_target=[(10, None)], decisions=[dict(CONTINUE, intent="booking"), CONTINUE,
+                    dict(ANSWER, signal="wrong_person")]),
+    conversation("workflow_results_return_out_of_dispatch_order", [], bot="workflow", decisions=[CONTINUE] * 7,
+                 filler_cancel={}, filler_arm={2: 650}, steps=[step(), (700, step(CLOSED, done=True)),
+                     (880, step()), step()], rollback_last_turn=[(10, True)], replies=[REPLY, FEES],
+                 events=[final(0, BOOKING), (900, "bot_start", {}), (2200, "bot_stop", {}),
+                         final(4100, "कमरा शुक्रवार के लिए बुक कीजिए"), final(4500, "पहले मेरी बात ठीक से सुनिए"),
+                         (6200, "bot_start", {}), (7600, "bot_stop", {}), final(8800, "धन्यवाद")]),
+])
+
+CASES.extend([
+    conversation("empty_account_binding_on_amount_question", ["हाँ मैं बोल रहा हूँ", "कितना payment करना है?"],
+                 bot="collections", greeting=IDENTITY, intents=[dict(ACCOUNT, route="tool:")], decisions=[QUESTION]),
+    conversation("audible_old_reply_during_new_decision", [], decisions=[ANSWER] * 4, replies=[FEES, REPLY],
+                 filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 800, 3: 1100},
+                 events=[final(0, BOOKING), final(400, DETAILS), (1050, "bot_start", {})], end=1460),
+    conversation("audible_same_words_during_new_reply", [], decisions=[ANSWER] * 4, replies=[FEES, REPLY],
+                 filler_cancel={}, filler_arm={1: 650}, notice_delay={2: 800, 4: 1300},
+                 events=[final(0, DETAILS), final(400, DETAILS), (1050, "bot_start", {})], end=1460),
+])
