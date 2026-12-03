@@ -43,6 +43,7 @@ class Providers:
                 for delay, token in script:
                     if delay:
                         await asyncio.sleep(delay / 1000)
+                    self.scene.note("input", "stream_error" if token is None else "token", number, token)
                     if token is None:
                         raise ProviderError("llm", "timeout", "scripted stream error")
                     yield token
@@ -58,9 +59,10 @@ class Providers:
         return tokens()
 
     async def generate(self, messages, **options):
-        self.request(messages, **options)
+        number = self.request(messages, **options)
         delay, answer = next(self.responses)
         await asyncio.sleep(delay / 1000)
+        self.scene.note("input", "completion", number, answer)
         if answer is None:
             raise ProviderError("llm", "timeout", "scripted completion error")
         return SimpleNamespace(text=answer, input_tokens=7, output_tokens=3, cached_tokens=2,
@@ -70,6 +72,7 @@ class Providers:
         self.scene.note("kb.request", request.model_dump())
         kb = self.scene.case.setup["kb"]
         await asyncio.sleep(kb.get("delay", 50) / 1000)
+        self.scene.note("input", "search_result", request.query, kb["result"])
         return RetrievalResult(query=request.query, used_knowledge_base=True, kb_ids=["hours"],
                                duration_ms=kb.get("delay", 50), **kb["result"])
 
@@ -176,9 +179,13 @@ class Scene:
                 actor.result()
         loop.run_until_complete(loop.shutdown_asyncgens())
         fields = ("role", "text", "route", "kb_used", "kb_sources", "latency_ms")
-        self.note("end", outcome, b._history, [{k: getattr(t, k) for k in fields} for t in b._recorder.turns],
-                  b._recorder.usage, b._last_bot_reply, b._reply_nodes, b._heard_nodes,
-                  b._unheard_reply, b._reply_marker)
+        self.note("end", outcome, {
+            "history": b._history,
+            "turns": [{k: getattr(t, k) for k in fields} for t in b._recorder.turns],
+            "usage": b._recorder.usage, "last_bot_reply": b._last_bot_reply,
+            "reply_nodes": b._reply_nodes, "heard_nodes": b._heard_nodes,
+            "unheard_reply": b._unheard_reply, "reply_marker": b._reply_marker,
+        })
         recorded = list(self.rows)
         loop.run_until_complete(b.cleanup())
         loop.finish()
