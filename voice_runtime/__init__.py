@@ -25,3 +25,22 @@ import os as _os
 # OMP_NUM_THREADS / MKL_NUM_THREADS are deliberately not touched: nothing on
 # the call path uses them, and the knowledge reranker may.
 _os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+# The interpreter hands the lock from one thread to another only after the
+# holder has kept it for the "switch interval" (5 ms by default). The event
+# loop gives the lock up many times per iteration (every numpy call, every
+# socket write), and each time a busy worker thread takes it for a full
+# interval. With one worker thread compiling a workflow's patterns, the loop
+# ran 11 ms late at the median and up to 217 ms late; at 1 ms it ran 1.5 ms
+# late at the median and 56 ms at worst, and the worker finished sooner
+# (measured 2026-12-03 with 5 calls' worth of audio mixing on the loop).
+# Audio frames are 20 ms apart, so the loop must never wait a whole interval
+# several times in a row.
+import sys as _sys
+
+try:
+    _SWITCH_INTERVAL_S = float(_os.environ.get("VOICE_GIL_SWITCH_INTERVAL_MS", "1")) / 1000
+except ValueError:
+    _SWITCH_INTERVAL_S = 0.001
+if 0 < _SWITCH_INTERVAL_S < _sys.getswitchinterval():
+    _sys.setswitchinterval(_SWITCH_INTERVAL_S)
