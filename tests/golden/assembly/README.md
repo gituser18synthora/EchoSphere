@@ -16,17 +16,10 @@ Each JSONL case starts with its name. Each following row gives virtual milliseco
 
 ## Mutation and method map
 
-The method selection comes from the 50-method manifest in `docs/architecture/brain-seams.md`. The seed check also targets two lifecycle callbacks that assembly calls. Run the mutation tools from the main checkout with a separate linked worktree as their positional argument.
+The method selection comes from the 62 names in `tests/golden/assembly/corridor_methods.txt`. The seed check also targets two lifecycle callbacks that assembly calls. Run the mutation tools from the main checkout with a separate linked worktree as their positional argument.
 
 ```bash
-methods=$(python3 - <<'PY'
-from pathlib import Path
-import re
-text = Path("docs/architecture/brain-seams.md").read_text()
-manifest = text.split("<!-- assembly-methods:start -->")[1].split("<!-- assembly-methods:end -->")[0]
-print("ConversationBrain:" + ",".join(re.findall(r'^\| `(\w+)` \|', manifest, re.M)))
-PY
-)
+methods="ConversationBrain:$(paste -sd, tests/golden/assembly/corridor_methods.txt)"
 suite=tests/golden/assembly
 target=voice_runtime/brain.py
 tree=$(mktemp -d)

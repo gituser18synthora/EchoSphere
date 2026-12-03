@@ -231,6 +231,7 @@ class Replay:
                 data.setdefault("timestamp", self.loop.wall())
                 b._latency.mark_speech_started()
             if op == "vad_stop":
+                data.setdefault("timestamp", self.loop.wall())
                 b._latency.mark_speech_stopped()
             if op == "interim":
                 data.update(user_id="caller", timestamp="partial")

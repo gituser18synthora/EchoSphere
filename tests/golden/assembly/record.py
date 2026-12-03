@@ -1,10 +1,11 @@
 """Write the turn assembly recording or compare a replay against the saved bytes."""
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 
 from .cases import CASES
-from .harness import replay
 
 
 RECORDING = Path(__file__).with_name("assembly.jsonl")
@@ -15,6 +16,8 @@ def encode(value):
 
 
 def lines():
+    from .harness import replay
+
     for case in CASES:
         yield encode({"case": case.name})
         for row in replay(case):
@@ -26,7 +29,8 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--output", type=Path, default=RECORDING)
     args = parser.parse_args()
-    recorded = ("\n".join(lines()) + "\n").encode()
+    with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        recorded = ("\n".join(lines()) + "\n").encode()
     if args.check:
         if recorded != args.output.read_bytes():
             parser.exit(1, "turn assembly recording differs\n")
