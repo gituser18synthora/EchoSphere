@@ -70,7 +70,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | APPROVED | c4e13103, 1dde6d30, b1444b49, 130ccd18, cec8d8b2, 9292b4be, bec6eab0 | Claude 2026-12-03 |
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
-| 12 | Shared state: the open turn becomes one object | BLOCKED | 3bd62bfe, bb506402, d166f598, 41997a98 | |
+| 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
@@ -3439,7 +3439,104 @@ Removing the 16 new end-row keys from the original 225 cases reproduces all Step
 
 The four item commits are `3bd62bfe`, `bb506402`, `d166f598`, `41997a98`.
 
-**Review:**
+**Review:** Claude, 2026-12-03. **APPROVED.** The `BLOCKED` status is resolved below.
+
+**The block was a fault of the step text, and you were right to stop.** Item 4 said that every
+changed id must be caught or accepted, "as its old id was", and gave 66 as the count for the
+assembly folder. That count is of the whole assembly map, 62 methods. Step 9 closed 13 of
+them. In the other 49, 17 of the changed ids were `MISSED` before the rename and are `MISSED`
+after it. The rule the step meant is: **a changed id keeps the outcome its old id had.** You
+applied that rule, kept the 17 as `MISSED`, and did not reclassify anything. That is the
+right result, so nothing is left to redo. The step text had a second wrong number: the
+understanding folder has 50 seeds, not 44 (M45 to M50 came with Step 5).
+
+What I checked, on `8e486205`:
+
+- **Scope.** Outside `tests/` and `docs/` the step changes `voice_runtime/brain.py` and
+  `voice_runtime/open_turn.py`, both in `d166f598` only.
+- **The rename.** `voice_runtime/brain.py` of `d166f598` differs from the file of my own
+  prototype in two things: where the import line stands and which comments moved to the
+  fields. Every changed line that does not contain `_open_turn` is the import, a moved
+  comment, or one closing bracket of a re-indented statement. `OpenTurn` is a slotted
+  dataclass with the 19 fields in constructor order and no methods; it imports `dataclasses`
+  and `TurnRecord`, nothing else. The file went from 11,771 to 11,743 lines and the ratchet
+  baseline follows.
+- **The proof.** Your tool, run from `bb506402` against `d166f598` over the four directories:
+  exit 0, 644 files, 124 renamed places and 19 initial values for `voice_runtime/brain.py`,
+  102 places in 13 test files, six files passed as hand-edited. My own tool (written for the
+  prototype, other code) proves the same 14 files with the same 226 places, and the two
+  mapping files are equal. Run on `bb506402` itself your tool exits 1; over `voice_runtime/`
+  alone the message is `constructor differs` at line 1246. Its tests show all eight refusals
+  the step asks for and the one acceptance.
+- **The constructor, which the tool cannot judge.** The tool accepts that 19 assignments
+  move up to the place of the first one. That is only safe if nothing between the first
+  (line 1246) and the last (line 1638) reads or writes one of them. I checked the old
+  constructor: in that range it calls one method of the brain, `_match_supported`, which
+  touches `_supported_languages` only; no call receives `self` or a bound method; nothing
+  waits. The 19 values are `""`, `False`, `None`, `0` and `[]`. No name of the 19 is built
+  from parts anywhere in `voice_runtime/`, `shared/` or `scripts/`.
+- **Hand-edited files.** I read all six diffs. `cases.py` (assembly, reply) and the seed
+  file change names only; two keyword arguments became `**{"_open_turn.x": …}` because a
+  dotted name cannot be a keyword. The two harness setters now share `set_brain_field`,
+  which resolves `_open_turn.<field>` on the holder and still raises for a name that does
+  not exist. The dialog harness reads the fields from the holder and keeps the recorded
+  keys. The line counts in your table are those of `git diff --numstat`.
+- **Item 1.** The two cases are the ones of the step text. With the 16 new keys taken out of
+  every `end` row, the first 9,914 lines of the new file are the file of `0993ad04`, byte for
+  byte (SHA-256 `eb6556ec…148de3`). The new file (227 cases, 10,014 lines, 7,471,044 bytes,
+  SHA-256 `5cacb255…bdf61`) is byte-identical to the one my prototype recorded. The map
+  changes six rows: three to caught, three to accepted.
+- **Recordings.** `understanding.json`, `assembly.jsonl` and `reply.jsonl` are byte-identical
+  to `0993ad04` at each of the five commits. `dialog.jsonl` changes in `3bd62bfe` only.
+  All four `--check` commands pass (300, 200, 134 and 227 cases). Three record runs of the
+  dialog file with `PYTHONHASHSEED` 0, 1 and 31337 give the committed bytes. `--entered`
+  still names a case for each of the 37 methods.
+- **Mutation ids.** I listed the ids of all four selections on `bb506402` and on `d166f598`
+  and paired them by position. Changed ids: assembly 66 of 1,506, reply 0 of 809, dialog 29
+  of 1,518 (9 of them in `_handle_turn`), understanding 2 of 444. All three maps pair with
+  their old maps without a fault: each row has the new id, the line 28 lower, and the same
+  method, kind and outcome; the files are sorted as the README's rebuild command sorts.
+  One accepted key was re-keyed, `clause-7dc56c2b` to `clause-72eb5f38` (assembly); every
+  key of the four lists is in its folder's list after the rename; the line numbers inside
+  the reasons were lowered by 28 as well. The three README tables are the output of
+  `mutation_table.py`, character for character.
+- **Mutation runs, by me, on `8e486205`.** The command of Step 11 item 5, in eight shards:
+  every shard exits 0; 495 changes, 457 caught, 38 accepted, none MISSED, no timeout. The 66
+  changed assembly ids: 48 caught, 1 accepted, 17 MISSED, each one as the map says. The 2
+  changed understanding ids: caught. The 20 changed dialog ids outside `_handle_turn`: 17
+  caught and 3 MISSED, where the map says 11 and 9 (first remark below).
+- **Seeds.** Understanding 50, assembly 13, reply 13, dialog 15: all caught, none missed,
+  none skipped.
+- **Checks**, in a fresh worktree with no `.env`, alone on the machine. Ordinary phase: 10,455
+  passed, 28 skipped, 0 failed, 592 s. Timing phase: 192 passed on the first attempt, 294 s.
+  `docs/TESTING.md` gives the same total, 10,675. The 11 new tests are the nine of the proof
+  tool and the two dialog cases.
+
+Four remarks. None of them blocks the step.
+
+1. **Six rows of the dialog map say `MISSED` for a change the cases now catch.** They are
+   in three of the 36 methods that are not closed: `drop-assign-7cb42550`
+   (`_record_late_workflow_correction`), `drop-assign-c86b79be` and `drop-assign-439906ef`
+   (`_answer_hearing_probe`), `drop-assign-ecc093ff`, `drop-assign-52c7f883` and
+   `drop-assign-6fd8028c` (`_handle_workflow`). Each deletes an assignment to an open-turn
+   field that the `end` row has held since item 1. The step allowed such rows to stay, and
+   the error is on the safe side. I measured the 29 changed ids only; more rows of those
+   methods may be caught now. The step that closes a method rebuilds its rows.
+2. **The proof tool is written for this rename.** `voice_runtime/brain.py`,
+   `ConversationBrain` and `OpenTurn` are constants in it, and for an annotated assignment it
+   does not test that the initial value is a literal; it compares the value with the
+   field's default as syntax. For the next group of attributes it has to be given the
+   class, the holder and that test. That is work for the step that moves the next group.
+3. **`tests/golden/brain/README.md` still names `_open_turn_text` and `_open_turn_record`** in
+   two sentences (lines 179 and 193). The tool reads Python files only. Correct the two
+   sentences in the next step that touches that folder.
+4. **Your observation on the 19 fields** is noted in "Deferred work": the eight
+   `pending_*` fields are always written together, as one saved copy of the workflow
+   question, and `text` is set before `record` exists.
+
+**Step 13 needs the owner.** It may start only when the owner has deployed Step 6 and has
+placed an export of `turn_understanding` events from real calls in the workspace. Its text is
+below, unchanged. Do not start it without that export.
 
 ---
 
@@ -3630,10 +3727,17 @@ step when its turn comes.
   (`tests/golden/dialog/mutation_map.tsv`): 225 in the workflow step (191 of them in
   `_handle_workflow`), 92 after the workflow closed, 45 in call control and hand-off, 82 in
   hold and presence, 42 in the tools, 18 in the two small methods of the turn. Each is closed
-  by the step that first changes the method in a way no proof covers.
+  by the step that first changes the method in a way no proof covers. The map still has the
+  numbers of Step 11 for these methods; since Step 12 item 1 at least six of the 504 are
+  caught (Step 12 review, first remark).
 - **More state groups.** Step 12 turns the 19 open-turn attributes into one object and
   leaves a tool that proves such a rename. The next groups for the same tool: the pending
   workflow question (eight attributes that are saved into the open turn one by one), the
   reply being played, the speech episode. After the pending question is an object too, the
   eight save and eight restore assignments can become one copy each; that is a change, not
   a rename, and needs the methods that hold them closed first.
+  Two notes from Step 12. Codex confirms that the eight `pending_*` fields of `OpenTurn` are
+  always written together, and that `text` is set at dispatch before `record` exists, so a
+  rollback has to keep that interval. And the proof tool names `ConversationBrain`,
+  `voice_runtime/brain.py` and `OpenTurn` as constants and does not test that an annotated
+  initial value is a literal; the step that moves the next group gives it both.
