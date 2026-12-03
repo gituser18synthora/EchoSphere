@@ -45,7 +45,7 @@ class VirtualLoop(asyncio.SelectorEventLoop):
         task = asyncio.Task(coro, loop=loop, **kwargs)
         ordinal = len(self.tasks) + 1
         self.tasks[task] = ordinal
-        self.note("task.create", ordinal, coro.__qualname__)
+        self.note("task.create", ordinal, getattr(coro, "__qualname__", type(coro).__name__))
 
         def finished(task):
             outcome = "cancelled" if task.cancelled() else "done"
