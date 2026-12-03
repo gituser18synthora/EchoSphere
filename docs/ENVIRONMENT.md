@@ -189,6 +189,7 @@ variable derived from the name; raw credentials are rejected by the API.
 | `VOICE_WORKER_PORT` | `9002` | Worker HTTP/WebSocket port. |
 | `VOICE_PUBLIC_WS_BASE` | empty | Public `ws://`/`wss://` base for browser test calls; empty derives it from the page (same origin over HTTPS, `host:VOICE_WORKER_PORT` over HTTP). |
 | `VOICE_WORKER_CONCURRENCY` | `20` | Maximum concurrent sessions admitted by the worker. |
+| `OPENBLAS_NUM_THREADS` | `1` (set by `voice_runtime` when unset) | Threads of the OpenBLAS library inside numpy/scipy. One per core by default, which only burns CPU on the call path (idle workers busy-wait after every call). Read once at process start, so override it in the service environment, not in `.env`. |
 | `VOICE_SESSION_TIMEOUT` | `900` | Inactive session timeout in seconds. |
 | `MAX_CALL_DURATION` | `3600` | Hard call-duration limit in seconds. |
 | `DEFAULT_SILENCE_TIMEOUT` | `12` | Default silence timeout in seconds. |
