@@ -1742,39 +1742,15 @@ class ConversationBrain(FrameProcessor):
             return
 
         if isinstance(frame, StartFrame):
-            # The transport's client-connected handler can fire speak_greeting
-            # before the StartFrame has propagated (cold start) — frames pushed
-            # that early are dropped by pipecat, so the greeting is held here.
-            self._pipeline_started = True
-            await self.push_frame(frame, direction)
-            if self._pending_greeting:
-                self._pending_greeting = False
-                self._generation = self.create_task(self._open_session())
+            await self._on_pipeline_start(frame, direction)
             return
 
         if isinstance(frame, InterimTranscriptionFrame):
-            # Partial STT results feed the live client UI only: they never
-            # become segments, turns, LLM work, stored history, intent routing
-            # or billable usage — the final covering the same audio carries the
-            # billable duration. They are retained here purely as a
-            # transcript-stability reference for the quality gate.
-            text = (frame.text or "").strip()
-            if not self._closing and text:
-                if interim_is_stability_reference(frame):
-                    self._interim_texts.append(text)
-                    del self._interim_texts[:-8]
-                await self._notify_client(
-                    {"type": "partial_transcript", "text": text}
-                )
+            await self._on_interim_transcription(frame, direction)
             return
 
         if isinstance(frame, STTEagerEndOfTurnFrame):
-            # Provider predicts end of turn: begin speculative orchestration
-            # for the likely-final transcript so the decision overlaps the
-            # provider's confirmation window. Never produces audio — the turn
-            # commits only on the final TranscriptionFrame.
-            if not self._closing and frame.text and not self._bot_speaking:
-                self._start_decision_prefetch(text_override=frame.text)
+            await self._on_stt_eager_end_of_turn(frame, direction)
             return
 
         if isinstance(frame, STTTurnResumedFrame):
@@ -1791,21 +1767,11 @@ class ConversationBrain(FrameProcessor):
             return
 
         if isinstance(frame, GreetingPlayedFrame):
-            opening = self._opening_greeting
-            if (opening and frame.marker == opening["marker"]
-                    and opening["audio_seen"] and not opening["interrupted"]
-                    and not opening["failed"]):
-                opening["heard"] = True
-                self._recorder.add_event("opening_greeting_heard", marker=frame.marker)
+            await self._on_greeting_played(frame, direction)
             return
 
         if isinstance(frame, WorkflowClosingPlayedFrame):
-            pending = self._pending_workflow_close
-            if pending is not None and frame.token == pending[0] and not self._closing:
-                if self._workflow_close_task is None:
-                    self._workflow_close_task = self.create_task(
-                        self._finish_workflow_close(pending)
-                    )
+            await self._on_workflow_closing_played(frame, direction)
             return
 
         if isinstance(frame, TranscriptionFrame):
@@ -1815,448 +1781,31 @@ class ConversationBrain(FrameProcessor):
             self._track_stt_usage(frame)
 
         if self._closing:
-            # Disconnect has started: STT events must not produce responses,
-            # and a barge-in must not cancel the goodbye/stop already queued.
-            if isinstance(frame, TranscriptionFrame):
-                self._recorder.add_event(
-                    "post_hangup_transcript_dropped", text=frame.text
-                )
-                return
-            if isinstance(
-                frame,
-                (InterruptionFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame),
-            ):
-                return
-            await self.push_frame(frame, direction)
+            await self._on_frame_while_closing(frame, direction)
             return
 
         if isinstance(frame, VADUserStartedSpeakingFrame):
-            self._pending_missing_stt_generation = None
-            self._transcript_timing.speech_started(frame.timestamp, frame.start_secs)
-            self._physical_speech_active = True
-            self._vad_episode += 1
-            self._vad_started_at = time.monotonic()
-            self._last_vad_started_at = self._vad_started_at
-            self._smart_turn_closed = False
-            await self._on_physical_speech_resumed()
-            await self.push_frame(frame, direction)
+            await self._on_vad_speech_started(frame, direction)
             return
 
         if isinstance(frame, VADUserStoppedSpeakingFrame):
-            self._transcript_timing.speech_stopped()
-            self._physical_speech_active = False
-            self._last_vad_stopped_at = time.monotonic()
-            self._last_vad_stop_secs = max(0.0, float(getattr(frame, "stop_secs", 0.0) or 0.0))
-            if self._vad_started_at is not None:
-                # Physical speech duration of the segment whose final is
-                # about to arrive — evidence for the caller-level record.
-                self._last_vad_speech_s = round(
-                    time.monotonic() - self._vad_started_at, 2
-                )
-                self._vad_started_at = None
-            if self._turn_active and self._pending_segments and self._episode_final_in():
-                # The caller paused with this episode's final already in hand
-                # (the STT's endpointing beat the VAD stop): the Smart Turn
-                # inference and the dispatch are still ahead — overlap them.
-                # A prefetch already running for this text is kept.
-                self._start_decision_prefetch()
-            await self.push_frame(frame, direction)
+            await self._on_vad_speech_stopped(frame, direction)
             return
 
         if isinstance(frame, (InterruptionFrame, UserStartedSpeakingFrame)):
-            self._cancel_workflow_close("caller_interruption")
-            self._pending_missing_stt_generation = None
-            # One PHYSICAL speech start arrives as up to two frames of
-            # DIFFERENT types (InterruptionFrame + UserStartedSpeakingFrame
-            # within moments). The first one owns the barge-in bookkeeping;
-            # its complementary twin is suppressed so it can never log a
-            # second barge_in, cancel a fresh generation, or touch the
-            # identifier buffer twice. A frame of a type already seen in the
-            # episode is a NEW physical start (a caller resuming/interrupting
-            # again), as is anything after a stop or past the window.
-            now = time.monotonic()
-            frame_kind = type(frame).__name__
-            duplicate_start = (
-                self._speech_start_open
-                and now - self._speech_start_at <= _SPEECH_START_DEDUP_WINDOW
-                and frame_kind not in self._speech_start_kinds
-            )
-            if duplicate_start:
-                self._speech_start_kinds.add(frame_kind)
-            else:
-                self._speech_start_serial += 1
-                self._speech_start_kinds = {frame_kind}
-                if self._latency.speech_marks_stale():
-                    # A turn the VAD did not open (transcript-confirmed
-                    # barge-in, speech under Silero's threshold): the tracker
-                    # must not carry the previous turn's marks and verdict.
-                    self._latency.mark_speech_started()
-            self._speech_start_open = True
-            self._speech_start_at = now
-            # Voice activity: the silence ladder waits while the caller is
-            # (possibly) speaking; it re-arms at the stop if nothing accepted
-            # arrived, without treating unconfirmed audio as presence.
-            self._disarm_silence_timer()
-            if isinstance(frame, UserStartedSpeakingFrame):
-                if not self._physical_speech_active and not self._transcript_timing.episode_active:
-                    self._transcript_timing.speech_started()
-                self._turn_active = True
-                if self._held_multiword:
-                    # A confirmed interruption may reclaim held text only
-                    # from this same speech episode; older held text was
-                    # never confirmed as the caller's and is discarded.
-                    await self._reclaim_held_for_confirmed_barge_in()
-            # The caller resumed speaking: whatever is buffered belongs to the
-            # SAME utterance — hold it (cancel any scheduled finalization) so
-            # the closed turn runs once, with the full text.
-            await self._cancel_finalize()
-            if duplicate_start:
-                self._recorder.add_event(
-                    "barge_in_duplicate_suppressed",
-                    frame=type(frame).__name__,
-                )
-                await self.push_frame(frame, direction)
-                if isinstance(frame, UserStartedSpeakingFrame):
-                    self._start_backchannel_monitor()
-                return
-            # Distinguish a real barge-in from a caller who was only pausing.
-            # If a turn is in flight but NO audio of its reply has reached the
-            # caller yet, they cannot be interrupting anything — they are
-            # finishing the thought the adaptive endpoint answered a moment too
-            # early. Rewind that turn so the completed utterance runs once,
-            # instead of leaving a fragment in history and treating the rest as
-            # a second turn. Once the reply has actually been heard, this is a
-            # genuine interruption and the turn stands.
-            # A flow with the answer contract: the reply to a workflow turn
-            # that the caller cut in its first moments. They were still
-            # finishing their answer ("हाँ, …अब installation चाहिए": the "हाँ"
-            # was answered at once and the rest landed on the next question,
-            # which it then "answered" — a consent nobody gave, LOCAL voice
-            # runs 2026-11-26). Nothing of the new question was heard, so the
-            # words belong to the previous one: the turn is rewound and read
-            # again together with them, exactly like a reply that had not
-            # started to play.
-            early_cut = False
-            if isinstance(frame, UserStartedSpeakingFrame) and self._reply_audio_started:
-                kept, self._early_cut_turn = self._early_cut_turn, None
-                if (
-                    self._flow_answer_contract and self._completed_workflow is None
-                    and self._reply_cut_early()
-                ):
-                    if self._open_turn_text is None and kept is not None:
-                        self._open_turn_text, self._open_turn_record = kept["text"], kept["record"]
-                        self._open_turn_workflow = kept["workflow"]
-                        if self._open_turn_semantic_snapshot is None:
-                            self._open_turn_semantic_snapshot = kept["snapshot"]
-                    early_cut = bool(
-                        self._open_turn_text is not None
-                        and self._open_turn_workflow is not None
-                        and self._open_turn_workflow_committed
-                        and not self._open_turn_workflow_side_effects
-                    )
-            unheard_reply_pending = (
-                isinstance(frame, UserStartedSpeakingFrame)
-                and self._open_turn_text is not None
-                # The turn that COMPLETED a workflow is never rewound (its
-                # outcome is committed). A follow-up turn after the closing
-                # line is ordinary speech: a caller still talking when its
-                # reply is being prepared is finishing that thought, and the
-                # whole of it must be answered — not the last fragment (a flow
-                # that declares ``closingFollowups``; others keep the rule
-                # they had: nothing is merged once a workflow has completed).
-                and (
-                    self._completed_workflow is None
-                    or (self._open_turn_workflow is None
-                        and self._closing_followup_limit is not None)
-                )
-                and (not self._reply_audio_started or early_cut)
-                and (self._generation_in_flight() or self._unheard_reply_merge_window_open()
-                     or early_cut)
-            )
-            # Continuation or a new turn? A caller who resumes within the
-            # pause window (plus slack) is finishing the thought we answered
-            # too early; after a longer silence the new speech is a separate
-            # turn, and the unheard reply is dropped instead of the turn
-            # being rewound — otherwise every utterance spoken before the
-            # bot's first audio kept merging into the previous one.
-            gap = self._gap_since_last_speech()
-            continuation = gap is None or gap <= self._continuation_gap_s
-            # A workflow turn whose engine step has not committed yet holds
-            # the caller's answer nowhere but in its text: superseding it
-            # would drop the answer and leave the flow at the same ask (live
-            # cv_0f224432545d 2026-10-23: "haan, main customer ke location
-            # par pahuncha tha" superseded 70 ms after its decision, the ask
-            # repeated eight times). Such a turn is merged whatever the gap.
-            uncommitted_workflow_turn = (
-                unheard_reply_pending
-                and self._active_workflow is not None
-                and not self._open_turn_workflow_committed
-            )
-            if uncommitted_workflow_turn and not continuation:
-                self._recorder.add_event(
-                    "unheard_turn_merged_uncommitted",
-                    gap_s=None if gap is None else round(gap, 2),
-                    workflow=self._active_workflow,
-                )
-            # A workflow turn that DID commit, in a flow that declares answer
-            # options: its reply asked the next question, and not a sound of
-            # it was played. Left standing, the caller's next words answered
-            # a question they never heard (DEMO 2026-11-25, cv_91ba7fb4364a:
-            # the second "haan ji" of the pickup answered "did the technician
-            # come?", and the purpose line was never spoken). Whatever the
-            # gap, the caller is still answering what they last HEARD: the
-            # turn is rewound and both utterances are read together. A turn
-            # that ran an action is never rewound.
-            unheard_committed_turn = (
-                unheard_reply_pending
-                and not continuation
-                and not uncommitted_workflow_turn
-                and self._flow_answer_contract
-                and self._open_turn_workflow is not None
-                and self._open_turn_workflow_committed
-                and not self._open_turn_workflow_side_effects
-            )
-            if unheard_committed_turn:
-                self._recorder.add_event(
-                    "unheard_turn_merged_committed",
-                    gap_s=None if gap is None else round(gap, 2),
-                    workflow=self._open_turn_workflow[0],
-                )
-            if early_cut and unheard_reply_pending:
-                self._recorder.add_event(
-                    "early_cut_turn_merged", played_s=round(self._reply_played_seconds(), 2),
-                    workflow=self._open_turn_workflow[0],
-                )
-                # The cut reply asked nothing: it is neither heard nor "unheard
-                # and to be repeated" — the rewound turn produces it afresh.
-                for node in self._reply_nodes:
-                    if node in self._heard_nodes:
-                        self._heard_nodes.remove(node)
-                self._begin_reply_tracking()
-            resumed_before_reply = unheard_reply_pending and (
-                continuation or uncommitted_workflow_turn or unheard_committed_turn or early_cut
-            )
-            superseded_unheard = unheard_reply_pending and not resumed_before_reply
-            # Claim the turn's markers NOW, before any await: the generation
-            # may finish (and clear them) while the cancel below is pending.
-            claimed = self._claim_open_turn() if unheard_reply_pending else None
-            if not resumed_before_reply and (
-                self._bot_speaking or self._reply_audio_started
-            ) and not self._backchannel_active:
-                # A genuine interruption of audible speech: the policy records
-                # it, and the cancelled generation below guarantees no stale
-                # reply continues past this point. A caller talking over the
-                # bot's own BACKCHANNEL is the expected outcome, never an
-                # interruption.
-                if self._policy is not None:
-                    self._policy.interruption_detected = True
-                self._recorder.add_event("barge_in", during_bot_audio=True)
-                self._interrupted_reply = self._last_bot_reply or None
-                self._on_reply_interrupted()
-            if superseded_unheard:
-                self._supersede_unheard_reply(claimed, gap)
-            # Also cancel a queued greeting before its first audio. Ordinary
-            # barge-in bookkeeping above intentionally applies only to audio
-            # that started, but the pickup collision can precede that frame.
-            self._interrupt_opening_greeting()
-            await self._cancel_generation(
-                "late_transcript_merge" if resumed_before_reply
-                else "superseded_by_new_turn" if superseded_unheard
-                else "barge_in"
-            )
-            if resumed_before_reply:
-                await self._rollback_open_turn(claimed)
-            await self.push_frame(frame, direction)
-            # A barge-in during a transfer/stop announcement must not lose the
-            # control event — the caller already asked for it.
-            await self._flush_pending_controls()
-            if isinstance(frame, UserStartedSpeakingFrame):
-                # The caller holds the floor: watch for a long explanation
-                # that deserves a sparse "hmm/ji" backchannel.
-                self._start_backchannel_monitor()
+            await self._on_user_started_speaking(frame, direction)
             return
 
         if isinstance(frame, UserStoppedSpeakingFrame):
-            if not self._physical_speech_active:
-                self._transcript_timing.speech_stopped()
-            # Real end-of-turn (VAD stop + the pause window). Straggler finals
-            # for the tail of the utterance arrive DURING that window, so the
-            # debounce only has work to do when one landed just now; otherwise
-            # the utterance has settled and waiting again is pure dead time.
-            self._speech_start_open = False
-            was_active, self._turn_active = self._turn_active, False
-            self._last_turn_closed_at = time.monotonic()
-            await self._stop_backchannel_monitor()
-            await self.push_frame(frame, direction)
-            if not self._pending_segments:
-                # Speech that produced no accepted transcript (noise, a
-                # recording notice, a foreign hallucination): the caller has
-                # not shown up, so the ladder resumes where it was.
-                if not await self._resume_missing_stt_final():
-                    self._arm_silence_timer()
-                if self._suspect_in_turn or self._announcement_in_turn:
-                    # The turn's only speech was judged background or was a
-                    # recording notice: if its audio had cut the reply (a
-                    # barge-in confirmed before the text was known), the
-                    # reply resumes now that the turn has closed. The notice's
-                    # final usually lands INSIDE the pause window, when the
-                    # turn is still open and the resume above had to wait.
-                    self._suspect_in_turn = False
-                    self._announcement_in_turn = False
-                    await self._maybe_resume_interrupted_reply()
-            self._suspect_in_turn = False
-            self._announcement_in_turn = False
-            if self._smart_turn_says_complete() and (was_active or not self._bot_speaking):
-                # Smart Turn closed the turn with a confident COMPLETE verdict.
-                # With THIS speech episode's final in hand there is nothing
-                # left to wait for. Without it — older buffered text does not
-                # count: dispatching "…call" at the close while "karke bahut
-                # ulta seedha bola" was 36 ms away split one sentence into
-                # two turns (live cv_2d1119054a92 2026-10-23) — the final
-                # dispatches the moment it lands, bounded by
-                # _SMART_TURN_FINAL_WAIT_S for whatever is already buffered.
-                if self._pending_segments and self._episode_final_in():
-                    await self._smart_turn_short_circuit()
-                else:
-                    self._smart_turn_closed = True
-                    if self._pending_segments:
-                        await self._schedule_finalize(_SMART_TURN_FINAL_WAIT_S)
-                return
-            if (
-                self._pending_segments
-                and not self._finalize_pending()
-                and (was_active or not self._bot_speaking)
-            ):
-                # A finalize already armed by the adaptive endpoint is left
-                # alone: turn close carries no newer information than the final
-                # that armed it, and re-arming here would only ever push the
-                # answer LATER than the endpoint we already chose. A turn that
-                # never OPENED (an unconfirmed backchannel while the bot is
-                # audibly speaking — providers with server-side turn detection
-                # close such turns themselves) stays held until the bot
-                # finishes; a confirmed turn always dispatches.
-                await self._schedule_finalize(self._settled_grace())
+            await self._on_user_stopped_speaking(frame, direction)
             return
 
         if isinstance(frame, BotStartedSpeakingFrame):
-            if self._backchannel_active and self._generation_in_flight():
-                # A reply was dispatched while the backchannel audio was still
-                # queued: from here on this IS the reply speaking.
-                self._end_backchannel_window()
-            if self._backchannel_active:
-                # Our own mid-caller-turn backchannel: it is not the reply, so
-                # it must not close the latency measurement or flip the
-                # barge-in/merge discriminator.
-                self._bot_speaking = True
-                await self.push_frame(frame, direction)
-                return
-            # First audio of the reply reached the wire: this is the moment the
-            # caller stops waiting, so it closes the turn's latency measurement.
-            self._reply_audio_started = True
-            self._bot_speaking = True
-            self._open_turn_completed_at = None
-            if not self._generation_in_flight():
-                # The turn's reply is audible now: speech from here is a
-                # barge-in of THIS reply, never a merge into the turn that
-                # produced it. (While the generation still streams, the
-                # markers stay for the straggler-final merge.) A flow with
-                # the answer contract keeps them aside for the reply's first
-                # moments (see ``early_cut``).
-                self._early_cut_turn = (
-                    {"text": self._open_turn_text, "record": self._open_turn_record,
-                     "workflow": self._open_turn_workflow,
-                     "snapshot": self._open_turn_semantic_snapshot}
-                    if self._flow_answer_contract and self._open_turn_text is not None
-                    and self._open_turn_workflow is not None else None
-                )
-                self._open_turn_text = self._open_turn_record = None
-                self._open_turn_workflow = None
-            if self._last_buffered_final is not None:
-                # A new audible reply is a question boundary. The previous
-                # caller episode may no longer admit an overlapping tail.
-                self._last_buffered_final["caller_confirmed"] = False
-            if self._held_multiword:
-                # A new reply is starting (a silence prompt, a workflow step):
-                # speech held from the previous reply is stale now.
-                await self._discard_held_multiword("stale_new_reply")
-            if self._reply_audio_started_at is None:
-                self._reply_audio_started_at = time.monotonic()
-            opening = self._opening_greeting
-            if opening and opening["marker"] == self._reply_marker and not opening["interrupted"]:
-                opening["audio_seen"] = True
-            self._disarm_silence_timer()
-            self._interrupted_reply = None
-            self._latency.mark_bot_started_speaking()
-            await self._report_latency()
-            await self.push_frame(frame, direction)
+            await self._on_bot_started_speaking(frame, direction)
             return
 
         if isinstance(frame, BotStoppedSpeakingFrame):
-            if not self._backchannel_active:
-                self._recorder.add_event("bot_audio_end", audio_end_ts=time.time())
-            self._bot_speaking = False
-            if self._backchannel_active:
-                self._end_backchannel_window()
-            else:
-                self._latency.mark_bot_stopped_speaking()
-                if self._reply_tts_complete:
-                    # Synthesis finished earlier and the audio has now played
-                    # out: the caller heard the whole reply.
-                    self._mark_reply_heard()
-                if not self._generation_in_flight():
-                    # The reply is no longer audible (played out, or cut by
-                    # the barge-in that set _interrupted_reply moments ago).
-                    # Speech that starts from here opens a NEW turn: it must
-                    # not be logged as a barge-in of this reply nor mark the
-                    # already-heard reply as interrupted, which made a later
-                    # recording-notice rejection re-speak it. A gap while the
-                    # generation still streams is not the end of the reply.
-                    self._reply_audio_started = False
-            await self.push_frame(frame, direction)
-            await self._flush_pending_controls()
-            if self._suspects_held_during_bot_audio:
-                # Background-suspect segments heard while this reply played
-                # are NOT dispatched now (the pre-guard behaviour answered
-                # them the moment the bot fell quiet). They stay in the
-                # suspect buffer: the caller repeating themselves reconfirms,
-                # anything else goes to the no-response ladder below.
-                self._recorder.add_event(
-                    "background_suspect_not_dispatched",
-                    segments=self._suspects_held_during_bot_audio,
-                )
-                self._suspects_held_during_bot_audio = 0
-                # A short answer among them ("हाँ" over the last words of the
-                # question) gets that question again at once, where the flow
-                # declares answer options — not six seconds of silence and
-                # "can you hear me?".
-                newest = self._suspect_segments[-1] if self._suspect_segments else None
-                if newest and newest.get("during_bot_audio"):
-                    self._reask_after_quiet_answer(str(newest.get("text") or ""))
-            if self._held_multiword:
-                # Unconfirmed multi-word speech heard during this reply is
-                # NOT dispatched now: the caller has this long to continue
-                # with the bot quiet, else it is discarded.
-                self._start_held_continuation_timer()
-            if (
-                self._pending_segments
-                and not self._turn_active
-                and not self._finalize_pending()
-            ):
-                if self._drop_filler_only_held_text():
-                    return
-                if self._held_segment_guard and self._drop_stale_held_short_text():
-                    return
-                # Segments held while the bot was audibly speaking (below the
-                # barge-in word threshold) get their turn now that the caller
-                # has heard the reply out. They settled while the bot spoke,
-                # so the settled grace applies — the full finalize grace here
-                # was pure dead time on every held backchannel.
-                await self._schedule_finalize(self._settled_grace())
-            else:
-                # The bot fell quiet with nothing in hand: from here the
-                # caller's silence is measured.
-                if not await self._resume_missing_stt_final():
-                    self._arm_silence_timer()
+            await self._on_bot_stopped_speaking(frame, direction)
             return
 
         if isinstance(frame, TranscriptionFrame):
@@ -2264,6 +1813,493 @@ class ConversationBrain(FrameProcessor):
             return
 
         await self.push_frame(frame, direction)
+
+    async def _on_pipeline_start(self, frame: Frame, direction: FrameDirection):
+        # The transport's client-connected handler can fire speak_greeting
+        # before the StartFrame has propagated (cold start) — frames pushed
+        # that early are dropped by pipecat, so the greeting is held here.
+        self._pipeline_started = True
+        await self.push_frame(frame, direction)
+        if self._pending_greeting:
+            self._pending_greeting = False
+            self._generation = self.create_task(self._open_session())
+
+    async def _on_interim_transcription(self, frame: Frame, direction: FrameDirection):
+        # Partial STT results feed the live client UI only: they never
+        # become segments, turns, LLM work, stored history, intent routing
+        # or billable usage — the final covering the same audio carries the
+        # billable duration. They are retained here purely as a
+        # transcript-stability reference for the quality gate.
+        text = (frame.text or "").strip()
+        if not self._closing and text:
+            if interim_is_stability_reference(frame):
+                self._interim_texts.append(text)
+                del self._interim_texts[:-8]
+            await self._notify_client(
+                {"type": "partial_transcript", "text": text}
+            )
+
+    async def _on_stt_eager_end_of_turn(self, frame: Frame, direction: FrameDirection):
+        # Provider predicts end of turn: begin speculative orchestration
+        # for the likely-final transcript so the decision overlaps the
+        # provider's confirmation window. Never produces audio — the turn
+        # commits only on the final TranscriptionFrame.
+        if not self._closing and frame.text and not self._bot_speaking:
+            self._start_decision_prefetch(text_override=frame.text)
+
+    async def _on_greeting_played(self, frame: Frame, direction: FrameDirection):
+        opening = self._opening_greeting
+        if (opening and frame.marker == opening["marker"]
+                and opening["audio_seen"] and not opening["interrupted"]
+                and not opening["failed"]):
+            opening["heard"] = True
+            self._recorder.add_event("opening_greeting_heard", marker=frame.marker)
+
+    async def _on_workflow_closing_played(self, frame: Frame, direction: FrameDirection):
+        pending = self._pending_workflow_close
+        if pending is not None and frame.token == pending[0] and not self._closing:
+            if self._workflow_close_task is None:
+                self._workflow_close_task = self.create_task(
+                    self._finish_workflow_close(pending)
+                )
+
+    async def _on_frame_while_closing(self, frame: Frame, direction: FrameDirection):
+        # Disconnect has started: STT events must not produce responses,
+        # and a barge-in must not cancel the goodbye/stop already queued.
+        if isinstance(frame, TranscriptionFrame):
+            self._recorder.add_event(
+                "post_hangup_transcript_dropped", text=frame.text
+            )
+            return
+        if isinstance(
+            frame,
+            (InterruptionFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame),
+        ):
+            return
+        await self.push_frame(frame, direction)
+
+    async def _on_vad_speech_started(self, frame: Frame, direction: FrameDirection):
+        self._pending_missing_stt_generation = None
+        self._transcript_timing.speech_started(frame.timestamp, frame.start_secs)
+        self._physical_speech_active = True
+        self._vad_episode += 1
+        self._vad_started_at = time.monotonic()
+        self._last_vad_started_at = self._vad_started_at
+        self._smart_turn_closed = False
+        await self._on_physical_speech_resumed()
+        await self.push_frame(frame, direction)
+
+    async def _on_vad_speech_stopped(self, frame: Frame, direction: FrameDirection):
+        self._transcript_timing.speech_stopped()
+        self._physical_speech_active = False
+        self._last_vad_stopped_at = time.monotonic()
+        self._last_vad_stop_secs = max(0.0, float(getattr(frame, "stop_secs", 0.0) or 0.0))
+        if self._vad_started_at is not None:
+            # Physical speech duration of the segment whose final is
+            # about to arrive — evidence for the caller-level record.
+            self._last_vad_speech_s = round(
+                time.monotonic() - self._vad_started_at, 2
+            )
+            self._vad_started_at = None
+        if self._turn_active and self._pending_segments and self._episode_final_in():
+            # The caller paused with this episode's final already in hand
+            # (the STT's endpointing beat the VAD stop): the Smart Turn
+            # inference and the dispatch are still ahead — overlap them.
+            # A prefetch already running for this text is kept.
+            self._start_decision_prefetch()
+        await self.push_frame(frame, direction)
+
+    async def _on_user_started_speaking(self, frame: Frame, direction: FrameDirection):
+        self._cancel_workflow_close("caller_interruption")
+        self._pending_missing_stt_generation = None
+        # One PHYSICAL speech start arrives as up to two frames of
+        # DIFFERENT types (InterruptionFrame + UserStartedSpeakingFrame
+        # within moments). The first one owns the barge-in bookkeeping;
+        # its complementary twin is suppressed so it can never log a
+        # second barge_in, cancel a fresh generation, or touch the
+        # identifier buffer twice. A frame of a type already seen in the
+        # episode is a NEW physical start (a caller resuming/interrupting
+        # again), as is anything after a stop or past the window.
+        now = time.monotonic()
+        frame_kind = type(frame).__name__
+        duplicate_start = (
+            self._speech_start_open
+            and now - self._speech_start_at <= _SPEECH_START_DEDUP_WINDOW
+            and frame_kind not in self._speech_start_kinds
+        )
+        if duplicate_start:
+            self._speech_start_kinds.add(frame_kind)
+        else:
+            self._speech_start_serial += 1
+            self._speech_start_kinds = {frame_kind}
+            if self._latency.speech_marks_stale():
+                # A turn the VAD did not open (transcript-confirmed
+                # barge-in, speech under Silero's threshold): the tracker
+                # must not carry the previous turn's marks and verdict.
+                self._latency.mark_speech_started()
+        self._speech_start_open = True
+        self._speech_start_at = now
+        # Voice activity: the silence ladder waits while the caller is
+        # (possibly) speaking; it re-arms at the stop if nothing accepted
+        # arrived, without treating unconfirmed audio as presence.
+        self._disarm_silence_timer()
+        if isinstance(frame, UserStartedSpeakingFrame):
+            if not self._physical_speech_active and not self._transcript_timing.episode_active:
+                self._transcript_timing.speech_started()
+            self._turn_active = True
+            if self._held_multiword:
+                # A confirmed interruption may reclaim held text only
+                # from this same speech episode; older held text was
+                # never confirmed as the caller's and is discarded.
+                await self._reclaim_held_for_confirmed_barge_in()
+        # The caller resumed speaking: whatever is buffered belongs to the
+        # SAME utterance — hold it (cancel any scheduled finalization) so
+        # the closed turn runs once, with the full text.
+        await self._cancel_finalize()
+        if duplicate_start:
+            self._recorder.add_event(
+                "barge_in_duplicate_suppressed",
+                frame=type(frame).__name__,
+            )
+            await self.push_frame(frame, direction)
+            if isinstance(frame, UserStartedSpeakingFrame):
+                self._start_backchannel_monitor()
+            return
+        # Distinguish a real barge-in from a caller who was only pausing.
+        # If a turn is in flight but NO audio of its reply has reached the
+        # caller yet, they cannot be interrupting anything — they are
+        # finishing the thought the adaptive endpoint answered a moment too
+        # early. Rewind that turn so the completed utterance runs once,
+        # instead of leaving a fragment in history and treating the rest as
+        # a second turn. Once the reply has actually been heard, this is a
+        # genuine interruption and the turn stands.
+        # A flow with the answer contract: the reply to a workflow turn
+        # that the caller cut in its first moments. They were still
+        # finishing their answer ("हाँ, …अब installation चाहिए": the "हाँ"
+        # was answered at once and the rest landed on the next question,
+        # which it then "answered" — a consent nobody gave, LOCAL voice
+        # runs 2026-11-26). Nothing of the new question was heard, so the
+        # words belong to the previous one: the turn is rewound and read
+        # again together with them, exactly like a reply that had not
+        # started to play.
+        early_cut = False
+        if isinstance(frame, UserStartedSpeakingFrame) and self._reply_audio_started:
+            kept, self._early_cut_turn = self._early_cut_turn, None
+            if (
+                self._flow_answer_contract and self._completed_workflow is None
+                and self._reply_cut_early()
+            ):
+                if self._open_turn_text is None and kept is not None:
+                    self._open_turn_text, self._open_turn_record = kept["text"], kept["record"]
+                    self._open_turn_workflow = kept["workflow"]
+                    if self._open_turn_semantic_snapshot is None:
+                        self._open_turn_semantic_snapshot = kept["snapshot"]
+                early_cut = bool(
+                    self._open_turn_text is not None
+                    and self._open_turn_workflow is not None
+                    and self._open_turn_workflow_committed
+                    and not self._open_turn_workflow_side_effects
+                )
+        unheard_reply_pending = (
+            isinstance(frame, UserStartedSpeakingFrame)
+            and self._open_turn_text is not None
+            # The turn that COMPLETED a workflow is never rewound (its
+            # outcome is committed). A follow-up turn after the closing
+            # line is ordinary speech: a caller still talking when its
+            # reply is being prepared is finishing that thought, and the
+            # whole of it must be answered — not the last fragment (a flow
+            # that declares ``closingFollowups``; others keep the rule
+            # they had: nothing is merged once a workflow has completed).
+            and (
+                self._completed_workflow is None
+                or (self._open_turn_workflow is None
+                    and self._closing_followup_limit is not None)
+            )
+            and (not self._reply_audio_started or early_cut)
+            and (self._generation_in_flight() or self._unheard_reply_merge_window_open()
+                 or early_cut)
+        )
+        # Continuation or a new turn? A caller who resumes within the
+        # pause window (plus slack) is finishing the thought we answered
+        # too early; after a longer silence the new speech is a separate
+        # turn, and the unheard reply is dropped instead of the turn
+        # being rewound — otherwise every utterance spoken before the
+        # bot's first audio kept merging into the previous one.
+        gap = self._gap_since_last_speech()
+        continuation = gap is None or gap <= self._continuation_gap_s
+        # A workflow turn whose engine step has not committed yet holds
+        # the caller's answer nowhere but in its text: superseding it
+        # would drop the answer and leave the flow at the same ask (live
+        # cv_0f224432545d 2026-10-23: "haan, main customer ke location
+        # par pahuncha tha" superseded 70 ms after its decision, the ask
+        # repeated eight times). Such a turn is merged whatever the gap.
+        uncommitted_workflow_turn = (
+            unheard_reply_pending
+            and self._active_workflow is not None
+            and not self._open_turn_workflow_committed
+        )
+        if uncommitted_workflow_turn and not continuation:
+            self._recorder.add_event(
+                "unheard_turn_merged_uncommitted",
+                gap_s=None if gap is None else round(gap, 2),
+                workflow=self._active_workflow,
+            )
+        # A workflow turn that DID commit, in a flow that declares answer
+        # options: its reply asked the next question, and not a sound of
+        # it was played. Left standing, the caller's next words answered
+        # a question they never heard (DEMO 2026-11-25, cv_91ba7fb4364a:
+        # the second "haan ji" of the pickup answered "did the technician
+        # come?", and the purpose line was never spoken). Whatever the
+        # gap, the caller is still answering what they last HEARD: the
+        # turn is rewound and both utterances are read together. A turn
+        # that ran an action is never rewound.
+        unheard_committed_turn = (
+            unheard_reply_pending
+            and not continuation
+            and not uncommitted_workflow_turn
+            and self._flow_answer_contract
+            and self._open_turn_workflow is not None
+            and self._open_turn_workflow_committed
+            and not self._open_turn_workflow_side_effects
+        )
+        if unheard_committed_turn:
+            self._recorder.add_event(
+                "unheard_turn_merged_committed",
+                gap_s=None if gap is None else round(gap, 2),
+                workflow=self._open_turn_workflow[0],
+            )
+        if early_cut and unheard_reply_pending:
+            self._recorder.add_event(
+                "early_cut_turn_merged", played_s=round(self._reply_played_seconds(), 2),
+                workflow=self._open_turn_workflow[0],
+            )
+            # The cut reply asked nothing: it is neither heard nor "unheard
+            # and to be repeated" — the rewound turn produces it afresh.
+            for node in self._reply_nodes:
+                if node in self._heard_nodes:
+                    self._heard_nodes.remove(node)
+            self._begin_reply_tracking()
+        resumed_before_reply = unheard_reply_pending and (
+            continuation or uncommitted_workflow_turn or unheard_committed_turn or early_cut
+        )
+        superseded_unheard = unheard_reply_pending and not resumed_before_reply
+        # Claim the turn's markers NOW, before any await: the generation
+        # may finish (and clear them) while the cancel below is pending.
+        claimed = self._claim_open_turn() if unheard_reply_pending else None
+        if not resumed_before_reply and (
+            self._bot_speaking or self._reply_audio_started
+        ) and not self._backchannel_active:
+            # A genuine interruption of audible speech: the policy records
+            # it, and the cancelled generation below guarantees no stale
+            # reply continues past this point. A caller talking over the
+            # bot's own BACKCHANNEL is the expected outcome, never an
+            # interruption.
+            if self._policy is not None:
+                self._policy.interruption_detected = True
+            self._recorder.add_event("barge_in", during_bot_audio=True)
+            self._interrupted_reply = self._last_bot_reply or None
+            self._on_reply_interrupted()
+        if superseded_unheard:
+            self._supersede_unheard_reply(claimed, gap)
+        # Also cancel a queued greeting before its first audio. Ordinary
+        # barge-in bookkeeping above intentionally applies only to audio
+        # that started, but the pickup collision can precede that frame.
+        self._interrupt_opening_greeting()
+        await self._cancel_generation(
+            "late_transcript_merge" if resumed_before_reply
+            else "superseded_by_new_turn" if superseded_unheard
+            else "barge_in"
+        )
+        if resumed_before_reply:
+            await self._rollback_open_turn(claimed)
+        await self.push_frame(frame, direction)
+        # A barge-in during a transfer/stop announcement must not lose the
+        # control event — the caller already asked for it.
+        await self._flush_pending_controls()
+        if isinstance(frame, UserStartedSpeakingFrame):
+            # The caller holds the floor: watch for a long explanation
+            # that deserves a sparse "hmm/ji" backchannel.
+            self._start_backchannel_monitor()
+
+    async def _on_user_stopped_speaking(self, frame: Frame, direction: FrameDirection):
+        if not self._physical_speech_active:
+            self._transcript_timing.speech_stopped()
+        # Real end-of-turn (VAD stop + the pause window). Straggler finals
+        # for the tail of the utterance arrive DURING that window, so the
+        # debounce only has work to do when one landed just now; otherwise
+        # the utterance has settled and waiting again is pure dead time.
+        self._speech_start_open = False
+        was_active, self._turn_active = self._turn_active, False
+        self._last_turn_closed_at = time.monotonic()
+        await self._stop_backchannel_monitor()
+        await self.push_frame(frame, direction)
+        if not self._pending_segments:
+            # Speech that produced no accepted transcript (noise, a
+            # recording notice, a foreign hallucination): the caller has
+            # not shown up, so the ladder resumes where it was.
+            if not await self._resume_missing_stt_final():
+                self._arm_silence_timer()
+            if self._suspect_in_turn or self._announcement_in_turn:
+                # The turn's only speech was judged background or was a
+                # recording notice: if its audio had cut the reply (a
+                # barge-in confirmed before the text was known), the
+                # reply resumes now that the turn has closed. The notice's
+                # final usually lands INSIDE the pause window, when the
+                # turn is still open and the resume above had to wait.
+                self._suspect_in_turn = False
+                self._announcement_in_turn = False
+                await self._maybe_resume_interrupted_reply()
+        self._suspect_in_turn = False
+        self._announcement_in_turn = False
+        if self._smart_turn_says_complete() and (was_active or not self._bot_speaking):
+            # Smart Turn closed the turn with a confident COMPLETE verdict.
+            # With THIS speech episode's final in hand there is nothing
+            # left to wait for. Without it — older buffered text does not
+            # count: dispatching "…call" at the close while "karke bahut
+            # ulta seedha bola" was 36 ms away split one sentence into
+            # two turns (live cv_2d1119054a92 2026-10-23) — the final
+            # dispatches the moment it lands, bounded by
+            # _SMART_TURN_FINAL_WAIT_S for whatever is already buffered.
+            if self._pending_segments and self._episode_final_in():
+                await self._smart_turn_short_circuit()
+            else:
+                self._smart_turn_closed = True
+                if self._pending_segments:
+                    await self._schedule_finalize(_SMART_TURN_FINAL_WAIT_S)
+            return
+        if (
+            self._pending_segments
+            and not self._finalize_pending()
+            and (was_active or not self._bot_speaking)
+        ):
+            # A finalize already armed by the adaptive endpoint is left
+            # alone: turn close carries no newer information than the final
+            # that armed it, and re-arming here would only ever push the
+            # answer LATER than the endpoint we already chose. A turn that
+            # never OPENED (an unconfirmed backchannel while the bot is
+            # audibly speaking — providers with server-side turn detection
+            # close such turns themselves) stays held until the bot
+            # finishes; a confirmed turn always dispatches.
+            await self._schedule_finalize(self._settled_grace())
+
+    async def _on_bot_started_speaking(self, frame: Frame, direction: FrameDirection):
+        if self._backchannel_active and self._generation_in_flight():
+            # A reply was dispatched while the backchannel audio was still
+            # queued: from here on this IS the reply speaking.
+            self._end_backchannel_window()
+        if self._backchannel_active:
+            # Our own mid-caller-turn backchannel: it is not the reply, so
+            # it must not close the latency measurement or flip the
+            # barge-in/merge discriminator.
+            self._bot_speaking = True
+            await self.push_frame(frame, direction)
+            return
+        # First audio of the reply reached the wire: this is the moment the
+        # caller stops waiting, so it closes the turn's latency measurement.
+        self._reply_audio_started = True
+        self._bot_speaking = True
+        self._open_turn_completed_at = None
+        if not self._generation_in_flight():
+            # The turn's reply is audible now: speech from here is a
+            # barge-in of THIS reply, never a merge into the turn that
+            # produced it. (While the generation still streams, the
+            # markers stay for the straggler-final merge.) A flow with
+            # the answer contract keeps them aside for the reply's first
+            # moments (see ``early_cut``).
+            self._early_cut_turn = (
+                {"text": self._open_turn_text, "record": self._open_turn_record,
+                 "workflow": self._open_turn_workflow,
+                 "snapshot": self._open_turn_semantic_snapshot}
+                if self._flow_answer_contract and self._open_turn_text is not None
+                and self._open_turn_workflow is not None else None
+            )
+            self._open_turn_text = self._open_turn_record = None
+            self._open_turn_workflow = None
+        if self._last_buffered_final is not None:
+            # A new audible reply is a question boundary. The previous
+            # caller episode may no longer admit an overlapping tail.
+            self._last_buffered_final["caller_confirmed"] = False
+        if self._held_multiword:
+            # A new reply is starting (a silence prompt, a workflow step):
+            # speech held from the previous reply is stale now.
+            await self._discard_held_multiword("stale_new_reply")
+        if self._reply_audio_started_at is None:
+            self._reply_audio_started_at = time.monotonic()
+        opening = self._opening_greeting
+        if opening and opening["marker"] == self._reply_marker and not opening["interrupted"]:
+            opening["audio_seen"] = True
+        self._disarm_silence_timer()
+        self._interrupted_reply = None
+        self._latency.mark_bot_started_speaking()
+        await self._report_latency()
+        await self.push_frame(frame, direction)
+
+    async def _on_bot_stopped_speaking(self, frame: Frame, direction: FrameDirection):
+        if not self._backchannel_active:
+            self._recorder.add_event("bot_audio_end", audio_end_ts=time.time())
+        self._bot_speaking = False
+        if self._backchannel_active:
+            self._end_backchannel_window()
+        else:
+            self._latency.mark_bot_stopped_speaking()
+            if self._reply_tts_complete:
+                # Synthesis finished earlier and the audio has now played
+                # out: the caller heard the whole reply.
+                self._mark_reply_heard()
+            if not self._generation_in_flight():
+                # The reply is no longer audible (played out, or cut by
+                # the barge-in that set _interrupted_reply moments ago).
+                # Speech that starts from here opens a NEW turn: it must
+                # not be logged as a barge-in of this reply nor mark the
+                # already-heard reply as interrupted, which made a later
+                # recording-notice rejection re-speak it. A gap while the
+                # generation still streams is not the end of the reply.
+                self._reply_audio_started = False
+        await self.push_frame(frame, direction)
+        await self._flush_pending_controls()
+        if self._suspects_held_during_bot_audio:
+            # Background-suspect segments heard while this reply played
+            # are NOT dispatched now (the pre-guard behaviour answered
+            # them the moment the bot fell quiet). They stay in the
+            # suspect buffer: the caller repeating themselves reconfirms,
+            # anything else goes to the no-response ladder below.
+            self._recorder.add_event(
+                "background_suspect_not_dispatched",
+                segments=self._suspects_held_during_bot_audio,
+            )
+            self._suspects_held_during_bot_audio = 0
+            # A short answer among them ("हाँ" over the last words of the
+            # question) gets that question again at once, where the flow
+            # declares answer options — not six seconds of silence and
+            # "can you hear me?".
+            newest = self._suspect_segments[-1] if self._suspect_segments else None
+            if newest and newest.get("during_bot_audio"):
+                self._reask_after_quiet_answer(str(newest.get("text") or ""))
+        if self._held_multiword:
+            # Unconfirmed multi-word speech heard during this reply is
+            # NOT dispatched now: the caller has this long to continue
+            # with the bot quiet, else it is discarded.
+            self._start_held_continuation_timer()
+        if (
+            self._pending_segments
+            and not self._turn_active
+            and not self._finalize_pending()
+        ):
+            if self._drop_filler_only_held_text():
+                return
+            if self._held_segment_guard and self._drop_stale_held_short_text():
+                return
+            # Segments held while the bot was audibly speaking (below the
+            # barge-in word threshold) get their turn now that the caller
+            # has heard the reply out. They settled while the bot spoke,
+            # so the settled grace applies — the full finalize grace here
+            # was pure dead time on every held backchannel.
+            await self._schedule_finalize(self._settled_grace())
+        else:
+            # The bot fell quiet with nothing in hand: from here the
+            # caller's silence is measured.
+            if not await self._resume_missing_stt_final():
+                self._arm_silence_timer()
 
     def _track_stt_usage(self, frame: TranscriptionFrame) -> None:
         """Record the billable audio duration of one streaming-STT final.

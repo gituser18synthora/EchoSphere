@@ -162,9 +162,10 @@
   "voice_runtime/brain.py": {
     "handle_turn_lines": 776,
     "indic_literals": 96,
-    "method_count": 254,
+    "method_count": 266,
+    "process_frame_lines": 79,
     "tenant_literals": 0,
-    "total_lines": 11735
+    "total_lines": 11771
   },
   "voice_runtime/call_policy.py": {
     "indic_literals": 65,

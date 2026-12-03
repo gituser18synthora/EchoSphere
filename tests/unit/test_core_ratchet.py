@@ -55,10 +55,11 @@ def _metrics(path, relative):
                 node for node in classes[0].body
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             ]
-            turns = [node for node in methods if node.name == "_handle_turn"]
-            assert len(turns) == 1, "Expected exactly one ConversationBrain._handle_turn"
             metrics["method_count"] = len(methods)
-            metrics["handle_turn_lines"] = turns[0].end_lineno - turns[0].lineno + 1
+            for name in ("_handle_turn", "process_frame"):
+                matches = [node for node in methods if node.name == name]
+                assert len(matches) == 1, f"Expected exactly one ConversationBrain.{name}"
+                metrics[f"{name.lstrip('_')}_lines"] = matches[0].end_lineno - matches[0].lineno + 1
     return metrics
 
 
