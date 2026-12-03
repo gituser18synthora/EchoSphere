@@ -16,6 +16,12 @@ class Actors:
         self.last_speech = None
         scene.gate.last_speech_at = lambda: self.last_speech
         initial = scene.case.initial
+        if initial.get("collections"):
+            from voice_runtime.call_policy import CollectionCallPolicy
+            b._policy = CollectionCallPolicy(language=b._config.language)
+            b._recorder.call_state = {}
+        if initial.get("hold_filler_cancel"):
+            b._latency_filler = SimpleNamespace(cancel=self.wait_for_filler_cancel)
         if initial.get("backchannel"):
             b._naturalness = type(b._naturalness)({"enabled": True, "backchannels": True})
         if initial.get("identifier"):
@@ -37,6 +43,10 @@ class Actors:
             b._workflows = SimpleNamespace(rollback_last_turn=self.rollback)
         if initial.get("finish_during_cancel"):
             b._cancel_latency_filler = self.cancel_filler
+
+    async def wait_for_filler_cancel(self, reason):
+        if reason == "barge_in":
+            await self.scene.barrier("filler")
 
     async def rollback(self, **request):
         self.loop.note("workflow.request", request, self.scene.snapshot())

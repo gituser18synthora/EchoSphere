@@ -70,7 +70,8 @@ def isolated(loop):
 
 
 FRAME_TYPES = {
-    "pipeline_start": frames.StartFrame,
+    "pipeline_start": frames.StartFrame, "transport_end": frames.EndFrame,
+    "tts_complete": runtime.ReplyTTSCompleteFrame, "tts_cut": runtime.ReplyTTSInterruptedFrame,
     "start": frames.UserStartedSpeakingFrame, "stop": frames.UserStoppedSpeakingFrame,
     "interrupt": frames.InterruptionFrame, "bot_start": frames.BotStartedSpeakingFrame,
     "bot_stop": frames.BotStoppedSpeakingFrame, "vad_start": frames.VADUserStartedSpeakingFrame,
@@ -146,6 +147,10 @@ class Replay:
 
     async def notify(self, payload):
         self.loop.note("notify", deepcopy(payload))
+        if self.case.initial.get("slow_transcript") and payload.get("type") == "transcript":
+            await self.barrier("transcript")
+        if self.case.initial.get("slow_notify") and payload.get("name") == "bot_speaking_started":
+            await self.barrier("notify")
 
     async def handle_turn(self, text):
         b = self.brain
@@ -196,6 +201,12 @@ class Replay:
         b, op, data = self.brain, event.op, dict(event.payload)
         if op in ("gate", "verdict", "claim", "rewind", "preload_tasks", "speculate", "inspect", "rewind_unclaimed"):
             await getattr(self.peers, op)(**data)
+            return
+        if op == "hearing_probe_answer":
+            await b._answer_hearing_probe(data["text"], self.loop.wall())
+            return
+        if op == "speak_greeting":
+            await b.speak_greeting()
             return
         if op == "wait_for_opening":
             async def setup():

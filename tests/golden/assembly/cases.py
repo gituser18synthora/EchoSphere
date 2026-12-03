@@ -276,3 +276,208 @@ add("rollback_unclaimed_empty", peer(0, "rewind_unclaimed"))
 add("rollback_unclaimed_workflow", peer(0, "rewind_unclaimed"),
     peer(10, "release", name="rollback"), generation="workflow",
     state={"_open_turn_text": FIRST, "_open_turn_workflow": ("booking", None, FIRST)})
+
+
+def frame_boundaries():
+    add("transport_end_and_tts_fences", frame(0, "tts_cut", marker=3),
+        frame(1, "tts_complete", marker=3), frame(2, "transport_end"))
+    add("connect_after_pipeline_start", peer(0, "wait_for_opening"), frame(1, "pipeline_start"),
+        peer(2, "speak_greeting"), peer(3, "cleanup"))
+    add("pending_greeting_consumed_once", peer(0, "wait_for_opening"), peer(1, "speak_greeting"),
+        frame(2, "pipeline_start"), frame(3, "pipeline_start"), peer(4, "cleanup"))
+    add("empty_and_closing_partials", frame(0, "interim", text=""), frame(1, "eager", text=""),
+        frame(2, "bot_start"), frame(3, "eager", text="during reply"),
+        frame(4, "bot_stop"), peer(5, "set", _closing=True),
+        frame(6, "eager", text="after goodbye"), frame(7, "interim", text="after goodbye"),
+        frame(8, "start"), frame(9, "transport_end"))
+    for count in (1, 9):
+        partials = [frame(i, "interim", text="flight booking" if i == 0 else "different words")
+                    for i in range(count)]
+        add(f"rejected_final_after_{count}_partials", *partials,
+            final(15, "flight booking", language="gu-IN", language_code="gu-IN", language_probability=.99))
+    add("greeting_and_close_without_pending", frame(0, "greeting", marker=7),
+        frame(1, "closing_played", token=7))
+    add("close_marker_during_disconnect", frame(0, "closing_played", token=7),
+        state={"_pending_workflow_close": (7, "booking"), "_closing": True})
+    for label, marker, interrupted, failed in (("matching", 7, False, False),
+            ("different", 8, False, False), ("interrupted", 7, True, False),
+            ("failed", 7, False, True)):
+        opening = dict(marker=7, audio_seen=False, heard=False, interrupted=interrupted, failed=failed)
+        add("opening_playback_" + label, frame(0, "greeting", marker=7), BOT,
+            frame(10, "greeting", marker=7),
+            state={"_reply_marker": marker, "_opening_greeting": opening})
+    for op in ("start", "vad_start"):
+        add("pending_missing_cleared_on_" + op, frame(0, op),
+            state={"_pending_missing_stt_generation": 7})
+    for label, gap in (("within", 900), ("outside", 1500)):
+        add("complementary_starts_" + label, START, frame(gap, "interrupt"), frame(gap + 1, "interrupt"))
+    add("complementary_start_after_stop", START, frame(1, "stop"), frame(2, "interrupt"))
+    add("two_stops_one_vad_measurement", frame(0, "vad_start"), frame(100, "vad_stop"),
+        frame(300, "vad_stop"), peer(310, "gate"), final(320, FIRST))
+    add("latency_for_answer_after_bot_stops", BOT, frame(20, "bot_stop"), frame(100, "vad_start"),
+        frame(130, "vad_stop"), final(135, FIRST), frame(250, "bot_start"))
+    add("collection_barge_in_recorded", BOT, frame(20, "start"), collections=True)
+    add("tts_finishes_before_playout", BOT, frame(1, "tts_complete", marker=2), frame(20, "bot_stop"),
+        state={"_reply_marker": 2, "_reply_nodes": ["question"]})
+
+
+def reply_interruptions():
+    # The late continuation and early playback sequences follow test_brain_unheard_reply.
+    workflow = ("booking", "booking", FIRST)
+    for label, gap, extra in (
+            ("ordinary_long", 3000, {}), ("ordinary_inside", 900, {}),
+            ("uncommitted", 3000, {"_active_workflow": "booking"}),
+            ("committed", 3000, {"_active_workflow": "booking", "_flow_answer_contract": True,
+                                  "_open_turn_workflow_committed": True}),
+            ("without_contract", 3000, {"_open_turn_workflow_committed": True}),
+            ("side_effect", 3000, {"_open_turn_workflow_committed": True, "_flow_answer_contract": True,
+                                     "_open_turn_workflow_side_effects": True}),
+            ("completed", 100, {"_completed_workflow": "booking"}),
+            ("closing_followup", 100, {"_completed_workflow": "booking", "_closing_followup_limit": 2})):
+        started = {"_open_turn_text": FIRST, "_last_vad_stopped_at": 1024.0,
+                   "_open_turn_completed_at": 1024 + gap / 1000, "_continuation_gap_s": 1.2, **extra}
+        if label in ("uncommitted", "committed", "without_contract", "side_effect"):
+            started["_open_turn_workflow"] = workflow
+        add("unheard_resume_" + label, frame(gap, "start"), peer(gap + 1, "release", name="rollback"),
+            generation="workflow", state=started)
+    for label, extra in (("before", {}), ("completed", {"_completed_workflow": "booking"}),
+            ("no_workflow", {"_open_turn_workflow": None}), ("no_text", {"_open_turn_text": None})):
+        started = {"_open_turn_text": FIRST, "_open_turn_workflow": workflow,
+                   "_open_turn_workflow_committed": True, "_flow_answer_contract": True,
+                   "_reply_nodes": ["booking"], "_heard_nodes": ["booking"],
+                   "_open_turn_semantic_snapshot": {"text": FIRST, "context_clarification": {"question": "When?"}},
+                   "_last_vad_stopped_at": 1020, **extra}
+        add("barge_after_queued_reply_" + label, BOT, frame(80, "vad_start"), frame(2350, "start"),
+            peer(2351, "release", name="rollback"), generation="workflow", state=started)
+    add("interrupt_before_confirming_start", BOT, frame(100, "interrupt"), frame(1500, "start"),
+        state={"_open_turn_text": FIRST, "_open_turn_workflow": workflow, "_flow_answer_contract": True,
+               "_open_turn_workflow_committed": True})
+    for op in ("interrupt", "start"):
+        add("inaudible_reply_" + op, frame(10, op),
+            state={"_open_turn_text": FIRST, "_open_turn_completed_at": 1024.0})
+    add("start_during_backchannel", BOT, frame(1, "start"), frame(2, "bot_stop"),
+        state={"_backchannel_active": True})
+    add("backchannel_turns_into_reply", final(0, FIRST), peer(70, "set", _backchannel_active=True),
+        frame(80, "bot_start"), generation="blocked")
+    add("barge_in_then_resume_unheard_words", BOT, frame(1, "interrupt"), frame(2, "bot_stop"),
+        frame(10, "start"), peer(11, "set", _announcement_in_turn=True), frame(12, "stop"),
+        state={"_last_bot_reply": "Please confirm your booking."})
+    add("fresh_reply_clears_interrupted_words", BOT, frame(1, "bot_stop"), frame(2, "stop"),
+        state={"_interrupted_reply": "Old question", "_announcement_in_turn": True})
+
+
+def turn_closures():
+    for name in ("suspect", "announcement"):
+        field = "_" + name + "_in_turn"
+        add("repeat_stop_during_" + name + "_resume", frame(1, "stop"), frame(2, "stop"),
+            peer(3, "release", name="notify"), slow_notify=True,
+            state={field: True, "_interrupted_reply": "Please confirm."})
+        add("noise_followed_by_accepted_" + name, frame(0, "stop"), frame(1, "bot_stop"),
+            frame(300, "stop"), state={field: True, "_pending_segments": [FIRST], "_turn_active": True})
+    for smart in (False, True):
+        for active, speaking in ((True, True), (False, False), (False, True)):
+            events = [peer(0, "verdict")] if smart else []
+            add(f"buffered_stop_smart_{smart}_active_{active}_playback_{speaking}", *events, frame(1, "stop"),
+                state={"_pending_segments": [FIRST], "_bot_speaking": speaking, "_turn_active": active})
+    add("smart_stop_after_rejected_final", peer(0, "verdict"), frame(1, "stop"),
+        state={"_last_final_at": 1024.0})
+    quiet = {"_active_workflow": "booking", "_pending_workflow_question": "Is this correct?",
+             "_pending_hub_options": ["yes", "no"]}
+    for label, entries in (("quiet_answer", [{"text": "yes", "during_bot_audio": True}]),
+                           ("since_quiet", [{"text": "yes", "during_bot_audio": False}]),
+                           ("discarded", [])):
+        add("background_playback_stop_" + label, frame(0, "bot_stop"), frame(10, "bot_stop"),
+            state={**quiet, "_suspects_held_during_bot_audio": 1, "_suspect_segments": entries})
+    add("stale_one_word_at_bot_stop", frame(5000, "bot_stop"),
+        state={"_pending_segments": ["जी"], "_pending_newest_final_at": 1024.0,
+               "_pending_newest_spoken_at": 1024.0})
+
+
+frame_boundaries()
+reply_interruptions()
+turn_closures()
+
+
+def queued_workflow_edges():
+    workflow = ("booking", "booking", FIRST)
+    marks = {"_open_turn_text": FIRST, "_open_turn_workflow": workflow,
+             "_open_turn_workflow_committed": True, "_flow_answer_contract": True}
+    add("greeting_ack_after_audible_interruption", BOT, frame(20, "interrupt"),
+        frame(30, "greeting", marker=4),
+        state={"_reply_marker": 4, "_opening_greeting": dict(marker=4, audio_seen=False,
+               heard=False, interrupted=False, failed=False)})
+    for label, first, stop in (("vad", "vad_start", "vad_stop"), ("soft", "start", "stop")):
+        add("anchored_final_after_" + label + "_stop", frame(1, first), frame(20, stop),
+            frame(200, "start"), final(225, "please confirm my booking"),
+            frame(250, "stop"), end=2500)
+    add("second_soft_start_retains_initial_onset", frame(10, "start"), frame(200, "start"),
+        final(225, "please confirm my booking"), frame(250, "stop"), end=2500)
+    add("physical_episode_survives_soft_stop", frame(5, "vad_start"), frame(10, "start"),
+        frame(15, "stop"), final(100, FIRST), final(500, TAIL), end=2600)
+    add("backchannel_blocks_eager_prefetch", BOT, frame(1, "eager", text=FIRST),
+        state={"_backchannel_active": True})
+    add("confirmed_start_while_audio_paused", frame(0, "interrupt"),
+        state={"_reply_audio_started": True, "_bot_speaking": False})
+    add("confirmed_start_as_replacement_turn_opens", frame(0, "interrupt"),
+        state={"_reply_audio_started": False, "_bot_speaking": True})
+    add("turn_uncommitted_before_short_pause", frame(10, "start"), peer(11, "release", name="rollback"),
+        generation="workflow", state={"_open_turn_text": FIRST, "_active_workflow": "booking",
+                                      "_open_turn_completed_at": 1024.0})
+    for label, changes in (("uncommitted", {"_open_turn_workflow_committed": False}),
+            ("committed", {}), ("no_workflow", {"_open_turn_workflow": None}),
+            ("complete", {"_completed_workflow": "booking", "_closing_followup_limit": 1})):
+        add("long_pause_workflow_" + label, frame(5000, "start"),
+            peer(5010, "release", name="rollback"), generation="workflow",
+            state={**marks, "_open_turn_completed_at": 1028.0, "_last_vad_stopped_at": 1024.0, **changes})
+    for label, committed in (("uncommitted", False), ("committed", True)):
+        add("interruption_without_confirmed_start_" + label, frame(20, "interrupt"),
+            state={**marks, "_last_vad_stopped_at": 1014, "_active_workflow": "booking",
+                   "_open_turn_workflow_committed": committed})
+    # The playback callback kept an older turn. Meanwhile its generation
+    # finished or a fresh turn installed its own text and rollback snapshot.
+    for label, change in (("snapshot_cleared", {"_open_turn_semantic_snapshot": None}),
+            ("newer_text", {"_open_turn_text": TAIL, "_open_turn_workflow": workflow}),
+            ("newer_snapshot", {"_open_turn_semantic_snapshot": {"text": FIRST, "context_clarification": {"question": "Which date?"}}})):
+        add("early_playback_" + label, BOT, peer(20, "set", **change), frame(40, "start"),
+            peer(45, "release", name="rollback"), generation="workflow",
+            state={**marks, "_open_turn_semantic_snapshot": {"text": FIRST, "context_clarification": {"question": "Which booking?"}}})
+    add("early_cut_without_workflow_markers", frame(5, "start"),
+        state={**marks, "_reply_audio_started": True, "_reply_audio_started_at": 1024.0,
+               "_open_turn_workflow": None})
+    add("early_cut_after_text_retracted", frame(5, "start"),
+        state={**marks, "_reply_audio_started": True, "_reply_audio_started_at": 1024.0,
+               "_open_turn_text": None})
+    add("audible_reply_releases_queued_workflow", BOT, peer(2, "rewind_unclaimed"),
+        peer(3, "release", name="rollback"), generation="workflow", state=marks)
+    add("early_cut_text_then_new_workflow_reply", BOT, frame(1, "start"),
+        peer(3, "release", name="rollback"), frame(5, "bot_stop"),
+        peer(6, "set", _reply_nodes=["booking"], _pending_workflow_question="Is this correct?",
+             _pending_ask_shape={"kind": "yes_no"}, _active_workflow="booking"),
+        frame(10, "bot_start"), frame(12, "vad_start"), final(50, "हाँ"),
+        generation="workflow", strategy={}, state={**marks, "_reply_nodes": ["booking"],
+                                                  "_heard_nodes": ["booking"]})
+
+
+queued_workflow_edges()
+
+
+def competing_callbacks():
+    workflow = ("booking", "booking", FIRST)
+    add("contract_discovered_after_bot_audio_start", BOT, peer(2, "set", _flow_answer_contract=True),
+        frame(5, "start"), peer(10, "release", name="rollback"), generation="workflow",
+        state={"_open_turn_text": FIRST, "_open_turn_workflow": workflow,
+               "_open_turn_workflow_committed": True})
+    for label, text, route in (("text_only", FIRST, None), ("workflow_only", None, workflow)):
+        add("filler_cancel_during_" + label + "_interruption", BOT, frame(2, "start"),
+            peer(5, "inspect"), peer(6, "rewind_unclaimed"), peer(8, "release", name="rollback"),
+            peer(9, "release", name="filler"), generation="workflow", hold_filler_cancel=True,
+            state={"_flow_answer_contract": True, "_open_turn_text": text, "_open_turn_workflow": route})
+    # While the presence-answer transcript is being delivered, the caller starts
+    # speaking. Only a reply that is still queued can be merged into this answer.
+    add("presence_answer_after_queued_audio_played", BOT, frame(10, "bot_stop"),
+        peer(15, "hearing_probe_answer", text="hello"), frame(20, "start"),
+        peer(25, "release", name="transcript"), slow_transcript=True,
+        state={"_open_turn_completed_at": 1024.0, "_hearing_probe_pending": {"question": "Hello?"}})
+
+
+competing_callbacks()
