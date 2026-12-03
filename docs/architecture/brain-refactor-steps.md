@@ -67,7 +67,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 6 | Named stages and one trace event | APPROVED | 73bb692d, 47257280, 4875a588, 8fea6413, 26d64ace, e6de1a5a, dd9bb7fe, e26dc80f, cf8ac88b, b095410b, acf7b23a, a935b9dd | Claude 2026-12-02 |
 | 7 | Seam map of the whole class; turn assembly proposal | APPROVED | 36109803, 543ae861, 1610459e, 980e33e9 | Claude 2026-12-02 |
 | 8 | Turn assembly: freeze with a virtual clock | APPROVED | 7c3716a6, 6863dfda, ea104c39, 13f04dc2, 6423db71 | Claude 2026-12-02 |
-| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | TODO | | |
+| 9 | Turn assembly: one handler per frame kind; close the freeze on the handlers | BLOCKED | c4e13103, 1dde6d30 | |
 | 10 | Reply generation (text rewritten in the Step 9 review) | TODO | | |
 | 11 | Dialog control (text rewritten in the Step 10 review) | TODO | | |
 | 12 | Shared state of the brain (text written in the Step 11 review) | TODO | | |
@@ -2051,6 +2051,16 @@ generated, caught, accepted; the number of new cases and the size of the recordi
 added to the snapshot with its reader.
 
 **Codex report:**
+
+- Blocked by item 1. Re-indenting A06 as specified makes its old text match two selected methods. The seed runner requires exactly one match across all selected ranges.
+- At `c4e13103`, both `_on_bot_stopped_speaking` (brain.py:2282, intended) and `_hold_multiword_segment` (brain.py:2808) contain the identical twelve-space-indented call to `self._start_held_continuation_timer()`.
+- Full selection (62 corridor methods plus the two lifecycle callbacks), item 1 commit: baseline 119 passed; 12 seeds caught, 0 missed, A06 skipped. Diagnostic run with `--only A06 --methods ConversationBrain:_on_bot_stopped_speaking`: 1 caught. Indentation alone cannot distinguish those lines. The smallest plan amendment would allow an unchanged adjacent line in both A06 texts to select the bot-stop site.
+- Commits: `c4e13103` refactor: dispatch assembly frames to twelve unchanged handlers; `1dde6d30` test: pin the assembly corridor list and finish virtual-clock recording (item 2 landed while the seed check was running).
+- Split proof: 12 handler bodies and the reconstructed full-module AST match. The dispatcher is 79 lines; the class has 266 methods; brain.py has 11,771 lines.
+- Recording: 276 new call rows, 695,340 bytes, SHA-256 `9a021c3be44e9056179486aebb314336fab38b7be628b70b7c28366490566c6d`. Removing just those rows reproduces all 684,138 Step 8 bytes.
+- Checks: understanding goldens plus core ratchet, 347 passed in 5.03 s. Item 2 `record --check` printed one line (119 cases, 695340 bytes); the recording is byte-identical to item 1.
+- Files touched: brain.py, ratchet baseline/test, assembly recording/seed, corridor list, harness, recorder CLI, assembly README, seam document and this board. Existing unit test edited: test_core_ratchet.py to measure dispatcher length.
+- Items 3–5, the final mutation map and the fast/full gates remain pending.
 
 **Review:**
 
