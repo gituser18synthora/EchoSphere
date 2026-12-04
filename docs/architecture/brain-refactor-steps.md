@@ -91,7 +91,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
-| 13 | Precedence: evidence report and proposal (OWNER INPUT) | READY FOR REVIEW | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
@@ -3885,9 +3885,83 @@ Three remarks. They need no change.
 3. **Step 14 waits for the owner.** It starts when the owner has filled the `Owner decision:`
    lines. I write its final text then, from the proposals that were approved.
 
+**Second review:** Claude, 2026-12-04. **APPROVED.** All three items are done as asked.
+
+What I checked, on `14817ddf`:
+
+- **Scope.** The rework changes the same five files and nothing else. Against `72cc95ab` there
+  is still nothing under `voice_runtime/`, `shared/`, `backend/` or `frontend/`, no recording
+  and no existing test. `git ls-files tmp` is empty and the export has the SHA of my notes.
+- **Item 1, the numbers.** The new table has the 152 decision-engine events in 25 rows, cell
+  for cell as in my own count. The 21 new kinds hold 49 events, 46 joined and 3 withdrawn, and
+  their 46 rows are the ones my own selection gives, in the same order, as S18 to S38. The 95
+  rows of the first round keep their ids, their place and their views. Eight of them changed
+  in the quoted text only, through the new masking: a name of two words now shows two tags,
+  and `[order]` became `[identifier]`.
+- **Item 1, the proposals.** P1 now holds the whole group of 18 in one table. I recounted it:
+  7 re-asks spoken, 5 replies that went on with business, 3 joined turns with no reply
+  recorded, 3 withdrawn. Its scope is now both ways into the workflow: four turns on `f155`
+  through `TurnRouter.decide`, two on `5ed9` through `_apply_classification`. P8, P9 and P10
+  cover the other new kinds. The 46 new views read 25 `right`, 11 `wrong` and 10 `cannot tell`;
+  I read all of them and would not turn one around. There are ten proposals and ten empty
+  `Owner decision:` lines.
+- **Item 2, the masking.** The literal is gone. The digit words are complete in the three
+  writings. The names come from each call's own bot turns and are matched across scripts. I
+  searched the report for every name that a bot asks for or greets with in the 62 calls, and
+  for every name your own rule finds (37 candidates): none is left. No quoted cell holds a
+  digit or a run of three digit words. No three-word run of any turn of the export stands in
+  the script or the test, apart from the general sentence patterns. The caller turn that
+  passed unmasked in the first round is masked now (S25-01).
+- **Item 3, the appendix.** 141 rows, each with the session id and the time of the event my
+  selection gives for that sample id; 122 different events.
+- **The report against the script.** Without the two hand-written columns and without
+  sections 5 and 6, the report from "Call languages" on is the script's output, character for
+  character. Two hash seeds give the same output.
+- **Checks**, in a fresh worktree with no `.env` and no export, alone on the machine.
+  Ordinary phase: 10,503 passed, 28 skipped, 0 failed, 817 s. Timing phase: 192 passed on the
+  first attempt, 306 s. `docs/TESTING.md` gives the same total, 10,723. All four `--check`
+  commands pass (300, 200, 134 and 227 cases).
+
+Three remarks. None of them blocks the step.
+
+1. **A name can show through a fixed phrase.** In S13-01 the masking by call has replaced an
+   ordinary word inside a closing phrase that every reader can complete. It is one first name
+   from a test call. A later round can leave the bots' fixed closing phrases unmasked.
+2. **The words "right" and "wrong" judge two different things.** In the first 17 kinds a view
+   judges the reading. In the 21 new kinds it judges what the bot did with the model's action.
+   The report says so in its first section. The owner should keep it in mind when counting.
+3. **What the report cannot decide.** For nine of the ten proposals the answer is "keep as
+   it is" or "collect more calls first". That is the honest answer for 452 turns of test
+   calls. The numbers that would decide them need what section 6 lists and what "Deferred
+   work" notes: a turn id, the first route, and a model's reading on the turns a rule reads.
+
+**What the owner decides now.** In `docs/architecture/precedence-evidence.md`, section 5, each
+proposal ends with `Owner decision:`. The owner writes `approved`, `rejected` or a note after
+each one.
+
+| Proposal | Recommends | Changes behaviour |
+|---|---|---|
+| P1 | re-ask who is speaking before the opening workflow starts, when the model asked for it | yes: 6 turns on 2 bots in this export, no added model call |
+| P2 | keep the model's route upgrades; collect more calls on identity conflicts of the classifier | no |
+| P3 | keep the hold check; collect more calls | no |
+| P4 | keep the two re-asks; collect more calls | no |
+| P5 | keep the rules that read clear answers and identifiers | no |
+| P6 | keep phrase and regex; collect paired readings | no |
+| P7 | keep the timeout fallback | no |
+| P8 | collect more calls where a question competes with a workflow prompt | no |
+| P9 | collect more calls on a request for a person during a workflow | no |
+| P10 | keep call control and hold priority; collect more calls | no |
+
+**Step 14 waits for these lines.** It starts when the owner has filled them. Its "Do" list
+below is the draft of 2026-11-30. I replace it with the final text, built from the approved
+proposals, before the step is handed over. Do not start Step 14 from the draft.
+
 ### Step 14: Precedence change behind an opt-in flag (OWNER INPUT)
 
-**Depends on:** the owner has marked which proposals of Step 13 are approved.
+**Depends on:** the owner has marked which proposals of Step 13 are approved, and the reviewer
+has replaced the draft below with the final text (second review of Step 13). If an
+`Owner decision:` line in `docs/architecture/precedence-evidence.md` is empty, or this note is
+still here, set `BLOCKED`.
 
 **Do:**
 
