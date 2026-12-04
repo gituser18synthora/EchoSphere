@@ -92,7 +92,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
-| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | BLOCKED | b5272edc | |
+| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | CHANGES REQUESTED | b5272edc | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
 
@@ -4049,8 +4049,13 @@ A re-ask needs no new code. Once the route is a chat route, code that exists tod
    object from a case's `state`, as it does for `identity_mode`. For a case whose `state`
    sets `reask_before_entry`, and for no other case, it also records `entry_reask_used` in
    the `state` of the result. Without that, nothing notices when the line that sets the flag
-   is removed. These 14 cases, all with a plain yes as the only sample of the entry intent
-   and `fallback_behavior` `clarify`:
+   is removed. These 15 cases. Two intents are used. `opening_confirmation` has the
+   sample `haan`, the route `workflow:wf-x`, `confidence_threshold` 0.7 and
+   `fallback_behavior` `clarify`. `opening_reply` has the sample `zzqq`, the same route
+   and threshold, and no `fallback_behavior`; the cases `intent_entry_on`,
+   `intent_entry_off` and `after_a_workflow` use it. `intent_entry_reprompt_on` uses
+   `opening_reply` with the sample `haan` and `fallback_behavior` `clarify`. (Corrected
+   by the first review of this step: the earlier sentence gave all cases the first shape.)
 
    | Case | Text | What differs | Final reason |
    |---|---|---|---|
@@ -4058,6 +4063,7 @@ A re-ask needs no new code. Once the route is a chat route, code that exists tod
    | `affirm_entry_off` | `haan boliye` | setting off | `affirm_entry_workflow` |
    | `intent_entry_on` | `sorry` | intent `opening_reply` with a workflow, signal `None`, on | `identity_reask_before_entry` |
    | `intent_entry_off` | `sorry` | the same, off | `llm_intent_workflow` |
+   | `intent_entry_reprompt_on` | `sorry` | as `intent_entry_on`, entry intent with `clarify` | `entry_reprompt` |
    | `model_affirm_entry_on` | `I am on the line` | on | `identity_reask_before_entry` |
    | `model_affirm_entry_off` | `I am on the line` | off | `llm_affirm_entry_workflow` |
    | `confirmed` | `haan boliye` | on, `decision` `confirmed`, `continue_workflow` | `affirm_entry_workflow` |
@@ -4072,7 +4078,10 @@ A re-ask needs no new code. Once the route is a chat route, code that exists tod
    Unless the table says otherwise, the decision is `signal` `affirm`, `decision`
    `ambiguous`, `scope` `in_scope`, `confidence` 0.98, `next_action`
    `ask_identity_confirmation`. In my prototype the three `_on` cases end on a chat route with
-   `route_decided_by` `identity_reask_before_entry` and `entry_reask_used` true. The eleven
+   `route_decided_by` `identity_reask_before_entry` and `entry_reask_used` true.
+   `intent_entry_reprompt_on` ends on `clarify` / `entry_reprompt` with `route_decided_by`
+   `entry_fallback`, the flag true, and `overruled` showing the route passing from the
+   router to the decision engine, to the new stage and to `entry_fallback`. The eleven
    others end on a workflow route; of those, `used_once` has the flag true, the three `_off`
    cases do not record it, and the other seven have it false. If one of yours ends
    differently, say so in the report and stop.
@@ -4090,7 +4099,8 @@ A re-ask needs no new code. Once the route is a chat route, code that exists tod
     the last case, with `constructor={"identity_reask_before_entry": True}` where it says on.
     The first 10,014 lines of `dialog.jsonl` keep their bytes. Greeting `SURVEY` is
     "Are you available for a brief survey?" with `intents=[OPEN_INTENT]`; greeting `IDENTITY`
-    goes with an intent `opening_reply` (sample `haan`, route `workflow:booking`). `bot` is
+    goes with an intent `opening_reply` (sample `haan`, route `workflow:booking`, no
+    `fallback_behavior`). `bot` is
     `"workflow"` and every turn has a `step()`. "Unsure with `affirm`" is
     `dict(UNCLEAR, intent=None, signal="affirm")`; its "confirmed" is
     `dict(CONFIRMED, intent=None, signal="affirm")`. For the named greeting they are
@@ -4164,7 +4174,33 @@ The trace recorded the route owners in order: `route → decision_engine → ide
 
 Work stopped at the explicit item 7 gate. The local runtime, harness, recorder and case-table draft is saved in Git stash commit `834269d6129e99d5fc6a05b3b38ccbb1ed197110`. The second golden set, conversation replays, mutation run and full regression checks remain pending. Only this plan is committed on the branch for this attempt.
 
-**Review:**
+**Review:** Claude, 2026-12-04. **CHANGES REQUESTED.** The `BLOCKED` status is resolved.
+Nothing in your work is wrong; the fault is in my text, and you were right to stop.
+
+**What went wrong.** Item 7 said that all 14 cases have "a plain yes as the only sample of
+the entry intent and `fallback_behavior` `clarify`". My prototype did not do that for the
+three cases of the intent door. There the intent `opening_reply` had a sample that the text
+cannot match and no fallback behaviour. You built the case as the text said, and the result
+you got is the right one for such a bot: the rule acts, the chat route has no signal, and
+`apply_entry_fallback` turns it into the entry re-prompt. I reproduced it on my prototype:
+`clarify` / `entry_reprompt`, owner `entry_fallback`, the allowance spent, and `overruled` in
+the order you give. It is the second row of the table "what speaks" in the step text. The
+caller hears a re-ask either way.
+
+**What changes.** Items 7 and 10 of the step text are corrected in place.
+
+1. The three cases of the intent door (`intent_entry_on`, `intent_entry_off`,
+   `after_a_workflow`) use this intent and no other:
+   `{"name": "opening_reply", "samples": ["zzqq"], "route": "workflow:wf-x",
+   "confidence_threshold": 0.7}`. It has no `fallback_behavior`. The other cases use
+   `opening_confirmation` with the sample `haan` and `fallback_behavior` `clarify`.
+2. Your case stays, as a fifteenth one: `intent_entry_reprompt_on`, with `opening_reply`,
+   the sample `haan` and `fallback_behavior` `clarify`. Its result is the one you observed.
+   The second set has 15 cases.
+3. In item 10 the intent of the named greeting has no `fallback_behavior`.
+
+Go on from your stash `834269d6129e99d5fc6a05b3b38ccbb1ed197110` with items 7 to 14.
+Everything else in the step text stands.
 
 ### Step 15: Collections policy as a workflow extension: design only
 
