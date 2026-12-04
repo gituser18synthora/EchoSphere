@@ -191,6 +191,9 @@ variable derived from the name; raw credentials are rejected by the API.
 | `VOICE_WORKER_CONCURRENCY` | `20` | Maximum concurrent sessions admitted by the worker. |
 | `OPENBLAS_NUM_THREADS` | `1` (set by `voice_runtime` when unset) | Threads of the OpenBLAS library inside numpy/scipy. One per core by default, which only burns CPU on the call path (idle workers busy-wait after every call). Read once at process start, so override it in the service environment, not in `.env`. |
 | `VOICE_GIL_SWITCH_INTERVAL_MS` | `1` (set by `voice_runtime`) | How long a thread may keep the interpreter lock while another waits (Python's own default is 5 ms). At 5 ms one busy worker thread delays the event loop, and with it every call's audio, by up to 0.2 s. Only lowers the interval, never raises it. Read once at process start, so set it in the service environment, not in `.env`. |
+| `VOICE_WARM_WORKFLOWS_HOURS` | `24` | At start-up, before the voice worker or gateway opens its port, build the workflows (graph and entity patterns) of every published bot with a call in this many past hours, so no call lands on a process that is still doing it. `0` turns the warm-up off. |
+| `VOICE_WARM_WORKFLOWS_MAX_BOTS` | `8` | At most this many bots are warmed, those with the most calls in the window first. |
+| `VOICE_WARM_WORKFLOWS_TIMEOUT_S` | `90` | How long start-up waits for the warm-up. After that the process serves calls and the warm-up finishes in the background. |
 | `VOICE_SESSION_TIMEOUT` | `900` | Inactive session timeout in seconds. |
 | `MAX_CALL_DURATION` | `3600` | Hard call-duration limit in seconds. |
 | `DEFAULT_SILENCE_TIMEOUT` | `12` | Default silence timeout in seconds. |

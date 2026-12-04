@@ -8,6 +8,10 @@ existing data is never touched (no truncation, no resets).
 import os
 
 os.environ.setdefault("ECHOSPHERE_TEST_NULLPOOL", "1")
+# The voice worker's start-up would build the workflows of every bot called
+# in the last day (the local database's real bots included) each time a test
+# starts the app; tests of the warm-up turn it on themselves.
+os.environ.setdefault("VOICE_WARM_WORKFLOWS_HOURS", "0")
 
 import uuid
 

@@ -86,6 +86,12 @@ async def lifespan(app: FastAPI):
 
         post_call_stop = asyncio.Event()
         post_call_task = asyncio.create_task(run_post_call_worker(post_call_stop))
+    # uvicorn opens the listening socket only after this returns, so behind
+    # the load balancer the instance takes no call while its recently used
+    # workflows are being built (see voice_runtime.workflow_warmup).
+    from voice_runtime.workflow_warmup import warm_recent_workflows
+
+    await warm_recent_workflows()
     yield
     for task in list(_active_sessions.values()):
         task.cancel()

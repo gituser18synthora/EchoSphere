@@ -2819,6 +2819,30 @@ class WorkflowEngine:
 
         task.add_done_callback(_done)
 
+    async def warm_flow(
+        self, *, tenant_id: str, bot_id: str, workflow_name: str,
+        pinned_versions: dict | None = None,
+    ) -> bool:
+        """Load the named flow and wait until its graph is ready, patterns
+        included, opening the checkpointer on the way. For process start-up,
+        before the process takes a call: done during a call, the same work
+        competes with that call's audio. True when a saved definition was
+        prepared; False when the name matches none. Errors propagate."""
+        definition = await to_thread_abandonable(
+            load_workflow_definition, tenant_id, bot_id, workflow_name,
+            *((pinned_versions,) if pinned_versions else ()),
+        )
+        if not isinstance(definition, dict) or "id" not in definition or "version" not in definition:
+            return False
+        await self._get_definition_graph(definition)
+        if not _builds_in_thread(definition):
+            # A large flow's job compiled its patterns; a small one's first
+            # turns would, a few at a time. Nothing waits on this here.
+            from shared.orchestration import entity_extractor
+
+            await asyncio.to_thread(entity_extractor.precompile_patterns, definition)
+        return True
+
     def prewarm_flow(
         self, *, tenant_id: str, bot_id: str, workflow_name: str,
         pinned_versions: dict | None = None,
