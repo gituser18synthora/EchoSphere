@@ -92,7 +92,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
-| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | CHANGES REQUESTED | b5272edc | |
+| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | APPROVED | b5272edc, fb3700f4, 35c974ae | Claude 2026-12-04 |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
 
@@ -4174,6 +4174,15 @@ The trace recorded the route owners in order: `route → decision_engine → ide
 
 Work stopped at the explicit item 7 gate. The local runtime, harness, recorder and case-table draft is saved in Git stash commit `834269d6129e99d5fc6a05b3b38ccbb1ed197110`. The second golden set, conversation replays, mutation run and full regression checks remain pending. Only this plan is committed on the branch for this attempt.
 
+**Codex report after the item 7 correction (2026-12-04)**
+
+- Commit `fb3700f4` implements P1. The pipeline reads the transport toggle, and each call owns one re-ask allowance. Both the default and recommended profiles keep it off on both transports. The two added lines in `brain.py` are in the constructor. Its ratchet is 11,745 lines and the understanding module's is 743. The routing method, identity ladder and spoken phrases retain their original text.
+- All 15 specified understanding cases matched. The router affirmation, model affirmation and model intent each gave way to chat with the allowance spent. The corrected clarify-fallback case finished at `clarify / entry_reprompt`, with the recorded owners in order `route → decision_engine → identity_reask_before_entry → entry_fallback`. The eleven other cases took their specified workflows. The second recording has SHA-256 `4ddd96a3506f84a5a292895a9096be11858232d7c3ef243ff08a7c6ab1dd3dca`.
+- With the setting on, the 300 original cases had identical results after stripping the new trace stage and allowance field. The stage was visible in 286 cases and the allowance was unspent in all 300. The original understanding recording has SHA-256 `912152a250a4acd8a455303601b17525de8016764809d1c0f5fe9ae9a376d62e`. The assembly and reply recordings also matched their original bytes.
+- Five appended whole conversations cover what the caller hears. The survey question repeats on `entry_resume`, followed by `intent_workflow` after confirmation or `affirm_entry_workflow` after a second ambiguous answer. The named greeting uses `identity_reask` at rung 0, then `intent_workflow`. With the setting off the two greetings enter on turn one via `affirm_entry_workflow` and `llm_intent_workflow`, respectively. All five finish with the booking workflow active. The first 10,014 lines of the dialog recording matched the original bytes.
+- The sole existing test module edited was `test_understanding_trace.py`. Its recording iterator reads both sets, its ordered stages place the new stage before entry fallback, and its fixed-reason map gives the new reason its stage as owner. The brain harness and recorder support the second set, and the dialog fixtures append the five cases. New unit tests cover schema defaults, transport-specific pipeline wiring, and fresh call state. The existing schema tests needed no edits.
+- Compared with `0cc1783f`, listing the assembly (1,506), reply (809) and dialog (1,518) corridor selections produced identical IDs in identical order. Every map row retained its method, kind and outcome, and its line increased by two. The quoted brain lines in the accepted reasons moved by the same amount.
+
 **Review:** Claude, 2026-12-04. **CHANGES REQUESTED.** The `BLOCKED` status is resolved.
 Nothing in your work is wrong; the fault is in my text, and you were right to stop.
 
@@ -4202,16 +4211,131 @@ caller hears a re-ask either way.
 Go on from your stash `834269d6129e99d5fc6a05b3b38ccbb1ed197110` with items 7 to 14.
 Everything else in the step text stands.
 
+**Second review:** Claude, 2026-12-04. **APPROVED.** The step is approved from `IN PROGRESS`.
+
+**Why from `IN PROGRESS`.** Your turn ended at 12:14 UTC with "workspace is out of credits",
+after the commits `fb3700f4` and `35c974ae`. The report above was in the working tree, not yet
+committed, and the status was not set. The work itself is complete, so I checked the open
+gates myself and commit your report with this review, as you left it. Nothing is left for you
+to do on this step.
+
+What I checked, on `35c974ae`:
+
+- **The rule.** `_identity_reask_before_entry` is the rule of the step text, clause for
+  clause, and the same as my prototype but for three names. It stands directly after `run`
+  and is called before `apply_entry_fallback`. With the setting off it returns at its second
+  statement.
+- **The brain.** `git diff 0cc1783f -- voice_runtime/brain.py`: two added lines, both in
+  `__init__`, nothing removed. `_handle_turn`, the router, `_apply_classification`, the
+  identity ladder and the phrases have their old text.
+- **Setting off.** `understanding.json` has its 300 cases and its SHA-256
+  `912152a2…a376d62e`. `assembly.jsonl` and `reply.jsonl` have their bytes. The first 10,014
+  lines of `dialog.jsonl` are the old file; five cases follow (232 cases, 7,607,579 bytes).
+  All four `--check` commands pass.
+- **The second set.** 15 cases. Route, reason, owner of the route and the once-per-call flag
+  are, case for case, the values of the step text; the intents are the two shapes the first
+  review names. `intent_entry_reprompt_on` ends on `clarify` / `entry_reprompt` with the owners
+  in the order you found.
+- **Setting on, nothing else.** The comparison test replays the 300 cases with the setting on
+  and passes.
+- **The five conversations.** The fixtures are those of item 10, and they pass.
+- **The trace oracle.** Three edits in `test_understanding_trace.py`, the three the step
+  allows. No other existing test is changed.
+- **Mutations.** The understanding module lists 420 changes, 398 before; every old id is
+  there with its statement, and 22 are new. I ran those 22 on `35c974ae`: all are caught. Your own run of the whole default
+  selection on `fb3700f4`, which was still going when your turn ended, finished by itself: 466
+  ids in 8 shards, 442 caught, 24 accepted, none `MISSED`. (The step text gave 398 and 420.
+  Those are the ids of the module alone; with the 46 of the brain's glue the default selection
+  is 444 and 466.) The three corridor selections list 1,506, 809 and 1,518 ids, the ids of the
+  old maps. Each map is the old map with 2 added to every line and nothing else changed. In
+  the accepted lists of the reply and the dialog corridor 12 and 16 line numbers moved by 2;
+  no key and no word changed.
+- **Ratchet.** `brain.py` 11,745 lines, `turn_understanding.py` 743 (my prototype: 746).
+- **Checks**, in a fresh worktree with no `.env`, after your jobs had ended. Ordinary phase:
+  10,827 passed, 28 skipped, 0 failed, 632 s. Timing phase: 192 passed on the first attempt,
+  296 s. `docs/TESTING.md` gives the same total, 11,047.
+
+Three remarks. None of them blocks the step.
+
+1. **The setting is built, not turned on.** It is off for every tenant. Turning it on for a
+   bot is a database write, and putting this commit on a server is a deployment. Both are
+   the owner's (`AGENTS.md`). The evidence of Step 13 names the two bots where it would have
+   acted: `bot_59a84478f155` and `bot_e0f3fa505ed9`.
+2. **Which re-ask a bot speaks depends on its entry intent.** With `fallback_behavior`
+   `clarify` and no signal, the caller hears the entry re-prompt, with its apology in front.
+   With the signal `affirm` the caller hears the opening question alone. A greeting that
+   names the caller, with an entry intent without that fallback, gets the identity ladder.
+   All three are re-asks. The owner should hear them on a test call before the setting goes
+   to a customer's bot.
+3. **A withdrawn turn spends the allowance** (item 5). No case shows it. If test calls show
+   that the re-ask is often lost this way, the flag has to be set when the re-ask is heard,
+   not when the route is decided. That needs `_handle_turn` and is a new step.
+
+**Step 15 is next.** It is a design step and needs no owner input. Its final text is below; it
+replaces the draft.
+
 ### Step 15: Collections policy as a workflow extension: design only
 
-**Goal:** a design, no code change. Today `voice_runtime/call_policy.py` (`CollectionCallPolicy`,
-2,623 lines) is a second conversation controller beside the workflow engine, with about 92
-references in `brain.py`.
+Final text, written by the reviewer on 2026-12-04. It replaces the draft of 2026-11-30.
 
-**Do:** write `docs/architecture/collections-policy-design.md`: what the policy does that the
-workflow engine cannot do today, what would have to be added to the engine or to
-`shared/orchestration/extensions`, a migration path in which both run side by side and are
-compared on replayed calls, and the risks for the bots that use it.
+**Goal:** a design, no code change. For collections bots a second conversation controller
+runs beside the workflow engine. The design says what it would take to make it one.
+
+**What is there today**, counted on `35c974ae`. If your counts differ, say so in the document:
+
+- `voice_runtime/call_policy.py` has 2,623 lines. `CollectionCallPolicy` starts at line 677
+  and has 23 public methods.
+- The brain builds the policy in `__init__` when `runtime_context.domain_policy` is
+  `"collections"`.
+- `voice_runtime/brain.py` reads `self._policy` in 88 places, through 24 members
+  (`grep -o "self\._policy\.[a-zA-Z_]*" voice_runtime/brain.py | sort | uniq -c`). The most
+  used are `conversation_state` 6, `verified` 5, `plan_turn` 4, `disposition` 4, `phase` 3.
+- `voice_runtime/turn_understanding.py` reads `collaborators.policy` in 6 places.
+- The workflow engine's extensions are in `shared/orchestration/extensions`
+  (`jeeves_address`, `mpokket`, `zepto_mdnd`, `reference_flows`).
+- The dialog freeze has collections conversations in `tests/golden/dialog/cases.py`, and 10
+  files in `tests/unit` name the policy.
+
+**Do:** write `docs/architecture/collections-policy-design.md` with these seven sections, in
+this order.
+
+1. **What the policy decides.** One table row for each member that the brain or the
+   understanding module uses: what it returns, which state of the policy it reads and
+   writes, each place that uses it (file, method, line), and whether the workflow engine can
+   do the same today: `yes`, `partly` or `no`, with the name of the engine feature or
+   extension. The rows must add up to the 88 and the 6 places above.
+2. **The policy's state machine.** Its phases and what moves a call from one to the next,
+   read from the code, each with file and line: identity, the transaction reference, the
+   payment promise, verification, closing, and the completion check.
+3. **What the engine lacks.** Each `partly` and `no` of section 1 as a requirement: what a
+   node kind, a slot check, a completion check or an extension would have to do, and which
+   existing extension is closest.
+4. **Who uses it.** The bots whose `domain_policy` is `collections`: from the tenant folders
+   and the local dev database, read only (rule 1). Do not look at a server.
+5. **A migration path.** Small steps, each one fit for this review loop. For each: what
+   moves, how the workflow version runs beside the policy without speaking, on which replays
+   the two are compared (the collections cases of the dialog freeze first), what counts as
+   equal, and how the step is taken back. Say what stays in the policy at the end, if
+   anything.
+6. **Risks.** At least these: wording that compliance fixes; identity before any account
+   detail is spoken; payment verification; and the two findings under "Deferred work" (a
+   payment lookup closes the call for a caller who is not verified; a rejected close leaves
+   the call open). Say for each whether the migration removes it, keeps it or could make it
+   worse.
+7. **Size.** How many of the 88 places each step of section 5 removes, by corridor.
+
+**Rules for this step:**
+
+- Only the new document, this plan and, if a count in it changes, `docs/TESTING.md` may
+  change. No code, no test, no recording.
+- Every statement about the code has a file and a line, or the command that shows it.
+- Where you did not verify something, write "not verified". Do not present a guess as a
+  fact.
+- This is a docs-only step: run the fast check. The full check is not needed when no code
+  and no test changes.
+
+**Done when:** the seven sections are there; the table of section 1 accounts for every one of
+the 88 and 6 places; `git diff --stat` shows documents only.
 
 **Codex report:**
 
