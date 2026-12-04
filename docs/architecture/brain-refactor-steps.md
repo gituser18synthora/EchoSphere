@@ -92,7 +92,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
-| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
+| 14 | Precedence change behind an opt-in flag (OWNER INPUT) | IN PROGRESS | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
 
@@ -4148,7 +4148,21 @@ Do not build anything for P2 to P10.
 - `git diff 0cc1783f -- voice_runtime/brain.py` shows two added lines and nothing removed;
 - the two-phase check is green (rule 10).
 
-**Codex report:**
+**Codex report (2026-12-04, item 7 stop)**
+
+The 14 understanding cases were replayed through the local harness on the P1 draft based on `8af59678`. Thirteen matched the specified route, reason, trace owner and allowance state. The mismatch was `intent_entry_on` (caller text `sorry`, intent `opening_reply`, signal `None`, entry sample `haan`, fallback behavior `clarify`).
+
+| Observation | Item 7 expectation | Replay |
+|---|---|---|
+| Final understanding route / reason | `chat / identity_reask_before_entry` | `clarify / entry_reprompt` |
+| Final route owner | `identity_reask_before_entry` | `entry_fallback` |
+| Once-per-call allowance spent | true | true |
+
+The trace recorded the route owners in order: `route → decision_engine → identity_reask_before_entry → entry_fallback`. P1 first replaced the workflow with chat and preserved its null signal as item 4 requires. On this opening turn, `TurnRouter.apply_entry_fallback` then matched that chat route, null signal and configured clarify fallback. It selected the existing entry re-prompt. The paired `intent_entry_off` replay entered `llm_intent_workflow`. Both other enabled entry mechanisms retained their expected chat route.
+
+**Requested review decision.** Accept `clarify / entry_reprompt` with owner `entry_fallback` and allowance spent for this case, or specify a change to the intended fallback precedence. Accepting the observed result would preserve item 4 and the existing caller-facing re-ask.
+
+Work stopped at the explicit item 7 gate. The local runtime, harness, recorder and case-table draft is saved in Git stash commit `834269d6129e99d5fc6a05b3b38ccbb1ed197110`. The second golden set, conversation replays, mutation run and full regression checks remain pending. Only this plan is committed on the branch for this attempt.
 
 **Review:**
 
