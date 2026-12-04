@@ -44,7 +44,7 @@ def fabricated(tmp_path):
             events.append(event(t, "orchestration_turn", transcript_chars=10 if t == 2 else 6))
     turns.insert(0, dict(role="user", text="same length", ts=0, route="pickup_greeting"))
     path = tmp_path / "example.jsonl"
-    path.write_text(json.dumps(dict(session_id="fiction", bot_id="bot", bot_name="Example",
+    path.write_text(json.dumps(dict(session_id="fiction", language="en-IN", bot_id="bot", bot_name="Example",
                                     turns=turns, events=events)) + "\n")
     return evidence.load(path)
 
@@ -58,6 +58,9 @@ def test_join_and_readers(tmp_path):
     assert list(evidence.bot_rows(calls, cases)) == [["bot", "Example", 1, 5, 1, 2, 1, 1, 0]]
     assert list(evidence.kinds(cases[-1])) == ["fallback_classifier → hold_reconciliation (signal)"]
     assert "model reading: not recorded" in evidence.describe(cases[3])
+    output = evidence.render(calls, cases, unmatched)
+    assert "Call languages: en-IN 1." in output
+    assert "| fallback_classifier | hold_reconciliation | signal | 1 | 0 | 1/0 |" in output
 
 
 def test_sampling_order_and_call_cap(tmp_path):
@@ -69,8 +72,11 @@ def test_sampling_order_and_call_cap(tmp_path):
     kind = "classifier / phrase"
     expected = sorted(pool, key=lambda c: sha256(
         f"{c.call['session_id']}|{c.trace['at']}".encode("utf-8")).digest())
-    eligible = [c for c in expected if sum(prev.call == c.call for prev in
-                expected[:expected.index(c)]) < 3]
+    # Independently take the first three hashes per session, then merge those shortlists.
+    sessions = {c.call["session_id"] for c in pool}
+    eligible_ids = {c.digest for session in sessions
+                    for c in [item for item in expected if item.call["session_id"] == session][:3]}
+    eligible = [c for c in expected if c.digest in eligible_ids]
     selected = evidence.sample([*reversed(pool), replace(seed, index=None)])[kind]
     assert selected == eligible[:10]
     assert max(Counter(c.call["session_id"] for c in selected).values()) == 3

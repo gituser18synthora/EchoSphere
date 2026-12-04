@@ -181,8 +181,8 @@ def table(columns, rows):
     return "\n".join([line(columns), line(["---"] * len(columns)), *map(line, rows)])
 
 
-def values(cases, field):
-    counts = Counter(c.trace[field] or "null" for c in cases)
+def frequencies(items):
+    counts = Counter(items)
     return ", ".join(f"{k} {n}" for k, n in sorted(counts.items()))
 
 
@@ -204,12 +204,16 @@ def stages(cases):
         group = [c for c in cases if c.reader == reader]
         latency_rows.append([reader, len(group), *latency(group, "decision_latency_ms"),
                              *latency(group, "classifier_latency_ms")])
+    copies = Counter(c.trace["understood_by"] for c in cases
+                     if c.readings.get("intent_classified", {}).get("source") == "goal_engine")
     return "\n\n".join([
         "## 2. Stages",
         "The reader breakdown per bot is in the table immediately above. Stage counts measure visits. "
         "A turn can visit several stages.",
-        f"Final route owner (events): {values(cases, 'route_decided_by')}.",
-        f"Recorded understanding stage (events): {values(cases, 'understood_by')}.",
+        f"Final route owner (events): {frequencies(c.trace['route_decided_by'] for c in cases)}.",
+        f"Recorded understanding stage (events): {frequencies(c.trace['understood_by'] or 'null' for c in cases)}.",
+        f"intent_classified copies with source goal_engine: {sum(copies.values())}. "
+        f"Their upstream stages were {frequencies(copies.elements())}.",
         table(["Stage", "Reason", "Decided", "Passed"], stage_rows),
         "Milliseconds as recorded on turn_understanding, including measured zeros. "
         "Each latency column uses only non-null values. The median averages the middle pair "
@@ -234,6 +238,8 @@ def overrides(cases, bots):
         missing = sum(withdrawn[kind, bot] for bot in bots)
         rows.append([*kind, total, missing, *[f"{counts[kind, b]}/{withdrawn[kind, b]}" for b in bots]])
     return "\n\n".join(["## 3. Overrules",
+        f"{sum(counts.values())} entries across {sum(bool(c.trace['overruled']) for c in cases)} "
+        f"traces. Maximum per trace: {max((len(c.trace['overruled']) for c in cases), default=0)}. "
         "Bot columns give all/withdrawn. A route overrule records a change to kind, action "
         "or reason. The former route values are not recorded.",
         table(["Stage", "By", "What", "All", "Withdrawn", *bots], rows)])
@@ -338,6 +344,7 @@ def render(calls, cases, unmatched):
     withdrawn = len(cases) - length - time
     unused = ", ".join(f"{route} {n}" for route, n in sorted(unmatched.items()))
     return "\n\n".join([
+        f"Call languages: {frequencies(c['language'] for c in calls)}.",
         f"Joined by route and character count: {length}. Joined by route and time: {time}. "
         f"Withdrawn: {withdrawn}. Unmatched caller turns: {sum(unmatched.values())} ({unused}).",
         table(["Bot ID", "Bot name", "Calls", "Events", *READERS], rows),
