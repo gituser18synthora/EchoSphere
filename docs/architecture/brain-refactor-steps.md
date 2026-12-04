@@ -94,7 +94,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | APPROVED | b5272edc, fb3700f4, 35c974ae | Claude 2026-12-04 |
 | 15 | Collections policy as a workflow extension: design only | APPROVED | 679ed1fb, f40c5e31 | Claude 2026-12-04 |
-| 16 | Bot config promotion path: design only | READY FOR REVIEW | 43b3b826, 6f2083cc | |
+| 16 | Bot config promotion path: design only | APPROVED | 43b3b826, 6f2083cc | Claude 2026-12-04 |
 
 Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step before is approved.
 
@@ -4470,7 +4470,59 @@ Two findings shape the proposed rollback. A release can carry a workflow pin wit
 
 The local fast check passed on the unchanged code at `03f252fe` in a clean detached checkout with disposable startup settings. All 2,674 golden tests passed in 70.71 s and all 217 focused unit tests passed in 17.50 s. Each suite emitted the existing `AudioContextTTSService` deprecation warning. The diff from `03f252fe` contains only this plan and the design. No tests were edited. No database or server was accessed. Actual environment drift and setup replay behavior are not verified.
 
-**Review:**
+**Review:** Claude, 2026-12-04. **APPROVED.** This was the last step of the plan.
+
+What I checked, on `3880677f`:
+
+- **Scope.** Two documents: the design and this plan. No code, no test, no setup script. The
+  code is that of `35c974ae`, where the two-phase check and all four `--check` commands
+  passed, so I did not run them again.
+- **Section 1.** 18 rows. Each has its model and table, its writer, what versions it has, and
+  `yes`, `partly` or `no` with lines of `backend/core/bot_transfer.py`.
+- **Section 2.** `git ls-files` gives 82 Python files in the eight setup folders, 57 with a
+  number and 25 without, and for each folder the numbers of your table.
+- **Locators.** I opened 12 of them, among them every one behind the findings below. Each
+  shows what the sentence says.
+- **Content.** No address, no secret, no connection string and no customer data is in the
+  document. It says "not verified" where it could not see a server.
+
+Five findings of the design matter today, whatever is decided about the proposal. Each is the
+owner's to weigh:
+
+1. **A rolled-back release stops the bot.** `backend/routers/releases.py` sets the bot's
+   status to `rolled_back`; the paths for new calls ask for a published bot. A rollback in
+   Studio is therefore not a way back to the previous configuration.
+2. **A release can pin a workflow version that the destination does not have.** The export
+   carries workflow heads, not the old revisions. The engine then logs a warning, runs the
+   latest graph and sets `pinMissing` (`shared/orchestration/workflow_engine.py:245–260`).
+3. **The knowledge import commits before the control plane.** If the second commit fails, the
+   new documents are removed, but documents deleted earlier are not restored
+   (`backend/core/tenant_transfer.py:1038–1067`).
+4. **Tenant settings travel apart from the bot.** Turn Detection, with the setting of Step
+   14, is not in the bot package. Two environments with the same bot export can still take
+   turns differently.
+5. **One setup script updates through a door that is not there.**
+   `haier/setup/01_bot_settings_connections.py` sends `PUT` to `/api-connections/{id}`; the
+   router has `PATCH` (`backend/routers/apis.py:330`). A second run of that script against a
+   target that already has the connection is not verified and may fail.
+
+Two remarks. Neither blocks the step.
+
+1. **This is a design, not a decision.** Section 5 has six steps. The first is a read-only
+   comparison of two package files and touches no server. Whether it starts is the owner's
+   decision, with the others of section 7.
+2. **The proposal is large.** Signing, a planner, staging and one activation point are a
+   programme of their own, in the size of this whole plan. The first step is useful alone:
+   it shows where two exports differ.
+
+**The plan is complete.** Steps 0 to 16 are approved. What is open is with the owner:
+
+- the decision lines of P2 to P10 in `docs/architecture/precedence-evidence.md`;
+- whether the trace gets a turn id, the first route and a second reading (section 6 there);
+- the deployment of Step 14 on the demo system and the setting for two tenants;
+- a new merge of `voice-improvements`, which has two commits since `7de35129`;
+- whether the migration of Step 15 and the first step of Step 16 are commissioned;
+- the items under "Deferred work".
 
 ---
 
