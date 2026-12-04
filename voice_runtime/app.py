@@ -753,6 +753,11 @@ async def _run_call(
 def main() -> None:
     import uvicorn
 
+    # Same preload as the telephony gateway: the first call of a process
+    # must not import its SDKs on the event loop (voice_runtime.gateway).
+    from voice_runtime.gateway import _preload_call_runtime
+
+    _preload_call_runtime()
     settings = get_settings()
     uvicorn.run(
         app,

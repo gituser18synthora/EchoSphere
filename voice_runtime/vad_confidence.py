@@ -16,10 +16,13 @@ text — and the probe never withholds or alters a frame.
 
 from __future__ import annotations
 
+import contextlib
+import threading
 import time
 from collections import deque
 
 import numpy as np
+from pipecat.audio.vad import silero as _silero
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import (
     Frame,
@@ -35,11 +38,71 @@ _HISTORY_WINDOWS = 4000
 _NEAR_MISS_BAND = 0.2
 
 
+# ── one ONNX session per process ─────────────────────────────────────────────
+# pipecat builds a new ONNX Runtime session for every analyzer, i.e. for every
+# call: 150-180 ms of CPU that holds the interpreter lock (a worker thread
+# does not help), on the event loop, while the call's pipeline is assembled.
+# Every other call of the process lost that much audio each time a call
+# connected (stalls of 446 and 535 ms on a loaded host, 2026-12-03).
+#
+# The session itself is stateless: the model's recurrent state and audio
+# context are passed in and returned on every run, and live on the per-call
+# wrapper object. So all calls share one session (ONNX Runtime allows
+# concurrent ``run`` calls on a session) and each keeps its own state.
+_SILERO_MODEL = getattr(_silero, "SileroOnnxModel", None)
+_session_lock = threading.Lock()
+# (model path, cpu-only) → attributes of the first fully built wrapper.
+_session_templates: dict[tuple[str, bool], dict] = {}
+
+if _SILERO_MODEL is not None:
+
+    class SharedSessionSileroModel(_SILERO_MODEL):  # type: ignore[misc, valid-type]
+        """Per-call Silero state on the process-wide ONNX session."""
+
+        def __init__(self, path, force_onnx_cpu=True):
+            key = (str(path), bool(force_onnx_cpu))
+            with _session_lock:
+                template = _session_templates.get(key)
+                if template is None:
+                    super().__init__(path, force_onnx_cpu)
+                    # Snapshot before any audio: the session and the fixed
+                    # attributes. State arrays are only ever rebound by the
+                    # wrapper, never written in place.
+                    _session_templates[key] = dict(self.__dict__)
+                    return
+            self.__dict__.update(template)
+            self.reset_states()  # fresh state and context for this call
+
+else:  # pragma: no cover - a pipecat without this class: build as it does
+    SharedSessionSileroModel = None  # type: ignore[assignment, misc]
+
+
+@contextlib.contextmanager
+def _shared_silero_session():
+    """Make pipecat's analyzer constructor build the shared-session wrapper."""
+    if SharedSessionSileroModel is None:
+        yield
+        return
+    original = _silero.SileroOnnxModel
+    _silero.SileroOnnxModel = SharedSessionSileroModel
+    try:
+        yield
+    finally:
+        _silero.SileroOnnxModel = original
+
+
+def warm_silero_session() -> None:
+    """Build the process-wide session now (service start), so the first call
+    does not build it while its caller is connecting."""
+    ConfidenceTrackingSileroVADAnalyzer()
+
+
 class ConfidenceTrackingSileroVADAnalyzer(SileroVADAnalyzer):
     """Silero analyzer that remembers each window's speech probability."""
 
     def __init__(self, *, sample_rate: int | None = None, params=None) -> None:
-        super().__init__(sample_rate=sample_rate, params=params)
+        with _shared_silero_session():
+            super().__init__(sample_rate=sample_rate, params=params)
         self._history: deque[tuple[float, float]] = deque(maxlen=_HISTORY_WINDOWS)
 
     def voice_confidence(self, buffer) -> float:

@@ -642,23 +642,52 @@ _ENTRY_SIGNALS = _signals.names_where("entry")
 _COMPATIBLE_SIGNALS = _signals.compatible_map()
 
 
+# token → signal for the classifier table it was computed with. A token's
+# signal depends on the token and that table alone; registering a signal pack
+# replaces the table (``signals.register`` clears its cache), and the memo is
+# dropped with it, so a pack registered later is honoured.
+_TOKEN_SIGNALS: dict[str, str | None] = {}
+_TOKEN_SIGNALS_TABLE: object = None
+_TOKEN_SIGNALS_MAX = 200_000
+
+
+def _token_signals() -> dict[str, str | None]:
+    """The process-wide token → signal memo for the current classifier table.
+
+    Filled from the event loop and from graph-build threads: single dict
+    reads and writes only, so the worst a race does is classify one token
+    twice."""
+    global _TOKEN_SIGNALS, _TOKEN_SIGNALS_TABLE
+    table = _signals.compiled()
+    if table is not _TOKEN_SIGNALS_TABLE or len(_TOKEN_SIGNALS) > _TOKEN_SIGNALS_MAX:
+        _TOKEN_SIGNALS = {}
+        _TOKEN_SIGNALS_TABLE = table
+    return _TOKEN_SIGNALS
+
+
 def _edge_meta(
     edges: list[dict], signal_of: dict[str, str | None] | None = None,
 ) -> list[tuple[dict, list[str], set[str]]]:
     """(edge, non-else tokens, semantic signals its tokens carry) per edge.
 
-    ``signal_of`` memoises the classification per distinct token for the
-    caller's lifetime (one graph build passes one dict for every node). A
-    token's signal depends on the token alone, and edge labels repeat the
-    same answer tokens heavily: a 1,059-edge workflow carries ~51,750 tokens
-    of which ~2,870 are distinct. Classifying each occurrence ran ~600k
-    regex searches ON the event loop the first time a process used a
-    workflow version (2.5-3.4 s on the first call after every restart or
-    workflow save, 2026-11): every call in that process froze for that long
-    — audio stopped mid-word. The result is identical, token for token.
+    ``signal_of`` memoises the classification per distinct token; left out,
+    the process-wide memo is used (:func:`_token_signals`). A token's signal
+    depends on the token alone, and edge labels repeat the same answer
+    tokens heavily: a 1,059-edge workflow carries ~51,750 tokens of which
+    ~2,870 are distinct. Classifying each occurrence ran ~600k regex
+    searches ON the event loop the first time a process used a workflow
+    version (2.5-3.4 s on the first call after every restart or workflow
+    save, 2026-11): every call in that process froze for that long — audio
+    stopped mid-word. The result is identical, token for token.
+
+    The memo has to outlive one graph build: every workflow turn that pauses
+    at an intent hub reports that hub's edges (:func:`_awaiting_edges`), and
+    classifying them afresh held the event loop for 160-600 ms per turn on a
+    hub with many option tokens (2026-12-03, every other call in the process
+    lost that much audio).
     """
     if signal_of is None:
-        signal_of = {}
+        signal_of = _token_signals()
     meta = []
     for edge in edges:
         tokens = [t for t in _edge_tokens(edge.get("label", ""))
@@ -851,7 +880,10 @@ def _specific_answer_token(token: str) -> bool:
     """A lookahead match must be a CONTENT answer, never a generic yes/no/ok."""
     if not token or len(token) < 3 or token in _GENERIC_ANSWER_TOKENS:
         return False
-    return classify_user_signal(token) not in _GENERIC_ANSWER_SIGNALS
+    memo = _token_signals()
+    if token not in memo:
+        memo[token] = classify_user_signal(token)
+    return memo[token] not in _GENERIC_ANSWER_SIGNALS
 
 
 def _pick_edge_by_flag(out_edges: list[dict], result: bool) -> dict | None:
@@ -1216,10 +1248,10 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         edges_from[correction_node["id"]] = [{"from": correction_node["id"],
             "to": str(_node_config(nodes_by_id[node_id])["identifierCorrection"]["target"])}]
     # (edge, tokens, semantic signals) per source node, computed once — and
-    # each distinct token classified once for the whole graph (see _edge_meta).
-    signal_of: dict[str, str | None] = {}
+    # each distinct token classified once per process (see _edge_meta), so
+    # the turns that follow find every token of this graph already known.
     edge_meta_from: dict[str, list[tuple[dict, list[str], set[str]]]] = {
-        src: _edge_meta(edges, signal_of) for src, edges in edges_from.items()
+        src: _edge_meta(edges) for src, edges in edges_from.items()
     }
 
     # Semantic answer options per intent hub ({} for a hub declaring none).
@@ -2617,6 +2649,32 @@ async def _open_postgres_checkpointer(conninfo: str):
     return pool, saver
 
 
+# A definition at or above either size is built in a worker thread; a smaller
+# one is built where it is asked for, as always. Building costs about 0.25 ms
+# per node or edge plus the classification of its edge-label tokens, so a
+# flow under these sizes takes a few milliseconds — less than one audio frame
+# and less than a thread hand-over is worth — while the 755-node, 2,530-edge
+# flow that prompted this takes 0.6-0.9 s.
+_THREAD_BUILD_MIN_ELEMENTS = 150       # nodes + edges
+_THREAD_BUILD_MIN_LABEL_CHARS = 4_000  # all edge labels together
+# Patterns are precompiled in a worker thread from this much regex text on
+# (about 5 µs per character to compile: 20 ms here, 5 s for that flow's 1 MB).
+_PRECOMPILE_MIN_PATTERN_CHARS = 4_000
+
+
+def _builds_in_thread(definition: dict) -> bool:
+    """Whether a definition is heavy enough to build off the event loop."""
+    edges = definition.get("edges") or []
+    if len(definition.get("nodes") or []) + len(edges) >= _THREAD_BUILD_MIN_ELEMENTS:
+        return True
+    labels = 0
+    for edge in edges:
+        label = edge.get("label") if isinstance(edge, dict) else None
+        if isinstance(label, str):
+            labels += len(label)
+    return labels >= _THREAD_BUILD_MIN_LABEL_CHARS
+
+
 class WorkflowEngine:
     """Runs LangGraph workflows with PostgreSQL-backed checkpoints."""
 
@@ -2631,6 +2689,12 @@ class WorkflowEngine:
         # first turn had already consumed the readout ask, so the merged
         # utterance was stored as the "story" and the readout never played).
         self._pre_turn: dict[str, tuple[Any, dict]] = {}
+        # Graph builds in flight (key → future of the worker-thread build),
+        # definitions whose patterns were handed to a precompile thread, and
+        # the background tasks themselves (held so they are not collected).
+        self._graph_builds: dict[str, asyncio.Future] = {}
+        self._patterns_started: set[str] = set()
+        self._background: set[asyncio.Future] = set()
 
     async def _get_checkpointer(self):
         if self._checkpointer is not None:
@@ -2664,13 +2728,105 @@ class WorkflowEngine:
         return self._graphs[key]
 
     async def _get_definition_graph(self, definition: dict):
-        # Keyed by id+version: a saved edit compiles a fresh graph immediately.
+        """The compiled graph of a saved definition, built once per version.
+
+        Keyed by id+version: a saved edit compiles a fresh graph immediately.
+        A large definition (:func:`_builds_in_thread`) is built in a worker
+        thread. The build is pure CPU (0.6-0.9 s for a 755-node flow) and
+        used to run on the event loop, where it froze every call of the
+        process for that long the first time a process saw a workflow
+        version. Callers that arrive while a build is running wait for that
+        one build; a caller that is cancelled (barge-in, turn timeout)
+        leaves it running for the others. A small definition is built right
+        here, in a few milliseconds, exactly as before.
+        """
         key = f"def:{definition['id']}:v{definition['version']}"
-        if key not in self._graphs:
-            self._graphs[key] = build_definition_graph(
-                definition, await self._get_checkpointer()
+        graph = self._graphs.get(key)
+        if graph is not None:
+            return graph
+        checkpointer = await self._get_checkpointer()
+        graph = self._graphs.get(key)
+        if graph is not None:
+            return graph
+        if not _builds_in_thread(definition):
+            graph = self._graphs[key] = build_definition_graph(definition, checkpointer)
+            self._precompile_patterns(key, definition)
+            return graph
+        build = self._graph_builds.get(key)
+        if build is not None and build.get_loop() is not asyncio.get_running_loop():
+            build = None  # left behind by a loop that is gone: build again
+        if build is None:
+            build = asyncio.ensure_future(
+                asyncio.to_thread(build_definition_graph, definition, checkpointer)
             )
-        return self._graphs[key]
+            self._graph_builds[key] = build
+
+            def _built(done: asyncio.Future, key: str = key) -> None:
+                if self._graph_builds.get(key) is done:
+                    del self._graph_builds[key]
+                if done.cancelled() or done.exception() is not None:
+                    return  # the next caller builds again and sees the error
+                self._graphs.setdefault(key, done.result())
+                self._precompile_patterns(key, definition)
+
+            build.add_done_callback(_built)
+        return await asyncio.shield(build)
+
+    def _precompile_patterns(self, key: str, definition: dict) -> None:
+        """Compile the definition's entity patterns in a worker thread.
+
+        Patterns are compiled on first use, and first use is a caller's turn
+        on the event loop. One large flow carries 228 patterns (1 MB of
+        regex) that take 5 s to compile, 120-250 ms each for the largest:
+        each first use stopped the audio of every call in the process for
+        that long (stalls of 1.1 s and 1.4 s in one turn, 2026-12-03). Done
+        here they are ready before the caller has answered the greeting. A
+        turn that needs a pattern earlier compiles it itself, as before, and
+        so does a definition with little regex text: nothing is started.
+        """
+        if key in self._patterns_started:
+            return
+        self._patterns_started.add(key)
+        from shared.orchestration import entity_extractor
+
+        patterns = entity_extractor.patterns_in(definition)
+        if sum(map(len, patterns)) < _PRECOMPILE_MIN_PATTERN_CHARS:
+            return
+        task = asyncio.ensure_future(
+            asyncio.to_thread(entity_extractor.compile_patterns, patterns)
+        )
+        self._background.add(task)
+
+        def _done(done: asyncio.Future) -> None:
+            self._background.discard(done)
+            if not done.cancelled() and done.exception() is not None:
+                logger.warning("pattern precompile failed for %s: %r", key, done.exception())
+
+        task.add_done_callback(_done)
+
+    def prewarm_definition(self, definition: dict | None) -> None:
+        """Start building a large definition's graph in the background (no-op
+        when it is built or building, and for a small one, which its first
+        turn builds in a few milliseconds). Never raises and never waits: the
+        first workflow turn finds the graph ready, or waits for this build."""
+        if not isinstance(definition, dict) or "id" not in definition or "version" not in definition:
+            return
+        key = f"def:{definition['id']}:v{definition['version']}"
+        if key in self._graphs or key in self._graph_builds or not _builds_in_thread(definition):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:  # no running loop: nothing to warm
+            return
+        task = loop.create_task(self._get_definition_graph(definition))
+        self._background.add(task)
+
+        def _done(done: asyncio.Future) -> None:
+            self._background.discard(done)
+            if not done.cancelled() and done.exception() is not None:
+                logger.warning("workflow graph prewarm failed for %s: %r", key, done.exception())
+
+        task.add_done_callback(_done)
 
     async def handle_turn(
         self,
@@ -3161,6 +3317,10 @@ class WorkflowEngine:
             return {}
         if not isinstance(definition, dict):
             return {}
+        # The delivery layer asks this in the call's first second, for the
+        # flow the call will enter: build its graph now, off the event loop,
+        # instead of inside the caller's first workflow turn.
+        self.prewarm_definition(definition)
         return {
             "doNotCallNode": _call_control_target(definition, "do_not_call"),
             "answerContract": _closing_followups(definition) is not None or any(

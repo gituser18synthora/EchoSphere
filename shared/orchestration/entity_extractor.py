@@ -162,6 +162,74 @@ def _compiled(pattern: str) -> "re.Pattern | None":
         return None
 
 
+# Keys under which a configuration document carries regular expressions
+# that :func:`_compiled` will be asked for: an entity's own (``regexPattern``
+# / ``regexPatterns`` / ``synonymPatterns``, either spelling) and an ask
+# node's ``pattern`` (it becomes the ask entity's ``regexPattern``).
+_PATTERN_KEYS = frozenset({
+    "regexPattern", "regex_pattern", "regexPatterns", "regex_patterns",
+    "synonymPatterns", "synonym_patterns", "pattern",
+})
+
+
+def _patterns_in(document: Any, found: dict[str, None]) -> None:
+    """Collect every regex string under a pattern key, in document order."""
+    if isinstance(document, dict):
+        for key, value in document.items():
+            if key in _PATTERN_KEYS:
+                if isinstance(value, str):
+                    candidates: list[Any] = [value]
+                elif isinstance(value, dict):  # {canonical: regex | [regex…]}
+                    candidates = []
+                    for alternatives in value.values():
+                        if isinstance(alternatives, str):
+                            candidates.append(alternatives)
+                        elif isinstance(alternatives, (list, tuple)):
+                            candidates.extend(alternatives)
+                elif isinstance(value, (list, tuple)):
+                    candidates = list(value)
+                else:
+                    candidates = []
+                for candidate in candidates:
+                    if candidate and isinstance(candidate, (str, int, float)):
+                        found.setdefault(str(candidate))
+            _patterns_in(value, found)
+    elif isinstance(document, (list, tuple)):
+        for item in document:
+            _patterns_in(item, found)
+
+
+def patterns_in(document: Any) -> list[str]:
+    """Every distinct regex string a configuration document carries, in
+    document order (nothing is compiled)."""
+    found: dict[str, None] = {}
+    _patterns_in(document, found)
+    return list(found)
+
+
+def precompile_patterns(document: Any) -> int:
+    """Compile every regex a configuration document carries; returns how many.
+
+    Matching compiles a pattern the first time it is used, and for a voice
+    call that first use is on the event loop in the middle of a turn. A
+    large flow's structured ``synonymPatterns`` are tens of kilobytes each
+    and take 100-250 ms apiece to compile. Callers run this in a worker
+    thread when a definition is first loaded, so matching finds the patterns
+    in the cache. Matching is unchanged: the same strings, the same flags,
+    the same cache, and an invalid pattern is skipped here as it is there.
+    """
+    return compile_patterns(patterns_in(document))
+
+
+def compile_patterns(patterns: Any) -> int:
+    """Compile the given regex strings into the matching cache; returns how many."""
+    count = 0
+    for pattern in patterns:
+        _compiled(pattern)
+        count += 1
+    return count
+
+
 def _match_synonym_patterns(text: str, patterns: Any) -> str | None:
     """Structured canonical matching: ``synonymPatterns`` = {canonical: [regex…]}.
 
