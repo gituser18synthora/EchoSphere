@@ -4464,6 +4464,12 @@ and its `yes`, `partly` or `no` with a line; `git diff --stat` shows documents o
 
 **Codex report:**
 
+The [bot configuration promotion design](bot-config-promotion-design.md) at `43b3b826` covers all seven requested sections. The configuration table has 18 rows with storage, writer, version semantics and v1 export coverage. The setup inventory accounts for all 82 tracked Python files in the eight folders, including 57 numbered files and 25 supporting files. A static parse and filename check reconciled the inventory. No setup script was imported, run or edited.
+
+Two findings shape the proposed rollback. A release can carry a workflow pin without the historical graph it selects. Knowledge import commits document replacement before the control-plane commit, and its compensation cannot restore the prior documents. The design proposes a reviewed artifact digest, versioned destination bindings, a check for manual edits and one activation point for new calls. The first proposed implementation step compares two sanitized local files and requires a separate assignment.
+
+The local fast check passed on the unchanged code at `03f252fe` in a clean detached checkout with disposable startup settings. All 2,674 golden tests passed in 70.71 s and all 217 focused unit tests passed in 17.50 s. Each suite emitted the existing `AudioContextTTSService` deprecation warning. The diff from `03f252fe` contains only this plan and the design. No tests were edited. No database or server was accessed. Actual environment drift and setup replay behavior are not verified.
+
 **Review:**
 
 ---
