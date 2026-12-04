@@ -3956,22 +3956,197 @@ each one.
 below is the draft of 2026-11-30. I replace it with the final text, built from the approved
 proposals, before the step is handed over. Do not start Step 14 from the draft.
 
+**Added 2026-12-04, later the same day.** The owner approved P1. The final text of Step 14
+is in place below; it builds P1 only. The lines of P2 to P10 are still open and change
+nothing in Step 14.
+
 ### Step 14: Precedence change behind an opt-in flag (OWNER INPUT)
 
-**Depends on:** the owner has marked which proposals of Step 13 are approved, and the reviewer
-has replaced the draft below with the final text (second review of Step 13). If an
-`Owner decision:` line in `docs/architecture/precedence-evidence.md` is empty, or this note is
-still here, set `BLOCKED`.
+Final text, written by the reviewer on 2026-12-04 after the owner's decision. It replaces the
+draft of 2026-11-30.
+
+**Depends on:** Step 13 is `APPROVED`, and the owner approved **P1** on 2026-12-04 (the
+`Owner decision:` line of P1 in `docs/architecture/precedence-evidence.md`). P2 to P10 change
+nothing in this step. Their decision lines may be empty; that is not a reason for `BLOCKED`.
+
+**Goal:** build P1 and nothing else. When the decision model says that the caller's reply does
+not confirm who is speaking, and asks to confirm it, the opening workflow does not start on
+that turn. The bot asks again, in words it already has. A tenant setting turns this on. It is
+off by default, and with it off nothing changes.
+
+**What happens today.** Before any workflow has run, a turn can start the opening workflow in
+three ways. Each gives the final route a reason:
+
+| Reason | Who starts the workflow | Where |
+|---|---|---|
+| `affirm_entry_workflow` | the router, because the text begins with an affirmation | `TurnRouter.decide`, step 3b, `shared/orchestration/router.py` |
+| `llm_affirm_entry_workflow` | the model's signal `affirm`, with no intent | `ConversationBrain._apply_classification` |
+| `llm_intent_workflow` | the model's intent, which is configured with a workflow | `ConversationBrain._apply_classification` |
+
+In all three the model's decision can say `decision` `ambiguous` and `next_action`
+`ask_identity_confirmation` at the same time. Then the workflow starts and the bot speaks
+ticket or account details to a caller the model did not accept. The export of Step 13 shows
+this on six turns: four by the first way, two by the third. The second way was not seen. It is
+the same conflict by another door, so the rule covers it.
+
+A re-ask needs no new code. Once the route is a chat route, code that exists today speaks it:
+
+| Bot | What speaks | Reason of the final route |
+|---|---|---|
+| opening question in the greeting, caller's signal `affirm` | `_pending_opening_question()` in `_handle_turn` | `entry_resume` |
+| the same, signal `None` or `clarify`, entry intent with `fallback_behavior` `clarify` | `entry_question_retry` | `entry_reprompt` |
+| identity question that names the caller | the identity ladder, `IdentityConfirmation.next_reask` | `identity_reask` |
 
 **Do:**
 
-1. Implement only the approved proposals in `TurnUnderstanding`.
-2. Put them behind a per-tenant setting that is **off by default**, following the pattern of the
-   existing `_hold_trust_decision` toggle. With the flag off, `tests/golden/brain` passes with no
-   re-record.
-3. Record a second golden set with the flag on, and add unit tests for every changed rule.
+1. **The setting.** In `shared/turn_detection.py` add a section `caller_identity` (label "Caller
+   Identity") after `no_response`, and in it one toggle `identity_reask_before_entry_enabled`,
+   shaped like `hold_trust_decision_enabled`: default and recommended `0.0` for both
+   transports. The settings page is built from this schema, so `src/` needs no change.
+   In `voice_runtime/pipeline.py` pass
+   `identity_reask_before_entry=turn.get("identity_reask_before_entry_enabled", 0.0) >= 0.5`
+   to `ConversationBrain`.
+2. **The brain.** `ConversationBrain.__init__` gets one parameter,
+   `identity_reask_before_entry: bool = False`, and hands it on as
+   `IdentityConfirmation(..., reask_before_entry=identity_reask_before_entry)`. That is all:
+   no new attribute on the brain, and **`voice_runtime/brain.py` grows by exactly two lines,
+   both in `__init__`**. `_handle_turn` and every other method keep their text.
+3. **The state.** `IdentityConfirmation.__init__` takes `reask_before_entry: bool = False` and
+   keeps it; it also sets `entry_reask_used = False`.
+4. **The rule.** In `voice_runtime/turn_understanding.py`, one new method
+   `TurnUnderstanding._identity_reask_before_entry`, placed directly after `run` and called
+   in `run` after `_resolve_clarification` and before `apply_entry_fallback`. The three
+   reasons stand in one module constant.
+   - If `collaborators.identity.reask_before_entry` is false, it returns the decision at once.
+     It reads nothing else and adds nothing to the trace.
+   - Otherwise it acts when all of these hold:
+     `orchestrated` is not `None`; `orchestrated.decision == "ambiguous"`;
+     `orchestrated.next_action == "ask_identity_confirmation"`; `decision.reason` is one of the
+     three reasons above; `ports.workflow_ever_routed` is false; `collaborators.policy` is
+     `None`; `identity.entry_reask_used` is false.
+   - When it acts: set `identity.entry_reask_used = True`; replace the decision with
+     `RouteDecision(kind=RouteKind.CHAT, confidence=orchestrated.confidence,
+     reason="identity_reask_before_entry", signal=<the signal of the replaced decision>)`;
+     call `trace.route_change(old, new, "identity_reask_before_entry")`.
+   - Acting or not, when the setting is on:
+     `trace.add("identity_reask_before_entry", acted, "decision_engine", reason)` with the
+     reason `reask_requested` or `not_requested`.
+   - Do not test `decision.kind` and do not test `ports.active_workflow`. The three reasons
+     exist only on a workflow route, and an active workflow has always set
+     `workflow_ever_routed`. Either test would be a clause that can never decide.
+5. **Once per call.** `entry_reask_used` is the limit. A caller who answers the re-ask with
+   the same unclear word again goes into the workflow, as today. The flag is set when the
+   route is decided. If that turn is withdrawn before the re-ask is heard, the allowance is
+   spent and the merged turn behaves as today. That is never worse than today. Do not add
+   rollback for it; say in the report if a case shows a problem with it.
+6. **The first golden set stays as it is.** `tests/golden/brain/understanding.json` keeps its
+   300 cases and its SHA-256 `912152a2…a376d62e`. `assembly.jsonl` and `reply.jsonl` keep their
+   bytes.
+7. **The second golden set.** New files `tests/golden/brain/reask_before_entry_cases.py`,
+   `tests/golden/brain/reask_before_entry.json` and
+   `tests/golden/brain/test_reask_before_entry.py`. `python -m tests.golden.brain.record`
+   records and checks both sets. The harness sets the two new attributes of the identity
+   object from a case's `state`, as it does for `identity_mode`. For a case whose `state`
+   sets `reask_before_entry`, and for no other case, it also records `entry_reask_used` in
+   the `state` of the result. Without that, nothing notices when the line that sets the flag
+   is removed. These 14 cases, all with a plain yes as the only sample of the entry intent
+   and `fallback_behavior` `clarify`:
 
-**Done when:** flag off is byte-identical, flag on is covered, and the checks are green.
+   | Case | Text | What differs | Final reason |
+   |---|---|---|---|
+   | `affirm_entry_on` | `haan boliye` | setting on | `identity_reask_before_entry` |
+   | `affirm_entry_off` | `haan boliye` | setting off | `affirm_entry_workflow` |
+   | `intent_entry_on` | `sorry` | intent `opening_reply` with a workflow, signal `None`, on | `identity_reask_before_entry` |
+   | `intent_entry_off` | `sorry` | the same, off | `llm_intent_workflow` |
+   | `model_affirm_entry_on` | `I am on the line` | on | `identity_reask_before_entry` |
+   | `model_affirm_entry_off` | `I am on the line` | off | `llm_affirm_entry_workflow` |
+   | `confirmed` | `haan boliye` | on, `decision` `confirmed`, `continue_workflow` | `affirm_entry_workflow` |
+   | `other_action` | `haan boliye` | on, `next_action` `clarify` | `affirm_entry_workflow` |
+   | `other_decision` | `haan boliye` | on, `decision` `needs_clarification` | `affirm_entry_workflow` |
+   | `used_once` | `haan boliye` | on, `entry_reask_used` already true | `affirm_entry_workflow` |
+   | `engine_failed` | `haan boliye` | on, engine `failed` | `affirm_entry_workflow` |
+   | `after_a_workflow` | `sorry` | on, intent case with `workflow_ever_routed` true | `llm_intent_workflow` |
+   | `policy_bot` | `haan boliye` | on, collections policy | `affirm_entry_workflow` |
+   | `other_entry_reason` | `haan` | on, the sample itself | `intent_workflow` |
+
+   Unless the table says otherwise, the decision is `signal` `affirm`, `decision`
+   `ambiguous`, `scope` `in_scope`, `confidence` 0.98, `next_action`
+   `ask_identity_confirmation`. In my prototype the three `_on` cases end on a chat route with
+   `route_decided_by` `identity_reask_before_entry` and `entry_reask_used` true. The eleven
+   others end on a workflow route; of those, `used_once` has the flag true, the three `_off`
+   cases do not record it, and the other seven have it false. If one of yours ends
+   differently, say so in the report and stop.
+8. **Setting on changes nothing else.** In `test_reask_before_entry.py`, replay each of the
+   300 cases of the first set with the setting on. `entry_reask_used` must be false in each.
+   With that key and the entry of the new stage taken out, the result must equal the
+   recorded one, for all 300. In my prototype the rule acts in none of them and the new stage
+   shows in 286.
+9. **The trace oracle.** `tests/golden/brain/test_understanding_trace.py` may change in three
+   places and no other: `_recorded_understanding_turns` also reads the second set; `_STAGES`
+   gets `identity_reask_before_entry` before `entry_fallback`; `fixed_reasons` gets
+   `"identity_reask_before_entry": "identity_reask_before_entry"`. List the three edits in the
+   report (rule 5).
+10. **Whole conversations.** Append these five cases to `tests/golden/dialog/cases.py`, after
+    the last case, with `constructor={"identity_reask_before_entry": True}` where it says on.
+    The first 10,014 lines of `dialog.jsonl` keep their bytes. Greeting `SURVEY` is
+    "Are you available for a brief survey?" with `intents=[OPEN_INTENT]`; greeting `IDENTITY`
+    goes with an intent `opening_reply` (sample `haan`, route `workflow:booking`). `bot` is
+    `"workflow"` and every turn has a `step()`. "Unsure with `affirm`" is
+    `dict(UNCLEAR, intent=None, signal="affirm")`; its "confirmed" is
+    `dict(CONFIRMED, intent=None, signal="affirm")`. For the named greeting they are
+    `dict(UNCLEAR, intent="opening_reply")` and `dict(CONFIRMED, intent="opening_reply")`.
+
+    | Case | Caller turns | Decisions | Setting | What the bot must do |
+    |---|---|---|---|---|
+    | `reask_before_entry_question_on` | `haan boliye`, `haan` | unsure with `affirm`, then confirmed | on | repeat the survey question, then start the workflow |
+    | `reask_before_entry_question_off` | the same | the same | off | start the workflow on the first turn |
+    | `reask_before_entry_once` | `haan boliye`, `haan boliye` | unsure twice | on | repeat the question once, then start the workflow |
+    | `reask_before_entry_named_on` | `sorry`, `haan` | unsure with intent `opening_reply`, then confirmed | on | speak the first rung of the identity ladder, then start the workflow |
+    | `reask_before_entry_named_off` | the same | the same | off | start the workflow on the first turn |
+
+    On my prototype: `question_on` routes the first turn `chat` / `entry_resume`, the bot
+    says the survey question again, and the second turn is `workflow` / `intent_workflow`.
+    `once` has `entry_resume` and then `workflow` / `affirm_entry_workflow`. `named_on` has
+    `chat` / `identity_reask` with the event `identity_reask` at rung 0, then `workflow` /
+    `intent_workflow`. The two `_off` cases start with `affirm_entry_workflow` and
+    `llm_intent_workflow`. All five end with the workflow active. If yours differ, say so
+    and stop.
+11. **Mutations.** Run `tests/golden/brain/auto_mutations.py` with its default selection.
+    On `0cc1783f` it lists 398 changes, on my prototype 420: 20 in the new method, one for
+    the constant and one for the call in `run`. All 22 are caught on my prototype, and the
+    list of 24 accepted ids stays as it is: no accepted id shares its hash with a statement
+    of the new method, so none changes its meaning. Nothing may be `MISSED`.
+    The three corridor maps: `_handle_turn` and the other corridor methods keep their text,
+    so every id and every outcome stays. Only the lines move, by 2. Add 2 to the `line` of
+    every row of the three `mutation_map.tsv` files and to every brain line number quoted in
+    a reason of the accepted lists, and change nothing else in them. Show in the report that
+    listing the ids on `0cc1783f` and on your tree gives the same ids in the same order for
+    each of the three selections.
+12. **Ratchet**, by hand in `tests/unit/core_ratchet_baseline.json`: `voice_runtime/brain.py`
+    `total_lines` 11,745; `voice_runtime/turn_understanding.py` `total_lines` 746 in my
+    prototype. `handle_turn_lines`, `method_count` and `process_frame_lines` stay. If your
+    understanding module needs more lines than 746, say why.
+13. **Unit tests** in `tests/unit`: the setting is off by default on both transports and is
+    in the new section; the pipeline passes it to the brain; `IdentityConfirmation` starts
+    with `entry_reask_used` false. If an existing test lists the sections or the keys of the
+    schema, extend its list and name the edit in the report.
+14. **Docs.** A short `docs/IDENTITY_REASK_BEFORE_ENTRY.md`: what the setting does, the three
+    reasons, the once-per-call limit, what the caller hears on each kind of bot, and how to
+    turn it on. One line in `docs/architecture/precedence-evidence.md` under P1 that names
+    the commit that built it. New totals in `docs/TESTING.md`.
+
+**Do not:** change `_handle_turn`, the router, `_apply_classification`, the identity ladder or
+any phrase. Do not turn the setting on for a tenant: no database write, no server (rule 1).
+Do not build anything for P2 to P10.
+
+**Done when:**
+
+- with the setting off, all four `--check` commands pass, the first set has its SHA, and the
+  first 10,014 lines of `dialog.jsonl` are unchanged;
+- the second set, the 300-case comparison and the five conversations pass;
+- the default selection of `auto_mutations.py` has nothing `MISSED`;
+- `git diff 0cc1783f -- voice_runtime/brain.py` shows two added lines and nothing removed;
+- the two-phase check is green (rule 10).
 
 **Codex report:**
 

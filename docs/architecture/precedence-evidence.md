@@ -483,7 +483,7 @@ Two paths start a workflow in conflict with that decision. On f155, `TurnRouter.
 
 The six decisions are sufficient for a narrow opt-in replay because all six request the same re-ask while the selected route starts business. The sample includes independent calls on both bots and preserves uncertainty about the two missing replies. Replay both entry mechanisms plus a clear confirmation and denial with the flag on and off. For the separate one-turn mismatch on the ambiguity route (S29-01), collect more calls first, as in P4. P1 would leave that route, the nine entry re-prompts and the two default-chat cases as configured.
 
-Owner decision:
+Owner decision: approved, 2026-12-04. Written here by the reviewer on the owner's word. Step 14 builds it behind a tenant setting that is off by default.
 
 ### P2. Keep semantic route upgrades for business questions and explicit answers
 
