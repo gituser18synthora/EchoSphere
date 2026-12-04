@@ -722,3 +722,26 @@ CASES.extend([
                             dict(CONTINUE, signal="hold", needs_clarification=True)],
                  replies=["आप किस तारीख की बात कर रहे हैं?"]),
 ])
+
+SURVEY_ENTRY = {"bot": "workflow", "greeting": "Are you available for a brief survey?",
+                "intents": [OPEN_INTENT]}
+NAMED_ENTRY = {"bot": "workflow", "greeting": IDENTITY,
+               "intents": [{"name": "opening_reply", "samples": ["haan"], "route": "workflow:booking"}]}
+REASK_ENABLED = {"identity_reask_before_entry": True}
+UNSURE_AFFIRM = dict(UNCLEAR, intent=None, signal="affirm")
+ENTRY_CONFIRMED = dict(CONFIRMED, intent=None, signal="affirm")
+NAMED_UNSURE = dict(UNCLEAR, intent="opening_reply")
+NAMED_CONFIRMED = dict(CONFIRMED, intent="opening_reply")
+
+CASES.extend([
+    conversation("reask_before_entry_question_on", ["haan boliye", "haan"], **SURVEY_ENTRY,
+                 constructor=REASK_ENABLED, steps=[step(), step()], decisions=[UNSURE_AFFIRM, ENTRY_CONFIRMED]),
+    conversation("reask_before_entry_question_off", ["haan boliye", "haan"], **SURVEY_ENTRY,
+                 steps=[step(), step()], decisions=[UNSURE_AFFIRM, ENTRY_CONFIRMED]),
+    conversation("reask_before_entry_once", ["haan boliye", "haan boliye"], **SURVEY_ENTRY,
+                 constructor=REASK_ENABLED, steps=[step(), step()], decisions=[UNSURE_AFFIRM, UNSURE_AFFIRM]),
+    conversation("reask_before_entry_named_on", ["sorry", "haan"], **NAMED_ENTRY,
+                 constructor=REASK_ENABLED, steps=[step(), step()], decisions=[NAMED_UNSURE, NAMED_CONFIRMED]),
+    conversation("reask_before_entry_named_off", ["sorry", "haan"], **NAMED_ENTRY,
+                 steps=[step(), step()], decisions=[NAMED_UNSURE, NAMED_CONFIRMED]),
+])

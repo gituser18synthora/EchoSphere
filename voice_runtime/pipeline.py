@@ -1312,6 +1312,7 @@ def build_voice_pipeline(
         # A reply cut before the caller could hear its question is repeated
         # instead of answered by the yes/no spoken over it (tenant opt-in).
         unheard_reply_guard=turn["unheard_reply_guard_enabled"] >= 0.5,
+        identity_reask_before_entry=turn.get("identity_reask_before_entry_enabled", 0.0) >= 0.5,
         # A confident decision-layer 'hold' without known wait wording is
         # honoured only for a tenant that opted in (brain hold guard).
         hold_trust_decision=turn.get("hold_trust_decision_enabled", 0.0) >= 0.5,

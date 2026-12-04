@@ -916,6 +916,7 @@ class ConversationBrain(FrameProcessor):
         held_segment_guard: bool = False,
         unheard_reply_guard: bool = False,
         hold_trust_decision: bool = False,
+        identity_reask_before_entry: bool = False,
         user_speech_timeout: float = 1.2,
         smart_turn_active: bool = False,
     ) -> None:
@@ -1021,6 +1022,7 @@ class ConversationBrain(FrameProcessor):
         )
         self._identity = IdentityConfirmation(
             mode=identity_mode, subject_name=self._identity_subject_name(),
+            reask_before_entry=identity_reask_before_entry,
         )
         if self._policy is not None:
             self._policy.identity_mode = identity_mode

@@ -366,7 +366,9 @@ class IdentityConfirmation:
     rewound (never heard) reply is handled by the brain's own bookkeeping.
     """
 
-    def __init__(self, *, mode: str, subject_name: str = "") -> None:
+    def __init__(self, *, mode: str, subject_name: str = "", reask_before_entry: bool = False) -> None:
+        self.reask_before_entry = reask_before_entry
+        self.entry_reask_used = False
         self.mode = mode
         self.subject_name = (subject_name or "").strip()
         self.confirmed = False

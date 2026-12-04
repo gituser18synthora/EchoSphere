@@ -26,6 +26,7 @@ TURN_DETECTION_SECTIONS = (
     {"id": "speech_buffering", "label": "Speech Timing / Buffering", "description": "Speech confirmation, trailing audio and leading-audio preservation."},
     {"id": "echo_protection", "label": "Echo Protection", "description": "Extra confirmation while or shortly after the bot is speaking."},
     {"id": "no_response", "label": "No-response Handling", "description": "How long the bot waits in silence before checking whether the caller is still there."},
+    {"id": "caller_identity", "label": "Caller Identity", "description": "How the bot confirms who is speaking before starting an opening workflow."},
     {"id": "background_speech", "label": "Background Speech", "description": "Speech much quieter than the caller's own established level is treated as another person near the phone: it is held instead of answered and cannot interrupt the bot."},
 )
 TURN_DETECTION_MODES = (
@@ -106,6 +107,7 @@ TURN_DETECTION_FIELDS: tuple[dict[str, Any], ...] = (
     # with this on, a confident label alone is enough when the words are in a
     # form or language the platform has no wording for.
     {"group": "turn_detection", "key": "hold_trust_decision_enabled", "section": "no_response", "label": "Trust the model for unlisted wait requests", "description": "When the caller asks the bot to wait in words or a language the platform does not list, accept the decision model's own confident reading (not a question, no number in the reply) and wait. Off: such a turn is handled as a normal reply.", "input": "toggle", "valueType": "boolean", "unit": "on/off", "min": 0.0, "max": 1.0, "step": 1.0, "default": {"browser": 0.0, "telephony": 0.0}, "recommended": {"browser": 0.0, "telephony": 0.0}},
+    {"group": "turn_detection", "key": "identity_reask_before_entry_enabled", "section": "caller_identity", "label": "Re-ask identity before workflow entry", "description": "Ask once more when the decision model requests identity confirmation before the opening workflow starts.", "input": "toggle", "valueType": "boolean", "unit": "on/off", "min": 0.0, "max": 1.0, "step": 1.0, "default": {"browser": 0.0, "telephony": 0.0}, "recommended": {"browser": 0.0, "telephony": 0.0}},
     # Background-speech guard (voice_runtime.caller_level): a per-call
     # baseline of the caller's OWN speech level, learned from accepted
     # multi-word turns; speech this far below it is treated as another person

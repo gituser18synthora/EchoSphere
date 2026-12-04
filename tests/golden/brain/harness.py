@@ -40,6 +40,7 @@ from tests.unit.test_brain_collection_policy import _WorkflowStub, bot_replies, 
 
 HERE = Path(__file__).resolve().parent
 RECORDING = HERE / "understanding.json"
+REASK_RECORDING = HERE / "reask_before_entry.json"
 EVENTS = frozenset((
     "turn_understanding",
     "deterministic_fast_path", "decision_skipped_deterministic", "identity_rule",
@@ -224,6 +225,8 @@ async def replay_case(case):
         for key, value in case.get("state", {}).items():
             if key == "identity_mode":
                 brain._identity.mode = value
+            elif key in {"reask_before_entry", "entry_reask_used"}:
+                setattr(brain._identity, key, value)
             else:
                 setattr(brain, "_" + key, value)
         for key, value in case.get("policy_state", {}).items():
@@ -338,6 +341,8 @@ async def replay_case(case):
                         "tools": tool_calls[starts[3]:],
                     },
                     "state": {
+                        **({"entry_reask_used": brain._identity.entry_reask_used}
+                           if "reask_before_entry" in case.get("state", {}) else {}),
                         "caller_turn": normalized(user_turns[0]),
                         "history_tail": brain._history[-brain_module._HISTORY_MAX_TURNS:],
                         "open_turn_text": brain._open_turn.text,
@@ -361,5 +366,5 @@ def replay_case_sync(case):
     return asyncio.run(replay_case(case))
 
 
-def load_recordings():
-    return json.loads(RECORDING.read_text(encoding="utf-8"))
+def load_recordings(path=RECORDING):
+    return json.loads(path.read_text(encoding="utf-8"))

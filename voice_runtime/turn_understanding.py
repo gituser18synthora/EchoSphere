@@ -33,6 +33,9 @@ from voice_runtime.call_policy import CollectionCallPolicy
 from voice_runtime.identity_confirmation import IdentityConfirmation
 from voice_runtime.recording import TurnRecord
 
+_ENTRY_WORKFLOW_REASONS = (
+    "affirm_entry_workflow", "llm_affirm_entry_workflow", "llm_intent_workflow",
+)
 _HISTORY_MAX_TURNS = 20
 # Hold / wait handling (see shared.orchestration.hold_intent and
 # ``_acknowledge_hold``).  A model 'hold' label is honoured with wait wording
@@ -208,6 +211,9 @@ class TurnUnderstanding:
         ) = self._resolve_clarification(
             turn, ports, collaborators, decision, classification, orchestrated, signal, trace,
         )
+        decision = self._identity_reask_before_entry(
+            decision, orchestrated, ports, collaborators, trace,
+        )
         trace_before = decision
         decision = collaborators.router.apply_entry_fallback(
             decision, active_workflow=ports.active_workflow,
@@ -224,6 +230,37 @@ class TurnUnderstanding:
             signal=signal, fast_path=fast_path,
             context_clarification_reply=context_clarification_reply, handled=False,
         )
+
+    def _identity_reask_before_entry(
+        self, decision: RouteDecision, orchestrated: ConversationDecision | None,
+        ports: UnderstandingPorts, collaborators: UnderstandingCollaborators,
+        trace: _UnderstandingTrace,
+    ) -> RouteDecision:
+        identity = collaborators.identity
+        if not identity.reask_before_entry:
+            return decision
+        acted = (
+            orchestrated is not None
+            and orchestrated.decision == "ambiguous"
+            and orchestrated.next_action == "ask_identity_confirmation"
+            and decision.reason in _ENTRY_WORKFLOW_REASONS
+            and not ports.workflow_ever_routed
+            and collaborators.policy is None
+            and not identity.entry_reask_used
+        )
+        if acted:
+            identity.entry_reask_used = True
+            before = decision
+            decision = RouteDecision(
+                kind=RouteKind.CHAT, confidence=orchestrated.confidence,
+                reason="identity_reask_before_entry", signal=before.signal,
+            )
+            trace.route_change(before, decision, "identity_reask_before_entry")
+        trace.add(
+            "identity_reask_before_entry", acted, "decision_engine",
+            "reask_requested" if acted else "not_requested",
+        )
+        return decision
 
     def _route(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,

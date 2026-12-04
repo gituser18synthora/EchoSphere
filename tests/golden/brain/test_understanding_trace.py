@@ -20,7 +20,7 @@ _STAGES = (
     "deterministic_answer", "identity_rule", "decision_engine", "fallback_classifier",
     "regex_signal_fallback", "hold_reconciliation", "wording_only_wait",
     "context_clarification_return", "context_clarification_followup",
-    "ambiguous_workflow_answer", "entry_fallback",
+    "ambiguous_workflow_answer", "identity_reask_before_entry", "entry_fallback",
 )
 _UNDERSTANDING_STAGES = {
     "identifier_capture", "deterministic_fast_path", "deterministic_answer",
@@ -271,7 +271,8 @@ _R1_WITHOUT_TRACE_SHA256 = "0409e889a8081eec1a187b6679bbf8885c0cae206e0f504b8f89
 
 
 def _recorded_understanding_turns():
-    for row in harness.load_recordings()["cases"]:
+    rows = harness.load_recordings()["cases"] + harness.load_recordings(harness.REASK_RECORDING)["cases"]
+    for row in rows:
         expected = row["expected"]
         turns = expected["turns"] if "turns" in expected else [expected]
         for index, turn in enumerate(turns):
@@ -290,6 +291,7 @@ def test_recorded_route_owner_agrees_with_every_final_route_reason():
         "context_clarification_return_to_business": "context_clarification_return",
         "workflow_answer_ambiguous": "ambiguous_workflow_answer",
         "entry_reprompt": "entry_fallback",
+        "identity_reask_before_entry": "identity_reask_before_entry",
         "identity_explicit_reask": "identity_rule",
     }
     classification_suppliers = {
