@@ -466,6 +466,8 @@ The impacts below count this export, including withdrawn events for stage freque
 
 ### P1. Re-ask identity before entering an opening workflow when the model explicitly requests it
 
+Step 14 implemented the opt-in re-ask in `fb3700f4`. See [Re-ask identity before workflow entry](../IDENTITY_REASK_BEFORE_ENTRY.md).
+
 The model recorded both an ambiguous identity decision and an explicit request to re-ask on **18 traces**. The table distinguishes the selected route from the bot reply recorded before the next caller turn. “Other reply” means that the reply addressed business without repeating the identity question. A withdrawn turn or an empty reply cannot establish what the caller heard.
 
 | Bot suffix | Final reason | All | Joined | Re-ask in reply | Other reply | No reply in joined interval | Withdrawn | Samples |
