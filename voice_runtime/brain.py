@@ -6001,6 +6001,33 @@ class ConversationBrain(FrameProcessor):
         name = self._do_not_call_flow_name()
         return name if name and self._flow_dnc_targets.get(name) else None
 
+    def prewarm_opening_flow(self) -> None:
+        """Have the engine prepare the flow this call opens with, from the
+        moment the call is connected — before the pipeline has started.
+
+        The opening used to be what started it (:meth:`_open_session`), and a
+        call whose opening never ran left the whole preparation to its first
+        workflow turn: the speech-to-text connection took 5 s, the caller
+        said hello first, the greeting was dropped, and that turn then
+        compiled the flow's patterns on the event loop (2.2 s without audio
+        for every call of the process, demo 2026-12-04). Started here, the
+        work runs while the providers connect and the greeting plays. Never
+        raises and never waits; the engine keeps one build per flow version.
+        """
+        engine = self._workflows
+        if engine is None or not hasattr(engine, "prewarm_flow"):
+            return
+        try:
+            name = self._do_not_call_flow_name()
+            if name:
+                engine.prewarm_flow(
+                    tenant_id=self._config.tenant_id, bot_id=self._config.bot_id,
+                    workflow_name=name,
+                    pinned_versions=getattr(self._config, "workflow_pins", None) or None,
+                )
+        except Exception:  # noqa: BLE001 — a warm-up must never cost the call
+            logger.debug("opening flow prewarm not started", exc_info=True)
+
     def _start_do_not_call_lookup(self) -> None:
         """Learn in the background, once per flow, whether it declares its
         own stop-calling closing (call start and every flow entered)."""

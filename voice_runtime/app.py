@@ -579,6 +579,11 @@ async def _run_call(
         await _close_websocket(websocket, code=4500, reason="voice engine configuration error")
         return
 
+    # Prepare the opening workflow while the providers connect: its graph and
+    # patterns are ready before the caller's first turn, whether or not the
+    # greeting gets to play (ConversationBrain.prewarm_opening_flow).
+    brain.prewarm_opening_flow()
+
     # FreeSWITCH call control: the fork serializer turns the brain's
     # telephony_control transfer into the module's transfer message. The hook
     # below fires at that exact moment — it records the request, marks the

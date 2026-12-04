@@ -10,6 +10,13 @@ the delivery layer's first-second ``flow_declarations`` lookup starts it
 before the caller has answered the greeting. A small flow is built where it
 always was: it takes a few milliseconds, and its first turn stays one
 uninterrupted run of the event loop.
+
+2026-12-04 (demo, four processes behind the balancer): on a call whose
+greeting never ran, nothing had started that build, and the first workflow
+turn compiled 35 of the flow's entity patterns on the event loop — 2.2 s
+without audio. The worker-thread job now compiles the patterns too, the
+graph is handed out only when they are ready, and the call starts the job
+the moment it connects (``prewarm_flow``).
 """
 import asyncio
 import threading
@@ -43,9 +50,8 @@ DEFINITION = {
 
 @pytest.fixture
 def large(monkeypatch):
-    """Treat the small fixture as a large flow: thread build, precompile."""
+    """Treat the small fixture as a large flow: prepared in a worker thread."""
     monkeypatch.setattr(wfe, "_THREAD_BUILD_MIN_ELEMENTS", 0)
-    monkeypatch.setattr(wfe, "_PRECOMPILE_MIN_PATTERN_CHARS", 0)
 
 
 def _engine() -> wfe.WorkflowEngine:
@@ -242,20 +248,30 @@ async def test_an_unknown_flow_starts_nothing(monkeypatch, large):
     assert not engine._graph_builds and not engine._background
 
 
-async def test_patterns_are_compiled_in_a_thread_after_the_build(monkeypatch, large):
+async def test_the_graph_is_handed_out_only_with_its_patterns_compiled(monkeypatch, large):
+    """The turn waits for the compile with the loop free, and then compiles
+    nothing itself."""
     seen: list[tuple[int, int]] = []
+    started, gate = threading.Event(), threading.Event()
     real = entity_extractor.compile_patterns
 
-    def recording(patterns):
+    def gated(patterns):
+        started.set()
+        assert gate.wait(20), "the compile was never released: it ran on the event loop"
         count = real(patterns)
         seen.append((threading.get_ident(), count))
         return count
 
-    monkeypatch.setattr(entity_extractor, "compile_patterns", recording)
+    monkeypatch.setattr(entity_extractor, "compile_patterns", gated)
     entity_extractor._compiled.cache_clear()
     engine = _engine()
-    await engine._get_definition_graph(DEFINITION)
-    await _settle(engine)
+    turn = asyncio.ensure_future(engine._get_definition_graph(DEFINITION))
+    await _until(started.is_set, "the compile started")
+    for _ in range(50):                               # the loop is free while it compiles
+        await asyncio.sleep(0)
+    assert not turn.done() and "def:wf_offloop:v7" not in engine._graphs
+    gate.set()
+    assert await turn is not None
     assert seen == [(seen[0][0], 2)] and seen[0][0] != threading.get_ident()
     before = entity_extractor._compiled.cache_info()
     assert entity_extractor.extract_entity(
@@ -267,6 +283,74 @@ async def test_patterns_are_compiled_in_a_thread_after_the_build(monkeypatch, la
     await engine._get_definition_graph(DEFINITION)
     await _settle(engine)
     assert len(seen) == 1
+
+
+async def test_a_failed_pattern_compile_still_hands_out_the_graph(monkeypatch, large):
+    """A turn then compiles what it needs itself, as it always did."""
+    def broken(patterns):
+        raise RuntimeError("compile failed")
+
+    monkeypatch.setattr(entity_extractor, "compile_patterns", broken)
+    engine = _engine()
+    graph = await engine._get_definition_graph(DEFINITION)
+    assert graph is not None and engine._graphs["def:wf_offloop:v7"] is graph
+    await _settle(engine)
+
+
+async def test_a_connecting_call_starts_the_build_without_waiting(monkeypatch, large):
+    """``prewarm_flow`` is what a call asks the moment it connects: it
+    returns at once, and the work runs while the providers connect."""
+    runs, gate = _gated_build(monkeypatch)
+    lookups: list[tuple] = []
+
+    def load(*args, **kwargs):
+        lookups.append(args)
+        return DEFINITION
+
+    monkeypatch.setattr(wfe, "load_workflow_definition", load)
+    engine = _engine()
+    engine.prewarm_flow(tenant_id="tn", bot_id="bot", workflow_name="offloop")
+    assert runs == [] and lookups == [] and len(engine._background) == 1
+    await _until(lambda: runs, "the build started")
+    assert lookups == [("tn", "bot", "offloop")]
+    first_turn = asyncio.ensure_future(engine._get_definition_graph(DEFINITION))
+    await asyncio.sleep(0)
+    gate.set()
+    assert await first_turn is not None and len(runs) == 1   # the turn shared that build
+    await _settle(engine)
+
+
+async def test_a_connecting_call_with_pinned_versions_looks_those_up(monkeypatch, large):
+    lookups: list[tuple] = []
+
+    def load(*args, **kwargs):
+        lookups.append(args)
+        return DEFINITION
+
+    monkeypatch.setattr(wfe, "load_workflow_definition", load)
+    engine = _engine()
+    engine.prewarm_flow(tenant_id="tn", bot_id="bot", workflow_name="offloop",
+                        pinned_versions={"offloop": 7})
+    await _settle(engine)
+    assert lookups == [("tn", "bot", "offloop", {"offloop": 7})]
+    assert "def:wf_offloop:v7" in engine._graphs
+
+
+async def test_prewarming_an_unknown_or_unreadable_flow_is_silent(monkeypatch, large):
+    def load(*args, **kwargs):
+        raise RuntimeError("control-plane database is down")
+
+    monkeypatch.setattr(wfe, "load_workflow_definition", load)
+    engine = _engine()
+    engine.prewarm_flow(tenant_id="tn", bot_id="bot", workflow_name="offloop")
+    await _settle(engine)
+    assert not engine._graphs and not engine._graph_builds
+
+
+def test_prewarm_flow_without_a_running_loop_does_nothing(large):
+    engine = _engine()
+    engine.prewarm_flow(tenant_id="tn", bot_id="bot", workflow_name="offloop")
+    assert not engine._background and not engine._graph_builds
 
 
 async def test_a_real_turn_still_runs_on_the_thread_built_graph(large):
@@ -305,12 +389,16 @@ async def test_a_small_flow_is_built_where_it_is_asked_for(monkeypatch):
 async def test_a_small_flow_is_not_prewarmed_and_starts_no_precompile(monkeypatch):
     runs = _slow_build(monkeypatch)
     monkeypatch.setattr(wfe, "load_workflow_definition", lambda *a, **k: DEFINITION)
+    entity_extractor._compiled.cache_clear()
     engine = _engine()
     await engine.flow_declarations(tenant_id="tn", bot_id="bot", workflow_name="offloop")
     engine.prewarm_definition(DEFINITION)
+    engine.prewarm_flow(tenant_id="tn", bot_id="bot", workflow_name="offloop")
+    await _settle(engine)
     assert runs == [] and not engine._background and not engine._graph_builds
     await engine._get_definition_graph(DEFINITION)
     assert len(runs) == 1 and not engine._background  # few patterns: compiled on use
+    assert entity_extractor._compiled.cache_info().currsize == 0
 
 
 def test_what_counts_as_a_large_flow():
@@ -322,11 +410,8 @@ def test_what_counts_as_a_large_flow():
     assert wfe._builds_in_thread({"nodes": nodes[:2], "edges": wordy})            # few edges, long labels
     assert not wfe._builds_in_thread({})
     assert not wfe._builds_in_thread({"nodes": None, "edges": [{"label": None}, "odd"]})
-
-
-async def test_a_large_flow_with_little_regex_starts_no_precompile(monkeypatch):
-    monkeypatch.setattr(wfe, "_THREAD_BUILD_MIN_ELEMENTS", 0)
-    engine = _engine()
-    await engine._get_definition_graph(DEFINITION)
-    await asyncio.sleep(0)
-    assert not engine._background and "def:wf_offloop:v7" in engine._patterns_started
+    # few nodes, but regex that takes long to compile
+    heavy = {"id": "ask", "kind": "ask", "config": {"entity": {"synonymPatterns": {
+        "x": [r"\b(?:" + "|".join(f"word{i}" for i in range(600)) + r")\b"]}}}}
+    assert wfe._builds_in_thread({"nodes": [heavy], "edges": []})
+    assert not wfe._builds_in_thread(DEFINITION)
