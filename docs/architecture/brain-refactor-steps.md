@@ -93,7 +93,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | APPROVED | b5272edc, fb3700f4, 35c974ae | Claude 2026-12-04 |
-| 15 | Collections policy as a workflow extension: design only | READY FOR REVIEW | 679ed1fb, f40c5e31 | |
+| 15 | Collections policy as a workflow extension: design only | APPROVED | 679ed1fb, f40c5e31 | Claude 2026-12-04 |
 | 16 | Bot config promotion path: design only | TODO | | |
 
 Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step before is approved.
@@ -4347,19 +4347,120 @@ The design starts shadow comparison with all 46 collections conversations. It pr
 
 The fast checks ran in a clean checkout of `679ed1fb` with disposable startup settings. All 2,674 golden tests passed in 61.12 s and all 217 focused unit tests passed in 17.59 s. Each suite emitted the same `AudioContextTTSService` deprecation warning. Only this plan and the new design appear in the diff from `1d4ecc80`. No test counts changed.
 
-**Review:**
+**Review:** Claude, 2026-12-04. **APPROVED.**
+
+What I checked, on `7992aed5`:
+
+- **Scope.** Two documents: the design and this plan. No code, no test, no recording. Nothing
+  else changed since `35c974ae`, where the two-phase check and all four `--check` commands
+  passed, so I did not run them again.
+- **Section 1 against the code.** `voice_runtime/brain.py` has 88 lines that name
+  `self._policy` and `voice_runtime/turn_understanding.py` has 6 that name
+  `collaborators.policy`. The line numbers in the table are exactly those 88 and those 6: none
+  is missing, none is extra, none stands twice. The direct sites of the rows add up to 88 and
+  6. The 24 members are the 24 of the code. You count lines, not occurrences; that is what my
+  "88 places" was, and you say so.
+- **Section 7.** The six lists hold 19, 11, 18, 17, 17 and 6 brain lines and 3 and 3 lines of
+  the understanding module. Together they are the same 88 and 6 lines, each once. The columns
+  add up.
+- **Section 4.** I ran your first and third query on the local dev database, read only: the
+  same three bots, and no bot of the legacy kind.
+- **Section 5.** 46 of the 232 dialog cases have the collections bot. The Testing Studio
+  simulator builds its own policy at `backend/routers/testing.py:1172`, as you write.
+- **Section 6.** `tests/golden/dialog/dialog.jsonl` line 576 is in `collections_tool_verified`
+  and has `"customer_verified":false` in the tool request; line 592 ends with `verified`
+  false and the call completed. Lines 3029 to 3039 hold `completion_rejected` with
+  `callback_time_not_captured`. Both are the findings under "Deferred work".
+- **Other locators.** I opened 11 of them (policy, engine, brain, runtime context). Each shows
+  what the sentence says.
+
+Three remarks. None of them blocks the step.
+
+1. **Six second locators point at a method, not at the member.** For example `identity_mode`
+   has `policy:706` and `policy:1249`; line 1249 is the first line of `identity_rule`, which
+   reads the member further down. The first locator of each row is exact. A later step that
+   works from this table should not rely on the second one.
+2. **The design finds a third user of the policy.** The Testing Studio simulator rebuilds
+   the policy from the history and plans again on a mock result. The seam map of Step 7 does
+   not have it, because it is outside `voice_runtime`. Any step that changes the policy has to
+   replay that entry point too.
+3. **This is a design, not a decision.** Section 5 is a programme of seven steps with a
+   shadow comparison before each move. Whether and when it starts is the owner's decision. It
+   also touches two behaviours that need the owner's word first (section 6, rows 4 and 5).
+
+**Step 16 is next.** It is a design step and needs no owner input. Its final text is below; it
+replaces the draft.
 
 ### Step 16: Bot config promotion path: design only
 
-**Goal:** a design, no code change, no database access beyond reading the local dev database.
-Today bot configuration is applied per environment by per-tenant setup scripts, and the
-environments drift apart.
+Final text, written by the reviewer on 2026-12-04. It replaces the draft of 2026-11-30.
 
-**Do:** write `docs/architecture/bot-config-promotion-design.md`: where the source of truth for a
-bot's prompts, workflow, intents and voice settings lives today, how a change travels from local
-to demo to production, where it can drift, and a proposal for one versioned export that is
-promoted unchanged between environments using the existing export/import and release features.
-All production actions stay with the owner, as `AGENTS.md` requires.
+**Goal:** a design, no code change. A bot's configuration is applied to each environment by
+hand or by a setup script, and the environments drift apart. The design says how one export
+could travel unchanged from local to demo to production.
+
+**What is there today**, seen on `7992aed5`. If you find it different, say so in the document:
+
+- `backend/core/bot_transfer.py` (1,362 lines) builds and reads a package of kind
+  `echosphere.bot.export`, `schema_version` 1. Its `resources` hold `voice_bot_settings`,
+  `prompts` with their versions, `workflows`, `intents`, `api_connections`,
+  `knowledge_sources`, `test_scenarios`, `runtime_context_schema` and `releases`. It also has
+  the parts `bot`, `shared`, `environment` and `knowledge_plane`, a seal (`compute_integrity`,
+  `seal_package`), `validate_package` and an import that returns a report.
+- `backend/routers/bot_transfer.py` has the export and the import endpoint.
+  `backend/core/tenant_transfer.py` (1,067 lines) copies a whole tenant.
+- A release is the model `Release` in `shared/models/content_models.py`.
+- Eight folders hold setup scripts: `au_bank/setup`, `frankfinn/setup`, `haier/setup`,
+  `honasa/setup`, `jeeves/setup`, `oyo/setup`, `tenant/Wordline/setup`, `zepto/setup`.
+- Tenant settings such as Turn Detection are kept per tenant and transport
+  (`shared/turn_detection.py`). Step 14 added one more of them.
+- `docs/DEPLOYMENT.md` and `docs/PROD_ROLLOUT.md` describe how code is deployed.
+
+**Do:** write `docs/architecture/bot-config-promotion-design.md` with these seven sections, in
+this order.
+
+1. **Where each piece lives.** One table row for each piece of a bot's configuration: the
+   prompts and their versions, workflows and their versions, intents, the runtime context
+   schema with the domain policy and the identity mode, voice and TTS settings, the tenant's
+   Turn Detection settings, guardrail profile, knowledge sources, API connections and tools,
+   goal policy, channels and phone numbers, releases. For each: the model and table (file and
+   line), what writes it (which Studio screen, which endpoint, which kind of script), whether
+   it has versions, and whether the export package carries it (`yes`, `partly`, `no`, with the
+   line of `bot_transfer.py`).
+2. **How a change travels today.** For each of the eight setup folders: how many scripts, what
+   each writes and through which door (the API or the database), whether it can be run twice
+   with the same result, and what it leaves alone when a value is already there. Read the
+   scripts; do not run them and do not edit them (rule 6).
+3. **Where it drifts.** Every way the same bot can end up different in two environments, each
+   with its evidence in the repository: a piece that the package does not carry, a script
+   that keeps an existing value, an id that differs per environment, a secret or a connection
+   that must differ, a tenant setting outside the bot, a knowledge document.
+4. **The proposal.** One sealed package that is promoted unchanged. Say what the package must
+   carry that it does not carry today; how ids are mapped; where the values go that must
+   differ per environment; how the import shows what it would change before it changes it;
+   how a promotion is taken back. Build on the existing export, import and release features.
+   Say plainly where an existing feature does something surprising, with file and line.
+5. **Small steps.** The proposal cut into steps that fit this review loop, the first of them
+   read-only (for example a comparison of two packages). For each: what it adds, how it is
+   tested without a server, and how it is taken back.
+6. **Risks.** At least: a promotion that overwrites a value changed by hand on a server; a
+   package applied to the wrong tenant or bot; secrets inside a package; a release that is
+   live while its import is half done; and what a rollback does to a bot that takes calls.
+7. **What stays with the owner.** Every action on the demo or the production system
+   (`AGENTS.md`), and each decision the design needs before a step can start.
+
+**Rules for this step:**
+
+- Only the new document and this plan may change. No code, no test, no setup script.
+- The local dev database may be read, in a read-only transaction. No server, no export from a
+  server, no write anywhere (rule 1).
+- Every statement about the code has a file and a line, or the command that shows it. Where
+  you did not verify something, write "not verified".
+- No customer data, no secret and no connection string in the document.
+- This is a docs-only step: the fast check is enough.
+
+**Done when:** the seven sections are there; every row of section 1 has its model, its writer
+and its `yes`, `partly` or `no` with a line; `git diff --stat` shows documents only.
 
 **Codex report:**
 
