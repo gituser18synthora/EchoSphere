@@ -16,6 +16,15 @@ steps: `WorkflowEngine` builds the graph of a large definition in a worker threa
 `flow_declarations` starts that build, and `_specific_answer_token` reads a process-wide memo.
 This was one merge on one order. Rule 1 stands for everybody else.
 
+**Demo deployment, 2026-12-04.** On the owner's order, given once for this one deployment, the
+reviewer put `brain-refactor` at `72cc95ab` on the demo system (`echosphere-live`). The branch
+was not pushed; it went over as a git bundle with the same commit hashes. Before the switch, the
+import and all four `--check` commands were run there in a temporary copy. The owner restarted
+the voice worker and the four gateway instances at 06:06:42 UTC (11:36:42 IST). Every demo call
+that started after that time runs Steps 5, 6 and 12. Production was not touched. In the first
+two hours: 73 calls on 12 bots, no traceback in the voice or gateway logs. `AGENTS.md` stands as
+before: this order does not cover any later change on a server.
+
 - **Executor:** Codex. Does one step, writes its report here, stops.
 - **Reviewer:** Claude. Checks the step, writes the review here, approves or asks for changes.
 - **Owner:** decides the items marked **OWNER INPUT**, pushes and deploys. Nobody else pushes or deploys.
@@ -3571,6 +3580,171 @@ with wording lists as a fallback only when the model fails.
   said next, so the owner can judge which reading was right;
 - a proposal: which overrides to remove, which to keep and why, and the expected effect per bot.
 
+#### Owner input and reviewer's notes for Step 13 (2026-12-04)
+
+The dependency is met. The three lines above stay the goal. These notes say where the data is,
+how to read it, and what the report must hold. Where a note and the lines above differ, the
+note wins.
+
+**The data.**
+
+- The owner's input: demo system, every bot that took calls, path chosen by the reviewer.
+- The calls are test calls made by the owner's team on 2026-12-04 over the telephone line, with
+  real speech recognition. They are not customers' calls. The report says so in its first lines.
+- Export: `tmp/turn_understanding_export/demo.jsonl`. 62 lines, 2,121,893 bytes, SHA-256
+  `c40d966c1f7c94c0cb3b7eba4e080c328706efecb68a7f4a8da4aa0306207b86`. The reviewer made it
+  with the read-only script beside it. `tmp/` is git-ignored.
+- **Never commit the export, never copy it out of `tmp/`, and do not run the export yourself**
+  (rule 1: no SSH). If the reviewer refreshes the file, its SHA changes; the report names the
+  SHA it read.
+
+**What a line holds.** One call with at least one `turn_understanding` event:
+
+- call fields: `session_id`, `bot_id`, `bot_name`, `bot_use_case`, `tenant_id`, `channel`,
+  `started_at`, `duration_sec`, `end_reason`, `language`, `bot_version`, `disposition`,
+  `prompt_mode`, `models`;
+- `turns`: the transcript, each with `role` (`user` or `bot`), `text`, `ts` (epoch seconds) and
+  `route`;
+- `events`: 73 kinds, in the order the call stored them, which is time order. Each has `kind` and
+  `at` (ISO time, UTC). `demo.summary.txt` lists the kinds, and the 11 calls that have no event
+  (2 ended on the pickup greeting; 9 are calls of one bot whose first sentence failed in TTS).
+
+**How one turn is stored.** `_UnderstandingTrace` holds labels only, on purpose: no text and no
+reading. The readings are in the events around it. For one dispatched turn the call stores, in
+this order:
+
+1. zero or more of `orchestration_decision` (the decision engine answered),
+   `orchestration_fallback` (it failed), `decision_skipped_deterministic`,
+   `deterministic_fast_path`, `identity_rule`;
+2. `intent_classified` (not on every turn);
+3. zero or one of `hold_label_rejected`, `hold_label_corroborated`,
+   `workflow_answer_needs_clarification`;
+4. `turn_understanding`;
+5. `route_decision`: the final route, reason and signal. It is written within 3 ms of 4, right
+   after the caller's turn went into the transcript;
+6. `orchestration_turn`, after the reply started. Its `transcript_chars` is the length of the
+   text the turn was decided on. It is missing when the reply was cancelled first.
+
+**Join rule.** Use exactly this one, so that your numbers and the reviewer's can be compared.
+
+- The **group** of a `turn_understanding` event U: the events of kinds 1 to 3 that stand before U
+  and after the `route_decision` and `orchestration_turn` of the turn before; the first
+  `route_decision` after U; and the first `orchestration_turn` after U, if it stands before the
+  next `turn_understanding`.
+- The **caller turn** of U: take the transcript turns with `role` `user` that are not joined yet,
+  whose `ts` is not later than U's `at`, and whose `route` equals the group's
+  `route_decision.route`. If the group has an `orchestration_turn`, take the last one whose text
+  has exactly `transcript_chars` characters. If it has none, take the last one. Walk the events
+  of a call in order.
+- If no turn is found, U is **withdrawn**: the caller went on speaking, the turn was taken back,
+  and its words came again in a later turn (`turn_merged_late_final` follows). The transcript
+  does not hold the text that was decided on. Count such events; do not guess their text.
+- **What the bot had asked:** the last `bot` turn before the caller turn. **What the bot said:**
+  the `bot` turns after it, up to the next `user` turn. **What the caller said next:** that next
+  `user` turn.
+
+**Numbers to check your reading of the file.** If one of yours differs, say so in the report,
+set `BLOCKED` and stop.
+
+- 62 calls, 452 `turn_understanding` events. 61 calls are `hi-IN`, 1 is `en-IN`.
+- Events per bot: `bot_59a84478f155` 113, `bot_450a4f7b4832` 112, `bot_059e49443c76` 67,
+  `bot_a9d4caca70dc` 43, `bot_a10b2f487751` 39, `bot_44a50e8c4146` 28, `bot_e0f3fa505ed9` 18,
+  `bot_9d564f6ad83a` 16, `bot_788713a4f9c5` 10, `bot_5409bf6ba0c1` 4, `bot_2f1345ddf43b` 2.
+- `route_decided_by`: `route` 398, `fallback_classifier` 25, `decision_engine` 15,
+  `entry_fallback` 10, `ambiguous_workflow_answer` 4.
+- `understood_by`: `fallback_classifier` 215, `decision_engine` 152, `deterministic_answer` 55,
+  `identity_rule` 20, `identifier_capture` 7, `deterministic_fast_path` 1, null 2.
+- `overruled`: 59 entries, never two in one event. `route` by `fallback_classifier` 25, `route`
+  by `decision_engine` 15, `route` by `entry_fallback` 10, `route` by
+  `ambiguous_workflow_answer` 4, `fallback_classifier` by `hold_reconciliation` 3,
+  `decision_engine` by `hold_reconciliation` 2.
+- Join: 408 events joined by route and length, 17 by route and time, 27 withdrawn. 12 caller
+  turns belong to no event (`closing_acknowledgement` 7, `pickup_greeting` 4,
+  `presence_check_answer` 1).
+
+**Who read the turn.** A stage name does not say whether a model or a word list read the turn.
+Use this table.
+
+| Reader | Condition | Events |
+|---|---|---:|
+| Decision engine (model) | `understood_by` is `decision_engine` | 152 |
+| Classifier, model | `understood_by` is `fallback_classifier` and the group's `intent_classified.source` is `llm` | 198 |
+| Classifier, word list | the same, with `source` `phrase` or `regex` | 17 |
+| Rule before the model | `understood_by` is `deterministic_answer`, `identity_rule`, `identifier_capture` or `deterministic_fast_path` | 83 |
+| Nobody | `understood_by` is null: the engine timed out (`orchestration_fallback`) | 2 |
+
+A trap: `intent_classified.source` is `goal_engine` on 227 turns, but a model answered on only
+152 of them. On the 75 turns of `deterministic_answer` and `identity_rule`, a rule built the
+decision and the classification copies it. On the 83 turns of "rule before the model" **no
+model's reading was used, and none is recorded. The export holds one reading for them, not
+two.** The same is true for the first route of the router: the trace records that it was
+replaced, not what it was.
+
+**Never present a value as recorded when you derived it.** Where the export has no second
+reading, write `not recorded`. You may add what the reason of the final route suggests, marked
+as derived.
+
+**What the report holds**, in this order:
+
+1. **Data.** Source, date, SHA, the limits (test calls, one language, how few events some bots
+   have), and a table per bot: name, calls, events, readers.
+2. **Stages.** For each stage name: how often `decided` and how often `passed`, by reason. The
+   reader table per bot. Median and 90th percentile of `decision_latency_ms` and
+   `classifier_latency_ms` per reader, because a turn that a rule reads costs no model call.
+3. **Overrules.** Each (`stage`, `by`, `what`) with its count, per bot, and how many are withdrawn.
+4. **Samples.** One table per kind. The kinds are:
+   - the six overrules;
+   - `hold_label_corroborated`;
+   - rule before the model, by `understood_by`: `deterministic_answer` (one kind for each
+     `resolver` and `signal` of its `decision_skipped_deterministic`), `identity_rule`,
+     `identifier_capture`, `deterministic_fast_path`;
+   - classifier word list: `phrase`, `regex`;
+   - nobody.
+
+   Withdrawn events are not sampled. If a kind has 10 or fewer joined cases, show all. Otherwise
+   order the cases by the SHA-256 (hex) of the UTF-8 bytes of `session_id`, a `|` and U's `at`
+   as the file writes it, walk them in ascending order, skip a case when its call has already
+   given three to this kind, and stop at 10. With this export that gives 17 kinds and 95 rows.
+   A row holds: a sample id, bot, what the bot had asked, the caller's text, each reading the
+   export holds for the turn with its event kind, the final route, reason and signal, what the
+   bot said, what the caller said next. Then two more columns: **Codex's view** (`right`, `wrong`
+   or `cannot tell`, with one line of reason) and **Owner** (empty).
+5. **Proposals.** Numbered `P1`, `P2` and so on. Each one names the stage and the rule in the
+   code (file and function), the sample ids it rests on, what a caller would hear differently,
+   the effect per bot counted from this export (how many of the bot's turns would go another
+   way, and the model latency they would add or save), the risk, and what Step 14 would put
+   behind the flag. Each ends with a line `Owner decision:` and nothing after it. "Keep as it is"
+   and "collect more calls first" are valid proposals. A kind with fewer than 10 joined cases
+   gets "collect more calls first", unless every case points the same way and you say why that
+   is enough.
+6. **What the data could not show**, and what the event or the export would have to carry so
+   that the next round can show it. No runtime change in this step.
+
+**Text in the report.** The report is committed and pushed. In every quoted text replace each
+digit with `#`, and each name of a person, phone number, address or order number with a tag such
+as `[name]`. Keep Hindi in its own script. Quote at most 160 characters of a turn.
+
+**Files.**
+
+- `scripts/precedence_evidence.py EXPORT`: standard library only, no network, same output for
+  the same file. It prints sections 2 and 3, the per-bot table of section 1 and the sample
+  tables without the last two columns. Those parts of the report are its output, character for
+  character.
+- `tests/unit/test_precedence_evidence.py`: a made-up export (no real text) with a plain turn, a
+  withdrawn turn, a turn without `orchestration_turn`, a turn a rule read, and a rejected hold.
+  It asserts the join, the reader table and the sampling order.
+- `docs/architecture/precedence-evidence.md`, and the new totals in `docs/TESTING.md`.
+
+**Done when:**
+
+- the numbers above are reproduced by the script;
+- every one of the 452 events is in exactly one row of the reader table and is either joined
+  or withdrawn;
+- `git diff --stat 72cc95ab` shows nothing under `voice_runtime/`, `shared/`, `backend/` or
+  `frontend/`, no changed recording and no edited existing test;
+- `git status --short --ignored tmp` shows the export as ignored, and `git ls-files tmp` is empty;
+- all four `--check` commands pass and the two-phase check is green (rule 10).
+
 **Codex report:**
 
 **Review:**
@@ -3752,3 +3926,15 @@ step when its turn comes.
   rollback has to keep that interval. And the proof tool names `ConversationBrain`,
   `voice_runtime/brain.py` and `OpenTurn` as constants and does not test that an annotated
   initial value is a literal; the step that moves the next group gives it both.
+- **Two Python versions.** The workspace and CI run Python 3.14.4. The demo system runs 3.12.3.
+  The runtime imports and runs there, and three of the four `--check` commands pass there as
+  they are. The fourth does not start: `tests/golden/assembly/harness.py` line 101 calls
+  `sys.monitoring.clear_tool_id`, which exists from Python 3.13 on. With that one call replaced
+  in a temporary copy, the assembly recording is byte-identical on 3.12 as well (reviewer,
+  2026-12-04). This is test tooling, not runtime. Either the harness gets a fallback for 3.12,
+  or the servers move to the version CI tests. The owner decides which.
+- **The understanding event has no turn id.** Step 13 joins a `turn_understanding` event to its
+  transcript turn by route, text length and time, because the event carries neither a turn id
+  nor a reading. On the first export 27 of 452 events could not be joined: their turn was
+  withdrawn and merged into a later one. A turn id on the event, and on the turn, would make
+  the join exact. That is a change to what Step 6 records, so it belongs to Step 14 or later.
