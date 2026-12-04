@@ -91,7 +91,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
-| 13 | Precedence: evidence report and proposal (OWNER INPUT) | IN PROGRESS | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | READY FOR REVIEW | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
