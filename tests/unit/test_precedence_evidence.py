@@ -42,7 +42,11 @@ def fabricated(tmp_path):
                        event(t, "route_decision", route="chat", reason="example", signal=None)])
         if t != 3:
             events.append(event(t, "orchestration_turn", transcript_chars=10 if t == 2 else 6))
-    turns.insert(0, dict(role="user", text="same length", ts=0, route="pickup_greeting"))
+    # Neither this older same-route turn of the wrong length nor a future
+    # matching-length turn may supply text for the withdrawn trace.
+    turns.insert(0, dict(role="user", text="older", ts=0, route="chat"))
+    turns.insert(0, dict(role="user", text="other", ts=0, route="pickup_greeting"))
+    turns.append(dict(role="user", text="0123456789", ts=8, route="chat"))
     path = tmp_path / "example.jsonl"
     path.write_text(json.dumps(dict(session_id="fiction", language="en-IN", bot_id="bot", bot_name="Example",
                                     turns=turns, events=events)) + "\n")
@@ -51,8 +55,8 @@ def fabricated(tmp_path):
 
 def test_join_and_readers(tmp_path):
     calls, cases, unmatched = fabricated(tmp_path)
-    assert [c.index for c in cases] == [1, None, 2, 3, 4]
-    assert unmatched == {"pickup_greeting": 1}
+    assert [c.index for c in cases] == [2, None, 3, 4, 5]
+    assert unmatched == {"pickup_greeting": 1, "chat": 2}
     assert cases[2].orchestration is None
     assert list(cases[2].readings) == ["intent_classified"]
     assert list(evidence.bot_rows(calls, cases)) == [["bot", "Example", 1, 5, 1, 2, 1, 1, 0]]
