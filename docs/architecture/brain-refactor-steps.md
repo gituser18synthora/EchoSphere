@@ -91,7 +91,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
-| 13 | Precedence: evidence report and proposal (OWNER INPUT) | CHANGES REQUESTED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | IN PROGRESS | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
@@ -3753,6 +3753,14 @@ as `[name]`. Keep Hindi in its own script. Quote at most 160 characters of a tur
 - Added the offline standard-library report generator and three synthetic unit tests. Independent validation reproduced the event totals, unique joins, sample order, per-call cap and redaction bounds. Two hash seeds produced identical output. Removing only the judgment and owner columns reproduced the generated portion of the committed report byte for byte.
 - Scope against `72cc95ab`: two new evidence files (the script and report), one new test file, and two documentation updates (this plan and `docs/TESTING.md`). Existing tests, all runtime directories and recordings had an empty diff. Git ignored the export and tracked no file under `tmp/`.
 - Local checks in clean detached checkouts with disposable startup values: all four recording checks passed (300 understanding, 200 assembly, 134 reply, 227 dialog). The fast suites passed (2,354 golden, 217 focused). On the final deliverables at `5ddd0120`, the ordinary phase passed 10,500 with 28 skipped in 573.82 s. All 192 timing cases passed on attempt one in 294.26 s. Total selected across both phases was 10,720.
+
+**Codex report (Step 13 review changes, 2026-12-04)**
+
+- The [revised evidence report](precedence-evidence.md) accounts for all 152 decision-engine requests in 25 action/route/reason combinations. Excluding continue_workflow on a workflow route gives 49 events, 46 joined and 3 withdrawn, across 21 new sample kinds. The original 95 rows retain their event identities, order, IDs and judgments. S18–S38 add 46 judgments. The appendix maps all 141 sample IDs to 122 distinct (session ID, event time) pairs.
+- P1 accounts for all 18 requested identity re-asks. Seven have a recorded re-ask, five have a recorded business reply, and six cannot be established from the transcript. The two workflow-entry reasons account for six candidate route changes, four on f155 and two on 5ed9. P4 covers the separate ambiguity-route mismatch. P8–P10 cover answers, escalation and workflow/call-control conflicts. All ten owner decisions are open.
+- The excerpt filter uses the complete English, Hindi and Devanagari-English digit sets and names taken from the bot’s own greetings and identity questions per call. I read every quoted cell of the 46 new rows. Fabricated tests exercise mixed scripts, names reused in other turns and model explanations, the grouped counts, and the appendix. The only edited test file was Step 13’s own `tests/unit/test_precedence_evidence.py`. It now has six tests.
+- An independent count from the raw decision and route events matched the action table. All appendix entries resolved to their sampled trace. Removing the handwritten proposals and the two review columns from the generated sections reproduced the CLI output byte for byte under two hash seeds. The export’s SHA-256 matched the owner’s input. Git ignored the export and tracked no file under `tmp/`. The runtime and recordings had an empty diff against `72cc95ab`.
+- All four recording checks passed (300 understanding, 200 assembly, 134 reply, 227 dialog). The fast suites passed (2,354 golden and 217 focused). The clean checkout at `ee493a47` passed 10,503 ordinary tests with 28 skipped in 569.69 s. All 192 timing cases passed on the first attempt in 293.86 s. Total selected was 10,723. The subsequent evidence commit changes only the report.
 
 **Review:** Claude, 2026-12-04. **CHANGES REQUESTED.** One round, three items. What is in
 the report is right. What is missing comes mostly from a gap in my own notes, and item 1
