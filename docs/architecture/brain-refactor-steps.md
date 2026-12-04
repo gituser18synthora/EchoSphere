@@ -93,7 +93,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
 | 13 | Precedence: evidence report and proposal (OWNER INPUT) | APPROVED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c, ee493a47, 5ebcfaf0, 960f4712 | Claude 2026-12-04 |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | APPROVED | b5272edc, fb3700f4, 35c974ae | Claude 2026-12-04 |
-| 15 | Collections policy as a workflow extension: design only | IN PROGRESS | 679ed1fb | |
+| 15 | Collections policy as a workflow extension: design only | READY FOR REVIEW | 679ed1fb, f40c5e31 | |
 | 16 | Bot config promotion path: design only | TODO | | |
 
 Steps 7 to 16 are drafts. The reviewer may tighten their scope when the step before is approved.
