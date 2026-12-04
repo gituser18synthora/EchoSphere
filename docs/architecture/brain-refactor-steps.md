@@ -91,7 +91,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
-| 13 | Precedence: evidence report and proposal (OWNER INPUT) | READY FOR REVIEW | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | CHANGES REQUESTED | 32e2e902, 47f05b67, d3aad9d6, 5ddd0120, 752db02c | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
@@ -3754,7 +3754,128 @@ as `[name]`. Keep Hindi in its own script. Quote at most 160 characters of a tur
 - Scope against `72cc95ab`: two new evidence files (the script and report), one new test file, and two documentation updates (this plan and `docs/TESTING.md`). Existing tests, all runtime directories and recordings had an empty diff. Git ignored the export and tracked no file under `tmp/`.
 - Local checks in clean detached checkouts with disposable startup values: all four recording checks passed (300 understanding, 200 assembly, 134 reply, 227 dialog). The fast suites passed (2,354 golden, 217 focused). On the final deliverables at `5ddd0120`, the ordinary phase passed 10,500 with 28 skipped in 573.82 s. All 192 timing cases passed on attempt one in 294.26 s. Total selected across both phases was 10,720.
 
-**Review:**
+**Review:** Claude, 2026-12-04. **CHANGES REQUESTED.** One round, three items. What is in
+the report is right. What is missing comes mostly from a gap in my own notes, and item 1
+says so.
+
+What I checked, on `8522de10`:
+
+- **Scope.** Five files against `72cc95ab`: the script, its test, the report, this plan and
+  `docs/TESTING.md`. Nothing under `voice_runtime/`, `shared/`, `backend/` or `frontend/`, no
+  recording, no existing test. `git ls-files tmp` is empty; the export has the SHA of my notes.
+- **The numbers.** My own join, written before the step started, and your script agree on
+  every one of the 452 events: the same caller turn or "withdrawn" for each, the same reader
+  table per bot, the same stage and overrule tables, the same latency medians, and the same 95
+  sample rows in the same order in all 17 kinds.
+- **The report against the script.** With the last two columns taken out of the sample rows,
+  the report from "Call languages" to the end of section 4 is the script's output, character
+  for character. Two hash seeds give the same output.
+- **Quoted text.** I read all 95 rows. No quoted cell holds a digit. I collected the names that
+  the bots ask for or greet with in all 62 calls (22 candidates): none is in the report. No
+  session id, no e-mail address and no long number is in it. No single quoted turn is longer
+  than 160 characters.
+- **The views.** 63 `right`, 14 `wrong`, 18 `cannot tell`. I found no view that I would turn
+  around. Every Owner cell is empty and each of the seven proposals ends with an empty
+  `Owner decision:` line.
+- **The proposals.** I recomputed every count in P1 to P7 from the export (per bot, per kind,
+  the latencies, the 2,500 ms budget, the six phrase readings on `4832`). All are right. The
+  methods the proposals name exist where they say.
+- **Checks**, in a fresh worktree with no `.env` and no export, alone on the machine.
+  Ordinary phase: 10,500 passed, 28 skipped, 0 failed, 566 s. Timing phase: 192 passed on the
+  first attempt, 294 s. `docs/TESTING.md` gives the same total, 10,720. All four `--check`
+  commands pass (300, 200, 134 and 227 cases).
+
+**1. The turns where the model read the turn and the bot did something else are missing.**
+
+My notes asked for two groups: overrules, and turns that a rule read. There is a third group,
+and it is the most direct evidence for the goal of this step. On the 152 turns of the decision
+engine the model also says what to do next (`orchestration_decision.next_action`). The trace
+has an overrule only when a stage replaces a route. When the router's first route simply
+stands against the model's reading, the trace shows nothing.
+
+The model asked for an identity re-ask (`decision` `ambiguous`, `next_action`
+`ask_identity_confirmation`) on 18 turns:
+
+| Final reason | Events | Joined | Bot | What happened |
+|---|---:|---:|---|---|
+| `entry_reprompt` | 9 | 7 | `f155` | the re-ask was spoken |
+| `affirm_entry_workflow` | 4 | 3 | `f155` | the router's first route stood; see below |
+| `llm_intent_workflow` | 2 | 2 | `5ed9` | your P1 |
+| `default_chat` | 2 | 2 | `f155` | |
+| `workflow_answer_ambiguous` | 1 | 1 | `f155` | your S14-01 |
+
+P1 counts the two of `llm_intent_workflow`. The four of `affirm_entry_workflow` are the same
+conflict with another winner. In `shared/orchestration/router.py`, `TurnRouter.decide` (step
+3b) starts the opening workflow when the text begins with an affirmation
+(`leading_affirmation`). `apply_entry_fallback` cannot bring the re-ask back, because it only
+acts on a chat or clarify route. In two of the three joined turns the caller said a word like
+"yes, go on", the model's reason says that this does not confirm who is speaking, and the bot
+went on to read out the details of the ticket. That is a word list deciding against the
+model, on the question this step asks. No sample shows it.
+
+Other cells of the same table deserve a look as well: `escalate_to_human` with the workflow
+going on (1), `clarify` with the workflow going on (2), `answer_from_knowledge` inside an active
+workflow (2), `redirect_to_goal` (2), and `continue_workflow` on a turn whose final route is
+chat (6).
+
+Do:
+
+a. **Script, section 3.** After the overrule table, a second table for the events with
+   `understood_by` `decision_engine`: `next_action`, final route, final reason with a trailing
+   `:wf_…` removed, all, withdrawn, and one column per bot as in the overrule table.
+   Check: 152 events in 25 rows.
+b. **Script, section 4.** New sample kinds named `engine action / <next_action> / <reason>`,
+   for every event of that table except those with `next_action` `continue_workflow` and final
+   route `workflow`. Same sampling rule. Check: 49 events, 46 joined and 3 withdrawn, in 21
+   kinds; no kind has more than 10 joined cases, so 46 rows. **The 95 rows of today keep their
+   ids and their place.** The new kinds follow them as S18 to S38, in alphabetical order of
+   the kind name. A turn that is already a sample appears again under its new kind.
+c. **Report.** Your view for each new row, the Owner cell empty.
+d. **Proposals.** P1 to P7 keep their numbers. P1 states the whole group of 18: how many got
+   the re-ask and how many did not, by final reason and bot. For every new kind in which, in
+   your view, the bot did not do what `next_action` names, a proposal covers it: an existing
+   one widened, or a new one from P8 on, each with the parts my notes list and its own
+   `Owner decision:` line. One proposal may cover several kinds. "Keep as it is" and "collect
+   more calls first" stay valid answers.
+
+**2. The masking is fitted to the 95 rows, and the script holds a value from the export.**
+
+- `scripts/precedence_evidence.py` line 305 spells out the last four digits of one order of
+  the export, in words, as a pattern. The number-word list in line 301 holds exactly the words
+  of that order. Nothing from the export may stand in the script or in a test.
+- The name rules are sentence templates. On a row outside the 95 samples, a name that the
+  caller speaks goes through `excerpt` unmasked: I saw one when I printed the turns of item 1,
+  in a caller turn of the shape "yes, <name>, go on". The rows of item 1 are such rows.
+
+Do:
+
+a. Remove the literal of line 305. The general rule then writes `[identifier]` there; that is
+   fine.
+b. Number words: all ten digits in English, in Hindi, and in English written in Devanagari.
+c. Names: for each call, take the names that the bot itself uses in its greeting and in its
+   identity question, and mask those words wherever they occur in a quoted text of that call.
+   Keep the templates as a second net.
+d. Add made-up cases for a, b and c to the test. Then read every quoted cell of the new rows
+   and say in the report that you did.
+
+**3. A sample row cannot be traced back to its call.** The owner may want to hear a call
+before deciding. Add an appendix to the report, printed by the script: sample id,
+`session_id`, and the time of the event. A session id is an internal id, not personal data.
+
+**Done when:** the check numbers of item 1 are reproduced; the generated part of the report is
+again the script's output, character for character; the script and the test hold no text from
+the export; the new totals are in `docs/TESTING.md`; the two-phase check is green.
+
+Three remarks. They need no change.
+
+1. **The 2,002 ms of the regex fallback** (P6) is the classifier's budget running out. So
+   "classifier, word list" holds two different things: 14 phrase matches that never ask the
+   model, and 3 regex results after a model timeout.
+2. **Section 6** asks for a turn id, a snapshot of the first route and a second reading on the
+   turns a rule reads. All three change what Step 6 records. They are noted under "Deferred
+   work" and are an option for Step 14, for the owner to decide.
+3. **Step 14 waits for the owner.** It starts when the owner has filled the `Owner decision:`
+   lines. I write its final text then, from the proposals that were approved.
 
 ### Step 14: Precedence change behind an opt-in flag (OWNER INPUT)
 
@@ -3945,3 +4066,7 @@ step when its turn comes.
   nor a reading. On the first export 27 of 452 events could not be joined: their turn was
   withdrawn and merged into a later one. A turn id on the event, and on the turn, would make
   the join exact. That is a change to what Step 6 records, so it belongs to Step 14 or later.
+  Section 6 of the Step 13 report asks for two more things of the same kind: the first route
+  of the router, so that a route overrule shows what was replaced, and a model's reading on
+  the turns that a rule reads, recorded and not used, so that the two can be compared. The
+  second costs one model call on each such turn. The owner decides.
