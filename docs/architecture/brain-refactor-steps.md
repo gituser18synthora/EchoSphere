@@ -5,6 +5,17 @@ From Step 1 on, all work happens on branch **`brain-refactor`**, created by the 
 2026-11-30 from `voice-improvements` at `c6d0d726`. Nothing in this plan is committed to
 `voice-improvements`, and nobody but the owner merges.
 
+**Sync with `voice-improvements`, 2026-12-04.** On the owner's order the reviewer merged
+`voice-improvements` at `7de35129` into `brain-refactor` (merge commit `288d1080`). It brings two
+commits, `49bd9d53` and `7de35129`: 13 files, none of which this plan had changed, so nothing was
+resolved by hand. `voice_runtime/brain.py`, the four recordings and the mutation maps are as
+Step 12 left them; all four `--check` commands pass on the merged tree. The merge adds 42 tests:
+the two-phase check is now 10,497 passed and 28 skipped in the ordinary phase and 192 in the
+timing phase (10,717 in all, as in `docs/TESTING.md`). What the two commits change for later
+steps: `WorkflowEngine` builds the graph of a large definition in a worker thread,
+`flow_declarations` starts that build, and `_specific_answer_token` reads a process-wide memo.
+This was one merge on one order. Rule 1 stands for everybody else.
+
 - **Executor:** Codex. Does one step, writes its report here, stops.
 - **Reviewer:** Claude. Checks the step, writes the review here, approves or asks for changes.
 - **Owner:** decides the items marked **OWNER INPUT**, pushes and deploys. Nobody else pushes or deploys.
