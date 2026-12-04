@@ -9,6 +9,7 @@ from datetime import datetime
 from hashlib import sha256
 import json
 import re
+import unicodedata
 from pathlib import Path
 from statistics import median
 
@@ -38,6 +39,7 @@ class Case:
     route: dict
     orchestration: dict | None
     index: int | None
+    names: tuple[str, ...]
 
     @property
     def bot(self):
@@ -81,6 +83,7 @@ class Case:
 
 def join(call):
     events, turns = call["events"], call["turns"]
+    names = call_names(turns)
     positions = [i for i, e in enumerate(events) if e["kind"] == "turn_understanding"]
     available = {i for i, t in enumerate(turns) if t["role"] == "user"}
     cases = []
@@ -101,12 +104,18 @@ def join(call):
                     default=None)
         if index is not None:
             available.remove(index)
-        cases.append(Case(call, trace, readings, route, orch, index))
+        cases.append(Case(call, trace, readings, route, orch, index, names))
     return cases, Counter(turns[i]["route"] for i in available)
 
 
 def overrules(case):
     return [(o["stage"], o["by"], o["what"]) for o in case.trace["overruled"]]
+
+
+def engine_action(case):
+    action = case.readings["orchestration_decision"].get("next_action") or "not recorded"
+    reason = re.sub(r":wf_[\w-]+$", "", case.route["reason"])
+    return action, case.route["route"], reason
 
 
 def kinds(case):
@@ -124,6 +133,10 @@ def kinds(case):
         yield "classifier / " + case.readings["intent_classified"]["source"]
     elif stage is None:
         yield "nobody"
+    elif stage == "decision_engine":
+        action, route, reason = engine_action(case)
+        if (action, route) != ("continue_workflow", "workflow"):
+            yield f"engine action / {action} / {reason}"
 
 
 def sample(cases):
@@ -135,7 +148,9 @@ def sample(cases):
             else:
                 groups.setdefault(kind, [])
     selected = {}
-    for kind, group in sorted(groups.items()):
+    # The original kinds retain their published sample IDs.
+    for kind in sorted(groups, key=lambda k: (k.startswith("engine action / "), k)):
+        group = groups[kind]
         counts = Counter()
         result = []
         for case in sorted(group, key=lambda c: c.digest):
@@ -224,25 +239,35 @@ def stages(cases):
     ])
 
 
-def overrides(cases, bots):
-    counts = Counter()
-    withdrawn = Counter()
-    for c in cases:
-        for kind in overrules(c):
-            counts[kind, c.bot] += 1
-            if c.index is None:
-                withdrawn[kind, c.bot] += 1
+def count_table(columns, entries, bots):
+    counts = Counter((key, c.bot) for key, c in entries)
+    withdrawn = Counter((key, c.bot) for key, c in entries if c.index is None)
     rows = []
-    for kind in sorted({kind for kind, bot in counts}):
-        total = sum(counts[kind, bot] for bot in bots)
-        missing = sum(withdrawn[kind, bot] for bot in bots)
-        rows.append([*kind, total, missing, *[f"{counts[kind, b]}/{withdrawn[kind, b]}" for b in bots]])
+    for key in sorted({key for key, bot in counts}):
+        total = sum(counts[key, bot] for bot in bots)
+        missing = sum(withdrawn[key, bot] for bot in bots)
+        rows.append([*key, total, missing, *[f"{counts[key, b]}/{withdrawn[key, b]}" for b in bots]])
+    return table([*columns, "All", "Withdrawn", *bots], rows)
+
+
+def overrides(cases, bots):
+    replaced = [(key, c) for c in cases for key in overrules(c)]
+    actions = [(engine_action(c), c) for c in cases if c.trace["understood_by"] == "decision_engine"]
+    sampled = [c for (action, route, _), c in actions if (action, route) != ("continue_workflow", "workflow")]
+    joined = sum(c.index is not None for c in sampled)
     return "\n\n".join(["## 3. Overrules",
-        f"{sum(counts.values())} entries across {sum(bool(c.trace['overruled']) for c in cases)} "
+        f"{len(replaced)} entries across {sum(bool(c.trace['overruled']) for c in cases)} "
         f"traces. Maximum per trace: {max((len(c.trace['overruled']) for c in cases), default=0)}. "
         "Bot columns give all/withdrawn. A route overrule records a change to kind, action "
         "or reason. The former route values are not recorded.",
-        table(["Stage", "By", "What", "All", "Withdrawn", *bots], rows)])
+        count_table(["Stage", "By", "What"], replaced, bots),
+        "### Decision-engine requests and final routes",
+        f"{len(actions)} model decisions across {len({key for key, c in actions})} combinations. "
+        "Only a trailing workflow ID is removed from the reason. The final route can stand "
+        "even when the model requested a different action. The spoken response is in section 4.",
+        count_table(["Requested action", "Final route", "Final reason"], actions, bots),
+        f"Excluding continue_workflow on a workflow route leaves {len(sampled)} events "
+        f"({joined} joined, {len(sampled) - joined} withdrawn) for the new sample kinds."])
 
 
 def describe(case):
@@ -254,7 +279,7 @@ def describe(case):
         for key in READING_FIELDS[kind]:
             value = event.get(key)
             if isinstance(value, str):
-                value = excerpt(value)
+                value = excerpt(value, case.names)
             else:
                 value = json.dumps(value)
             fields.append(f"{key}={value}")
@@ -283,26 +308,34 @@ def sample_tables(cases):
               "separate transcript turn. An em dash marks absent transcript context. "
               "goal_engine in intent_classified copies the upstream decision. "
               "Codex judgments assess the sampled stage in context. Owner cells are for review."]
+    lookup = []
     for n, (kind, group) in enumerate(groups.items(), 1):
         rows = []
         for j, c in enumerate(group, 1):
             before, caller, replies, after = c.context()
-            rows.append([f"S{n:02}-{j:02}", c.bot, excerpt(before), excerpt(caller), describe(c),
+            sample_id = f"S{n:02}-{j:02}"
+            lookup.append([sample_id, c.call["session_id"], c.trace["at"]])
+            rows.append([sample_id, c.bot, excerpt(before, c.names), excerpt(caller, c.names), describe(c),
                          c.route["route"], c.route["reason"], c.route["signal"] or "null",
-                         "<br>".join(map(excerpt, replies)) or "—", excerpt(after)])
+                         "<br>".join(excerpt(t, c.names) for t in replies) or "—", excerpt(after, c.names)])
         blocks.extend([f"### {kind} ({len(rows)} of {joined[kind]} joined)",
                        table(["ID", "Bot", "Previous bot turn", "Caller", "Recorded readings",
                               "Final route", "Reason", "Signal", "Bot reply", "Next caller turn"], rows)])
-    return "\n\n".join(blocks)
+    return "\n\n".join(blocks), table(["Sample ID", "Session ID", "Event time (UTC)"], lookup)
 
 
 # Mask the entire identifier, including a number dictated in more than one script.
-NUMBER_TOKEN = (r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|"
-                r"नाइन|ज़ीरो|जीरो|टू|थ्री)")
-NUMBER_SEQUENCE = re.compile(rf"(?<!\w){NUMBER_TOKEN}(?:[ ,.-]+{NUMBER_TOKEN}){{2,}}(?!\w)", re.I)
+DIGIT_WORDS = (
+    "zero one two three four five six seven eight nine "
+    "शून्य शुन्य एक दो तीन चार पाँच पांच छह छः छे सात आठ नौ "
+    "ज़ीरो जीरो ज़ीरो जेरो ज़ेरो वन टू टु थ्री फ़ोर फोर फ़ाइव फाइव सिक्स सेवन सेवेन एट नाइन नाईन"
+).split()
+NUMBER_TOKEN = r"(?:\d+|" + "|".join(sorted(set(DIGIT_WORDS), key=lambda w: (-len(w), w))) + ")"
+WORD_CHARS = r"\w\u0900-\u0963"
+NUMBER_SEQUENCE = re.compile(rf"(?<![{WORD_CHARS}]){NUMBER_TOKEN}(?:[ ,.-]+{NUMBER_TOKEN}){{2,}}"
+                             rf"(?![{WORD_CHARS}])", re.I)
 REDACTIONS = [
     (r"(phone number as )[^.?!]+", r"\1[phone]"),
-    (r"(order |ऑर्डर के आखिरी चार अंक )नाइन\s+ज़ीरो\s+टू\s+थ्री", r"\1[order]"),
     (r"\bSector\s+\d+,?\s+[A-Za-z]+", "[address]"),
     (r"\b[A-Z]{2,}[- ]?\d{3,}\b", "[identifier]"),
     (r"\b\d{7,}\b", "[identifier]"),
@@ -322,9 +355,69 @@ REDACTIONS = [
 ]
 
 
-def excerpt(value):
+# Capture the addressee or the speaker at an introduction. Match whole name
+# words, including Devanagari vowel signs (which Python's \w excludes).
+NAME_WORD = r"[A-Za-z\u0904-\u0939\u0958-\u0961][A-Za-z\u0900-\u0963'’-]*"
+FULL_NAME = rf"({NAME_WORD}(?:[ \t]+{NAME_WORD}){{0,3}}?)"
+NAME_PATTERNS = [
+    re.compile(prefix + FULL_NAME + suffix, re.I)
+    for prefix, suffix in [
+        (r"(?:मेरी बात|आप ही)\s+", r"\s+(?:जी|से हो रही)"),
+        (r"(?<!\w)(?:नमस्ते|नमस्कार|hi|hello|dear|good morning|good afternoon)\s+", r"(?:\s+जी)?\s*[,!]"),
+        (r"से\s+", r"\s+बोल (?:रहा|रही)"),
+        (r"मैं\s+", r"\s+बोल (?:रहा|रही)"),
+        (r"(?:नमस्ते|नमस्कार)[^।.!?]*?,\s*मैं\s+", r","),
+        (r"\bthis is\s+", r"(?:,|\s+from\b)"),
+        (r"\b(?:speaking (?:to|with)|am I talking to|may I speak (?:to|with)|is this)\s+", r"[?.!,]"),
+    ]
+]
+GENERIC_ADDRESSEES = {"sir", "madam", "ma'am", "there", "team", "caller", "जी", "सर", "मैडम"}
+
+
+def call_names(turns):
+    words = set()
+    for turn in turns:
+        if turn["role"] == "bot":
+            for pattern in NAME_PATTERNS:
+                for match in pattern.finditer(turn["text"]):
+                    parts = match[1].casefold().split()
+                    if not set(parts).intersection({"good", "this", "is", "a", "से", "बोल"}):
+                        words.update(parts)
+    return tuple(sorted(words - GENERIC_ADDRESSEES))
+
+
+def name_key(word):
+    # Compare a name across scripts. Unicode letter names provide the Roman
+    # consonants; drop the implicit schwa and fold common vowel spellings.
+    chars = []
+    for ch in unicodedata.normalize("NFD", word.casefold()):
+        label = unicodedata.name(ch, "")
+        if label.startswith("DEVANAGARI LETTER "):
+            chars.append(label.rsplit(" ", 1)[1].lower().removesuffix("a"))
+        elif label.startswith("DEVANAGARI VOWEL SIGN "):
+            chars.append(label.rsplit(" ", 1)[1].lower())
+        elif ch in "ंँ":
+            chars.append("n")
+        elif ch.isascii() and ch.isalpha():
+            chars.append(ch)
+    key = "".join(chars).replace("ee", "i").replace("oo", "u").replace("w", "v")
+    return re.sub(r"(.)\1+", r"\1", key.replace("a", ""))
+
+
+def excerpt(value, names=()):
     if not value:
         return "—"
+    if names:
+        keys = {name_key(w) for w in names}
+
+        def mask_word(match):
+            word = match[0]
+            key = name_key(word)
+            if word.casefold() in names or (len(key) >= 2 and key in keys):
+                return "[name]"
+            return word
+
+        value = re.sub(NAME_WORD, mask_word, value)
     for pattern, replacement in REDACTIONS:
         value = re.sub(pattern, replacement, value)
     # Preserve currency punctuation while masking each digit in the amount.
@@ -343,12 +436,14 @@ def render(calls, cases, unmatched):
     time = sum(c.index is not None and c.orchestration is None for c in cases)
     withdrawn = len(cases) - length - time
     unused = ", ".join(f"{route} {n}" for route, n in sorted(unmatched.items()))
+    samples, lookup = sample_tables(cases)
     return "\n\n".join([
         f"Call languages: {frequencies(c['language'] for c in calls)}.",
         f"Joined by route and character count: {length}. Joined by route and time: {time}. "
         f"Withdrawn: {withdrawn}. Unmatched caller turns: {sum(unmatched.values())} ({unused}).",
         table(["Bot ID", "Bot name", "Calls", "Events", *READERS], rows),
-        stages(cases), overrides(cases, [r[0] for r in rows[:-1]]), sample_tables(cases),
+        stages(cases), overrides(cases, [r[0] for r in rows[:-1]]), samples,
+        "## Appendix. Sample call lookup", lookup,
     ])
 
 
