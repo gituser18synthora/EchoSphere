@@ -91,7 +91,7 @@ Keep exactly this row shape. The reviewer's watcher reads the third column.
 | 10 | Reply generation: freeze with scripted providers | APPROVED | b2671bfb, ae75776f, d2bec2c5, 84340803, 5516ab51, a8320711, 53f62d58 | Claude 2026-12-03 |
 | 11 | Dialog control: freeze whole conversations | APPROVED | 0d53f1f3, cecc19bd, 48c28649, 05c93e01, 74dbce73, dcab0356, 1d853f57, c3871704, 007bbb3d | Claude 2026-12-03 |
 | 12 | Shared state: the open turn becomes one object | APPROVED | 3bd62bfe, bb506402, d166f598, 41997a98 | Claude 2026-12-03 |
-| 13 | Precedence: evidence report and proposal (OWNER INPUT) | TODO | | |
+| 13 | Precedence: evidence report and proposal (OWNER INPUT) | IN PROGRESS | | |
 | 14 | Precedence change behind an opt-in flag (OWNER INPUT) | TODO | | |
 | 15 | Collections policy as a workflow extension: design only | TODO | | |
 | 16 | Bot config promotion path: design only | TODO | | |
@@ -3745,7 +3745,14 @@ as `[name]`. Keep Hindi in its own script. Quote at most 160 characters of a tur
 - `git status --short --ignored tmp` shows the export as ignored, and `git ls-files tmp` is empty;
 - all four `--check` commands pass and the two-phase check is green (rule 10).
 
-**Codex report:**
+**Codex report (2026-12-04)**
+
+- [Precedence evidence and owner decisions](precedence-evidence.md) uses the owner’s demo staff-call export at the SHA-256 specified above. All reference counts matched. Of 452 traces across 62 calls, 408 joined by length, 17 by time and 27 were withdrawn. The 12 unused caller turns matched the three specified routes.
+- Reader totals were 152 decision-model, 198 classifier-model, 17 classifier word-list, 83 pre-model rule and 2 timeouts. The report counts 59 overrules, includes all 17 sample kinds and gives a contextual judgment for each of 95 redacted rows. All owner judgment cells and seven proposal decisions are open.
+- P1 would honor an explicit identity re-ask before a workflow upgrade. On two independent calls to the same Customer Support bot, the model requested an identity re-ask but the bot asked for the connection type. The proposal would change those two turns without another model request. The other proposals retain existing behavior or call for additional evidence.
+- Added the offline standard-library report generator and three synthetic unit tests. Independent validation reproduced the event totals, unique joins, sample order, per-call cap and redaction bounds. Two hash seeds produced identical output. Removing only the judgment and owner columns reproduced the generated portion of the committed report byte for byte.
+- Scope against `72cc95ab`: two new evidence files (the script and report), one new test file, and two documentation updates (this plan and `docs/TESTING.md`). Existing tests, all runtime directories and recordings had an empty diff. Git ignored the export and tracked no file under `tmp/`.
+- Local checks in clean detached checkouts with disposable startup values: all four recording checks passed (300 understanding, 200 assembly, 134 reply, 227 dialog). The fast suites passed (2,354 golden, 217 focused). On the final deliverables at `5ddd0120`, the ordinary phase passed 10,500 with 28 skipped in 573.82 s. All 192 timing cases passed on attempt one in 294.26 s. Total selected across both phases was 10,720.
 
 **Review:**
 
