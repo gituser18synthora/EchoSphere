@@ -2649,21 +2649,21 @@ async def _open_postgres_checkpointer(conninfo: str):
     return pool, saver
 
 
-# A definition at or above either size is built in a worker thread; a smaller
-# one is built where it is asked for, as always. Building costs about 0.25 ms
-# per node or edge plus the classification of its edge-label tokens, so a
-# flow under these sizes takes a few milliseconds — less than one audio frame
-# and less than a thread hand-over is worth — while the 755-node, 2,530-edge
-# flow that prompted this takes 0.6-0.9 s.
-_THREAD_BUILD_MIN_ELEMENTS = 150       # nodes + edges
-_THREAD_BUILD_MIN_LABEL_CHARS = 4_000  # all edge labels together
-# Patterns are precompiled in a worker thread from this much regex text on
-# (about 5 µs per character to compile: 20 ms here, 5 s for that flow's 1 MB).
-_PRECOMPILE_MIN_PATTERN_CHARS = 4_000
+# A definition at or above any of these sizes is prepared in a worker thread;
+# a smaller one is built where it is asked for, as always. Building costs
+# about 0.25 ms per node or edge plus the classification of its edge-label
+# tokens, and compiling entity patterns about 5 µs per character of regex, so
+# a flow under these sizes takes a few milliseconds — less than one audio
+# frame and less than a thread hand-over is worth — while the 755-node,
+# 2,530-edge flow that prompted this takes 0.6-0.9 s to build and 5 s to
+# compile its 1 MB of patterns.
+_THREAD_BUILD_MIN_ELEMENTS = 150        # nodes + edges
+_THREAD_BUILD_MIN_LABEL_CHARS = 4_000   # all edge labels together
+_THREAD_BUILD_MIN_PATTERN_CHARS = 4_000  # all entity patterns together
 
 
 def _builds_in_thread(definition: dict) -> bool:
-    """Whether a definition is heavy enough to build off the event loop."""
+    """Whether a definition is heavy enough to prepare off the event loop."""
     edges = definition.get("edges") or []
     if len(definition.get("nodes") or []) + len(edges) >= _THREAD_BUILD_MIN_ELEMENTS:
         return True
@@ -2672,7 +2672,32 @@ def _builds_in_thread(definition: dict) -> bool:
         label = edge.get("label") if isinstance(edge, dict) else None
         if isinstance(label, str):
             labels += len(label)
-    return labels >= _THREAD_BUILD_MIN_LABEL_CHARS
+    if labels >= _THREAD_BUILD_MIN_LABEL_CHARS:
+        return True
+    from shared.orchestration import entity_extractor
+
+    return sum(map(len, entity_extractor.patterns_in(definition))) >= _THREAD_BUILD_MIN_PATTERN_CHARS
+
+
+def _build_ready_graph(definition: dict, checkpointer) -> Any:
+    """The worker-thread job for a large definition: its graph, with every
+    entity pattern it carries already compiled.
+
+    Patterns are compiled on first use, and first use is a caller's turn on
+    the event loop. One large flow carries 228 patterns (1 MB of regex); its
+    first turn needs 35 of them and compiling those stopped the audio of
+    every call in the process for 0.8 s on a fast machine and 2.2 s on the
+    demo server (2026-12-04), even though the graph itself was built in a
+    thread. So the graph is handed out only once its patterns are compiled:
+    a turn that arrives earlier waits for this job with the loop free."""
+    graph = build_definition_graph(definition, checkpointer)
+    from shared.orchestration import entity_extractor
+
+    try:
+        entity_extractor.precompile_patterns(definition)
+    except Exception:  # noqa: BLE001 — a turn compiles what it needs, as before
+        logger.warning("pattern precompile failed for workflow %s", definition.get("id"), exc_info=True)
+    return graph
 
 
 class WorkflowEngine:
@@ -2689,11 +2714,10 @@ class WorkflowEngine:
         # first turn had already consumed the readout ask, so the merged
         # utterance was stored as the "story" and the readout never played).
         self._pre_turn: dict[str, tuple[Any, dict]] = {}
-        # Graph builds in flight (key → future of the worker-thread build),
-        # definitions whose patterns were handed to a precompile thread, and
-        # the background tasks themselves (held so they are not collected).
+        # Graph builds in flight (key → future of the worker-thread job) and
+        # the background tasks that started one before any turn asked (held
+        # so they are not collected).
         self._graph_builds: dict[str, asyncio.Future] = {}
-        self._patterns_started: set[str] = set()
         self._background: set[asyncio.Future] = set()
 
     async def _get_checkpointer(self):
@@ -2731,14 +2755,15 @@ class WorkflowEngine:
         """The compiled graph of a saved definition, built once per version.
 
         Keyed by id+version: a saved edit compiles a fresh graph immediately.
-        A large definition (:func:`_builds_in_thread`) is built in a worker
-        thread. The build is pure CPU (0.6-0.9 s for a 755-node flow) and
+        A large definition (:func:`_builds_in_thread`) is prepared in a
+        worker thread (:func:`_build_ready_graph`). Building it is pure CPU
+        (0.6-0.9 s for a 755-node flow, then 5 s of pattern compiling) and
         used to run on the event loop, where it froze every call of the
         process for that long the first time a process saw a workflow
-        version. Callers that arrive while a build is running wait for that
-        one build; a caller that is cancelled (barge-in, turn timeout)
-        leaves it running for the others. A small definition is built right
-        here, in a few milliseconds, exactly as before.
+        version. Callers that arrive while a job is running wait for that
+        one job; a caller that is cancelled (barge-in, turn timeout) leaves
+        it running for the others. A small definition is built right here,
+        in a few milliseconds, exactly as before.
         """
         key = f"def:{definition['id']}:v{definition['version']}"
         graph = self._graphs.get(key)
@@ -2748,16 +2773,15 @@ class WorkflowEngine:
         graph = self._graphs.get(key)
         if graph is not None:
             return graph
-        if not _builds_in_thread(definition):
-            graph = self._graphs[key] = build_definition_graph(definition, checkpointer)
-            self._precompile_patterns(key, definition)
-            return graph
         build = self._graph_builds.get(key)
         if build is not None and build.get_loop() is not asyncio.get_running_loop():
             build = None  # left behind by a loop that is gone: build again
         if build is None:
+            if not _builds_in_thread(definition):
+                graph = self._graphs[key] = build_definition_graph(definition, checkpointer)
+                return graph
             build = asyncio.ensure_future(
-                asyncio.to_thread(build_definition_graph, definition, checkpointer)
+                asyncio.to_thread(_build_ready_graph, definition, checkpointer)
             )
             self._graph_builds[key] = build
 
@@ -2767,42 +2791,9 @@ class WorkflowEngine:
                 if done.cancelled() or done.exception() is not None:
                     return  # the next caller builds again and sees the error
                 self._graphs.setdefault(key, done.result())
-                self._precompile_patterns(key, definition)
 
             build.add_done_callback(_built)
         return await asyncio.shield(build)
-
-    def _precompile_patterns(self, key: str, definition: dict) -> None:
-        """Compile the definition's entity patterns in a worker thread.
-
-        Patterns are compiled on first use, and first use is a caller's turn
-        on the event loop. One large flow carries 228 patterns (1 MB of
-        regex) that take 5 s to compile, 120-250 ms each for the largest:
-        each first use stopped the audio of every call in the process for
-        that long (stalls of 1.1 s and 1.4 s in one turn, 2026-12-03). Done
-        here they are ready before the caller has answered the greeting. A
-        turn that needs a pattern earlier compiles it itself, as before, and
-        so does a definition with little regex text: nothing is started.
-        """
-        if key in self._patterns_started:
-            return
-        self._patterns_started.add(key)
-        from shared.orchestration import entity_extractor
-
-        patterns = entity_extractor.patterns_in(definition)
-        if sum(map(len, patterns)) < _PRECOMPILE_MIN_PATTERN_CHARS:
-            return
-        task = asyncio.ensure_future(
-            asyncio.to_thread(entity_extractor.compile_patterns, patterns)
-        )
-        self._background.add(task)
-
-        def _done(done: asyncio.Future) -> None:
-            self._background.discard(done)
-            if not done.cancelled() and done.exception() is not None:
-                logger.warning("pattern precompile failed for %s: %r", key, done.exception())
-
-        task.add_done_callback(_done)
 
     def prewarm_definition(self, definition: dict | None) -> None:
         """Start building a large definition's graph in the background (no-op
@@ -2827,6 +2818,49 @@ class WorkflowEngine:
                 logger.warning("workflow graph prewarm failed for %s: %r", key, done.exception())
 
         task.add_done_callback(_done)
+
+    async def warm_flow(
+        self, *, tenant_id: str, bot_id: str, workflow_name: str,
+        pinned_versions: dict | None = None,
+    ) -> bool:
+        """Load the named flow and wait until its graph is ready, patterns
+        included, opening the checkpointer on the way. For process start-up,
+        before the process takes a call: done during a call, the same work
+        competes with that call's audio. True when a saved definition was
+        prepared; False when the name matches none. Errors propagate."""
+        definition = await to_thread_abandonable(
+            load_workflow_definition, tenant_id, bot_id, workflow_name,
+            *((pinned_versions,) if pinned_versions else ()),
+        )
+        if not isinstance(definition, dict) or "id" not in definition or "version" not in definition:
+            return False
+        await self._get_definition_graph(definition)
+        if not _builds_in_thread(definition):
+            # A large flow's job compiled its patterns; a small one's first
+            # turns would, a few at a time. Nothing waits on this here.
+            from shared.orchestration import entity_extractor
+
+            await asyncio.to_thread(entity_extractor.precompile_patterns, definition)
+        return True
+
+    def prewarm_flow(
+        self, *, tenant_id: str, bot_id: str, workflow_name: str,
+        pinned_versions: dict | None = None,
+    ) -> None:
+        """Start preparing the named flow in the background, for a call that
+        has just connected and will enter it. Never raises and never waits;
+        without a running loop it does nothing. The lookup is the one
+        :meth:`flow_declarations` makes, which starts the build."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self.flow_declarations(
+            tenant_id=tenant_id, bot_id=bot_id, workflow_name=workflow_name,
+            pinned_versions=pinned_versions,
+        ))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     async def handle_turn(
         self,

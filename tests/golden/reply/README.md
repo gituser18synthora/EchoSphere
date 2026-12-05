@@ -1,6 +1,6 @@
 # Scripted reply replay
 
-Since Step 12, mutation IDs and lines refer to the OpenTurn rename at `d166f598`, and rows with unchanged IDs carry their previous outcomes.
+Mutation IDs and lines refer to the tree after the second merge of `voice-improvements` (`f7fdb744`, 2026-12-05). Rows were paired by position with the rows before it and carry their previous outcomes.
 
 Run the recorder and the replay tests from the repository root.
 

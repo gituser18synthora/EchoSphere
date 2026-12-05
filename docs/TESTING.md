@@ -59,7 +59,7 @@ machine". It applies to all cases in `tests/unit/test_latency_filler.py`,
 `tests/unit/test_latency_filler_readiness.py` remains; its `[False]` variant stays
 in the ordinary phase. Step 7 moves the complete recording file and adaptive
 deadline scenario to the timing phase after the review of F10–F12.
-This selects 192 timing and 10,855 ordinary cases (11,047 total), including 232 whole-conversation dialog replays
+This selects 192 timing and 10,879 ordinary cases (11,071 total), including 232 whole-conversation dialog replays
 and six offline precedence-evidence tests with synthetic calls. The opening identity re-ask has 15 understanding
 cases and a separate comparison that replays all 300 original cases with the setting enabled.
 Test assertions keep their existing limits. Follow the refactor plan's rule 9

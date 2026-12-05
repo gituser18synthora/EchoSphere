@@ -16,6 +16,21 @@ steps: `WorkflowEngine` builds the graph of a large definition in a worker threa
 `flow_declarations` starts that build, and `_specific_answer_token` reads a process-wide memo.
 This was one merge on one order. Rule 1 stands for everybody else.
 
+**Second sync with `voice-improvements`, 2026-12-05.** On the owner's order the reviewer merged
+`voice-improvements` at `f7fdb744` into `brain-refactor` at `eb8be8c3`. It brings two commits,
+`4bcf947f` and `f7fdb744`: workflows are prepared at call connect and at start-up, before a
+process takes calls. Nine files; one of them, `voice_runtime/brain.py`, was also changed by
+this plan. Git merged it without a conflict: one new method, `prewarm_opening_flow`, 27 lines,
+outside every corridor. What had to follow by hand: the ratchet (`total_lines` 11,772,
+`method_count` 267); the `line` of every map row below the new method, plus 27; and 25 ids of
+the reply map and 41 of the dialog map, whose number after the dot counts equal statements
+in the whole file and moved by one. The rows were paired by position; every row keeps its
+method, kind and outcome. One accepted key of the reply list was re-keyed. All four `--check`
+commands pass with the recordings unchanged. The merge adds 24 tests: the two-phase check is
+10,851 passed and 28 skipped in the ordinary phase and 192 in the timing phase (11,071).
+Line numbers of `voice_runtime/brain.py` in `collections-policy-design.md` are those of
+`35c974ae`, as that document says.
+
 **Demo deployment, 2026-12-04.** On the owner's order, given once for this one deployment, the
 reviewer put `brain-refactor` at `72cc95ab` on the demo system (`echosphere-live`). The branch
 was not pushed; it went over as a git bundle with the same commit hashes. Before the switch, the

@@ -1,6 +1,6 @@
 # Turn assembly replay
 
-Since Step 12, mutation IDs and lines refer to the OpenTurn rename at `d166f598`, and rows with unchanged IDs carry their previous outcomes.
+Mutation IDs and lines refer to the tree after the second merge of `voice-improvements` (`f7fdb744`, 2026-12-05). Rows were paired by position with the rows before it and carry their previous outcomes.
 
 Each case owns a fresh selector loop, a real ConversationBrain built with the held-segment unit fixture, and a clock starting at monotonic 1024 seconds and Unix time 1800000000. Input times and timer deadlines in the trace are elapsed milliseconds. The selector rejects blocking waits. Input events at an equal deadline normally follow timer completion. An event with `input_first=True` enters the ready queue before the timer callback.
 

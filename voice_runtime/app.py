@@ -86,6 +86,12 @@ async def lifespan(app: FastAPI):
 
         post_call_stop = asyncio.Event()
         post_call_task = asyncio.create_task(run_post_call_worker(post_call_stop))
+    # uvicorn opens the listening socket only after this returns, so behind
+    # the load balancer the instance takes no call while its recently used
+    # workflows are being built (see voice_runtime.workflow_warmup).
+    from voice_runtime.workflow_warmup import warm_recent_workflows
+
+    await warm_recent_workflows()
     yield
     for task in list(_active_sessions.values()):
         task.cancel()
@@ -578,6 +584,11 @@ async def _run_call(
         _active_sessions.pop(session_id, None)
         await _close_websocket(websocket, code=4500, reason="voice engine configuration error")
         return
+
+    # Prepare the opening workflow while the providers connect: its graph and
+    # patterns are ready before the caller's first turn, whether or not the
+    # greeting gets to play (ConversationBrain.prewarm_opening_flow).
+    brain.prewarm_opening_flow()
 
     # FreeSWITCH call control: the fork serializer turns the brain's
     # telephony_control transfer into the module's transfer message. The hook

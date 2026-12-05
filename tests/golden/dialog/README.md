@@ -1,6 +1,6 @@
 # Whole-conversation replay
 
-Since Step 12, mutation IDs and lines refer to the OpenTurn rename at `d166f598`, and rows with unchanged IDs carry their previous outcomes.
+Mutation IDs and lines refer to the tree after the second merge of `voice-improvements` (`f7fdb744`, 2026-12-05). Rows were paired by position with the rows before it and carry their previous outcomes.
 
 The callers send transcript and audio frames through the assembly virtual loop.
 The agentic brain fixture supplies its normal asyncio task adapters. Bot configuration,

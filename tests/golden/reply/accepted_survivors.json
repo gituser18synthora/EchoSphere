@@ -1,12 +1,12 @@
 {
   "drop-assign-4f6cbcae": "The initial first_token_ms value has no reader. A successful _stream_llm_tokens overwrites it. A guardrail or provider exception either propagates or takes the guardrail/fallback return before the first read.",
-  "negate-c59bdf56.2": "Log only: the condition at 11029 selects the warning at 11030 or the info message at 11034. Both read the reply and timing values.",
-  "drop-call-55426c1b": "Log only: the warning at 11030 reads the session id for an empty reply.",
-  "drop-call-506ff714": "Log only: the info message at 11034 reads the session id, reply length, word count and first-token delay.",
-  "clause-6c4f50ba": "Log only: the argument at 11037 supplies the first-token delay to the info message at 11034.",
-  "clause-293c02e4": "Log only: the fallback argument at 11037 supplies the missing first-token delay to the info message at 11034.",
+  "negate-c59bdf56.2": "Log only: the condition at 11056 selects the warning at 11057 or the info message at 11061. Both read the reply and timing values.",
+  "drop-call-55426c1b": "Log only: the warning at 11057 reads the session id for an empty reply.",
+  "drop-call-506ff714": "Log only: the info message at 11061 reads the session id, reply length, word count and first-token delay.",
+  "clause-6c4f50ba": "Log only: the argument at 11064 supplies the first-token delay to the info message at 11061.",
+  "clause-293c02e4": "Log only: the fallback argument at 11064 supplies the missing first-token delay to the info message at 11061.",
   "clause-ca94d784": "The other clause, empathy.search(prefix), already requires a nonempty prefix. Every alternative in the anchored pattern consumes a courtesy word.",
-  "drop-return-92eb2bff.194": "The return at 11248 cannot be reached. The sole unforced call of _release_held is guarded by not suppress_questions in _forward. Every other call passes force=True.",
+  "drop-return-92eb2bff.195": "The return at 11275 cannot be reached. The sole unforced call of _release_held is guarded by not suppress_questions in _forward. Every other call passes force=True.",
   "drop-assign-58701ebf": "The initial hinted value has no reader. Before the first token, the stall check short-circuits on empty reply_parts. Processing a token sets hinted to False before it can append a reply part. A retry requires empty reply_parts.",
   "clause-dd66f9ff": "The held clause already implies hold_sentences. Only _forward appends to the initially empty buffer, after returning on the non-hold path. The later slice assignments and clears require a populated buffer.",
   "text-523a4d34.2": "The success branch of _note_provider_outcome passes just session_id to ProviderHealth.succeeded. The stage argument is read only on failure, so both strings have the same effect in every use on this branch.",
@@ -16,10 +16,10 @@
   "clause-c90e0605": "If pending is still running, both versions cancel it. On an already finished or cancelled asyncio task, cancel() returns False without changing its result or scheduling anything, and the return value is discarded.",
   "clause-cbc2f93c.2": "A missing pending local cannot reach the guardrail handler. All _guard_check calls are reached after assigning pending and entering the wait loop, including the stall check on expiring authorization.",
   "clause-c90e0605.2": "If pending is still reading, both versions cancel it. If pending is done, asyncio.Task.cancel() has no effect and its False return is discarded before re-raising the guardrail block.",
-  "drop-call-1c6f6884": "Log only: the retry warning at 11399 reads the provider error category.",
+  "drop-call-1c6f6884": "Log only: the retry warning at 11426 reads the provider error category.",
   "clause-d3ae65d7.2": "The other clause, '{{' in text, already implies nonempty text.",
   "clause-3e105b63": "When the string has no '{{', substitute_wordings immediately returns the input verbatim. It never calls the wording callback on that path, so all subsequent uses receive the same value.",
   "clause-d3ae65d7.3": "On empty sanitized text, check_output_text returns its initial empty OutputCheck before running any rule. Both paths return the same empty text and record the same events.",
   "clause-e23c8bb0.84": "Both readers of _spoken_form, _say and _stream_grounded_rewrite._speak, first test if not text and return immediately. False and the empty string have equal truth values there. Nonempty spoken text passes through unchanged.",
-  "drop-call-4d04be6b": "Log only: the info message at 11504 reads session id, character count and word count when a fixed phrase is queued."
+  "drop-call-4d04be6b": "Log only: the info message at 11531 reads session id, character count and word count when a fixed phrase is queued."
 }
