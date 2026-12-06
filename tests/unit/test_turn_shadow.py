@@ -1,0 +1,356 @@
+"""Passive turn evidence and parity with the assembled legacy worker."""
+
+import ast
+import asyncio
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import fields
+from hashlib import sha256
+import itertools
+from pathlib import Path
+from types import SimpleNamespace
+import time
+from unittest.mock import AsyncMock
+import uuid
+
+import pytest
+from pipecat.frames import frames
+from pipecat.observers.base_observer import FramePushed
+from pipecat.observers.turn_tracking_observer import TurnTrackingObserver
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.utils import utils as sdk_ids
+from pipecat.workers.runner import WorkerRunner
+
+from shared.config import Settings, get_settings
+from tests.golden.assembly.clock import VirtualLoop
+from tests.unit.test_turn_admission_settings import _config, _policy_events
+from voice_runtime import brain as brain_module
+from voice_runtime import pipeline, turn_context, turn_shadow
+from voice_runtime.channel_profiles import turn_mode_for
+from voice_runtime.frames import GreetingPlaybackFrame
+from voice_runtime.latency_breakdown import TurnLatencyBreakdownObserver
+from voice_runtime.recording import SessionRecorder, TurnRecord
+from voice_runtime.turn_context import BrainTurnContext, TurnContextSnapshot
+from voice_runtime.turn_shadow import Observation, ShadowLedger, ShadowSink, ShadowTurnObserver
+
+
+class Wire(FrameProcessor):
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        await self.push_frame(frame, direction)
+
+
+class CaptureOutput(Wire):
+    def __init__(self):
+        super().__init__()
+        self.received = []
+        self.speech = asyncio.Queue()
+
+    async def process_frame(self, frame, direction):
+        self.received.append((direction, type(frame), deepcopy(vars(frame))))
+        if isinstance(frame, frames.TTSAudioRawFrame):
+            self.speech.put_nowait(frame.audio)
+        await super().process_frame(frame, direction)
+
+
+def build(config=None, use_vad=True):
+    config = config or _config()
+    recorder = SessionRecorder("shadow-test", config)
+    source, output = Wire(), CaptureOutput()
+    worker, brain = pipeline.build_voice_pipeline(
+        config=config, transport=SimpleNamespace(input=lambda: source, output=lambda: output),
+        recorder=recorder, use_vad=use_vad, tts_sample_rate=16000,
+    )
+    return worker, brain, recorder, output
+
+
+def topology(worker):
+    inner, = [p for p in worker.pipeline.processors if isinstance(p, Pipeline)]
+    return [type(p) for p in inner.processors], [type(o) for o in worker._observer._observers]
+
+
+@pytest.fixture
+def settings(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "turn_policy", Settings.model_fields["turn_policy"].default)
+    monkeypatch.setattr(settings, "voice_call_recording_enabled", False)
+    return settings
+
+
+async def test_admission_observer_and_constructor_failure(settings, monkeypatch):
+    baseline, _, recorder, _ = build()
+    processors, observers = topology(baseline)
+    assert observers == [TurnLatencyBreakdownObserver, TurnTrackingObserver]
+    assert recorder.turn_shadow is None and _policy_events(recorder) == []
+    await baseline.pipeline.cleanup()
+
+    monkeypatch.setattr(settings, "turn_policy", " SHADOW ")
+    worker, _, recorder, _ = build()
+    assert topology(worker) == (processors, [observers[0], ShadowTurnObserver, observers[1]])
+    assert isinstance(recorder.turn_shadow, ShadowSink)
+    assert _policy_events(recorder) == [{
+        "kind": "turn_policy_admitted", "policy": "shadow", "turn_mode": "segmented",
+        "fingerprint": recorder.turn_admission.fingerprint,
+    }]
+    await worker.pipeline.cleanup()
+
+    def broken(*args):
+        raise ValueError("sensitive detail")
+
+    monkeypatch.setattr(pipeline, "ShadowTurnObserver", broken)
+    worker, _, recorder, _ = build()
+    assert topology(worker) == (processors, observers)
+    assert recorder.turn_shadow is None
+    assert _policy_events(recorder) == [{
+        "kind": "turn_policy_fallback", "requested": "shadow", "effective": "legacy",
+        "reason": "shadow_build_error", "error": "ValueError",
+    }]
+    await worker.pipeline.cleanup()
+
+
+@pytest.mark.parametrize(("provider", "realtime", "requested", "vad", "service", "mode"), [
+    ("deepgram", False, "vad", True, "EchoDeepgramFluxSTTService", "deepgram_flux"),
+    ("deepgram", False, "vad", False, "EchoDeepgramFluxSTTService", "deepgram_flux"),
+    (None, False, "manual", True, "EndpointedSarvamSTTService", "local_legacy_sarvam"),
+    ("sarvam", True, "manual", True, "RealtimeSarvamSTTService", "local_sarvam_realtime_manual"),
+    ("sarvam", True, "vad", True, "RealtimeSarvamSTTService", "local_sarvam_realtime_manual"),
+    ("mock", False, "vad", True, "EchoSTTService", "segmented"),
+    ("mock", False, "vad", False, "EchoSTTService", "unknown"),
+    ("sarvam", True, "manual", False, "RealtimeSarvamSTTService", "unknown"),
+    ("sarvam", False, "manual", False, "EndpointedSarvamSTTService", "unknown"),
+])
+async def test_effective_mode_matches_built_service(settings, monkeypatch, provider, realtime, requested,
+                                                    vad, service, mode):
+    monkeypatch.setattr(settings, "sarvam_realtime_stt", realtime)
+    monkeypatch.setattr(settings, "sarvam_realtime_endpointing", requested)
+    monkeypatch.setenv("TEST_STT_REF", "offline-placeholder")
+    config = _config()
+    config.stt.update(provider=provider, model="flux-general-en" if provider == "deepgram" else "saaras:v4")
+    worker, _, recorder, _ = build(config, vad)
+    assert service in [cls.__name__ for cls in topology(worker)[0]]
+    assert recorder.turn_admission.turn_mode == mode
+    await worker.pipeline.cleanup()
+
+
+def test_future_native_mode_requires_an_effective_vad_selection():
+    assert turn_mode_for(None, "vad", True) == "sarvam_realtime_native_vad"
+    assert turn_mode_for(None, "vad", False) == "unknown"
+
+
+@pytest.mark.parametrize(("mode", "source"), [
+    ("local_legacy_sarvam", "vad"), ("local_sarvam_realtime_manual", "vad"), ("segmented", "vad"),
+    ("sarvam_realtime_native_vad", "provider"), ("deepgram_flux", "user_turn"), ("unknown", "user_turn"),
+])
+def test_independent_spans_generation_and_transcript_joins(mode, source):
+    ledger = ShadowLedger(mode)
+    ids = itertools.count()
+
+    def edge(kind, ns=0):
+        return ledger.observe(Observation(kind, ns, ns, "DOWNSTREAM", next(ids)))
+
+    edge("generation_open")
+    edge("user_turn_start")
+    edge("provider_start")
+    edge("vad_start")
+    assert edge("vad_start") is None
+    assert edge("vad_stop")["span"] == 1
+    assert edge("vad_stop") is None
+    assert edge("vad_start")["span"] == 2
+    assert ledger.duplicates == {"vad_start": 1, "vad_stop": 1}
+    expected = 2 if source == "vad" else 1
+    accepted = edge("legacy_accept")
+    assert (accepted["episode"], accepted["generation"]) == (expected, 1)
+    assert edge(f"{source}_stop", 100)["span"] == expected
+    for kind in ("final", "interim", "final_missing"):
+        joined = edge(kind, 1_900_000_100)
+        assert joined["episode"] == expected and joined["bot_audible"] is True
+    assert edge("final", 2_100_000_100)["episode"] == "unknown"
+    edge("generation_close")
+    accepted = edge("legacy_accept", 2_100_000_100)
+    assert (accepted["episode"], accepted["generation"]) == ("unknown", "unknown")
+
+
+def test_frame_and_broadcast_dedup_and_bounded_sink():
+    ledger = ShadowLedger("segmented")
+    a = Observation("legacy_accept", 7, 8, "UPSTREAM", 121, 120)
+    assert ledger.observe(a)["frame_id"] == 121
+    for _ in range(4):
+        assert ledger.observe(a) is None
+    assert ledger.observe(Observation("legacy_accept", 7, 8, "DOWNSTREAM", 120, 121)) is None
+    sink = ShadowSink()
+    for i in range(4001):
+        sink.append({"kind": "final", "frame_id": i})
+    assert (len(sink.records), sink.records[0]["frame_id"], sink.dropped) == (4000, 1, 1)
+    assert sink.counts() == {"final": 4001}
+
+
+async def test_observer_subclasses_misses_privacy_and_error_isolation():
+    class Broken:
+        def __getattr__(self, _):
+            raise RuntimeError
+
+    sink = ShadowSink()
+    observer = ShadowTurnObserver(BrainTurnContext(Broken()).snapshot, ShadowLedger("segmented"), sink)
+
+    async def push(frame, first=True):
+        await observer.on_push_frame(FramePushed(None, None, frame, FrameDirection.UPSTREAM, 17, first))
+
+    await push(GreetingPlaybackFrame())
+    await push(frames.InputAudioRawFrame(bytes(20), 16000, 1))
+    await push(frames.TranscriptionFrame("caller private", "u", ""), first=False)
+    await push(frames.TranscriptionFrame("caller private", "u", ""))
+    assert sink.counts() == {"tts_stop": 1, "final": 1}
+    assert observer._types[frames.InputAudioRawFrame] is None
+    record = sink.records[-1]
+    assert record["word_count"] == 2 and record["text_hash"] == sha256(b"caller private").hexdigest()[:12]
+    assert "caller private" not in repr(sink.records)
+    assert record["context"].unknown
+    await observer.on_push_frame(None)
+    assert sink.errors == 1
+
+
+async def test_context_reads_are_independent_and_do_not_change_the_brain(settings, monkeypatch):
+    class Broken:
+        def __getattr__(self, _):
+            raise RuntimeError
+
+    missing = BrainTurnContext(Broken()).snapshot("stop")
+    assert set(missing.unknown) == {f.name for f in fields(TurnContextSnapshot)} - {"unknown"}
+    worker, brain, _, _ = build()
+    reader = BrainTurnContext(brain)
+    before = {name: id(value) for name, value in vars(brain).items()}
+    for i in range(100):
+        assert reader.snapshot("haan" if i % 2 else None).ask_kind in turn_context.ASK_KINDS
+    assert before == {name: id(value) for name, value in vars(brain).items()}
+    for kind in turn_context.ASK_KINDS | {"future"}:
+        monkeypatch.setattr(brain, "_pending_ask", lambda: SimpleNamespace(kind=kind, question="Answer?"))
+        view = reader.snapshot()
+        assert view.ask_kind == (kind if kind != "future" else "none")
+        assert view.ask_presented and not view.unknown
+    monkeypatch.setattr(brain, "_pending_hub_options", ("continue",))
+    assert reader.snapshot().ask_kind == "hub"
+    await worker.pipeline.cleanup()
+
+
+def test_observer_and_context_have_no_effectful_ports():
+    forbidden = {"push_frame", "queue_frame", "queue_frames", "broadcast_frame", "broadcast_interruption",
+                 "create_task", "add_event", "flush_event", "flush_event_soon", "cancel", "setattr"}
+    for module in (turn_context, turn_shadow):
+        tree = ast.parse(Path(module.__file__).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                assert node.attr not in forbidden
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id not in forbidden
+            if module is turn_context and isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                assert not any(
+                    isinstance(part, ast.Name) and part.id == "brain" or
+                    isinstance(part, ast.Attribute) and part.attr == "_brain"
+                    for part in ast.walk(node.value)
+                )
+
+
+def _replay(policy, settings):
+    """Drive the production worker on the golden suite's manually advanced loop."""
+    loop = VirtualLoop()
+
+    async def exchange():
+        config = _config()
+        # STT finals are scripted; the empty VAD stop segment has no words.
+        config.stt["extra"] = {"transcripts": [""]}
+        worker, brain, recorder, output = build(config)
+        brain._naturalness._rng.seed(42)
+        # Pipecat's latency observer captures its default clock at import time.
+        worker._observer._observers[0]._now = loop.wall
+        runner = WorkerRunner(name="replay", handle_sigint=False)
+        await runner.add_workers(worker)
+        # Establish an identical initial SDK ID stream at the media boundary.
+        # IDs allocated to assembled objects differ by one observer. Every
+        # subsequent allocation, including each frame and its sibling, is real.
+        sdk_ids._ID = itertools.count(10000)
+        running = asyncio.create_task(runner.run())
+        await asyncio.sleep(0.1)
+        await brain.speak_greeting()
+        greeting = await output.speech.get()
+        assert b"Hello!" in greeting
+        await output.broadcast_frame(frames.BotStartedSpeakingFrame)
+        await asyncio.sleep(0.3)
+        await output.broadcast_frame(frames.BotStoppedSpeakingFrame)
+        while not output.speech.empty():
+            output.speech.get_nowait()
+        await asyncio.sleep(0.2)
+        await worker.queue_frame(frames.VADUserStartedSpeakingFrame(timestamp=loop.wall()))
+        await asyncio.sleep(0.2)
+        text = "Please explain the renewal process"
+        await worker.queue_frame(frames.InterimTranscriptionFrame("Please explain", "caller", "1"))
+        await asyncio.sleep(0.1)
+        await worker.queue_frame(frames.TranscriptionFrame(text, "caller", "2", finalized=True))
+        await asyncio.sleep(0.1)
+        await worker.queue_frame(frames.VADUserStoppedSpeakingFrame(timestamp=loop.wall()))
+        reply = await output.speech.get()
+        assert text.encode() in reply
+        await output.broadcast_frame(frames.BotStartedSpeakingFrame)
+        await asyncio.sleep(0.02)
+        reply_start = len(output.received)
+        await worker.queue_frame(frames.VADUserStartedSpeakingFrame(timestamp=loop.wall()))
+        await asyncio.sleep(0.04)
+        await worker.queue_frame(frames.TranscriptionFrame("Please stop right there", "caller", "3", finalized=True))
+        await asyncio.sleep(0.2)
+        assert any(cls is frames.InterruptionFrame for _, cls, _ in output.received[reply_start:])
+        await output.broadcast_frame(frames.BotStoppedSpeakingFrame)
+        await asyncio.sleep(0.1)
+        await worker.queue_frame(frames.EndWorkerFrame(reason="done"))
+        await running
+        assert any(cls is frames.EndFrame for _, cls, _ in output.received)
+        events = [{k: v for k, v in event.items() if k != "at"} for event in recorder.events
+                  if event["kind"] != "turn_policy_admitted"]
+        return output.received, events, recorder.turn_shadow
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(settings, "turn_policy", policy)
+            patch.setattr(SessionRecorder, "_persist_event", AsyncMock())
+            patch.setattr(sdk_ids, "_COUNTS", defaultdict(itertools.count))
+            patch.setattr(sdk_ids, "_ID", itertools.count())
+            unique = itertools.count(1)
+            patch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=next(unique)))
+            # The dataclass timestamp factory, like the SDK observer clock, was
+            # captured before this test's time patch.
+            def turn_record(**kwargs):
+                kwargs.setdefault("timestamp", loop.wall())
+                return TurnRecord(**kwargs)
+
+            patch.setattr(brain_module, "TurnRecord", turn_record)
+            patch.setattr(time, "time", loop.wall)
+            patch.setattr(time, "monotonic", loop.time)
+            patch.setattr(time, "monotonic_ns", lambda: round(loop.time() * 1e9))
+            patch.setattr(time, "perf_counter", loop.time)
+            task = loop.create_task(exchange())
+            try:
+                loop.drain()
+                for _ in range(500):
+                    if task.done():
+                        return task.result()
+                    deadline = loop.deadline()
+                    assert deadline <= loop.origin + 20, "worker did not finish within replay time"
+                    loop.now = deadline
+                    loop.drain()
+                pytest.fail("worker did not quiesce")
+            finally:
+                loop.finish()
+    finally:
+        loop.close()
+
+
+def test_assembled_exchange_has_identical_output_and_recorder_events(settings):
+    legacy_frames, legacy_events, no_sink = _replay("legacy", settings)
+    shadow_frames, shadow_events, sink = _replay("shadow", settings)
+    assert no_sink is None
+    assert legacy_frames == shadow_frames
+    assert legacy_events == shadow_events
+    assert sink.errors == 0
+    assert {"legacy_accept", "final", "generation_open"} <= sink.counts().keys()
+    assert any(r["kind"] == "legacy_accept" and r["generation"] == 2 for r in sink.records)

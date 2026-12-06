@@ -52,6 +52,7 @@ class SessionRecorder:
         self.session_id = session_id
         self.config = config
         self.turn_admission = None
+        self.turn_shadow = None
         self.channel = channel
         self.caller = caller
         # The telephony provider's call id (webhook callId / CallSid): the

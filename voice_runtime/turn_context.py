@@ -1,0 +1,64 @@
+"""Read-only, per-observation view of the conversation state."""
+
+from dataclasses import dataclass
+
+from shared.orchestration.deterministic_answers import ASK_KIND_HUB
+
+
+ASK_KINDS = frozenset({"yes_no", "choice", ASK_KIND_HUB, "number", "date", "time", "free_text", "none"})
+
+
+@dataclass(frozen=True)
+class TurnContextSnapshot:
+    closing: bool | None
+    bot_speaking: bool | None
+    reply_audio_started: bool | None
+    identifier_capture_active: bool | None
+    ask_kind: str | None
+    ask_presented: bool | None
+    reply_marker: int | None
+    open_turn_has_text: bool | None
+    workflow_side_effects: bool | None
+    short_word_class: str | None
+    unknown: tuple[str, ...]
+
+
+class BrainTurnContext:
+    def __init__(self, brain):
+        self._brain = brain
+
+    def snapshot(self, text: str | None = None) -> TurnContextSnapshot:
+        brain = self._brain
+        unknown = []
+
+        def read(name, getter):
+            try:
+                return getter()
+            except Exception:
+                unknown.append(name)
+                return None
+
+        try:
+            ask = brain._pending_ask()
+        except Exception:
+            ask = None
+
+        def ask_kind():
+            if ask.question and brain._pending_hub_options:
+                return ASK_KIND_HUB
+            return ask.kind if ask.kind in ASK_KINDS else "none"
+
+        return TurnContextSnapshot(
+            closing=read("closing", lambda: brain._closing),
+            bot_speaking=read("bot_speaking", lambda: brain._bot_speaking),
+            reply_audio_started=read("reply_audio_started", lambda: brain._reply_audio_started),
+            identifier_capture_active=read("identifier_capture_active", lambda: brain._identifier_capture is not None),
+            ask_kind=read("ask_kind", ask_kind),
+            ask_presented=read("ask_presented", lambda: bool(ask.question)),
+            reply_marker=read("reply_marker", lambda: brain._reply_marker),
+            open_turn_has_text=read("open_turn_has_text", lambda: brain._open_turn.text is not None),
+            workflow_side_effects=read("workflow_side_effects", lambda: brain._open_turn.workflow_side_effects),
+            short_word_class=read("short_word_class", lambda: brain._short_barge_in_context(text))
+            if text is not None else None,
+            unknown=tuple(unknown),
+        )

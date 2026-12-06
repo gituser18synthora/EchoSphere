@@ -93,6 +93,8 @@ from voice_runtime.recording import (
     CallRecordingWriter,
     SessionRecorder,
 )
+from voice_runtime.turn_context import BrainTurnContext
+from voice_runtime.turn_shadow import ShadowLedger, ShadowSink, ShadowTurnObserver
 from voice_runtime.turn_metrics import TurnLatencyTracker, VADLatencyProbe
 from voice_runtime.vad_confidence import (
     ConfidenceTrackingSileroVADAnalyzer,
@@ -1550,6 +1552,28 @@ def build_voice_pipeline(
     # ``turn_latency_breakdown`` beside the brain's ``turn_latency`` spans.
     from voice_runtime.latency_breakdown import TurnLatencyBreakdownObserver
 
+    shadow_observers = []
+    admission = recorder.turn_admission
+    if admission is not None and admission.policy == "shadow":
+        try:
+            context = BrainTurnContext(brain)
+            ledger = ShadowLedger(admission.turn_mode)
+            sink = ShadowSink()
+            observer = ShadowTurnObserver(context.snapshot, ledger, sink)
+        except Exception as exc:
+            logger.exception("Could not build shadow turn observer")
+            recorder.add_event(
+                "turn_policy_fallback", requested="shadow", effective="legacy",
+                reason="shadow_build_error", error=type(exc).__name__,
+            )
+        else:
+            recorder.turn_shadow = sink
+            shadow_observers.append(observer)
+            recorder.add_event(
+                "turn_policy_admitted", policy="shadow", turn_mode=admission.turn_mode,
+                fingerprint=admission.fingerprint,
+            )
+
     worker = PipelineWorker(
         Pipeline(processors),
         params=PipelineParams(
@@ -1561,6 +1585,6 @@ def build_voice_pipeline(
         idle_timeout_secs=idle_timeout_secs,
         cancel_on_idle_timeout=False,
         enable_rtvi=False,
-        observers=[TurnLatencyBreakdownObserver(recorder)],
+        observers=[TurnLatencyBreakdownObserver(recorder)] + shadow_observers,
     )
     return worker, brain
