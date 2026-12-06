@@ -343,6 +343,7 @@ def build_stt_service(
     sample_rate: int = 16000,
     recorder: SessionRecorder | None = None,
     use_provider_vad: bool | None = None,
+    realtime_endpointing: str | None = None,
     latency=None,
     barge_in_min_words: int = 2,
     prefer_primary_language: bool | None = None,
@@ -542,7 +543,10 @@ def build_stt_service(
                     model,
                 )
             else:
-                endpointing = normalize_endpointing(runtime_settings.sarvam_realtime_endpointing)
+                endpointing = normalize_endpointing(
+                    runtime_settings.sarvam_realtime_endpointing
+                    if realtime_endpointing is None else realtime_endpointing
+                )
                 stream_type = normalize_stream_type(runtime_settings.sarvam_realtime_stream_type)
                 # Realtime language policy. With ``language_code=auto`` the
                 # realtime socket renders Hindi speech as ENGLISH ("haan
@@ -1099,17 +1103,17 @@ def build_voice_pipeline(
     # not built at all — running both would double every start/stop signal.
     stt_provider_code = (config.stt or {}).get("provider") or "sarvam"
     provider_owns_turns = stt_provider_code == "deepgram"
+    fallback_from_native_vad = False
     if stt_provider_code == "sarvam" and get_settings().sarvam_realtime_stt:
-        # Sarvam realtime with server-side endpointing (SARVAM_REALTIME_
-        # ENDPOINTING=vad) proposes the boundaries itself, like Flux; under
-        # the default "manual" mode our VAD and turn policy stay in charge.
+        # The realtime adapter needs local speech boundaries to admit finals.
+        # Use manual endpointing until its native VAD path is qualified.
         from voice_runtime.sarvam_realtime_stt import normalize_endpointing, realtime_model_for
 
-        if (
-            realtime_model_for((config.stt or {}).get("model") or get_settings().stt_model or "saaras:v4") is not None
+        model = (config.stt or {}).get("model") or get_settings().stt_model or "saaras:v4"
+        fallback_from_native_vad = (
+            realtime_model_for(model) is not None
             and normalize_endpointing(get_settings().sarvam_realtime_endpointing) == "vad"
-        ):
-            provider_owns_turns = True
+        )
 
     turn = resolve_turn_detection(config, transport_kind)
     gate_conf = resolve_noise_gate(config, transport_kind)
@@ -1145,10 +1149,16 @@ def build_voice_pipeline(
         sample_rate=stt_sample_rate,
         recorder=recorder,
         use_provider_vad=not use_vad,
+        realtime_endpointing="manual" if fallback_from_native_vad else None,
         latency=tracker,
         barge_in_min_words=barge_in_min_words,
         spoken_text=spoken_text,
     )
+    if fallback_from_native_vad:
+        recorder.add_event(
+            "stt_realtime_endpointing_fallback",
+            requested="vad", effective="manual", reason="native_vad_not_qualified",
+        )
     tts = build_tts_service(
         config, recorder=recorder, sample_rate=tts_sample_rate, latency=tracker,
         naturalness=naturalness, filler_library=filler_library, spoken_text=spoken_text,

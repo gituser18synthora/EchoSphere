@@ -1,5 +1,7 @@
 """Pin direct Sarvam native VAD behavior and the intended call-admission fallback."""
 
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -42,7 +44,6 @@ async def test_native_vad_final_without_local_vad_is_dropped(native_vad_config):
         await service.cleanup()
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1b: admission fallback to manual")
 async def test_native_vad_request_builds_manual_pipeline(native_vad_config):
     recorder = SessionRecorder("test-admission", native_vad_config)
     transport = Mock()
@@ -65,3 +66,49 @@ async def test_native_vad_request_builds_manual_pipeline(native_vad_config):
         assert fallback["effective"] == "manual"
     finally:
         await worker.pipeline.cleanup()
+
+
+@asynccontextmanager
+async def _admitted_call(config):
+    recorder = SessionRecorder("test-endpointing", config)
+    transport = Mock()
+    transport.input.return_value = FrameProcessor()
+    transport.output.return_value = FrameProcessor()
+    worker, _ = build_voice_pipeline(config=config, transport=transport, recorder=recorder)
+    try:
+        [pipeline] = [p for p in worker.pipeline.processors if isinstance(p, Pipeline)]
+        yield pipeline.processors, recorder
+    finally:
+        await worker.pipeline.cleanup()
+
+
+@pytest.mark.parametrize(("requested", "expected_fallbacks"), [
+    ("manual", []),
+    (" VAD ", [("vad", "manual", "native_vad_not_qualified")]),
+])
+async def test_sarvam_admission_records_only_required_fallback(
+    monkeypatch, native_vad_config, requested, expected_fallbacks,
+):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sarvam_realtime_endpointing", requested)
+    async with _admitted_call(native_vad_config) as (processors, recorder):
+        [service] = [p for p in processors if isinstance(p, RealtimeSarvamSTTService)]
+        assert service.endpointing == "manual"
+        assert [
+            (event["requested"], event["effective"], event["reason"]) for event in recorder.events
+            if event["kind"] == "stt_realtime_endpointing_fallback"
+        ] == expected_fallbacks
+        assert settings.sarvam_realtime_endpointing == requested
+
+
+async def test_deepgram_keeps_external_turn_strategies(monkeypatch, native_vad_config):
+    monkeypatch.setenv("TEST_DEEPGRAM_API_KEY", "test-key")
+    config = replace(native_vad_config, stt={
+        "provider": "deepgram", "model": "flux-general-multi",
+        "api_key_reference": "env:TEST_DEEPGRAM_API_KEY",
+    })
+    async with _admitted_call(config) as (processors, recorder):
+        [turn_processor] = [p for p in processors if isinstance(p, UserTurnProcessor)]
+        assert isinstance(turn_processor._user_turn_controller.user_turn_strategies, ExternalUserTurnStrategies)
+        assert not any(isinstance(p, VADProcessor) for p in processors)
+        assert not any(event["kind"] == "stt_realtime_endpointing_fallback" for event in recorder.events)
