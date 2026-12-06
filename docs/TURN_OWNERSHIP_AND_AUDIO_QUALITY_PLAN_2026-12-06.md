@@ -343,7 +343,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 3 | APPROVED | `67b8ef00`, `4071d4c4` | Claude, 2026-12-06 |
 | 4a | APPROVED | `f07d2b75`, `3b3a3753` | Claude, 2026-12-06 |
 | 4b | APPROVED | `64aef15e` | Claude, 2026-12-06 |
-| 4c | TODO | — | — |
+| 4c | APPROVED | `6d8e1760` | Claude, 2026-12-06 |
 | 4d | TODO | — | — |
 | 4e | TODO | — | — |
 | 5 | TODO | — | — |
@@ -801,6 +801,35 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
 
 **Run and report.** The two test files above, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_turn_endpointing.py`, `tests/unit/test_pipecat_112_followups.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
 
+### Step 4d: text
+
+**Purpose.** In shadow, record for every interrupted bot generation what legacy did to recover and what the §3.4 rules would have done, and record each quality-guidance opportunity of §5 with the decision the scheduler would have made. Records only: no prompt, no re-delivery, and no cooldown or budget that legacy reads.
+
+**How legacy is read.** Through the read-only event cursor of Step 4b. Kinds and the fields used, as emitted today: `stt_final_missing` (`generation`), `stt_final_missing_ignored` (`generation`, `reason`), `stt_repeat_requested` (`attempt`, `action`: `resume_interrupted_reply`, `reask_pending_question` or `ask_repeat`), `recording_announcement_ignored`, `tool_executed`, `silence_prompt` (`attempt`, `after_hold`), `orchestration_turn` (once per handled caller turn, from `_handle_turn`), `stt_segment_rejected` (`reason`), `stt_segment_appended`. `clarify` and `wf_repeat` are phrase keys, not events (§5): their coverage is recorded as `unknown`, never inferred from text. Events carry only a wall-clock `at`, no push time: the time of an event in every rule below is the push timestamp of the observation during which the ledger read it, recorded with `event_time_source: "read_at_push"`. Its error is the gap to the next watched frame, which is small against the 60 s windows of §5; do not parse `at`.
+
+**Do.**
+
+1. `voice_runtime/turn_decisions.py`, pure:
+   - `critical_statement(legacy_unheard, workflow_side_effects, tool_executed_same_turn)` (`workflow_side_effects` from the generation's snapshot of item 3): `true` only when the reply is unheard by legacy's own rule and one of the two others is true; `unknown` when any input is unknown. Legacy's rule is read from legacy's action: `stt_repeat_requested` with `resume_interrupted_reply` means legacy held the cut reply as unheard (`ConversationBrain._interrupted_reply` was set).
+   - `recovery_candidate(trigger, critical, legacy_action)`: the first-enforce column of the §3.4 table. Missing final with a cut reply: the repeat prompt legacy would choose without a cut reply (`reask_pending_question` when the generation's snapshot has `ask_presented`, else `ask_repeat`), with the cut reply prepended only when `critical` is `true`. Notice-only final: re-deliver once, as legacy does. Missing final while the reply keeps playing (`stt_final_missing_ignored` with `reply_still_playing`): nothing, as legacy does.
+   - `rejection_class(reason)`: `intelligibility` for `no_speech`, `noise_duration`, `impossible_rate` and `weak_signal:*` without `bot_audio_overlap`; `excluded` for `unsupported_language`, `unsupported_script`, `recording_announcement`, `empty`, `low_confidence` (low confidence alone does not qualify, §5) and `weak_signal:*` with `bot_audio_overlap` (possible return audio); `unknown` for any other reason. Record the raw reason code too. This split is a trial for the Step 5 review.
+   - `guidance_decision(attempts, repairs, now_ms, budget_used, opted_out)`: the §5 trial rules. Two failed distinct episodes among the last three eligible attempts within 60 s; one shared 60 s cooldown from any delivered repair (a missing-STT repeat, a `silence_prompt`, a quality prompt); a budget of two per call; opt-out. Returns `deliver` or `suppress` with one reason: `not_eligible`, `single_failure`, `cooldown`, `budget`, `opted_out`, `hold`, `closing`, `pending_final`, `unknown_source`.
+2. `voice_runtime/turn_shadow.py`:
+   - An interrupted generation is one whose Step 4b comparison has a legacy accept. One `recovery_decision` record per interrupted generation, once its trigger is resolved: trigger, legacy action, candidate action, `critical` with its inputs, and `outcome` (`agree`, `legacy_redelivers_candidate_prompts`, `both_prompt_candidate_prepends`, `unknown`). `legacy_redelivers_candidate_prompts` is the known cost of §10 and must be counted on its own.
+   - "Same turn" for `tool_executed`: after the last `orchestration_turn` before the interrupted generation opened and before its interruption. With no `orchestration_turn` seen, `unknown`.
+   - One `guidance_opportunity` record per eligible caller episode (an episode of Step 4a that ended in an `orchestration_turn`, a `stt_segment_appended`, a rejection, or a missing final), with its outcome (`understood`, `failure`, `excluded`, `unknown`), the rejection class, and the decision of `guidance_decision`. The ledger keeps its own cooldown and budget clock from event times. Legacy never reads them.
+3. `voice_runtime/turn_shadow.py`, observer: at each `generation_open` read the context once without text and pass it in the observation; the ledger keeps that snapshot's `workflow_side_effects` and `ask_presented` for the generation. Read at the bot's start, the open turn that produced the reply has its side-effect flag set (`ConversationBrain._handle_workflow`) and no interruption has rewound it yet; a read at the `InterruptionFrame` could come after the brain's rewind, because the observer runs in its own task. `voice_runtime/turn_context.py` needs no new field.
+4. No change to `voice_runtime/brain.py`, the pipeline topology or any existing test; the tests of Steps 4a to 4c pass unchanged.
+
+**Tests: add to `tests/unit/test_turn_decisions.py`.** The four traces of §3.4 as scripted observations and events, with exact expected records:
+1. `cv_c337303f00bb` docket reply cut, final missing, workflow side effect true: legacy `resume_interrupted_reply`, candidate repeat prompt with the reply prepended, `critical` true. The same without side effect and without tool result: candidate repeat prompt only, outcome `legacy_redelivers_candidate_prompts`. With a `tool_executed` of the same turn instead: `critical` true. With a `tool_executed` of the previous turn: `critical` false. With no `orchestration_turn` seen: `unknown`.
+2. Notice-only final (`recording_announcement_ignored` while the reply was cut): `agree`, both re-deliver once.
+3. Missing final while the reply keeps playing: `agree`, nothing.
+4. Provisional park released without commit (legacy `barge_in_provisional` then `barge_in_resumed`): `agree`.
+Plus guidance: one failure gives `single_failure`; two failures in three attempts within 60 s give `deliver`; a third 30 s later gives `cooldown`; a `silence_prompt` delivered 20 s before gives `cooldown`; after two deliveries `budget`; a `low_confidence` rejection is `excluded`; a `weak_signal:single_token+bot_audio_overlap` rejection is `excluded`; an unknown reason code is `unknown`. A new test in `tests/unit/test_turn_shadow.py` reuses the replay helper of Step 4a test 6 with a missing final after a cut reply: the replay still matches under both policies and the sink holds one `recovery_decision`.
+
+**Run and report.** `tests/unit/test_turn_decisions.py`, `tests/unit/test_turn_shadow.py`, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_pipecat_112_followups.py`, `tests/unit/test_brain_unheard_reply.py`, `tests/unit/test_demo_call_runtime_regressions.py`, `tests/unit/test_playback_duck.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -1128,3 +1157,43 @@ Local verification used Python 3.14.4, Pipecat 1.13.0 and sarvamai 0.1.35. The S
 - Accepted limits, stated in the report: the `barge_in_*` events carry no episode id or push time, so their reason is attributed to the overlap open when they are read; a comparison for a closed span is emitted at its logical expiry on the next watched push, or at generation close or terminal on a quiet line; the presented-readback exception stays `unknown`.
 - Open for Step 4e, no change now: the ledger's `_seen` set grows for the call; the observer's queue delay can be measured from `receipt_ns` against the push time.
 - Step 4c text added above, written against this code; its fixture values were checked by running the three endpointing helpers.
+
+### Step 4c: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, based on `d4f967fc`. At each logical caller-turn close, shadow records the observed legacy silence and the deadline implied by §3.5. In the assembled replay, each legacy output `UserStoppedSpeakingFrame` had one corresponding `end_of_thought` record. All ordered output frames and payloads, including audio bytes, matched between policies. Recorder events matched under the existing replay's exclusions for the admission event and top-level `at`.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| End-of-thought rules | `voice_runtime/turn_decisions.py` and additions to `tests/unit/test_turn_decisions.py`. The pure reducer uses the three existing endpointing helpers, exact choice matching and a Unicode decimal-digit check. Tests cover every ask-kind row, identifier delay precedence including zero, all three bounds on extra patience, and one millisecond either side of the cap. |
+| Per-call observation and replay | `voice_runtime/turn_context.py`, `voice_runtime/turn_shadow.py`, the one constructor argument in `voice_runtime/pipeline.py`, and additions to both turn test files. The context supplies guarded ask options and identifier delay. The observer joins finals once per logical close, computes features, and discards the text. Both the observation and stored transcript context omit option strings. The ledger uses pipeline push times and the admitted base pause in milliseconds. |
+| Review handoff | This plan's §6 board and §11 report. |
+
+**Timing evidence.** In the local and segmented fixtures, eligible within-turn VAD gaps of 800 and 1,400 ms gave a call median of 1,100 ms. A 990 ms gap spanning a bot generation was excluded. With a 1,000 ms base and a continuation cue, 500 ms of observed legacy silence yielded a 600 ms candidate. A native-mode fixture measured silence from provider stop and left cadence unknown. Flux and unknown mode left silence, total and relation unknown. These are pipeline boundary timings from offline fixtures. Actual last-voiced-sample and device timing remain unmeasured.
+
+**Privacy evidence.** Synthetic individual finals, their joined text, a matching choice option and an interim were absent from every shadow record. The private list cleared on caller-turn close and on both `EndFrame` and `CancelFrame`. A duplicate final counted once. A delayed stop sibling and a redundant stop preserved the next final.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow.py tests/unit/test_turn_admission_settings.py tests/unit/test_turn_endpointing.py tests/unit/test_pipecat_112_followups.py tests/unit/test_core_ratchet.py -q --tb=short` | 212 passed, three dependency deprecation warnings. The rule 6 search for source readers covered the pipeline literal test and the turn-module AST checks. |
+| `env/bin/python -m pytest tests/unit/test_turn_endpointing.py -q` | 61 passed alone. This reproduced the combined run's two pending `ConversationBrain._silence_watch` task messages at teardown. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed, one dependency deprecation warning. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical with the default selector and with `TURN_POLICY=shadow`. 300 understanding and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical with both selectors. 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical with both selectors. 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical with both selectors. 232 cases, 7,607,579 bytes. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` and `git diff --exit-code HEAD -- voice_runtime/brain.py voice_runtime/endpointing.py` | Empty output from both. |
+
+The changes are local, unstaged and uncommitted. The full two-phase check belongs to Claude's review under protocol rule 6.
+
+### Step 4c: review (Claude)
+
+**APPROVED.** Commit `6d8e1760` (end-of-thought rules, context fields, ledger and observer, tests).
+
+- I ran the report's command: 212 passed. Four `--check` commands byte-identical under the default and under `TURN_POLICY=shadow`. `brain.py` and `endpointing.py` untouched. The two existing turn test files only gained lines.
+- **Full two-phase check on the tree with Step 4c, alone on the machine:** ordinary phase 11,076 passed, 4 skipped in 12 min 38 s (43 more than the Step 4b confirmation run: the new cases); timing phase 192 passed in 4 min 56 s.
+- **Step 4b confirmation run:** the ordinary phase on a clean copy of `64aef15e` passed with 11,033 passed, 4 skipped, 0 failed, so the classifier-prefetch failure of the Step 4b review was flaky.
+- `extra_pause_ms` follows §3.5 in order and the table exactly: identifier delay first, then short or complete text, then the row's condition (choice without an exact option, number ending in a digit, a cue for date, time and free text), then the three bounds; hard cap 3000 plus the row maximum.
+- Cadence comes only from gaps between VAD spans inside one user turn, and a generation that opens in between drops the gap. Legacy silence is measured from the close of the last physical span (VAD, or provider on native) to the push of the user-turn stop, and one span boundary is never used for two closes. Flux and unknown modes leave it `unknown`.
+- Privacy holds: the observer keeps the finals' text only in a private list for the current turn, cleared at the turn's close and at `terminal`; records carry features (booleans, word count, identifier delay) and the context without its ask options.
+- Accepted: finals that arrive between two turns join the next turn's text (legacy's aggregator does the same).
+- Step 4d text added above, written against this code. It reads the generation's context at `generation_open`, because a read at the `InterruptionFrame` could come after the brain rewinds the open turn.
