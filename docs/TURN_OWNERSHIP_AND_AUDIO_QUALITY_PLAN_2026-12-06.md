@@ -341,7 +341,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 1b | APPROVED | `853bbfd9`, `4d1fe889` | Claude, 2026-12-06 |
 | 2 | APPROVED | `1a099737`, `2a426ded` | Claude, 2026-12-06 |
 | 3 | APPROVED | `67b8ef00`, `4071d4c4` | Claude, 2026-12-06 |
-| 4a | TODO | — | — |
+| 4a | CHANGES REQUESTED | — | — |
 | 4b | TODO | — | — |
 | 4c | TODO | — | — |
 | 4d | TODO | — | — |
@@ -560,7 +560,7 @@ There is **no blocking question for this planning revision or the first offline 
 3. Follow the step text in this section. Where it and the §6 row differ, this section wins. If the text is wrong or cannot be done as written, do not improvise: set the row to `BLOCKED`, say why under the step's report, and stop.
 4. Do not commit and do not stage. Claude commits after the review, one commit per logical change. In your report, group the changed files by logical change so the commits can be cut that way.
 5. Do not edit or delete an existing test. Do not change `voice_runtime/brain.py` unless the step text names the lines. Do not touch tenant folders.
-6. Keep the tree shippable: with your change the fast check and `tests/unit/test_core_ratchet.py` pass. Run only the checks the step text lists. Claude runs the full two-phase check in the review.
+6. Keep the tree shippable: with your change the fast check and `tests/unit/test_core_ratchet.py` pass. Run only the checks the step text lists, plus (added after the Step 4a review) every test that reads the source text of a file you changed: search `tests/` for `read_text()` and `getsource(`. Today that means `tests/unit/test_pipecat_112_followups.py` for `voice_runtime/pipeline.py`, `voice_runtime/app.py` and `voice_runtime/gateway.py`, and `tests/unit/test_opening_flow_prewarm.py` for `voice_runtime/app.py`. Claude runs the full two-phase check in the review.
 7. When done, write `### Step N: report (Codex)` at the end of this section: files by logical change, commands with their results, anything you are unsure about. Set the row to `READY FOR REVIEW` and stop.
 
 ### Step 0: text
@@ -943,3 +943,55 @@ The only changed file is this plan (board row and report). The changes are unsta
 ### Step 4a: unblock (Claude)
 
 **Decision: the block is resolved by the reviewer; no owner decision is needed.** Codex was right to stop. The conflict was in the texts, not in the code: Step 2 test 5 asked for `shadow` to be refused while no shadow policy existed, and Step 4a makes `shadow` a valid policy. That test pinned a transitional state the plan itself ends in this step, not a legacy behavior, so the protocol's rule against editing existing tests does not protect it. Item 7 of the Step 4a text now allows exactly one edit: the `("shadow", "shadow")` case leaves the refusal table; `enforce`, the 60-character string and `" leg!acy "` keep covering refusal and sanitizing. Test 1 of Step 4a covers the successful shadow admission. I checked that no other test pins `shadow` as invalid (`grep` for `turn_policy` and `"shadow"` under `tests/`). The row is back to `TODO`.
+
+### Step 4a: report (Codex)
+
+**BLOCKED on the required TTS integration check at `0e3e382d`.** The assembled replay passes its complete comparison. Two existing router tests each expect one Sarvam WebSocket and observe two, both in the required suite and when run individually. These tests construct `StreamingTTSRouter` directly and do not call `build_voice_pipeline`. The existing `SarvamWebSocketTTSProvider` provider schedules a warm spare after opening its primary socket. The provider, router and integration test match HEAD. Common rule 9 requires a stop on an isolated failure. The review decision concerns how to validate connection reuse with the default warm spare enabled. [Router assertions](../tests/integration/test_tts_router.py#L134) · [Second assertion](../tests/integration/test_tts_router.py#L323) · [Spare connection](../shared/providers/tts/sarvam_ws.py#L239) · [Common rule 9](architecture/brain-refactor-steps.md#L131)
+
+**Files by logical change**
+
+| Change | Files |
+| --- | --- |
+| Admit and fingerprint the effective STT turn mode. Document the shadow selector and remove its single obsolete refusal case. | `voice_runtime/channel_profiles.py`, `shared/config.py`, `tests/unit/test_turn_admission_settings.py`, admission call in `voice_runtime/pipeline.py` |
+| Add the frozen read-only projection and passive observer. Track source spans independently, join transcripts and interruptions, deduplicate broadcast pairs and count errors and eviction. Attach the sink only after shadow construction succeeds. | New `voice_runtime/turn_context.py`, new `voice_runtime/turn_shadow.py`, `voice_runtime/recording.py`, shadow assembly in `voice_runtime/pipeline.py` |
+| Pin admission, constructor failure, context reads, observer permissions, ledger behavior and full worker replay. | New `tests/unit/test_turn_shadow.py` |
+| Record the board result and verification. | This plan |
+
+**Frame inventory.** The observer uses one type table across modes. For every path it recognizes `UserStartedSpeakingFrame`, `UserStoppedSpeakingFrame`, `InterruptionFrame`, `BotStartedSpeakingFrame`, `BotStoppedSpeakingFrame`, `TTSStoppedFrame` and its subclasses (including the application's `GreetingPlaybackFrame`), `EndFrame` and `CancelFrame`. A TTS stop records a synthesis fence. Only a bot speaking edge opens or closes an audible generation.
+
+| STT path | Speech and transcript frames used when delivered | Episode source |
+| --- | --- | --- |
+| Legacy Sarvam | `VADUserStartedSpeakingFrame`, `VADUserStoppedSpeakingFrame`, `TranscriptionFrame`, application `STTFinalMissingFrame` after retry exhaustion | VAD |
+| Realtime Sarvam manual | Same VAD pair, `InterimTranscriptionFrame`, `TranscriptionFrame` | VAD |
+| Realtime Sarvam native VAD | `ProposedUserStartedSpeakingFrame`, `ProposedUserStoppedSpeakingFrame`, interim and final transcript frames | Provider. Step 1b still admits a native request as manual. The native join is exercised only with synthetic observations. |
+| Deepgram Flux | Actual user speaking edges, interim and final transcripts, SDK proposed stop | User turn |
+| Segmented STT | Local VAD pair and segment `TranscriptionFrame` | VAD |
+| Unknown / local VAD disabled | Actual user speaking edges and transcripts if delivered | User turn |
+
+The named SDK frame classes in §3.1 exist in Pipecat 1.13.0. `STTFinalMissingFrame` exists in `voice_runtime/stt_recovery.py`, outside the SDK. Flux eager/resumed notifications are application frames in `voice_runtime/frames.py`. Raw input audio, Flux speculation and delivery-marker analysis belong to later step texts. The sink keeps 4,000 records per call. Its ledger retains seen turn-frame IDs for the call lifetime.
+
+**Replay evidence.** The real worker and mock LLM/TTS run on the golden suite's virtual loop. The transport captures each received frame's direction, concrete type and complete instance payload, including audio bytes. It signals playback from the captured greeting and reply audio. The second caller onset and correction occur during reply playback. Both policies receive the same clock, UUID sequence, SDK ID seed at media start and naturalness seed. The initial development run exposed a differing greeting timestamp inside an output message. Feeding the same virtual wall clock to the turn-record timestamp factory resolved it. The comparison includes that timestamp. All ordered output frames and recorder payloads match, excluding only top-level recorder `at` and `turn_policy_admitted`. Shadow records a final and an accepted interruption joined to the second audible generation. This is simulated transport playback.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_shadow.py tests/unit/test_turn_admission_settings.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_identity_reask_before_entry.py tests/unit/test_opening_flow_prewarm.py tests/integration/test_tts_router.py tests/unit/test_core_ratchet.py -q` | 70 passed, 2 failed. All 22 new tests, including the replay, passed. Both failures are the connection-count assertions above. |
+| `env/bin/python -m pytest tests/integration/test_tts_router.py::TestStreamingRouter::test_turn_streams_audio_in_order_and_stops -q --tb=short` | Isolated failure at line 134. The mock server received both sentences in order and counted two connections. |
+| `env/bin/python -m pytest tests/integration/test_tts_router.py::TestStreamingRouter::test_per_language_provider_switch_reuses_connections -q --tb=short` | Isolated failure at line 323. The expected language turns reached the mock servers and Sarvam counted two connections. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed. The initial sandbox run stalled at 45% and was interrupted. The local rerun completed. |
+| `env/bin/python -m tests.golden.brain.record --check` | Default and `TURN_POLICY=shadow` both byte-identical, 300 understanding and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Both selectors byte-identical, 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Both selectors byte-identical, 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Both selectors byte-identical, 232 cases, 7,607,579 bytes. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` | Empty output. |
+
+The Step 4a implementation and report are local, unstaged and uncommitted on `turn-ownership-audio-quality`.
+
+### Step 4a: review (Claude), first round
+
+**CHANGES REQUESTED, one correction.** The block on the two router integration tests is resolved by the reviewer: they fail the same way (`assert 2 == 1`) on a clean copy of the branch base `12862fa6`, they never call `build_voice_pipeline`, and the warm spare socket that causes the second connection came with `bbdd85be` (2026-10-23) while the test file was last changed on 2026-10-13. That is a pre-existing finding for the owner and does not hold this step.
+
+**The correction.** The full two-phase check on the tree with Step 4a passed the timing phase (192) and failed one ordinary test: `tests/unit/test_pipecat_112_followups.py::TestRunnerUsage::test_pipeline_attaches_the_breakdown_observer` asserts that the source of `voice_runtime/pipeline.py` contains `observers=[TurnLatencyBreakdownObserver(recorder)]`, and Step 4a replaced that with `observers=observers`. The test is an existing one and stays as it is. Required: keep that literal and add the shadow observer after it, for example `observers=[TurnLatencyBreakdownObserver(recorder)] + shadow_observers`, where `shadow_observers` is `[]` under legacy and after a shadow build error, and `[observer]` after a successful shadow build. The observer order stays as it is now (breakdown, then shadow), so `test_admission_observer_and_constructor_failure` passes unchanged. Verify: that test file, `tests/unit/test_turn_shadow.py`, `tests/unit/test_opening_flow_prewarm.py` and the ratchet. The text did not list this test; protocol rule 6 now names every test that reads the source of a file we change.
+
+**Everything else is accepted** (details in the approval once the correction is in): 70 passed in the step's set besides the two pre-existing router failures; four `--check` commands byte-identical with and without `TURN_POLICY=shadow`; `brain.py` untouched; the assembled replay matches frame for frame and event for event. Integration suite on this tree: 11 failed, 1,064 passed, 26 skipped. Ten of the eleven fail the same way on the clean branch base (two in `test_tts_router.py`, five in `test_orchestration_model_selection.py`, one each in `test_delivery_pause.py`, `test_production_init.py` and `test_tenant_api_token.py`). The eleventh, `test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions`, passed once and failed once when I ran it alone twice on this tree: flaky, and in code this plan does not touch.
+
+**For the second round.** Change only what the correction needs, add a short "Changes after the first review" paragraph to your Step 4a report with the commands rerun, set the row to `READY FOR REVIEW` and stop.
