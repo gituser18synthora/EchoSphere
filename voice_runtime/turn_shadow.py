@@ -1,9 +1,10 @@
 """Passive, call-local observation of legacy turn and playback boundaries."""
 
+import json
 import re
 import time
 from collections import Counter, deque
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 
 from pipecat.frames.frames import (
@@ -155,11 +156,16 @@ class _Overlap:
         )
 
 
+DECISION_KINDS = frozenset({"interrupt_decision", "end_of_thought", "recovery_decision", "guidance_opportunity"})
+
+
 class ShadowSink:
     def __init__(self):
         self.records = deque(maxlen=4000)
         self.dropped = 0
         self.errors = 0
+        self.terminal_seen = False
+        self.open_comparisons = 0
         self._counts = Counter()
 
     def append(self, record):
@@ -170,6 +176,15 @@ class ShadowSink:
 
     def counts(self):
         return dict(self._counts)
+
+    def summary(self):
+        counts = self.counts()
+        decisions = deque((r for r in self.records if r["kind"] in DECISION_KINDS), maxlen=500)
+        # Include decisions already evicted from the sink as well as the 500-record cap.
+        omitted = sum(counts.get(kind, 0) for kind in DECISION_KINDS) - len(decisions)
+        return dict(counts=counts, dropped=self.dropped, errors=self.errors, terminal_seen=self.terminal_seen,
+                    open_comparisons=self.open_comparisons, decisions_dropped=omitted,
+                    decisions=json.loads(json.dumps(list(decisions), default=asdict, allow_nan=False)))
 
 
 @dataclass
@@ -483,6 +498,10 @@ class ShadowLedger:
     def _episode(self, now):
         return episode_span(self._episode_source, self._spans, now, _LOOKBACK_NS)
 
+    @property
+    def open_comparisons(self):
+        return len(self._pairs)
+
     def will_open_generation(self, frame_id, sibling_id):
         return (not self.terminal_seen and not self._audible
                 and _frame_key(frame_id, sibling_id) not in self._seen)
@@ -759,6 +778,8 @@ class ShadowTurnObserver(BaseObserver):
                 kind, data.timestamp, receipt_ns, data.direction.name, frame.id, frame.broadcast_sibling_id,
                 word_count, text_hash, context, endpoint_features=features,
             ), events)
+            self._sink.terminal_seen = self._ledger.terminal_seen
+            self._sink.open_comparisons = self._ledger.open_comparisons
             if record is not None:
                 if kind == "final" and not self._ledger.terminal_seen:
                     self._final_texts.append(frame.text)

@@ -1,0 +1,1594 @@
+{
+  "by_mode": {
+    "deepgram_flux": {
+      "end_of_thought.reason": {
+        "unknown_cadence": 1
+      },
+      "end_of_thought.relation": {
+        "unknown": 1
+      },
+      "guidance_opportunity.decision": {},
+      "interrupt_decision.outcome": {
+        "agree_continue": 3,
+        "late_veto_ignored": 1,
+        "legacy_accept_no_veto": 1,
+        "legacy_accept_vetoed": 1,
+        "v2_only_accept": 7
+      },
+      "recovery_decision.outcome": {
+        "legacy_redelivers_candidate_prompts": 0
+      },
+      "unknown_terms": {
+        "ask_kind": 2,
+        "cadence_ms": 1,
+        "candidate_total_ms": 1,
+        "episode": 2,
+        "episode_source": 2,
+        "legacy_reason": 3,
+        "legacy_silence_ms": 1,
+        "presented_readback": 13,
+        "relation": 1,
+        "short_word_class": 2,
+        "veto_evidence": 10
+      }
+    },
+    "local_legacy_sarvam": {
+      "end_of_thought.reason": {
+        "cue": 2,
+        "unknown_cadence": 1,
+        "unknown_features": 54
+      },
+      "end_of_thought.relation": {
+        "later": 1,
+        "same": 42,
+        "unknown": 14
+      },
+      "guidance_opportunity.decision": {
+        "deliver": 6,
+        "suppress": 48
+      },
+      "interrupt_decision.outcome": {
+        "agree_accept": 2,
+        "agree_continue": 10,
+        "late_veto_ignored": 2,
+        "legacy_accept_no_veto": 6,
+        "legacy_accept_vetoed": 1,
+        "v2_only_accept": 6
+      },
+      "recovery_decision.outcome": {
+        "agree": 4,
+        "both_prompt_candidate_prepends": 4,
+        "legacy_redelivers_candidate_prompts": 3,
+        "unknown": 2
+      },
+      "unknown_terms": {
+        "ask_kind": 25,
+        "base_pause_ms": 54,
+        "cadence_ms": 55,
+        "candidate_total_ms": 14,
+        "clarify": 54,
+        "critical": 5,
+        "endpoint_features": 54,
+        "episode": 2,
+        "episode_source": 2,
+        "legacy_reason": 11,
+        "legacy_silence_ms": 14,
+        "legacy_unheard": 3,
+        "outcome": 8,
+        "presented_readback": 27,
+        "rejection_class": 4,
+        "relation": 14,
+        "short_word_class": 12,
+        "tool_executed_same_turn": 5,
+        "veto_evidence": 24,
+        "wf_repeat": 54,
+        "word_count": 54
+      }
+    },
+    "local_sarvam_realtime_manual": {
+      "end_of_thought.reason": {
+        "cue": 2,
+        "unknown_cadence": 1
+      },
+      "end_of_thought.relation": {
+        "later": 1,
+        "same": 1,
+        "unknown": 1
+      },
+      "guidance_opportunity.decision": {},
+      "interrupt_decision.outcome": {
+        "agree_continue": 1,
+        "late_veto_ignored": 1,
+        "legacy_accept_vetoed": 1,
+        "v2_only_accept": 2
+      },
+      "recovery_decision.outcome": {
+        "legacy_redelivers_candidate_prompts": 0
+      },
+      "unknown_terms": {
+        "ask_kind": 2,
+        "cadence_ms": 1,
+        "candidate_total_ms": 1,
+        "legacy_reason": 2,
+        "legacy_silence_ms": 1,
+        "presented_readback": 5,
+        "relation": 1,
+        "short_word_class": 2,
+        "veto_evidence": 3
+      }
+    },
+    "sarvam_realtime_native_vad": {
+      "end_of_thought.reason": {
+        "unknown_cadence": 1
+      },
+      "end_of_thought.relation": {
+        "same": 1
+      },
+      "guidance_opportunity.decision": {},
+      "interrupt_decision.outcome": {
+        "agree_continue": 1,
+        "late_veto_ignored": 1,
+        "legacy_accept_vetoed": 1,
+        "v2_only_accept": 2
+      },
+      "recovery_decision.outcome": {
+        "legacy_redelivers_candidate_prompts": 0
+      },
+      "unknown_terms": {
+        "ask_kind": 2,
+        "cadence_ms": 1,
+        "legacy_reason": 2,
+        "presented_readback": 5,
+        "short_word_class": 2,
+        "veto_evidence": 3
+      }
+    },
+    "segmented": {
+      "end_of_thought.reason": {
+        "cue": 8,
+        "no_condition": 5,
+        "unknown_cadence": 3,
+        "unknown_features": 2
+      },
+      "end_of_thought.relation": {
+        "earlier": 1,
+        "later": 5,
+        "same": 9,
+        "unknown": 3
+      },
+      "guidance_opportunity.decision": {
+        "suppress": 6
+      },
+      "interrupt_decision.outcome": {
+        "agree_accept": 1,
+        "agree_continue": 1,
+        "late_veto_ignored": 1,
+        "legacy_accept_no_veto": 4,
+        "legacy_accept_vetoed": 1,
+        "v2_only_accept": 2
+      },
+      "recovery_decision.outcome": {
+        "both_prompt_candidate_prepends": 1,
+        "legacy_redelivers_candidate_prompts": 1
+      },
+      "unknown_terms": {
+        "ask_kind": 4,
+        "base_pause_ms": 3,
+        "cadence_ms": 10,
+        "candidate_total_ms": 3,
+        "clarify": 6,
+        "endpoint_features": 2,
+        "legacy_reason": 3,
+        "legacy_silence_ms": 3,
+        "presented_readback": 10,
+        "relation": 3,
+        "short_word_class": 4,
+        "veto_evidence": 8,
+        "wf_repeat": 6,
+        "word_count": 2
+      }
+    },
+    "unknown": {
+      "end_of_thought.reason": {
+        "unknown_cadence": 1
+      },
+      "end_of_thought.relation": {
+        "unknown": 1
+      },
+      "guidance_opportunity.decision": {},
+      "interrupt_decision.outcome": {
+        "legacy_accept_no_veto": 1
+      },
+      "recovery_decision.outcome": {
+        "legacy_redelivers_candidate_prompts": 0
+      },
+      "unknown_terms": {
+        "cadence_ms": 1,
+        "candidate_total_ms": 1,
+        "legacy_reason": 1,
+        "legacy_silence_ms": 1,
+        "presented_readback": 1,
+        "relation": 1,
+        "turn_mode": 2,
+        "veto_evidence": 1
+      }
+    }
+  },
+  "calls": [
+    {
+      "call": 1,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 0.0,
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "samples": 26,
+      "scenario": "assembled_exchange",
+      "sink_drops": 0,
+      "sink_errors": 0,
+      "timing": "scripted_observer"
+    },
+    {
+      "call": 2,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 0.0,
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "samples": 26,
+      "scenario": "assembled_short_stop",
+      "sink_drops": 0,
+      "sink_errors": 0,
+      "timing": "scripted_observer"
+    },
+    {
+      "call": 3,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 0.0,
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "samples": 31,
+      "scenario": "assembled_missing_final",
+      "sink_drops": 0,
+      "sink_errors": 0,
+      "timing": "scripted_observer"
+    },
+    {
+      "call": 4,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[0-legacy_accept_vetoed-local_legacy_sarvam-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 5,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[0-legacy_accept_vetoed-local_sarvam_realtime_manual-vad-500]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 6,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[0-legacy_accept_vetoed-sarvam_realtime_native_vad-provider-600]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 7,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[0-legacy_accept_vetoed-deepgram_flux-user_turn-400]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 8,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[0-legacy_accept_vetoed-segmented-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 9,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[1000000-late_veto_ignored-local_legacy_sarvam-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 10,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[1000000-late_veto_ignored-local_sarvam_realtime_manual-vad-500]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 11,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[1000000-late_veto_ignored-sarvam_realtime_native_vad-provider-600]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 12,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[1000000-late_veto_ignored-deepgram_flux-user_turn-400]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 13,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_veto_availability_at_legacy_push[1000000-late_veto_ignored-segmented-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 14,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-None-accept-v2_only_accept]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 15,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-veto1-vetoed-agree_continue]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 16,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-veto2-accept-v2_only_accept]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 17,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-veto3-accept-v2_only_accept]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 18,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-veto4-accept-v2_only_accept]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 19,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[True-veto5-accept-v2_only_accept]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 20,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 14000.0,
+        "p50": 7000.0,
+        "p95": 14000.0
+      },
+      "samples": 3,
+      "scenario": "test_flux_single_final_provider_span_and_veto_scope[False-None-none-agree_continue]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 21,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_recent_local_answer_uses_push_time[1900-True]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 22,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_recent_local_answer_uses_push_time[2000-True]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 23,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_recent_local_answer_uses_push_time[2100-False]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 24,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_no_short_class_during_explanation[haan]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 25,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_no_short_class_during_explanation[nahi]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 26,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[-1-local_legacy_sarvam-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 27,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[-1-local_sarvam_realtime_manual-vad-500]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 28,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[-1-sarvam_realtime_native_vad-provider-600]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 29,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[-1-deepgram_flux-user_turn-400]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 30,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[-1-segmented-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 31,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[0-local_legacy_sarvam-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 32,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[0-local_sarvam_realtime_manual-vad-500]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 33,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[0-sarvam_realtime_native_vad-provider-600]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 34,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[0-deepgram_flux-user_turn-400]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 35,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[0-segmented-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 36,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[1-local_legacy_sarvam-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 37,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[1-local_sarvam_realtime_manual-vad-500]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 38,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[1-sarvam_realtime_native_vad-provider-600]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 39,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[1-deepgram_flux-user_turn-400]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 40,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_first_relevant_interim_anchors_non_sliding_cap[1-segmented-vad-1200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 41,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 70000.0,
+        "p50": 35000.0,
+        "p95": 70000.0
+      },
+      "samples": 11,
+      "scenario": "test_one_comparison_per_episode_even_with_multiple_finals",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 42,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_incomplete_evidence_preserves_legacy[deepgram_flux-None-episode]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 43,
+      "mode": "unknown",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_incomplete_evidence_preserves_legacy[unknown-user_turn-turn_mode]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 44,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_preferred_source_seen_prevents_fallback_and_speech_must_overlap_generation",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 45,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 3.6906,
+        "p50": 0.9201,
+        "p95": 3.6906
+      },
+      "samples": 4,
+      "scenario": "test_legacy_events_are_read_incrementally_even_at_terminal",
+      "sink_drops": 0,
+      "sink_errors": 0,
+      "timing": "scripted_observer"
+    },
+    {
+      "call": 46,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 35000.0,
+        "p50": 14000.0,
+        "p95": 35000.0
+      },
+      "samples": 6,
+      "scenario": "test_late_veto_cannot_undo_legacy_but_is_available_to_a_later_short_decision",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 47,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 56000.0,
+        "p50": 28000.0,
+        "p95": 56000.0
+      },
+      "samples": 9,
+      "scenario": "test_each_audible_generation_is_scored_once_inside_continuous_speech",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 48,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 35000.0,
+        "p50": 14000.0,
+        "p95": 35000.0
+      },
+      "samples": 6,
+      "scenario": "test_duplicate_frame_ids_do_not_reopen_expired_comparisons",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 49,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 28000.0,
+        "p50": 14000.0,
+        "p95": 28000.0
+      },
+      "samples": 5,
+      "scenario": "test_terminal_freezes_decisions_but_preserves_late_frame_observations",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 50,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 16000.0,
+        "p50": 8000.0,
+        "p95": 15200.0
+      },
+      "samples": 21,
+      "scenario": "test_only_within_turn_vad_gaps_contribute_to_call_cadence[local_legacy_sarvam]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 51,
+      "mode": "local_sarvam_realtime_manual",
+      "relative_delay_ms": {
+        "max": 16000.0,
+        "p50": 8000.0,
+        "p95": 15200.0
+      },
+      "samples": 21,
+      "scenario": "test_only_within_turn_vad_gaps_contribute_to_call_cadence[local_sarvam_realtime_manual]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 52,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 16000.0,
+        "p50": 8000.0,
+        "p95": 15200.0
+      },
+      "samples": 21,
+      "scenario": "test_only_within_turn_vad_gaps_contribute_to_call_cadence[segmented]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 53,
+      "mode": "sarvam_realtime_native_vad",
+      "relative_delay_ms": {
+        "max": 7200.0,
+        "p50": 3200.0,
+        "p95": 7200.0
+      },
+      "samples": 10,
+      "scenario": "test_remote_endpoint_never_infers_local_vad_cadence[sarvam_realtime_native_vad-200]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 54,
+      "mode": "deepgram_flux",
+      "relative_delay_ms": {
+        "max": 7200.0,
+        "p50": 3200.0,
+        "p95": 7200.0
+      },
+      "samples": 10,
+      "scenario": "test_remote_endpoint_never_infers_local_vad_cadence[deepgram_flux-unknown]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 55,
+      "mode": "unknown",
+      "relative_delay_ms": {
+        "max": 7200.0,
+        "p50": 3200.0,
+        "p95": 7200.0
+      },
+      "samples": 10,
+      "scenario": "test_remote_endpoint_never_infers_local_vad_cadence[unknown-unknown]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 56,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 4000.0,
+        "p50": 1600.0,
+        "p95": 4000.0
+      },
+      "samples": 6,
+      "scenario": "test_open_vad_span_only_supplies_silence_after_its_close",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 57,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3249-3499-later]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 58,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3250-3500-later]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 59,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3251-3500-later]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 60,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3499-3500-later]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 61,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3500-3500-same]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 62,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 5600.0,
+        "p50": 2400.0,
+        "p95": 5600.0
+      },
+      "samples": 8,
+      "scenario": "test_endpoint_total_is_clamped_at_the_row_cap[3501-3500-earlier]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 63,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 63000.0,
+        "p50": 28000.0,
+        "p95": 63000.0
+      },
+      "samples": 10,
+      "scenario": "test_cv_c337303f00bb_cut_reply_uses_originating_turn[True-none-True-True-False-prepend_reply_then_reask_pending_question-both_prompt_candidate_prepends]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 64,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 63000.0,
+        "p50": 28000.0,
+        "p95": 63000.0
+      },
+      "samples": 10,
+      "scenario": "test_cv_c337303f00bb_cut_reply_uses_originating_turn[False-none-True-False-False-reask_pending_question-legacy_redelivers_candidate_prompts]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 65,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 63000.0,
+        "p50": 28000.0,
+        "p95": 63000.0
+      },
+      "samples": 10,
+      "scenario": "test_cv_c337303f00bb_cut_reply_uses_originating_turn[False-same_turn-False-True-True-prepend_reply_then_ask_repeat-both_prompt_candidate_prepends]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 66,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 77000.0,
+        "p50": 35000.0,
+        "p95": 77000.0
+      },
+      "samples": 12,
+      "scenario": "test_cv_c337303f00bb_cut_reply_uses_originating_turn[False-previous_turn-False-False-False-ask_repeat-legacy_redelivers_candidate_prompts]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 67,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_cv_c337303f00bb_cut_reply_uses_originating_turn[True-no_turn-True-None-None-reask_pending_question-unknown]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 68,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_recovery_notice_still_playing_and_uncommitted_park[notice_only-redeliver_once-True-True]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 69,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_recovery_notice_still_playing_and_uncommitted_park[reply_still_playing-none-False-None]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 70,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_recovery_notice_still_playing_and_uncommitted_park[provisional_released-resume_parked-False-None]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 71,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 161000.0,
+        "p50": 77000.0,
+        "p95": 154000.0
+      },
+      "samples": 24,
+      "scenario": "test_guidance_persistence_shared_cooldown_and_lifetime_budget",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 72,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 70000.0,
+        "p50": 35000.0,
+        "p95": 70000.0
+      },
+      "samples": 11,
+      "scenario": "test_shared_cooldown_uses_delivered_legacy_repair_read_time[repair0]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 73,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 70000.0,
+        "p50": 35000.0,
+        "p95": 70000.0
+      },
+      "samples": 11,
+      "scenario": "test_shared_cooldown_uses_delivered_legacy_repair_read_time[repair1]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 74,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[no_speech-intelligibility-failure]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 75,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[noise_duration-intelligibility-failure]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 76,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[impossible_rate-intelligibility-failure]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 77,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[weak_signal:single_token+brief-intelligibility-failure]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 78,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[weak_signal:single_token+bot_audio_overlap-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 79,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[low_confidence-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 80,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[unsupported_script-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 81,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[unsupported_language-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 82,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[empty-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 83,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[recording_announcement-excluded-excluded]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 84,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 21000.0,
+        "p50": 7000.0,
+        "p95": 21000.0
+      },
+      "samples": 4,
+      "scenario": "test_guidance_keeps_only_rejection_code[new_reason_code-unknown-unknown]",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 85,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 77000.0,
+        "p50": 35000.0,
+        "p95": 77000.0
+      },
+      "samples": 12,
+      "scenario": "test_guidance_missing_requires_repair_and_understanding_resets_failures",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 86,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 63000.0,
+        "p50": 28000.0,
+        "p95": 63000.0
+      },
+      "samples": 10,
+      "scenario": "test_same_turn_tool_survives_orchestration_marker_and_filler_generation",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 87,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 56000.0,
+        "p50": 28000.0,
+        "p95": 56000.0
+      },
+      "samples": 9,
+      "scenario": "test_previous_turn_tool_precedes_reply_turn_cursor",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 88,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_tool_first_read_on_legacy_accept_counts",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 89,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_greeting_tool_evidence_stays_unknown_without_a_preceding_user_turn_stop",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 90,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 42000.0,
+        "p50": 21000.0,
+        "p95": 42000.0
+      },
+      "samples": 7,
+      "scenario": "test_newer_speech_supersedes_the_old_cut_and_duplicate_control_counts_once",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 91,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 105000.0,
+        "p50": 49000.0,
+        "p95": 105000.0
+      },
+      "samples": 16,
+      "scenario": "test_guidance_resumed_speech_and_missing_dispositions",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 92,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 3.531099,
+        "p50": 2.7382,
+        "p95": 3.531099
+      },
+      "samples": 7,
+      "scenario": "test_generation_context_is_read_once_at_open_before_the_brain_rewinds",
+      "sink_drops": 0,
+      "sink_errors": 0,
+      "timing": "scripted_observer"
+    },
+    {
+      "call": 93,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 84000.0,
+        "p50": 42000.0,
+        "p95": 84000.0
+      },
+      "samples": 13,
+      "scenario": "test_guidance_selection_superseded_before_handoff_does_not_start_cooldown",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 94,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_opted_out_shadow_call_has_its_own_budget",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 95,
+      "mode": "segmented",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_opted_out_shadow_call_has_its_own_budget",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 96,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 49000.0,
+        "p50": 21000.0,
+        "p95": 49000.0
+      },
+      "samples": 8,
+      "scenario": "test_late_missing_repair_read_at_next_onset_cannot_prompt_over_new_speech",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 97,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 105000.0,
+        "p50": 49000.0,
+        "p95": 105000.0
+      },
+      "samples": 16,
+      "scenario": "test_appended_notice_excluded_without_clearing_the_unresolved_difficulty",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    },
+    {
+      "call": 98,
+      "mode": "local_legacy_sarvam",
+      "relative_delay_ms": {
+        "max": 133000.0,
+        "p50": 63000.0,
+        "p95": 126000.0
+      },
+      "samples": 20,
+      "scenario": "test_only_last_three_eligible_episodes_count_toward_guidance",
+      "sink_drops": null,
+      "sink_errors": null,
+      "timing": "injected_ledger"
+    }
+  ],
+  "inputs": "All inputs are scripted or synthetic. No real call was observed.",
+  "sink_drops": 0,
+  "sink_errors": 0
+}

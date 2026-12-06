@@ -336,6 +336,11 @@ class SessionRecorder:
             # pipeline's own stop hook, whichever fires first.
             await self.recording_writer.close()
         transcript = self.transcript_rows()
+        if self.turn_shadow is not None:
+            try:
+                self.add_event("turn_shadow_summary", **self.turn_shadow.summary())
+            except Exception:
+                logger.warning("turn shadow summary unavailable")
         try:
             payload = {
                 "session_id": self.session_id,
