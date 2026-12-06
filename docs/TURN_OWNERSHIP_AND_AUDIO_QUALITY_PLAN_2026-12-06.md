@@ -342,7 +342,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 2 | APPROVED | `1a099737`, `2a426ded` | Claude, 2026-12-06 |
 | 3 | APPROVED | `67b8ef00`, `4071d4c4` | Claude, 2026-12-06 |
 | 4a | APPROVED | `f07d2b75`, `3b3a3753` | Claude, 2026-12-06 |
-| 4b | TODO | — | — |
+| 4b | APPROVED | `64aef15e` | Claude, 2026-12-06 |
 | 4c | TODO | — | — |
 | 4d | TODO | — | — |
 | 4e | TODO | — | — |
@@ -764,6 +764,43 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
 
 **Run and report.** Not `tests/integration/test_tts_router.py`: two of its tests fail on the branch base already (see the Step 4a review). The new file, `tests/unit/test_turn_shadow.py`, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_pipecat_112_followups.py` (it reads the source of `voice_runtime/pipeline.py`), `tests/unit/test_barge_in_short_finals.py`, `tests/unit/test_confirmed_barge_in_trailing_final.py`, `tests/unit/test_deepgram_flux_stt.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
 
+### Step 4c: text
+
+**Purpose.** In shadow, at every close of a caller turn, record the end-of-thought deadline §3.5 would have set next to the moment legacy closed the turn. Records only: nothing is held, dispatched or re-timed.
+
+**Facts checked in the code (Claude, 2026-12-06).**
+- Legacy closes a caller turn with `UserStoppedSpeakingFrame` (the `user_turn` source of Step 4a). Its pause budget from the last voiced sample is `user_speech_timeout`: `voice_runtime/pipeline.py:build_user_turn_stop_strategies` says "The caller's total pause budget IS user_speech_timeout" and starts the stop timer at the VAD stop with `max(0.2, user_speech_timeout - stop_secs)`. Smart Turn may close earlier.
+- `voice_runtime/endpointing.py` has `is_short_complete_reply` (line 100), `ends_with_continuation_cue` (110) and `utterance_looks_complete` (135). On the §3.5 fixtures they return: `"Monday ya"`, `"12 34"`, `"July aur"`, `"three and"`, `"Main Street,"` cue true and complete false; `"Mon"`, `"July"`, `"three"`, `"Main Street"` cue false and complete false; `"haan"` short true and complete true.
+- `IdentifierCapture.hold_delay` and the helpers it calls read the clock and assign nothing.
+- Shadow records never hold caller text (Step 4a). Text features are computed in the observer and only the features are recorded.
+
+**Do.**
+
+1. `voice_runtime/turn_decisions.py`, pure, no clock:
+   - `exact_option(text, options)`: trimmed, case-folded equality with any trimmed, case-folded option.
+   - `EndpointFeatures` (frozen): `cue`, `complete`, `short`, `ends_with_digit` (the last non-space character is a Unicode decimal digit), `exact_option`, `identifier_delay_ms` (`None`, `0` or a positive value), `word_count`.
+   - `endpoint_features(text, options, identifier_delay_s)`: built with the three `voice_runtime.endpointing` functions, imported, not copied.
+   - `extra_pause_ms(ask_kind, features, base_pause_ms, cadence_ms)` returns `(extra_ms, hard_cap_ms, reason)` and follows §3.5 in this order. (a) `identifier_delay_ms` is not `None`: extra 0, reason `identifier`. (b) `short`, or `complete` without `cue`: extra 0, reason `complete`. (c) The row's positive condition: `choice` when `cue` and not `complete` and not `exact_option`; `number` when `ends_with_digit` and `cue` and not `complete`; `date`, `time` and `free_text` when `cue`; never for `yes_no`, `hub` and `none`. Without it: extra 0, reason `no_condition`. (d) With it: extra = `min(row maximum, 0.25 × base_pause_ms, max(0, cadence_ms − base_pause_ms))`; `cadence_ms` `None` gives extra 0, reason `unknown_cadence`; otherwise reason `cue`. Row maximum and hard cap in ms, from the §3.5 table: `yes_no` 0/3000, `choice` 150/3150, `hub` 0/3000, `number` 350/3350, `date` 250/3250, `time` 250/3250, `free_text` 500/3500, `none` 0/3000; an unknown kind is treated as `none`.
+   - `within_thought_pause_ms(gaps_ms)`: the median of the last three, `None` with fewer than two.
+2. `voice_runtime/turn_context.py`: add `ask_options` (a tuple, default `()`, from `brain._pending_ask().options`) and `identifier_hold_delay` (default `None`; `brain._identifier_capture.hold_delay(text)` when a capture is active and text is given) as the last fields of `TurnContextSnapshot`. Read both through the same guarded `read`, so the Step 4a test that expects every field in `unknown` for a broken brain passes unchanged.
+3. `voice_runtime/turn_shadow.py`:
+   - The observer keeps the texts of the finals since the last `user_turn` stop in a private list: in memory only, never in a record, cleared at every `user_turn` stop and at `terminal`. At a `user_turn` stop it reads the context once with the joined text, computes `endpoint_features` with that snapshot's `ask_options` and `identifier_hold_delay`, and passes features and snapshot in the observation.
+   - `ShadowLedger(turn_mode, base_pause_ms=None)`. `build_voice_pipeline` passes `recorder.turn_admission.turn["user_speech_timeout"] * 1000`.
+   - Cadence: inside each `user_turn` span, the gaps between consecutive `vad` spans (push time of a stop to push time of the next start), counted only when no generation opened in between. At the turn's close they join the call's cadence history. Only the local modes and `segmented` have `vad` spans; elsewhere cadence stays unknown.
+   - One `end_of_thought` record per `user_turn` stop: `ask_kind`; `legacy_silence_ms` = push time of the stop minus the close of the last span of the speech source that is not `user_turn` (`vad` for the local modes and `segmented`, `provider` for native), `unknown` for `deepgram_flux` and `unknown`; `extra_ms`, `hard_cap_ms`, `reason`; `candidate_total_ms` = `min(legacy_silence_ms + extra_ms, hard_cap_ms)` when the legacy silence is known; `relation` = `earlier`, `same`, `later` or `unknown`; `cadence_ms`; `word_count`; and the unknown terms.
+4. `voice_runtime/pipeline.py`: only the `base_pause_ms` argument. No other change to the topology.
+5. No change to `voice_runtime/brain.py`, `voice_runtime/endpointing.py` or any existing test; the tests of Steps 4a and 4b pass unchanged. Adding tests to `tests/unit/test_turn_decisions.py` and `tests/unit/test_turn_shadow.py` is allowed.
+
+**Tests.**
+1. For each row of §3.5, the positive fixture with a known cadence that exceeds the base and its zero fixture, with the values above: `choice` `"Monday ya"` / `"Mon"` and an exact option, also one ending in a digit; `number` `"12 34"` / `"haan"`; `date` `"July aur"` / `"July"`; `time` `"three and"` / `"three"`; `free_text` `"Main Street,"` / `"Main Street"`; `yes_no`, `hub` and `none` always 0.
+2. The three bounds of the formula, each the binding one in turn (row maximum, a quarter of the base, cadence minus base), and the hard cap with one millisecond on either side.
+3. Cadence unknown, and fewer than two gaps: extra 0. Identifier delay `None`, `0` and positive.
+4. Ledger: legacy silence measured from the last `vad` close; a generation that opens between two `vad` spans keeps that gap out of the cadence; `relation` for each case; Flux gives `legacy_silence_ms` `unknown`.
+5. Privacy: no record holds a final's text or the joined text; the observer's private list is empty after a `user_turn` stop and after `terminal`.
+6. A new test in `tests/unit/test_turn_shadow.py` reuses `_replay`: output frames and recorder events identical under both policies, one `end_of_thought` per caller turn.
+
+**Run and report.** The two test files above, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_turn_endpointing.py`, `tests/unit/test_pipecat_112_followups.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -1049,3 +1086,45 @@ The Step 4a implementation and report are local, unstaged and uncommitted on `tu
 - **Carried into Step 4b as item 0:** joins and decisions use the push time (`Observation.timestamp`), not the time the observer task handles the frame; the 4a ledger tests feed equal values for both, so they pass unchanged.
 - Noted for Step 4e, no change now: the ledger keeps every watched frame id for the call (`_seen`); only broadcast pairs repeat, so a short window would do. Measure before changing.
 - Step 4b text added above (written after this review, against the code as built).
+
+### Step 4b: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, based on `71198f64`. Shadow now compares the observed legacy interruption with the short-word candidate for each caller episode overlapping an audible generation. In the assembled replay, both accepted the one-word `stop` during the second generation. The sink recorded one comparison, with legacy reason `contextual short final (attention)`. Every ordered output frame and payload, including audio bytes, matched legacy. The recorder comparison also matched with the Step 4a exclusions of `turn_policy_admitted` and top-level `at`.
+
+| Logical change | Files and behavior |
+| --- | --- |
+| Push-clock joins and decision rules | New `voice_runtime/turn_decisions.py` and the span changes in `voice_runtime/turn_shadow.py`. The source, episode number and pipeline timestamp determine transcript joins. A secondary source can supply a span until the preferred source is first observed. The 2 s post-stop window includes its endpoint. A relevant interim opens the trial window once. A qualifying final can accept immediately. |
+| Legacy evidence and per-pair comparison | `voice_runtime/turn_shadow.py` and the shadow constructor call in `voice_runtime/pipeline.py`. The observer reads new recorder events by cursor. The ledger retains the first legacy interruption push time and the first qualifying candidate time, and reports their signed difference in ms (candidate minus legacy). It emits the comparison on generation end, terminal, or the next watched push after the episode lookback expires. In the last case the recorded end is the logical expiry. Receipt time remains diagnostic. |
+| Verification | New `tests/unit/test_turn_decisions.py` and the authorized addition to `tests/unit/test_turn_shadow.py`. Scripted observations vary observer lag independently of push time. The assembled test uses the existing worker replay with `stop` as its second utterance. The original replay keeps its default utterance and all its assertions. |
+| Review handoff | This plan, §6 board and §11 report. |
+
+**Decision evidence.** For all five modes, the scripted legacy interruption stayed at 15 ms. A matching veto at 15 ms gave `legacy_accept_vetoed`. At 16 ms it gave `late_veto_ignored`. The tests also cover mismatched sources, episodes and generations. Flux accepted a single classified `rukiye` on a matched provider span. With a matching echo veto it recorded `vetoed`, and without a span it recorded `none`. Local `nahi` classified as an answer joined at 1.9 s and exactly 2 s after VAD stop. At 2.1 s the episode was unknown. An acknowledgment with no directed word class yielded `agree_continue`.
+
+The cap tests used 1,200 ms for local legacy Sarvam, 500 ms for realtime manual, 600 ms for native VAD, 400 ms for Flux and 1,200 ms for segmented STT. For each mode the final qualified one nanosecond before and exactly at the cap, then expired one nanosecond after it in the matched case. Repeating the interim left the deadline fixed. Additional cases cover multiple finals in one episode, two episodes during one reply, one episode across two replies, late frames after terminal, unknown mode and terminal event-cursor reads.
+
+**Evidence limits.** The comparison records missing presented-readback evidence as unknown. Only the scripted tests supply a qualified veto in this step. The recorder's reason, provisional, resume and background callbacks carry neither an episode ID nor a pipeline timestamp. They describe events read alongside an overlap. The interruption frame supplies the authoritative legacy accept time. Real-device attribution, acoustic veto accuracy and observer queue-lag distributions remain unmeasured.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow.py tests/unit/test_turn_admission_settings.py tests/unit/test_pipecat_112_followups.py tests/unit/test_barge_in_short_finals.py tests/unit/test_confirmed_barge_in_trailing_final.py tests/unit/test_deepgram_flux_stt.py tests/unit/test_core_ratchet.py -q` | 173 passed, three dependency deprecation warnings. The rule 6 source-reader search covered the pipeline literal test and both AST checks. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed, one dependency deprecation warning. |
+| `env/bin/python -m tests.golden.brain.record --check` | Default and `TURN_POLICY=shadow` byte-identical. 300 understanding cases and 15 identity cases, SHA-256 prefixes `912152a250a4` and `4ddd96a3506f`. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Both selectors byte-identical. 200 cases, 995,483 bytes, SHA-256 prefix `d2117b773dd4`. |
+| `env/bin/python -m tests.golden.reply.record --check` | Both selectors byte-identical. 134 cases, 1,168,110 bytes, SHA-256 prefix `cb9a801e34d0`. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Both selectors byte-identical. 232 cases, 7,607,579 bytes, SHA-256 prefix `043458ae5402`. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` | Empty output. |
+
+Local verification used Python 3.14.4, Pipecat 1.13.0 and sarvamai 0.1.35. The Step 4b changes are unstaged and uncommitted.
+
+### Step 4b: review (Claude)
+
+**APPROVED.** Commit `64aef15e` (comparison rules, ledger, observer event reader, tests).
+
+- I ran the report's command: 173 passed. Four `--check` commands byte-identical under the default and under `TURN_POLICY=shadow`. `git diff --stat 12862fa6 -- voice_runtime/brain.py` prints nothing.
+- **Full two-phase check on the tree with Step 4b, alone on the machine:** ordinary phase 11,032 passed, 4 skipped, 1 failed in 10 min 39 s. The failure, `tests/unit/test_classifier_prefetch.py::TestDegradation::test_provider_failure_in_the_prefetch_degrades_to_regex`, passes alone five times out of five and with its file (18 passed), passed in every earlier full run, builds a brain directly and touches no shadow code; it waits a fixed five loop iterations (`settle`) for work that can take longer under the full suite's load: flaky, outside this plan. A confirmation run of the ordinary phase on a clean copy of this commit goes alongside Step 4c; timing phase 192 passed in 4 min 55 s.
+- **Step 4a confirmation run:** the ordinary phase on a clean copy of `3b3a3753` (made with `git archive`, `.env` and the untracked `storage/` folders linked) passed with 10,985 passed, 4 skipped, 0 failed: one more than before the Step 4a correction, which is the source-pinning test.
+- **Decision table checked by hand against the code:** a veto available at or before the legacy accept gives `legacy_accept_vetoed`; a veto after the first accept gives `late_veto_ignored`; a veto between a legacy accept and a later candidate leaves the legacy accept standing (`late_veto_ignored`, the candidate itself `vetoed`), as §3.2 requires; a relevant interim opens the window once and a final after the cap gives `expired`; the legacy accept time is the push time of the `InterruptionFrame`.
+- **Event cursor:** safe. `SessionRecorder.events` is only appended to (`voice_runtime/recording.py` line 275); nothing clears or replaces it.
+- Accepted limits, stated in the report: the `barge_in_*` events carry no episode id or push time, so their reason is attributed to the overlap open when they are read; a comparison for a closed span is emitted at its logical expiry on the next watched push, or at generation close or terminal on a quiet line; the presented-readback exception stays `unknown`.
+- Open for Step 4e, no change now: the ledger's `_seen` set grows for the call; the observer's queue delay can be measured from `receipt_ns` against the push time.
+- Step 4c text added above, written against this code; its fixture values were checked by running the three endpointing helpers.
