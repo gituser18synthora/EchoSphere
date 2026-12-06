@@ -339,7 +339,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 0 | APPROVED | `53004a1d` | Claude, 2026-12-06 |
 | 1a | APPROVED | `ecb1626a`, `f764322a` | Claude, 2026-12-06 |
 | 1b | APPROVED | `853bbfd9`, `4d1fe889` | Claude, 2026-12-06 |
-| 2 | TODO | — | — |
+| 2 | APPROVED | `1a099737`, `2a426ded` | Claude, 2026-12-06 |
 | 3 | TODO | — | — |
 | 4a | TODO | — | — |
 | 4b | TODO | — | — |
@@ -660,7 +660,8 @@ Tests only. No runtime file changes.
      5. If the call is cancelled or raises before `mark_sent` returned, `release` the reservation (shielded from the cancellation). After `mark_sent` returned never release: the record stays `sent`.
      6. If `complete` raises, log it and still return the real result. The record stays `sent`.
    - Do not call `_idempotency_get` or `_idempotency_put` on this path.
-3. No change to `voice_runtime/`, to `shared/orchestration/workflow_engine.py`, or to any existing test. `tests/unit/test_tool_executor.py` and `tests/unit/test_guardrail_engine.py` pass unchanged.
+3. No change to `voice_runtime/` (apart from item 4), to `shared/orchestration/workflow_engine.py`, or to any existing test. `tests/unit/test_tool_executor.py` and `tests/unit/test_guardrail_engine.py` pass unchanged.
+4. Correction from the Step 2 review, a separate logical change (list it apart in the report; Claude commits it apart): in `voice_runtime/pipeline.py:build_voice_pipeline`, put the call of `resolve_admission_settings` and the assignment to `recorder.turn_admission` inside `try`/`except Exception`. On an exception: `logger.exception` with a fixed message that contains no config value, `recorder.turn_admission = None`, and one event `turn_policy_fallback` with `effective="legacy"`, `reason="admission_error"`, `error` = the exception's class name. Nothing else changes: the rest of the function already uses `turn` and `gate_conf`. Add one test to `tests/unit/test_turn_admission_settings.py` (adding a test to that file is allowed; leave its existing tests as they are): with `voice_runtime.pipeline.resolve_admission_settings` patched to raise `RuntimeError`, `build_voice_pipeline` builds the same processor classes in the same order as without the patch, `recorder.turn_admission is None`, and the recorder holds exactly that one `turn_policy_fallback`.
 
 **Tests: new file `tests/unit/test_tool_reservations.py`.** Patch `_load_connection_sync` and `_request` the way `tests/unit/test_tool_executor.py` does (the fake `_request` of the new file accepts `single_attempt`). Count sends. For test 4 patch `shared.safe_http.fetch_json` instead, so that the real `_request` loop runs.
 
@@ -676,7 +677,7 @@ Tests only. No runtime file changes.
 10. Reconcile: an `unknown` record reconciled to `succeeded` with a payload makes the next call a `duplicate`; reconciled to `failed`, the next call sends.
 11. `get_tool_executor()` returns an executor whose store is `None`.
 
-**Run and report.** The new file, `tests/unit/test_tool_executor.py`, `tests/unit/test_guardrail_engine.py`, the four `--check` commands, the ratchet test, `env/bin/python -m pytest tests/golden -q`.
+**Run and report.** The new file, `tests/unit/test_tool_executor.py`, `tests/unit/test_guardrail_engine.py`, `tests/unit/test_turn_admission_settings.py`, the four `--check` commands, the ratchet test, `env/bin/python -m pytest tests/golden -q`.
 
 ### Step 4: split
 
@@ -692,11 +693,11 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
 
 **Purpose.** Under `turn_policy=shadow` a call gets a passive observer that sees the frames at the turn seam, joins them into caller episodes and bot generations, and records what the legacy path did. It decides nothing and can do nothing: it holds no transport, no worker, no task handle and no recorder writer. Under `legacy` nothing is built and the call is byte-identical to today. Zero lines of `voice_runtime/brain.py` change.
 
-**Facts checked in the code.** Pipecat 1.13 observers (`pipecat/observers/base_observer.py`) receive `on_push_frame(FramePushed)` with `source`, `destination`, `frame`, `direction`, `timestamp` and `first_push`, without being in the frame path; `build_voice_pipeline` already passes `observers=[TurnLatencyBreakdownObserver(recorder)]`. `ConversationBrain._short_barge_in_context(text)` is documented as "no routing or state mutation" and is already read by the assembly (`short_final_context=`). `ConversationBrain._pending_ask()` returns a frozen `PendingAsk`.
+**Facts checked in the code.** Pipecat 1.13 observers (`pipecat/observers/base_observer.py`) receive `on_push_frame(FramePushed)` with `source`, `destination`, `frame`, `direction`, `timestamp` and `first_push`, without being in the frame path; `build_voice_pipeline` already passes `observers=[TurnLatencyBreakdownObserver(recorder)]`. `ConversationBrain._short_barge_in_context(text)` is documented as "no routing or state mutation" and is already read by the assembly (`short_final_context=`). `ConversationBrain._pending_ask()` returns a frozen `PendingAsk`. Claude read both methods and everything they call (`_pending_opening_question`, `_pending_ask_from_last_reply`, `_placeholder_values`, `_bare_yes_no_turn`, `_attention_only_turn`, `_presence_check_only`, `CallerAudioGate.speech_snapshot`, `CallerLevelBaseline.classify`) on 2026-12-06: none of them assigns state, so calling them from shadow leaves legacy unchanged.
 
 **Do.**
 
-1. `voice_runtime/channel_profiles.py`: accept `shadow` as a policy. Add a pure function `turn_mode_for(stt_provider, realtime, endpointing_effective, segmented)` that returns one of `local_legacy_sarvam`, `local_sarvam_realtime_manual`, `sarvam_realtime_native_vad`, `deepgram_flux`, `segmented`, or `unknown`. Add `turn_mode` to `AdmissionSettings` and to the fingerprint.
+1. `voice_runtime/channel_profiles.py`: accept `shadow` as a policy (the admission's `policy` is then `shadow`; any other value than `legacy` or `shadow` keeps the Step 2 fallback). Add a pure function `turn_mode_for(stt_provider, realtime, endpointing_effective, segmented)` that returns one of `local_legacy_sarvam`, `local_sarvam_realtime_manual`, `sarvam_realtime_native_vad`, `deepgram_flux`, `segmented`, or `unknown`. Add `turn_mode` to `AdmissionSettings` and to the fingerprint.
 2. New file `voice_runtime/turn_context.py`: `BrainTurnContext(brain)` with one method, `snapshot(text=None)`, returning a frozen `TurnContextSnapshot`: `closing`, `bot_speaking`, `reply_audio_started`, `identifier_capture_active`, `ask_kind` (the kind of `brain._pending_ask()`, mapped to the eight kinds of §3.5: a paused workflow ask with hub options is `hub`; anything unrecognised is `none`), `ask_presented` (a question is pending), `reply_marker`, `open_turn_has_text`, `workflow_side_effects`, `short_word_class` (the result of `brain._short_barge_in_context(text)` when `text` is given, else `None`), and `unknown`: the names of the fields whose read raised. Every read is guarded on its own; `snapshot` never raises. The file assigns nothing on the brain, deletes nothing, and calls only `_pending_ask` and `_short_barge_in_context`.
 3. New file `voice_runtime/turn_shadow.py`.
    - `ShadowSink`: a bounded `deque` of records (4,000 per call) with a `dropped` count and a `counts()` summary. In memory only.
@@ -707,15 +708,15 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
      - `final`, `interim` and `final_missing` (`STTFinalMissingFrame`), joined to the open episode, or to one closed at most 2 s earlier (the lookback of `voice_runtime/barge_in.py:_SHORT_FINAL_VAD_LOOKBACK_S`, imported, not copied), else `unknown`; with `bot_audible` and the `short_word_class` of the snapshot.
      - `terminal` for end and cancel frames.
      A frame is counted once however many processors push it (use `first_push` and the frame id).
-   - `ShadowTurnObserver(BaseObserver)`: built from a context reader (a callable), a ledger and a sink, nothing else. `on_push_frame` returns at once for any frame type that is not in its table of watched types (one dict lookup on `type(frame)`), so audio frames cost one lookup. It never copies audio in this step. Any exception inside it is caught, counted on the sink and never raised.
+   - `ShadowTurnObserver(BaseObserver)`: built from a context reader (a callable), a ledger and a sink, nothing else. `on_push_frame` returns at once for any frame type that is not in its table of watched types (one dict lookup on `type(frame)`; the first time a type is seen, resolve it once through its MRO, so subclasses such as `GreetingPlaybackFrame` are not missed, and cache the result), so audio frames cost one lookup. It never copies audio in this step. Any exception inside it is caught, counted on the sink and never raised.
    - Before using a frame class, confirm it exists in the pinned Pipecat. List in the report the frame classes watched per STT path and any class named in §3.1 that does not exist.
 4. `voice_runtime/recording.py`: in `SessionRecorder.__init__` add `self.turn_shadow = None`.
-5. `voice_runtime/pipeline.py:build_voice_pipeline`: when `recorder.turn_admission.policy == "shadow"`, build the context, ledger, sink and observer after the brain exists, set `recorder.turn_shadow` to the sink, add the observer to the worker's `observers`, and record one event `turn_policy_admitted` with `policy`, `turn_mode` and `fingerprint`. Under `legacy` build none of it: the `observers` list and every processor are as today.
+5. `voice_runtime/pipeline.py:build_voice_pipeline`: when `recorder.turn_admission` is not `None` and its `policy` is `shadow`, build the context, ledger, sink and observer after the brain exists, set `recorder.turn_shadow` to the sink, add the observer to the worker's `observers`, and record one event `turn_policy_admitted` with `policy`, `turn_mode` and `fingerprint`. If building any of them raises: `logger.exception` with a fixed message, leave `recorder.turn_shadow` `None`, add no observer, record one `turn_policy_fallback` with `requested="shadow"`, `effective="legacy"`, `reason="shadow_build_error"`, `error` = the exception's class name, and build the rest of the call as legacy. Under `legacy`, or with no admission record, build none of it: the `observers` list and every processor are as today.
 6. No change to `voice_runtime/brain.py` or to any existing test.
 
 **Tests: new file `tests/unit/test_turn_shadow.py`.**
 
-1. Admission: under `shadow` there is no `turn_policy_fallback`, exactly one `turn_policy_admitted`, and `recorder.turn_shadow` is a `ShadowSink`. Under the default `recorder.turn_shadow is None` and the worker has the same observers as before this step.
+1. Admission: under `shadow` there is no `turn_policy_fallback`, exactly one `turn_policy_admitted`, and `recorder.turn_shadow` is a `ShadowSink`. Under the default `recorder.turn_shadow is None` and the worker has the same observers as before this step. Under `shadow` with the observer's constructor patched to raise: the same observers and processors as legacy, `recorder.turn_shadow is None`, and exactly one `turn_policy_fallback` with reason `shadow_build_error`.
 2. Same processors, same order, under both policies.
 3. Ledger, fed observations directly: an interruption during an audible generation with an open episode gives one `legacy_accept` joined to both; a final 1.9 s after the episode closed joins it and one 2.1 s after does not; the same frame id pushed five times gives one record; record 4,001 drops the oldest and counts one drop.
 4. Context: with a stub whose every attribute raises, `snapshot` returns with every field in `unknown`. With the brain that `build_voice_pipeline` returns, 100 snapshots (with and without text) leave `{name: id(value) for name, value in vars(brain).items()}` unchanged, and `ask_kind` is one of the eight kinds.
@@ -825,3 +826,45 @@ The assembled-pipeline tests use offline transport endpoints. Native Sarvam VAD 
 - I ran the report's test set plus the Step 1a files: 108 passed. Four `--check` commands byte-identical.
 - **Full two-phase check on the tree with Steps 0, 1a and 1b, alone on the machine:** ordinary phase 10,902 passed, 4 skipped in 9 min 8 s; timing phase 192 passed in 4 min 55 s. The total of the ordinary phase is 27 above the last run on `12862fa6` (10,851 passed, 28 skipped), which is exactly the number of tests Steps 0 to 1b added. The lower skip count is from the environment of this run (24 tests that skipped then ran and passed now), not from this change.
 - Native Sarvam `vad` stays unqualified. Its repair is Step 6c.
+
+### Step 2: report (Codex)
+
+Local branch `turn-ownership-audio-quality`, based on `06ca6c33`. Step 2 changes are unstaged and uncommitted.
+
+| Logical change | Files | Result |
+| --- | --- | --- |
+| Resolve tenant settings and retain their source | `shared/turn_detection.py`, `shared/bot_config.py` | The loader derives both the existing effective maps and the sanitized sparse profile from the same row value. The layered resolver returns sorted explicit keys for each transport, including false, zero and values equal to the default. Older JSON snapshots load with an empty source profile. |
+| Capture the call’s admission settings | `shared/config.py`, `voice_runtime/channel_profiles.py` (new), `voice_runtime/recording.py`, `voice_runtime/pipeline.py` | The recorder holds an immutable snapshot with the channel profile ID, schema version, resolution basis, mode, tenant keys, both maps, allowlisted process values and a canonical SHA-256 fingerprint. The pipeline continues to use the two existing runtime resolvers. Default legacy admission emits zero policy events. Both Sarvam endpointing fields are null when the call uses another STT path. |
+| Verify parity, fallbacks and isolation | `tests/unit/test_turn_admission_settings.py` (new) | 25 test cases cover the matrix below, injected channel defaults, old snapshots and bot STT fallback, frozen maps, process-local file availability, fingerprint inputs, real pipeline processor order and both fallback reasons. No existing test or golden recording was edited. |
+| Step tracking | This plan | Section 6 board row and this report. |
+
+**Exact parity coverage.** 769 input profiles were checked on both browser and telephony, for 1,538 transport comparisons and zero differences. Each comparison checked both maps against the storage resolver and both pipeline resolvers, plus the layered admission basis. The profiles comprised seven base shapes, 460 isolated field cases (46 fields × two source transports × five inputs), two manifest profiles (telephony only and both transports), and 300 sparse profiles generated with seed `20261206`. The five inputs were minimum, maximum, transport default, wrong type and above maximum. The manifest fixtures use synthetic values.
+
+| Group | §4.2 observed manifest, 25 keys | Additional schema keys tested, 21 keys |
+| --- | --- | --- |
+| `turn_detection` (35) | `confidence`, `start_secs`, `stop_secs`, `min_volume`, `complete_endpoint`, `short_reply_endpoint`, `finalize_grace`, `finalize_settle`, `barge_in_vad_fallback_secs`, `user_speech_timeout`, `silence_prompt_seconds`, `silence_retry_seconds`, `barge_in_min_words`, `barge_in_duck_enabled`, `held_segment_guard_enabled`, `unheard_reply_guard_enabled`, `barge_in_commit_secs`, `barge_in_require_transcript` | `smart_turn`, `smart_turn_threshold`, `barge_in_meaningful_words`, `transcript_playout_only`, `tts_english_identifier_digits`, `silence_max_prompts`, `silence_hold_grace_seconds`, `hold_trust_decision_enabled`, `identity_reask_before_entry_enabled`, `background_speech_guard`, `background_start_protection`, `background_quiet_failopen_enabled`, `background_quiet_max_holds`, `background_speech_margin_db`, `background_bot_audio_allowance_db`, `background_baseline_min_segments`, `speaker_consistency_mode` |
+| `noise_gate` (11) | `min_speech_ms`, `hangover_ms`, `min_threshold_dbfs`, `noise_margin_db`, `echo_tail_ms`, `preroll_ms`, `echo_min_speech_ms` | `enabled`, `echo_margin_db`, `echo_reference_mode`, `echo_reference_max_lag_ms` |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_admission_settings.py tests/unit/test_tenant_turn_detection.py tests/unit/test_delivery_tuning.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_identity_reask_before_entry.py tests/unit/test_opening_flow_prewarm.py tests/unit/test_core_ratchet.py -q` | 85 passed, 3 deprecation warnings. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical for 300 understanding cases and 15 identity re-ask cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical for 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical for 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical for 232 cases, 7,607,579 bytes. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed, 1 deprecation warning. The first sandboxed run stalled at the workflow replays. A local socket-pair probe returned `EPERM` on send. The same offline suite completed outside that sandbox using the existing fake executor and in-memory checkpointer. |
+
+If an unsupported selector and a map mismatch coincide, the single fallback event reports `policy_not_available`; the snapshot uses the legacy maps and keeps the explicit tenant key names. Validation used local fixtures and offline pipeline construction. The full two-phase check belongs to Claude’s review.
+
+### Step 2: review (Claude)
+
+**APPROVED.** Commits `1a099737` (layered resolver and the sparse profile on the bot snapshot, `shared/`) and `2a426ded` (admission record, policy selector, pipeline call, tests).
+
+- I ran the report's test set: 85 passed. Four `--check` commands byte-identical.
+- **Parity on real stored shapes (read-only query on the local development database):** all 50 `tenant_settings` rows through the real `resolve_admission_settings` on both transports, with the loader's two fields: 100 comparisons, 0 differences, basis `layered` and no fallback on every one (72 `system_default`, 12 `recommended`, 16 `custom`). The 25 distinct tenant keys stored there are exactly the test's manifest and the §4.2 list. DEMO and production shapes remain unverified (§7).
+- **Legacy calls unchanged:** the pipeline keeps taking its values from `resolve_turn_detection` and `resolve_noise_gate`; under the default no new event is recorded. The rewrite of the Step 1b lines now passes `realtime_endpointing="manual"` for every realtime call instead of `None` for a manual request. That is the same value: `normalize_endpointing` returns only `manual` or `vad`, and the model expression is the one `build_stt_service` uses (line 428).
+- **Snapshot rollout:** an older process that reads a new snapshot from Redis fails in `from_json` on the unknown field. Its only reader, `resolve_bot_config`, catches every exception there and loads from the database. The same holds for every field added before.
+- **Recorder:** nothing in the repository copies, pickles or dumps the whole recorder, so the read-only maps on `recorder.turn_admission` are safe.
+- **Full two-phase check on the tree with Step 2, alone on the machine:** ordinary phase 10,927 passed, 4 skipped in 9 min 8 s (25 more than after Step 1b: the 25 new test cases); timing phase 192 passed in 4 min 55 s.
+- Accepted as written: (1) an invalid selector together with a parity mismatch gives one event, reason `policy_not_available` (the report says so); a mismatch also shows on every call of that tenant under the default, so it is not lost. (2) `" leg!acy "` is refused because it is not exactly `legacy` after trimming and lower-casing; its event then reads `requested: "legacy"` after the character filter. That follows the text and is harmless. (3) The test names the 46 schema keys; Step 8, which adds fields, updates that list as an intended edit. (4) A channel default outside the common bounds would not be clamped under `system_default`; the parity check then keeps the legacy maps with `settings_parity_mismatch`. Channel defaults come only from the schema in this build.
+- **One correction, handed over with Step 3 as item 4 (separate commit):** the admission call sits on the build path of every call, so an exception in it would fail the call. The record is telemetry in this step, and telemetry must never affect a call (the repository's own rule, see `voice_runtime/latency_breakdown.py`). The guard records `admission_error` and continues as legacy. Step 4a gets the same rule for building the shadow parts.
