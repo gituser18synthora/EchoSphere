@@ -344,7 +344,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4a | APPROVED | `f07d2b75`, `3b3a3753` | Claude, 2026-12-06 |
 | 4b | APPROVED | `64aef15e` | Claude, 2026-12-06 |
 | 4c | APPROVED | `6d8e1760` | Claude, 2026-12-06 |
-| 4d | TODO | — | — |
+| 4d | CHANGES REQUESTED | — | — |
 | 4e | TODO | — | — |
 | 5 | TODO | — | — |
 | 6a | TODO | — | — |
@@ -816,7 +816,7 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
    - `guidance_decision(attempts, repairs, now_ms, budget_used, opted_out)`: the §5 trial rules. Two failed distinct episodes among the last three eligible attempts within 60 s; one shared 60 s cooldown from any delivered repair (a missing-STT repeat, a `silence_prompt`, a quality prompt); a budget of two per call; opt-out. Returns `deliver` or `suppress` with one reason: `not_eligible`, `single_failure`, `cooldown`, `budget`, `opted_out`, `hold`, `closing`, `pending_final`, `unknown_source`.
 2. `voice_runtime/turn_shadow.py`:
    - An interrupted generation is one whose Step 4b comparison has a legacy accept. One `recovery_decision` record per interrupted generation, once its trigger is resolved: trigger, legacy action, candidate action, `critical` with its inputs, and `outcome` (`agree`, `legacy_redelivers_candidate_prompts`, `both_prompt_candidate_prepends`, `unknown`). `legacy_redelivers_candidate_prompts` is the known cost of §10 and must be counted on its own.
-   - "Same turn" for `tool_executed`: after the last `orchestration_turn` before the interrupted generation opened and before its interruption. With no `orchestration_turn` seen, `unknown`.
+   - "Same turn" for `tool_executed` (corrected in the Step 4d review): by the order of the recorder's event list, not by push time. At each `user_turn` stop the ledger notes the event cursor it held before reading that observation's slice. A generation belongs to the last `user_turn` stop observed before its `generation_open`. `tool_executed_same_turn` is true when a `tool_executed` event sits at or after that cursor position and was read no later than the generation's first legacy accept, false when there is none, and `unknown` for a generation with no `user_turn` stop before it (the greeting).
    - One `guidance_opportunity` record per eligible caller episode (an episode of Step 4a that ended in an `orchestration_turn`, a `stt_segment_appended`, a rejection, or a missing final), with its outcome (`understood`, `failure`, `excluded`, `unknown`), the rejection class, and the decision of `guidance_decision`. The ledger keeps its own cooldown and budget clock from event times. Legacy never reads them.
 3. `voice_runtime/turn_shadow.py`, observer: at each `generation_open` read the context once without text and pass it in the observation; the ledger keeps that snapshot's `workflow_side_effects` and `ask_presented` for the generation. Read at the bot's start, the open turn that produced the reply has its side-effect flag set (`ConversationBrain._handle_workflow`) and no interruption has rewound it yet; a read at the `InterruptionFrame` could come after the brain's rewind, because the observer runs in its own task. `voice_runtime/turn_context.py` needs no new field.
 4. No change to `voice_runtime/brain.py`, the pipeline topology or any existing test; the tests of Steps 4a to 4c pass unchanged.
@@ -1197,3 +1197,51 @@ The changes are local, unstaged and uncommitted. The full two-phase check belong
 - Privacy holds: the observer keeps the finals' text only in a private list for the current turn, cleared at the turn's close and at `terminal`; records carry features (booleans, word count, identifier delay) and the context without its ask options.
 - Accepted: finals that arrive between two turns join the next turn's text (legacy's aggregator does the same).
 - Step 4d text added above, written against this code. It reads the generation's context at `generation_open`, because a read at the `InterruptionFrame` could come after the brain rewinds the open turn.
+
+### Step 4d: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, based on `2db8bb6f`. The shadow sink now records `recovery_decision` and `guidance_opportunity`. Legacy remains the sole owner of playback, recovery and prompts. The new scheduler's history, cooldown and simulated delivery count belong to the individual shadow ledger.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| Recovery comparison | `voice_runtime/turn_decisions.py`, `voice_runtime/turn_shadow.py`, and additions to `tests/unit/test_turn_decisions.py`. One text-free context read at each distinct bot start captures the originating workflow flag and presented ask. The first observed legacy accept freezes the same-turn tool evidence. The cut comparison resolves once. The still-playing and provisional-release controls are identified by `interrupted=False`. |
+| Guidance comparison | The same two runtime modules and the guidance cases in `tests/unit/test_turn_decisions.py`. The opportunity is keyed by speech source and episode. Only eligible failures contribute to persistence. A directed attempt with an indeterminate outcome occupies a place in the last three. Understanding clears the difficulty streak. The two-delivery budget survives recovery and is independent across calls. |
+| Assembled parity | `tests/unit/test_turn_shadow.py`. An optional input trace in the existing replay helper supplies stable interims, a cut and a scripted provider missing-final notification. The real brain selects `resume_interrupted_reply` and the replay receives the original reply bytes again. Legacy and shadow match on every ordered output frame and payload, including audio, and on recorder events under the existing exclusions of the admission event and top-level `at`. The sink contains one recovery comparison for bot generation 2. |
+| Review handoff | This plan's §6 board and §11 report. |
+
+**Recovery evidence.** In the `cv_c337303f00bb` fixture, a committed workflow flag and a same-turn tool result each independently qualify the cut statement for prepending to the ordinary repair. With neither, the candidate records the repair alone and the outcome is `legacy_redelivers_candidate_prompts`. A previous-turn result and a post-cut result do not qualify. With no preceding orchestration marker the tool input and critical verdict are null (unknown). The September 23 notice trace uses both the notice rejection and the existing `bot_reply_resumed_after_announcement` event to confirm legacy re-delivery. The still-playing trace records no action, and the quiet provisional trace records release of the parked audio.
+
+**Guidance evidence.** The fixtures exercise one failure, two in the last three, exclusion of low confidence and possible echo, the 60 s persistence and cooldown boundaries, and exhaustion after two simulated deliveries. A delivered silence prompt or ordinary missing-STT repair anchors the shared cooldown. Selection is confirmed at bot start and timed from the push that read the event. Resumed speech can supersede an unsent selection. Unacknowledged loss alone supplies no failure. Tests also cover hold, closing, pending input, opt-out, superseding speech, duplicate evidence and a late usable final. Shadow records contain machine reason codes and outcomes. The privacy fixtures check rejected and joined caller input, announcement text and tool payloads.
+
+**Evidence limits.** Event timestamps use `read_at_push`. Cursor delay to the next watched push limits their precision. The tool window uses strict push ordering, so a tool read on the interruption push cannot qualify. `clarify` and `wf_repeat` lack distinct delivery events and are reported as `unknown`. A simulated guidance delivery represents what the trial would schedule at a quiet boundary. The opt-out is an input to the shadow ledger with a default of false. This step introduces no tenant setting. The new assembled fixture uses the bounded pause timer with Smart Turn disabled under both selectors to avoid off-thread inference on the virtual clock. The pre-existing replay cases keep their original settings and assertions.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow.py tests/unit/test_turn_admission_settings.py tests/unit/test_pipecat_112_followups.py tests/unit/test_brain_unheard_reply.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_playback_duck.py tests/unit/test_core_ratchet.py -q --tb=short` | 259 passed. Three dependency deprecation warnings and one Pipecat unawaited-coroutine warning in the PlaybackDuck teardown test. |
+| `env/bin/python -m pytest tests/unit/test_playback_duck.py -q --tb=short` | 9 passed alone. The same Pipecat teardown warning reproduced. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed, one dependency deprecation warning. |
+| `env/bin/python -m tests.golden.brain.record --check` | Default and `TURN_POLICY=shadow` byte-identical. 300 understanding cases and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Both selectors byte-identical. 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Both selectors byte-identical. 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Both selectors byte-identical. 232 cases, 7,607,579 bytes. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` and `git diff --exit-code HEAD -- voice_runtime/brain.py voice_runtime/pipeline.py voice_runtime/turn_context.py` | Empty output. |
+
+The rule 6 source-reader search identified the AST checks in both turn test files. All 37 previously existing test functions in those files match their HEAD syntax trees. The changes are unstaged and uncommitted. Claude's full two-phase check remains the review gate.
+
+### Step 4d: review (Claude), first round
+
+**CHANGES REQUESTED, one correction, caused by the reviewer's text.**
+
+**Same-turn tool evidence.** The text defined "same turn" through `orchestration_turn`, and the code follows it: a tool counts when its read time is later than the last `orchestration_turn` read before the generation opened. That rests on a wrong assumption about the order of events. `ConversationBrain._handle_turn` runs the turn's tools first (`voice_runtime/brain.py` lines 7904 to 7930, the workflow at 8141), then `_generate_reply` (8207), and records `orchestration_turn` only after that (8214). `_generate_reply` returns when the LLM stream ends (`_stream_llm_tokens`, then `LLMFullResponseEndFrame`, lines 10985 to 11013), not when the audio ends. So a turn's own `orchestration_turn` can be read before its bot audio starts. That happens when the LLM finishes before the first audio and a watched frame comes in between, for example a latency filler's frames. Then the current rule takes that turn's own `orchestration_turn` as the boundary and misses the turn's own tools: `critical` becomes false and `legacy_redelivers_candidate_prompts`, the known cost Step 5 must measure, is over-counted.
+
+Required: use the order of the recorder's event list, as the corrected text above now says. At each `user_turn` stop, note the event cursor held before that observation's slice is read. A generation belongs to the last `user_turn` stop observed before its `generation_open`. `tool_executed_same_turn` is true for a `tool_executed` event at or after that cursor position that was read no later than the generation's first legacy accept; false when there is none; `unknown` when no `user_turn` stop came before the generation. Push times stay in the records. Verify with fixtures:
+1. A turn's `orchestration_turn` is recorded before its `generation_open` and read on an earlier push, with a filler generation in between: the turn's tool counts.
+2. A previous turn's tool does not count.
+3. A tool read on the accept observation counts.
+4. The greeting generation gives `unknown`.
+
+The `cv_c337303f00bb` cases keep their expected outcomes.
+
+**Everything else is accepted** (details in the approval once the correction is in). Only the `_replay` signature and one moved line left the existing test files, and the old path is unchanged. `critical_statement`, `recovery_candidate`, `rejection_class` and `guidance_decision` match the text. The notice path additionally requires the existing `bot_reply_resumed_after_announcement` event (`voice_runtime/brain.py` line 6007), which is a good guard. `stt_segment_rejected` keeps only a reason that matches the machine-code pattern, never its text.
+
+**For the second round.** Change only what the correction needs. Add a short "Changes after the first review" paragraph to your Step 4d report with the commands rerun, set the row to `READY FOR REVIEW` and stop.
