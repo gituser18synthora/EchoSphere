@@ -341,7 +341,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 1b | APPROVED | `853bbfd9`, `4d1fe889` | Claude, 2026-12-06 |
 | 2 | APPROVED | `1a099737`, `2a426ded` | Claude, 2026-12-06 |
 | 3 | APPROVED | `67b8ef00`, `4071d4c4` | Claude, 2026-12-06 |
-| 4a | CHANGES REQUESTED | — | — |
+| 4a | APPROVED | `f07d2b75`, `3b3a3753` | Claude, 2026-12-06 |
 | 4b | TODO | — | — |
 | 4c | TODO | — | — |
 | 4d | TODO | — | — |
@@ -727,6 +727,43 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
 
 **Run and report.** The new file, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_sarvam_native_vad_admission.py`, `tests/unit/test_identity_reask_before_entry.py`, `tests/unit/test_opening_flow_prewarm.py`, `tests/integration/test_tts_router.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, and the four `--check` commands twice: once as they are and once with `TURN_POLICY=shadow` in the environment. Also `git diff --stat 12862fa6 -- voice_runtime/brain.py`, which must print nothing.
 
+### Step 4b: text
+
+**Purpose.** In shadow, for every stretch of caller speech that overlaps audible bot output, record what the candidate rule S of §3.2 would have decided and compare it with what legacy did. Records only. No frame, no cancel, no park.
+
+**Facts from Step 4a and the pinned Pipecat.** Observers are not on the frame path: `pipecat/pipeline/worker_observer.py` puts each first push on a per-observer queue and the observer's own task handles it. `FramePushed.timestamp` is the pipeline clock in nanoseconds, read at the push before the frame is queued (`pipecat/processors/frame_processor.py`, `push_frame`); `Observation.receipt_ns` is `time.monotonic_ns()` when the observer task handles the frame, and the brain context is read at that moment too, normally within the same loop iteration as the push.
+
+**How legacy is read.** Legacy is observed, not recomputed: an `InterruptionFrame` is its accept. Its reasons are on the call's own event list (`barge_in_confirmed`, `barge_in_provisional`, `barge_in_resumed`, `barge_in_background_suppressed`, `barge_in_background_shadow`, written by the callbacks at `voice_runtime/pipeline.py` `on_confirmed`, `on_provisional_change`, `on_suppressed`). `ShadowTurnObserver` gets one more constructor argument, `events_reader`: a callable given at build time that returns `recorder.events[cursor:]` for the cursor the ledger passes. It is read only on watched frames and at `terminal`, and nothing writes through it. How an enforce mode computes L without acting is a question for the Step 5 addendum, not for this step.
+
+**Do.**
+
+0. `voice_runtime/turn_shadow.py`: use `Observation.timestamp` (the push time) for every span boundary, every join and every decision time below; keep `receipt_ns` in the records only, so Step 4e can measure the observer's queue delay. The Step 4a ledger tests feed equal values for both and must pass unchanged.
+1. New file `voice_runtime/turn_decisions.py`, pure functions and frozen values only, no Pipecat import, no clock read (time is an argument):
+   - `episode_span(...)`: joins a transcript observation to the episode of Step 4a (the span of the most specific source of the turn mode), open or closed at most `_SHORT_FINAL_VAD_LOOKBACK_S` earlier. When that source has no span at all on this call, any one other source's span may stand in, and the record names the source used (§3.2: one gate-open, local VAD or provider span qualifies activity). Returns the episode id and the source, or unknown.
+   - `short_word_decision(word_class, episode, generation_audible)`: `accept` when the class is `attention` or `answer`, the episode is known and the generation is audible; else `no_candidate`. It does not look at the words: the class comes from `BrainTurnContext.snapshot(text).short_word_class`. The readback-correction exception of §3.2 needs a presented-readback marker that the brain does not expose today: record it as `unknown` and add no acceptance for it.
+   - `positive_veto(result)`: returns `echo_only`, `background_only` or `none`. In this step the only producer is a test double. At default settings the result is always `none`. A veto counts only if it was available at or before the decision time for the same episode and generation: a later one is recorded as `late_veto_ignored`.
+   - `candidate_cap_ms(turn_mode)`: the trial caps of the §3.2 table (1200, 500, 600, 400, 1200), `None` for `unknown`.
+2. `voice_runtime/turn_shadow.py`: for each pair (caller episode, audible generation) the ledger emits exactly one `interrupt_decision` record when the pair ends (the episode closed and its lookback passed, or the generation ended, or the call ended), with:
+   - `legacy`: `accept` with its time and the `barge_in_confirmed` reason when one was read, else `none`; plus whether a provisional pause and a resume were seen.
+   - `candidate`: `accept` with its time, `vetoed`, `expired` (a candidate opened by a relevant word class that did not complete within the cap), or `none`.
+   - `outcome`: `agree_accept`, `agree_continue`, `v2_only_accept`, `legacy_accept_no_veto` (legacy accepted, S did not: by the invariant the candidate follows legacy), `legacy_accept_vetoed`, `late_veto_ignored`.
+   - `turn_mode`, `ask_kind`, the evidence that was `unknown`, and the delay in ms between the two accepts when both exist.
+   A legacy accept is never delayed in the record: its time is the time of the frame.
+3. No change to `voice_runtime/brain.py`, to the pipeline topology or to any existing test; the tests of Steps 4a and earlier pass unchanged. Legacy calls build none of this.
+
+**Tests: new file `tests/unit/test_turn_decisions.py`.** Feed the ledger scripted observations with explicit times; no sleeps.
+
+1. For each of the five turn modes: legacy accept at `t`, veto result arriving at `t+1 ms` gives `late_veto_ignored` with the accept at `t`; the same veto available at `t` gives `legacy_accept_vetoed`.
+2. Flux, default inputs: one final `rukiye` (class `attention` from a context stub), a matched provider speech span, an audible generation, no legacy accept gives `v2_only_accept`. With a positive echo veto on the same span: `vetoed`, no accept. With no speech span: `none`.
+3. Local Silero path: a short final `nahi` with class `answer` 1.9 s after VAD stop gives a candidate accept; at 2.1 s it gives none. An acknowledgment during an explanation (class `None`) gives `agree_continue`.
+4. Cap: a candidate opened by an interim with a relevant class that completes one tick before the cap is `accept`, one tick after is `expired`, per mode. Duplicate interims do not extend it.
+5. One record per pair: three finals in one episode give one `interrupt_decision`. A new episode against the same generation gives a second record.
+6. Unknown evidence: no episode span, or an unknown turn mode, gives `candidate: none` with the missing term listed, and the legacy outcome is recorded unchanged.
+7. Purity: `turn_decisions.py` imports nothing from `pipecat` or `voice_runtime.brain`, and contains none of the calls on the deny list of Step 4a test 5.
+8. A new test in `tests/unit/test_turn_shadow.py` that reuses the replay helper of Step 4a test 6 with the one-word final `stop` during the bot's reply (adding tests to that file is allowed; you may give `_replay` one parameter for the caller's second utterance, defaulting to the current one; `test_assembled_exchange_has_identical_output_and_recorder_events` keeps its exchange and assertions): output frames and recorder events are still identical under `legacy` and `shadow`, the recorder's event list is not written by shadow, and the sink holds one `interrupt_decision`.
+
+**Run and report.** Not `tests/integration/test_tts_router.py`: two of its tests fail on the branch base already (see the Step 4a review). The new file, `tests/unit/test_turn_shadow.py`, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_pipecat_112_followups.py` (it reads the source of `voice_runtime/pipeline.py`), `tests/unit/test_barge_in_short_finals.py`, `tests/unit/test_confirmed_barge_in_trailing_final.py`, `tests/unit/test_deepgram_flux_stt.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -986,6 +1023,8 @@ The named SDK frame classes in §3.1 exist in Pipecat 1.13.0. `STTFinalMissingFr
 
 The Step 4a implementation and report are local, unstaged and uncommitted on `turn-ownership-audio-quality`.
 
+**Changes after the first review.** Restored `observers=[TurnLatencyBreakdownObserver(recorder)] + shadow_observers` in `build_voice_pipeline`. The breakdown observer is first in every mode. The shadow observer follows only when shadow construction succeeds. `env/bin/python -m pytest tests/unit/test_pipecat_112_followups.py tests/unit/test_turn_shadow.py tests/unit/test_opening_flow_prewarm.py tests/unit/test_core_ratchet.py -q` passed all 40 tests, including the source assertion and assembled replay, with three dependency deprecation warnings.
+
 ### Step 4a: review (Claude), first round
 
 **CHANGES REQUESTED, one correction.** The block on the two router integration tests is resolved by the reviewer: they fail the same way (`assert 2 == 1`) on a clean copy of the branch base `12862fa6`, they never call `build_voice_pipeline`, and the warm spare socket that causes the second connection came with `bbdd85be` (2026-10-23) while the test file was last changed on 2026-10-13. That is a pre-existing finding for the owner and does not hold this step.
@@ -995,3 +1034,18 @@ The Step 4a implementation and report are local, unstaged and uncommitted on `tu
 **Everything else is accepted** (details in the approval once the correction is in): 70 passed in the step's set besides the two pre-existing router failures; four `--check` commands byte-identical with and without `TURN_POLICY=shadow`; `brain.py` untouched; the assembled replay matches frame for frame and event for event. Integration suite on this tree: 11 failed, 1,064 passed, 26 skipped. Ten of the eleven fail the same way on the clean branch base (two in `test_tts_router.py`, five in `test_orchestration_model_selection.py`, one each in `test_delivery_pause.py`, `test_production_init.py` and `test_tenant_api_token.py`). The eleventh, `test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions`, passed once and failed once when I ran it alone twice on this tree: flaky, and in code this plan does not touch.
 
 **For the second round.** Change only what the correction needs, add a short "Changes after the first review" paragraph to your Step 4a report with the commands rerun, set the row to `READY FOR REVIEW` and stop.
+
+### Step 4a: review (Claude), second round
+
+**APPROVED.** The correction of the first round is in: `voice_runtime/pipeline.py` keeps `observers=[TurnLatencyBreakdownObserver(recorder)]` and adds the shadow observer after it, and `tests/unit/test_pipecat_112_followups.py` passes unchanged. Commits `f07d2b75` (admission: `shadow` accepted, turn mode in the record, the one authorized test-case removal) and `3b3a3753` (observer, context reader, sink, tests).
+
+- **Why the block does not hold the step.** The two failing tests in `tests/integration/test_tts_router.py` (`test_turn_streams_audio_in_order_and_stops`, `test_per_language_provider_switch_reuses_connections`) fail the same way, `assert 2 == 1`, on a clean copy of the branch base `12862fa6` and of `0e3e382d` (both run by me with `git archive`, the working tree untouched). They build `StreamingTTSRouter` directly and never call `build_voice_pipeline`. The warm spare socket that makes the second connection came with `bbdd85be` (2026-10-23, "TTS: warm spare socket after a barge-in cancel; connect at start-up"); the test file was last changed on 2026-10-13. The full two-phase check covers `tests/unit` and `tests/golden`, not `tests/integration`, which is why nobody saw it. It is a pre-existing finding for the owner, outside this plan: nothing here changes those tests or the provider. Codex was right to stop under rule 9; the failure is not caused by this step.
+- **Integration suite, this tree against a clean copy of the branch base:** 11 failed, 1,064 passed, 26 skipped. Ten of the eleven fail the same way on the clean branch base (two in `test_tts_router.py`, five in `test_orchestration_model_selection.py`, one each in `test_delivery_pause.py`, `test_production_init.py` and `test_tenant_api_token.py`). The eleventh, `test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions`, passed once and failed once when I ran it alone twice on this tree: flaky, in code this plan does not touch. All eleven are pre-existing findings for the owner.
+- I ran the step's test set: 70 passed and the 2 failures above. Four `--check` commands byte-identical under the default and under `TURN_POLICY=shadow`. `git diff --stat 12862fa6 -- voice_runtime/brain.py` prints nothing.
+- **Full two-phase check:** before the correction, ordinary phase 10,984 passed, 4 skipped, 1 failed (the test above) and timing phase 192 passed; after the correction, ordinary phase running on a clean copy of commit `3b3a3753` alongside Step 4b (the owner asked to continue); its result goes into the Step 4b review. The timing phase was not rerun: the correction changes only how the observer list is written, and the observers under legacy are the same objects in the same order. The targeted rerun after the correction: 75 passed (the source-pinning test included), and the four `--check` commands byte-identical under both policies.
+- **Design facts confirmed in the pinned Pipecat.** `pipecat/pipeline/worker_observer.py` queues each push per observer and the observer's own task handles it, so shadow is never on the frame path; with `observe_every_push=False` only first pushes arrive. The cost on the frame path is one queue `put` per first push of every frame; Step 4e measures it.
+- **Strongest evidence so far:** the assembled replay drives the production worker on the golden suite's virtual loop and compares every output frame (type and all attributes, audio bytes included) and every recorder event between legacy and shadow; they are identical, and shadow records the interruption joined to the second audible generation.
+- Accepted beyond the text: `tts_stop` records (a synthesis fence; only bot speaking edges open or close a generation); a `shadow` request that meets a settings-parity mismatch falls back to legacy (conservative, and parity never failed on the stored shapes).
+- **Carried into Step 4b as item 0:** joins and decisions use the push time (`Observation.timestamp`), not the time the observer task handles the frame; the 4a ledger tests feed equal values for both, so they pass unchanged.
+- Noted for Step 4e, no change now: the ledger keeps every watched frame id for the call (`_seen`); only broadcast pairs repeat, so a short window would do. Measure before changing.
+- Step 4b text added above (written after this review, against the code as built).
