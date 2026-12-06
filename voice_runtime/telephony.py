@@ -997,6 +997,11 @@ class FillerSafeSerializer(FrameSerializer):
         return await self.delegate.deserialize(data)
 
 
+def has_termination_owner(provider: str) -> bool:
+    """Whether this build has a PSTN call-end owner for the provider."""
+    return provider in ("freeswitch", "exotel", "vaani")
+
+
 def build_media_serializer(
     provider: str,
     *,

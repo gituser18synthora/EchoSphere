@@ -361,6 +361,11 @@ async def _run_call(
             await _close_websocket(websocket, code=4403, reason="call not permitted")
             return
 
+        from voice_runtime.telephony import has_termination_owner
+
+        if not has_termination_owner(telephony_provider):
+            recorder.add_event("telephony_termination_unowned", provider=telephony_provider)
+
     def _on_guardrail_hit(hit) -> None:
         recorder.add_event(
             "guardrail_trigger",
