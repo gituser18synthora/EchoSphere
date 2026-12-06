@@ -1,6 +1,10 @@
 """Media stream handshakes through the production serializer factory."""
 
+import json
+from unittest.mock import AsyncMock
+
 import pytest
+from pipecat.frames.frames import CancelFrame, EndFrame, InterruptionFrame
 from pipecat.serializers.exotel import ExotelFrameSerializer
 from pipecat.serializers.plivo import PlivoFrameSerializer
 from pipecat.serializers.telnyx import TelnyxFrameSerializer
@@ -51,7 +55,6 @@ def test_stream_start_requires_provider_identifier(provider, missing_field):
     assert exc.value.status_code == 400
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1a: media-only construction")
 def test_twilio_constructs_media_only_serializer():
     serializer = build_media_serializer(
         "twilio", start_message={"start": {"streamSid": "test-stream", "callSid": "test-call"}},
@@ -61,7 +64,6 @@ def test_twilio_constructs_media_only_serializer():
     assert serializer.delegate._params.auto_hang_up is False
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1a: media-only construction")
 def test_plivo_constructs_media_only_serializer():
     serializer = build_media_serializer(
         "plivo", start_message={"start": {"streamId": "test-stream", "callId": "test-call"}},
@@ -71,7 +73,6 @@ def test_plivo_constructs_media_only_serializer():
     assert serializer.delegate._params.auto_hang_up is False
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1a: media-only construction")
 def test_telnyx_constructs_media_only_serializer_with_both_encodings():
     start = {
         "stream_id": "test-stream",
@@ -85,3 +86,28 @@ def test_telnyx_constructs_media_only_serializer_with_both_encodings():
     assert params.auto_hang_up is False
     assert params.outbound_encoding == "PCMA"
     assert params.inbound_encoding == "PCMA"
+
+
+def test_telnyx_defaults_to_pcmu_in_both_directions():
+    serializer = build_media_serializer("telnyx", start_message={"start": {"stream_id": "test-stream"}})
+    params = serializer.delegate._params
+    assert params.outbound_encoding == "PCMU"
+    assert params.inbound_encoding == "PCMU"
+
+
+@pytest.mark.parametrize(("provider", "start", "expected_clear"), [
+    ("twilio", {"streamSid": "s", "callSid": "c"}, {"event": "clear", "streamSid": "s"}),
+    ("plivo", {"streamId": "s", "callId": "c"}, {"event": "clearAudio", "streamId": "s"}),
+    ("telnyx", {"stream_id": "s", "call_control_id": "c"}, {"event": "clear"}),
+])
+async def test_media_only_serializer_clears_playback_without_hanging_up(
+    monkeypatch, provider, start, expected_clear,
+):
+    serializer = build_media_serializer(provider, start_message={"start": start})
+    hang_up = AsyncMock()
+    monkeypatch.setattr(serializer.delegate, "_hang_up_call", hang_up)
+
+    assert json.loads(await serializer.serialize(InterruptionFrame())) == expected_clear
+    for frame in (EndFrame(), CancelFrame(), EndFrame()):
+        assert await serializer.serialize(frame) is None
+    hang_up.assert_not_called()

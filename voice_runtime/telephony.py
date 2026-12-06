@@ -1030,6 +1030,7 @@ def build_media_serializer(
         return FillerSafeSerializer(TwilioFrameSerializer(
             stream_sid=stream_sid,
             call_sid=start.get("callSid"),
+            params=TwilioFrameSerializer.InputParams(auto_hang_up=False),
         ))
     if provider == "telnyx":
         from pipecat.serializers.telnyx import TelnyxFrameSerializer
@@ -1038,10 +1039,13 @@ def build_media_serializer(
         stream_id = start.get("stream_id") or (start_message or {}).get("stream_id")
         if not stream_id:
             raise ApiError("Telnyx stream start message missing stream_id", 400)
+        encoding = start.get("media_format", {}).get("encoding", "PCMU")
         return FillerSafeSerializer(TelnyxFrameSerializer(
             stream_id=stream_id,
             call_control_id=start.get("call_control_id"),
-            outbound_encoding=start.get("media_format", {}).get("encoding", "PCMU"),
+            outbound_encoding=encoding,
+            inbound_encoding=encoding,
+            params=TelnyxFrameSerializer.InputParams(auto_hang_up=False),
         ))
     if provider == "plivo":
         from pipecat.serializers.plivo import PlivoFrameSerializer
@@ -1050,7 +1054,11 @@ def build_media_serializer(
         stream_id = start.get("streamId") or (start_message or {}).get("streamId")
         if not stream_id:
             raise ApiError("Plivo stream start message missing streamId", 400)
-        return FillerSafeSerializer(PlivoFrameSerializer(stream_id=stream_id, call_id=start.get("callId")))
+        return FillerSafeSerializer(PlivoFrameSerializer(
+            stream_id=stream_id,
+            call_id=start.get("callId"),
+            params=PlivoFrameSerializer.InputParams(auto_hang_up=False),
+        ))
     if provider == "exotel":
         from pipecat.serializers.exotel import ExotelFrameSerializer
 
