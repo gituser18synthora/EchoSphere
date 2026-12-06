@@ -344,7 +344,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4a | APPROVED | `f07d2b75`, `3b3a3753` | Claude, 2026-12-06 |
 | 4b | APPROVED | `64aef15e` | Claude, 2026-12-06 |
 | 4c | APPROVED | `6d8e1760` | Claude, 2026-12-06 |
-| 4d | CHANGES REQUESTED | — | — |
+| 4d | APPROVED | `65733781` | Claude, 2026-12-06 |
 | 4e | TODO | — | — |
 | 5 | TODO | — | — |
 | 6a | TODO | — | — |
@@ -830,6 +830,31 @@ Plus guidance: one failure gives `single_failure`; two failures in three attempt
 
 **Run and report.** `tests/unit/test_turn_decisions.py`, `tests/unit/test_turn_shadow.py`, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_pipecat_112_followups.py`, `tests/unit/test_brain_unheard_reply.py`, `tests/unit/test_demo_call_runtime_regressions.py`, `tests/unit/test_playback_duck.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, and `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing).
 
+### Step 4e: text
+
+**Purpose.** Three local deliverables that Step 5 reads: (1) the event-loop gate of §7.1 (does shadow cost event-loop time); (2) a shadow report over the scripted scenarios of Steps 4a to 4d; (3) a text-free shadow summary saved with the call at its end, so that a later shadow run on a real line leaves evidence. Running shadow on any real line is not part of this plan: it is a configuration change on a server and needs the owner's approval.
+
+**Facts checked in the code.** Observers run in their own task (`pipecat/pipeline/worker_observer.py`); each one's queue is `worker._observer._proxies[observer].queue`, an `asyncio.Queue`. At cleanup Pipecat cancels each observer's task without draining its queue (`WorkerObserver.cleanup`, `cancel_task(proxy.task)`), so the last frames of a call, `EndFrame` included, can go unobserved. `SessionRecorder.finalize` runs exactly once (`_finalized`). The production load test of 2026-12-03 found that one gateway process carries about five calls on its event loop. The recorder persists `self.events` from `SessionRecorder.finalize` (`voice_runtime/recording.py`, the payload built after line 339).
+
+**Do.**
+
+1. New script `scripts/turn_shadow_loop_lag.py`. Not a test: §7.1 runs it apart from the suites.
+   - Build N assembled pipelines in one process with the mock LLM and TTS, as `tests/unit/test_turn_shadow.py:build` does, each with its own recorder, on the real event loop.
+   - Drive each with the exchange of `_replay` plus 20 ms `InputAudioRawFrame`s of synthetic 16 kHz PCM for the whole run, at real pace, with staggered starts.
+   - Every 10 ms sample the loop lag (`max(0, actual − scheduled)` in ms) and the depth of each shadow observer's queue.
+   - Run the order legacy, shadow, shadow, legacy for N = 1, 5 and 8, each for `--seconds` (default 60).
+   - Write `docs/turn_shadow/loop_lag.json` and a short `docs/turn_shadow/loop_lag.md`: per policy and N the sample count, p50, p95, p99 and maximum lag, process CPU seconds (`resource.getrusage`), maximum RSS, maximum observer queue depth, sink drops and errors, and the spread between the two runs of the same policy. Verdict per N: `no_worse` when the shadow p99 is at most the legacy p99 plus the larger same-policy spread, otherwise `worse`; with fewer than 1,000 samples per run, `inconclusive`.
+2. New script `scripts/turn_shadow_report.py`. Run the scripted scenarios under shadow (the assembled replays of `tests/unit/test_turn_shadow.py` and the ledger traces of `tests/unit/test_turn_decisions.py`, imported, not changed) and write `docs/turn_shadow/report.json` and `docs/turn_shadow/report.md`: per turn mode, the counts of each `interrupt_decision` outcome, `end_of_thought` relation and reason, `recovery_decision` outcome (the known cost `legacy_redelivers_candidate_prompts` on its own line) and `guidance_opportunity` decision; unknown terms by frequency; the observer's queue delay per call (receipt time minus push time, minus its minimum over the call), p50, p95 and maximum; sink drops and errors. The report says plainly that every input is scripted or synthetic and that no real call was observed.
+3. `voice_runtime/recording.py:SessionRecorder.finalize`: before the payload is built, when `self.turn_shadow` is set, append one event `turn_shadow_summary` with the sink's `counts()`, `dropped`, `errors`, `terminal_seen` and `open_comparisons` (two fields the observer keeps on the sink after every observation: whether the ledger has seen `terminal`, and how many comparisons it still holds open), and its decision records only (`interrupt_decision`, `end_of_thought`, `recovery_decision`, `guidance_opportunity`), at most 500, the oldest dropped first and counted. Convert every value to plain JSON (dataclasses through `dataclasses.asdict`). Guard the whole addition: an exception is logged with a fixed message and `finalize` continues exactly as before. Under legacy nothing is added.
+4. No change to `voice_runtime/brain.py`, the pipeline topology or any existing test; adding tests to the turn test files is allowed.
+
+**Tests.**
+1. New file `tests/unit/test_turn_shadow_summary.py`: `finalize` with a sink gives exactly one `turn_shadow_summary` that `json.dumps` accepts, holds at most 500 decision records and contains neither a scripted final's text nor the joined turn text; a sink whose ledger never saw `terminal` reports `terminal_seen` false and its open comparisons; `finalize` without a sink adds no such event; a sink whose `counts()` raises leaves `finalize`'s payload as it is without the event, and logs once.
+2. A smoke test of each script with tiny parameters (`--seconds 2`, N = 1) that checks only the shape of the output, marked `timing` because the loop-lag script uses real time.
+3. Run both scripts once at their defaults and commit their outputs under `docs/turn_shadow/` as evidence; Claude reruns the loop-lag script alone on the machine in the review.
+
+**Run and report.** The new and the turn test files, `tests/unit/test_pipecat_112_followups.py`, every test that reads `voice_runtime/recording.py` (rule 6), the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing), and the two scripts' outputs.
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -1228,6 +1253,8 @@ The changes are local, unstaged and uncommitted. The full two-phase check belong
 
 The rule 6 source-reader search identified the AST checks in both turn test files. All 37 previously existing test functions in those files match their HEAD syntax trees. The changes are unstaged and uncommitted. Claude's full two-phase check remains the review gate.
 
+**Changes after the first review.** In `voice_runtime/turn_shadow.py`, each generation now inherits the recorder cursor held before reading the most recent caller-turn stop's event slice. Its first legacy accept freezes the tool result, including events first read on that accept. The four review fixtures in `tests/unit/test_turn_decisions.py` failed before the correction and passed afterward. They verify that the turn's own tool survives an orchestration marker and filler generation, a previous turn's tool is excluded, the accept slice counts, and greeting attribution stays unknown. The docket outcomes are preserved. The eight-file pytest command above passed 262 tests with the same four warnings. `env/bin/python -m pytest tests/golden -q` passed 2,674 tests. All four recorder `--check` commands were byte-identical under default and shadow. `git diff --stat 12862fa6 -- voice_runtime/brain.py` printed nothing.
+
 ### Step 4d: review (Claude), first round
 
 **CHANGES REQUESTED, one correction, caused by the reviewer's text.**
@@ -1245,3 +1272,14 @@ The `cv_c337303f00bb` cases keep their expected outcomes.
 **Everything else is accepted** (details in the approval once the correction is in). Only the `_replay` signature and one moved line left the existing test files, and the old path is unchanged. `critical_statement`, `recovery_candidate`, `rejection_class` and `guidance_decision` match the text. The notice path additionally requires the existing `bot_reply_resumed_after_announcement` event (`voice_runtime/brain.py` line 6007), which is a good guard. `stt_segment_rejected` keeps only a reason that matches the machine-code pattern, never its text.
 
 **For the second round.** Change only what the correction needs. Add a short "Changes after the first review" paragraph to your Step 4d report with the commands rerun, set the row to `READY FOR REVIEW` and stop.
+
+### Step 4d: review (Claude), second round
+
+**APPROVED.** Commit `65733781` (recovery and guidance rules, ledger, observer, tests).
+
+- The correction is in. A generation inherits the event cursor noted at the last `user_turn` stop before its `generation_open` (taken before that observation's slice is read). Tool events are tracked by their index in the recorder's event list, and the first legacy accept compares the latest tool index with that cursor after the accept's own slice has been scanned. The greeting stays `unknown`. The four fixtures failed before the correction and pass after it, and the `cv_c337303f00bb` outcomes are unchanged.
+- I ran the report's command: 262 passed. Four `--check` commands byte-identical under the default and under `TURN_POLICY=shadow`. `brain.py` untouched. Only the `_replay` signature and one moved line left the existing test files.
+- **Full two-phase check on the tree with Step 4d, alone on the machine:** ordinary phase 11,117 passed, 4 skipped in 17 min 14 s (41 more than after Step 4c: the new cases); timing phase 192 passed in 5 min 9 s.
+- Accepted limits, stated in the report: event times are `read_at_push`; `clarify` and `wf_repeat` stay `unknown`; a simulated guidance delivery stands for what the trial would schedule; the opt-out is a ledger input that defaults to false, and no tenant setting exists yet; the new assembled fixture turns Smart Turn off under both selectors to keep model inference off the virtual clock.
+- Noted for Step 5: the brain records `orchestration_turn` after the turn's LLM stream, so it can arrive after a later caller episode has started. Guidance therefore relies mainly on `stt_segment_appended` for "understood", and on the global clearing of the streak at each `orchestration_turn`.
+- Step 4e text added above. It adds a text-free `turn_shadow_summary` event at the end of a call, with `terminal_seen` and the open comparisons, because Pipecat cancels an observer's task at cleanup without draining its queue (`WorkerObserver.cleanup`).
