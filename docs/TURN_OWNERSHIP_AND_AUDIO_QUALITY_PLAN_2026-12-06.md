@@ -337,11 +337,15 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | Step | Status | Commits | Reviewed |
 | --- | --- | --- | --- |
 | 0 | APPROVED | `53004a1d` | Claude, 2026-12-06 |
-| 1a | TODO | — | — |
+| 1a | APPROVED | `ecb1626a`, `f764322a` | Claude, 2026-12-06 |
 | 1b | TODO | — | — |
 | 2 | TODO | — | — |
 | 3 | TODO | — | — |
-| 4 | TODO | — | — |
+| 4a | TODO | — | — |
+| 4b | TODO | — | — |
+| 4c | TODO | — | — |
+| 4d | TODO | — | — |
+| 4e | TODO | — | — |
 | 5 | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
@@ -593,6 +597,7 @@ Tests only. No runtime file changes.
 2. In `build_voice_pipeline`, where `provider_owns_turns` is set for Sarvam realtime `vad` (lines 1102 to 1112 at `12862fa6`): do not set it. Instead remember that `vad` was requested, pass `realtime_endpointing="manual"` to `build_stt_service`, and after the service is built record one event `stt_realtime_endpointing_fallback` with `requested="vad"`, `effective="manual"`, `reason="native_vad_not_qualified"`. The rest of the function then builds the ordinary manual topology (local Silero, local strategies). Deepgram is untouched.
 3. Do not change `voice_runtime/sarvam_realtime_stt.py`.
 4. Remove the Step 0 `xfail` marker. Add one test that a `manual` request records no fallback event and one that a Deepgram bot still gets `ExternalUserTurnStrategies`.
+5. Correction from the Step 1a review, docstring only, no behavior change: in `voice_runtime/telephony.py:has_termination_owner` replace the docstring by: `"""False for the providers whose SDK hang-up this build switches off and does not replace (Twilio, Plivo, Telnyx). FreeSWITCH legs are ended by the host (hangup_channel_soon). Exotel and Vaani end the leg on their side when the media stream stops; this build has not changed or verified that."""`
 
 **Run and report.** The admission test file, `tests/unit/test_sarvam_realtime_stt.py`, `tests/unit/test_sarvam_realtime_echo_guard.py`, `tests/unit/test_deepgram_flux_stt.py`, `tests/unit/test_voice_pipeline_stt_config.py`, the four `--check` commands, the ratchet test.
 
@@ -630,6 +635,94 @@ Tests only. No runtime file changes.
 8. Snapshot: `ResolvedBotConfig.from_json(config.to_json())` keeps `turn_detection_profile`; JSON without that key loads with `{}`. Writing to `admission.turn` raises; changing the config's profile dict after admission does not change the admission.
 
 **Run and report.** The new file, `tests/unit/test_tenant_turn_detection.py`, `tests/unit/test_delivery_tuning.py`, `tests/unit/test_sarvam_native_vad_admission.py`, `tests/unit/test_identity_reask_before_entry.py`, `tests/unit/test_opening_flow_prewarm.py`, the four `--check` commands, the ratchet test, and `env/bin/python -m pytest tests/golden -q`. Report the exact key-set coverage of test 1.
+
+### Step 3: text
+
+**Purpose.** A seam that lets a state-changing tool call be reserved before it is sent, so that two dispatches of one logical operation cannot both act. It is opt-in and nothing in production opts in during this step: `get_tool_executor()` keeps building an executor without a store, and with no store `ToolExecutor.execute` runs today's code path unchanged. Wiring a caller to the seam, and any real store, belong to the Step 5 addendum and the §8 owner decision.
+
+**Facts checked in the code (12862fa6).** `ToolExecutor.execute` reads the idempotency record, sends, then writes the record only on success (`shared/orchestration/tool_executor.py` lines 363 to 412): two concurrent calls both pass the read. `_request` re-sends after status 0, 502 or 504 when the connection has `retries`, also for a state-changing tool. `shared/safe_http.fetch_json` returns status 0 for a refused URL, a connect failure and a timeout alike, so status 0 does not say whether the request left.
+
+**Do.**
+
+1. New file `shared/orchestration/operation_reservations.py`.
+   - States: `reserved`, `sent`, `succeeded`, `failed`, `unknown`.
+   - `ReservationStore` protocol, all methods async: `reserve(key, owner)` creates the record in state `reserved` if there is none, or if the existing one is `failed`, and says whether this call created it; otherwise it returns the existing record untouched. `mark_sent(key, owner)`. `complete(key, owner, state, payload=None)`. `release(key, owner)` removes a record that is still `reserved` and owned by `owner`. `reconcile(key, state, payload=None)` moves an `unknown` or `sent` record to `succeeded` or `failed` (for a future reconciler; nothing calls it in this step except tests).
+   - `InMemoryReservationStore`: the implementation for tests and offline harnesses. No Redis, no database.
+   - `reservation_key(tenant_id, session_id, connection_id, operation_id, args)`: `toolop:{tenant}:{session}:{connection}:{operation}` where the operation part is `operation_id` when given, else the same 24-character argument digest the executor computes today.
+2. `shared/orchestration/tool_executor.py`.
+   - `ToolExecutor.__init__(self, reservations=None)`. `execute` gets one new keyword, `operation_id: str | None = None`. `_request` gets one new keyword, `single_attempt: bool = False`.
+   - With `reservations is None` nothing changes, including the Redis idempotency read and write and the retry loop.
+   - With a store, for a state-changing connection with a `session_id`, and only after the permission, guardrail, verification, argument-validation and mock branches (a denied, invalid or mocked call never touches the store), replace the idempotency block by:
+     1. `reserve`. If the store raises: return `ToolResult(ok=False, status="deferred", error="This action could not be reserved.")` and send nothing.
+     2. Existing record `succeeded`: return the stored result with `status="duplicate"`, same shape as today's replay. Existing record `reserved`, `sent` or `unknown`: return `ToolResult(ok=False, status="pending", ...)` with the state in the trace, and send nothing.
+     3. Own record: `mark_sent`, then `_request(..., single_attempt=True)` (one send, no re-send after 0, 502 or 504).
+     4. Complete it: `succeeded` with `ok`, `data`, `mapped` on success. `unknown` when no reliable answer came back (response `None`, status 0, 502 or 504). `failed` for any other response that is not a success. The result returned to this caller is built exactly as today.
+     5. If the call is cancelled or raises before `mark_sent` returned, `release` the reservation (shielded from the cancellation). After `mark_sent` returned never release: the record stays `sent`.
+     6. If `complete` raises, log it and still return the real result. The record stays `sent`.
+   - Do not call `_idempotency_get` or `_idempotency_put` on this path.
+3. No change to `voice_runtime/`, to `shared/orchestration/workflow_engine.py`, or to any existing test. `tests/unit/test_tool_executor.py` and `tests/unit/test_guardrail_engine.py` pass unchanged.
+
+**Tests: new file `tests/unit/test_tool_reservations.py`.** Patch `_load_connection_sync` and `_request` the way `tests/unit/test_tool_executor.py` does (the fake `_request` of the new file accepts `single_attempt`). Count sends. For test 4 patch `shared.safe_http.fetch_json` instead, so that the real `_request` loop runs.
+
+1. Legacy witness, no store: two concurrent `execute` calls of one state-changing tool with the same arguments both send (2 sends). This documents the race and must keep passing.
+2. With the store, the same two concurrent calls: 1 send, one result `ok`, the other `pending`. A third call afterwards: `duplicate` with the same `data` and `mapped`, still 1 send.
+3. Lost result: the store's `complete` raises. The caller gets its `ok` result, the next call gets `pending`, 1 send.
+4. No answer: status 0 with `retries=2` gives 1 send and state `unknown`; the next call gets `pending`. The same for 502 and for 504.
+5. Definite failure: HTTP 400 gives state `failed`; the next call sends again (2 sends in total).
+6. Cancellation before send (the store's `mark_sent` blocks, the task is cancelled): the record is gone and a later call sends once. Cancellation while `_request` is in flight: state `sent`, the later call gets `pending`, 1 send.
+7. Store failure on `reserve`: `deferred`, 0 sends.
+8. Identity: two different `operation_id` values with identical arguments send twice. The same `operation_id` in two sessions, and in two tenants, are independent. Without `operation_id`, different arguments are independent and identical arguments are one operation.
+9. Not touched: a tool that is not state-changing, a mocked result, a denied call and invalid arguments leave the store empty.
+10. Reconcile: an `unknown` record reconciled to `succeeded` with a payload makes the next call a `duplicate`; reconciled to `failed`, the next call sends.
+11. `get_tool_executor()` returns an executor whose store is `None`.
+
+**Run and report.** The new file, `tests/unit/test_tool_executor.py`, `tests/unit/test_guardrail_engine.py`, the four `--check` commands, the ratchet test, `env/bin/python -m pytest tests/golden -q`.
+
+### Step 4: split
+
+Step 4 is too large for one review. It is done as five steps, each with its own board row. The §6 row "4" describes the whole; these texts say what each part delivers. The texts of 4b to 4e are written after 4a is approved, because they build on its interfaces.
+
+- **4a** observation feed, read-only brain context, ledger of what legacy did. No candidate decision yet.
+- **4b** interruption candidate (rule S and the veto slot of §3.2) for the five STT paths, with the clock fixtures.
+- **4c** end-of-thought candidate (§3.5 deadlines by ask kind, trusted cadence).
+- **4d** delivery mirror, the four recovery traces of §3.4, guidance scheduling of §5, all as records only.
+- **4e** event-loop gate of §7.1 and the shadow report that Step 5 reads.
+
+### Step 4a: text
+
+**Purpose.** Under `turn_policy=shadow` a call gets a passive observer that sees the frames at the turn seam, joins them into caller episodes and bot generations, and records what the legacy path did. It decides nothing and can do nothing: it holds no transport, no worker, no task handle and no recorder writer. Under `legacy` nothing is built and the call is byte-identical to today. Zero lines of `voice_runtime/brain.py` change.
+
+**Facts checked in the code.** Pipecat 1.13 observers (`pipecat/observers/base_observer.py`) receive `on_push_frame(FramePushed)` with `source`, `destination`, `frame`, `direction`, `timestamp` and `first_push`, without being in the frame path; `build_voice_pipeline` already passes `observers=[TurnLatencyBreakdownObserver(recorder)]`. `ConversationBrain._short_barge_in_context(text)` is documented as "no routing or state mutation" and is already read by the assembly (`short_final_context=`). `ConversationBrain._pending_ask()` returns a frozen `PendingAsk`.
+
+**Do.**
+
+1. `voice_runtime/channel_profiles.py`: accept `shadow` as a policy. Add a pure function `turn_mode_for(stt_provider, realtime, endpointing_effective, segmented)` that returns one of `local_legacy_sarvam`, `local_sarvam_realtime_manual`, `sarvam_realtime_native_vad`, `deepgram_flux`, `segmented`, or `unknown`. Add `turn_mode` to `AdmissionSettings` and to the fingerprint.
+2. New file `voice_runtime/turn_context.py`: `BrainTurnContext(brain)` with one method, `snapshot(text=None)`, returning a frozen `TurnContextSnapshot`: `closing`, `bot_speaking`, `reply_audio_started`, `identifier_capture_active`, `ask_kind` (the kind of `brain._pending_ask()`, mapped to the eight kinds of §3.5: a paused workflow ask with hub options is `hub`; anything unrecognised is `none`), `ask_presented` (a question is pending), `reply_marker`, `open_turn_has_text`, `workflow_side_effects`, `short_word_class` (the result of `brain._short_barge_in_context(text)` when `text` is given, else `None`), and `unknown`: the names of the fields whose read raised. Every read is guarded on its own; `snapshot` never raises. The file assigns nothing on the brain, deletes nothing, and calls only `_pending_ask` and `_short_barge_in_context`.
+3. New file `voice_runtime/turn_shadow.py`.
+   - `ShadowSink`: a bounded `deque` of records (4,000 per call) with a `dropped` count and a `counts()` summary. In memory only.
+   - `ShadowLedger`: a pure reducer. Input: observations (`kind`, pipeline timestamp, `time.monotonic_ns()` at receipt, direction, frame id, and for transcripts the word count, a 12-character SHA-256 prefix of the text and the context snapshot). Never the text itself. It keeps a caller-episode counter and a bot-generation counter and emits records:
+     - `episode_open` / `episode_close` from local VAD start and stop frames, user started and stopped speaking frames, and provider proposal frames, with the source of each boundary.
+     - `generation_open` / `generation_close` from bot started and stopped speaking frames.
+     - `legacy_accept` for an `InterruptionFrame`, joined to the open or just-closed episode and to the generation that was audible, or `unknown` for either.
+     - `final`, `interim` and `final_missing` (`STTFinalMissingFrame`), joined to the open episode, or to one closed at most 2 s earlier (the lookback of `voice_runtime/barge_in.py:_SHORT_FINAL_VAD_LOOKBACK_S`, imported, not copied), else `unknown`; with `bot_audible` and the `short_word_class` of the snapshot.
+     - `terminal` for end and cancel frames.
+     A frame is counted once however many processors push it (use `first_push` and the frame id).
+   - `ShadowTurnObserver(BaseObserver)`: built from a context reader (a callable), a ledger and a sink, nothing else. `on_push_frame` returns at once for any frame type that is not in its table of watched types (one dict lookup on `type(frame)`), so audio frames cost one lookup. It never copies audio in this step. Any exception inside it is caught, counted on the sink and never raised.
+   - Before using a frame class, confirm it exists in the pinned Pipecat. List in the report the frame classes watched per STT path and any class named in §3.1 that does not exist.
+4. `voice_runtime/recording.py`: in `SessionRecorder.__init__` add `self.turn_shadow = None`.
+5. `voice_runtime/pipeline.py:build_voice_pipeline`: when `recorder.turn_admission.policy == "shadow"`, build the context, ledger, sink and observer after the brain exists, set `recorder.turn_shadow` to the sink, add the observer to the worker's `observers`, and record one event `turn_policy_admitted` with `policy`, `turn_mode` and `fingerprint`. Under `legacy` build none of it: the `observers` list and every processor are as today.
+6. No change to `voice_runtime/brain.py` or to any existing test.
+
+**Tests: new file `tests/unit/test_turn_shadow.py`.**
+
+1. Admission: under `shadow` there is no `turn_policy_fallback`, exactly one `turn_policy_admitted`, and `recorder.turn_shadow` is a `ShadowSink`. Under the default `recorder.turn_shadow is None` and the worker has the same observers as before this step.
+2. Same processors, same order, under both policies.
+3. Ledger, fed observations directly: an interruption during an audible generation with an open episode gives one `legacy_accept` joined to both; a final 1.9 s after the episode closed joins it and one 2.1 s after does not; the same frame id pushed five times gives one record; record 4,001 drops the oldest and counts one drop.
+4. Context: with a stub whose every attribute raises, `snapshot` returns with every field in `unknown`. With the brain that `build_voice_pipeline` returns, 100 snapshots (with and without text) leave `{name: id(value) for name, value in vars(brain).items()}` unchanged, and `ask_kind` is one of the eight kinds.
+5. No effect by construction: parse the source of the two new files and assert that neither contains a call or attribute named `push_frame`, `queue_frame`, `queue_frames`, `broadcast_frame`, `broadcast_interruption`, `create_task`, `add_event`, `flush_event`, `flush_event_soon`, `cancel` or `setattr`, and that `turn_context.py` contains no assignment or deletion whose target is reached through the brain.
+6. Assembled replay: build the real pipeline with the mock LLM and TTS providers and a transport whose output keeps every frame it receives, run it the way `tests/integration/test_tts_router.py` runs a worker, and feed one scripted exchange: bot greeting, caller speech with VAD start, interim, final, VAD stop, a bot reply, an interruption during the reply, call end. Run it once under `legacy` and once under `shadow`. Assert: the ordered frame types and payloads at the output are identical; `recorder.events` are identical in kind and payload apart from `turn_policy_admitted` (ignore the `at` time); the shadow sink holds at least one `legacy_accept`, one `final` and one `generation_open`. If the assembled run cannot be made deterministic with the mock providers, set the step to `BLOCKED` and say what varies: do not weaken the comparison.
+
+**Run and report.** The new file, `tests/unit/test_turn_admission_settings.py`, `tests/unit/test_sarvam_native_vad_admission.py`, `tests/unit/test_identity_reask_before_entry.py`, `tests/unit/test_opening_flow_prewarm.py`, `tests/integration/test_tts_router.py`, the ratchet test, `env/bin/python -m pytest tests/golden -q`, and the four `--check` commands twice: once as they are and once with `TURN_POLICY=shadow` in the environment. Also `git diff --stat 12862fa6 -- voice_runtime/brain.py`, which must print nothing.
 
 ### Step 0: report (Codex)
 
@@ -669,3 +762,35 @@ The brain command also checked `tests/golden/brain/reask_before_entry.json`, SHA
 - Four `--check` commands byte-identical. The four SHA-256 values in the report match the files. Ratchet and the two existing suites: 86 passed. `tests/golden`: 2,674 passed.
 - Accepted as written: the media tests read the SDK serializer's private `_params`. The SDK is pinned (Pipecat 1.13.0) and there is no public accessor. If an upgrade renames it, these tests fail loudly, which is the wanted outcome.
 - The full two-phase check was not run for this step: it adds tests only. It runs in the review of Step 1b, on the tree with Steps 1a and 1b applied.
+
+### Step 1a: report (Codex)
+
+Local branch `turn-ownership-audio-quality`, based on `ecec1134`. All Step 1a changes are unstaged and uncommitted.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Media-only construction and playback control | `voice_runtime/telephony.py:build_media_serializer`, `tests/unit/test_media_serializer_factory.py` | The three Step 0 construction tests now pass as ordinary tests. Each factory result retains `FillerSafeSerializer` and disables SDK auto-hangup. Telnyx uses the start message’s encoding in both directions, tested with PCMA and the PCMU default. On interruption, Twilio emits `clear` with `streamSid`, Plivo emits `clearAudio` with `streamId`, and Telnyx emits `clear`. For each serializer an End, Cancel, End sequence produces zero entries into the SDK hang-up method. |
+| Termination ownership at admission | `voice_runtime/telephony.py:has_termination_owner`, `voice_runtime/app.py:_run_call`, `tests/unit/test_telephony_termination_owner.py` (new) | After the telephony policy check admits the call, its recorder gets one `telephony_termination_unowned` event naming Twilio, Plivo or Telnyx. The test inspects the real recorder and attempts a second connection for the same active session. The retry closes with 4409. The event count is one for each affected provider and zero for FreeSWITCH, Exotel and Vaani. |
+| Step tracking | This plan | Section 6 board row and this report. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_media_serializer_factory.py tests/unit/test_telephony_termination_owner.py tests/unit/test_providers_and_audio.py tests/unit/test_core_ratchet.py -q` | 81 passed, one Pipecat deprecation warning for `AudioContextTTSService`. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical for 300 understanding cases and 15 identity re-ask cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical for 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical for 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical for 232 cases, 7,607,579 bytes. |
+
+The first admission-test run stalled while dispatching the two policy fixtures through the thread pool. The final test supplies both policy reads in memory at that boundary. The runtime still uses its original policy loaders.
+
+Twilio, Plivo and Telnyx still have no PSTN leg termination owner in this build. The local tests verify serialized playback control and the disabled SDK hang-up path. Provider-side call termination remains unverified and subject to the owner decision in §8.
+
+### Step 1a: review (Claude)
+
+**APPROVED.** Commits `ecb1626a` (serializer construction and its tests) and `f764322a` (termination-owner event and its test).
+
+- I ran the report's command: 81 passed. Every telephony-related test under `tests/unit` and `tests/integration` (selected by name: telephony, vaani, freeswitch, exotel, twilio, plivo, telnyx): 248 passed, 1 skipped. Four `--check` commands byte-identical.
+- The diff is what the text asked for: three constructors get `InputParams(auto_hang_up=False)`, Telnyx gets both encodings, one pure function, one event in `_run_call` after the policy check admits the call. No existing test was edited apart from the removal of the three Step 0 markers, which the text orders.
+- One correction, docstring only, handed over with Step 1b: `has_termination_owner` says Exotel and Vaani have a call-end owner "in this build". The code shows a host hang-up only for FreeSWITCH (`voice_runtime/app.py`, `hangup_channel_soon`). Vaani sends one `stop` on the stream and the Exotel serializer has no hang-up; both rely on the provider ending the leg. That was so before this step and is not verified here. The function's result is right for the event (only the three providers whose SDK hang-up was switched off), the wording must not claim more.
+- Accepted as written: `tests/unit/test_telephony_termination_owner.py` replaces `asyncio.to_thread` for the duration of the test to feed the two policy reads from memory. It is restored by `monkeypatch`, and an unexpected third use fails the test's own assertion.
+- Still open, as the plan says in §8: nothing ends the PSTN leg of a Twilio, Plivo or Telnyx call. These three stay unqualified.
