@@ -646,12 +646,12 @@ Tests only. No runtime file changes.
 
 1. New file `shared/orchestration/operation_reservations.py`.
    - States: `reserved`, `sent`, `succeeded`, `failed`, `unknown`.
-   - `ReservationStore` protocol, all methods async: `reserve(key, owner)` creates the record in state `reserved` if there is none, or if the existing one is `failed`, and says whether this call created it; otherwise it returns the existing record untouched. `mark_sent(key, owner)`. `complete(key, owner, state, payload=None)`. `release(key, owner)` removes a record that is still `reserved` and owned by `owner`. `reconcile(key, state, payload=None)` moves an `unknown` or `sent` record to `succeeded` or `failed` (for a future reconciler; nothing calls it in this step except tests).
+   - `ReservationStore` protocol, all methods async: `owner` is a fresh random token per `execute` call. `reserve(key, owner)` creates the record in state `reserved` if there is none, or if the existing one is `failed`, and says whether this call created it; otherwise it returns the existing record untouched. `mark_sent(key, owner)`. `complete(key, owner, state, payload=None)`. `release(key, owner)` removes a record that is still `reserved` and owned by `owner`. `reconcile(key, state, payload=None)` moves an `unknown` or `sent` record to `succeeded` or `failed` (for a future reconciler; nothing calls it in this step except tests).
    - `InMemoryReservationStore`: the implementation for tests and offline harnesses. No Redis, no database.
    - `reservation_key(tenant_id, session_id, connection_id, operation_id, args)`: `toolop:{tenant}:{session}:{connection}:{operation}` where the operation part is `operation_id` when given, else the same 24-character argument digest the executor computes today.
 2. `shared/orchestration/tool_executor.py`.
    - `ToolExecutor.__init__(self, reservations=None)`. `execute` gets one new keyword, `operation_id: str | None = None`. `_request` gets one new keyword, `single_attempt: bool = False`.
-   - With `reservations is None` nothing changes, including the Redis idempotency read and write and the retry loop.
+   - With `reservations is None` nothing changes, including the Redis idempotency read and write and the retry loop. On that path call `_request(connection, args, context_values or {})` exactly as today, without the new keyword: existing tests replace `_request` with a three-argument fake.
    - With a store, for a state-changing connection with a `session_id`, and only after the permission, guardrail, verification, argument-validation and mock branches (a denied, invalid or mocked call never touches the store), replace the idempotency block by:
      1. `reserve`. If the store raises: return `ToolResult(ok=False, status="deferred", error="This action could not be reserved.")` and send nothing.
      2. Existing record `succeeded`: return the stored result with `status="duplicate"`, same shape as today's replay. Existing record `reserved`, `sent` or `unknown`: return `ToolResult(ok=False, status="pending", ...)` with the state in the trace, and send nothing.
@@ -673,7 +673,7 @@ Tests only. No runtime file changes.
 6. Cancellation before send (the store's `mark_sent` blocks, the task is cancelled): the record is gone and a later call sends once. Cancellation while `_request` is in flight: state `sent`, the later call gets `pending`, 1 send.
 7. Store failure on `reserve`: `deferred`, 0 sends.
 8. Identity: two different `operation_id` values with identical arguments send twice. The same `operation_id` in two sessions, and in two tenants, are independent. Without `operation_id`, different arguments are independent and identical arguments are one operation.
-9. Not touched: a tool that is not state-changing, a mocked result, a denied call and invalid arguments leave the store empty.
+9. Not touched: a tool that is not state-changing, a mocked result, a denied call, invalid arguments, and a state-changing call without `session_id` (which sends as today, retries included) leave the store empty.
 10. Reconcile: an `unknown` record reconciled to `succeeded` with a payload makes the next call a `duplicate`; reconciled to `failed`, the next call sends.
 11. `get_tool_executor()` returns an executor whose store is `None`.
 
