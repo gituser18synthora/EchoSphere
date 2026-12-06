@@ -352,3 +352,17 @@ def test_cache_round_trip_and_call_isolation(settings):
     config.stt["model"] = "another-model"
     assert admission.turn["stop_secs"] == 0.9
     assert admission.process["stt_model"] == "test-stt"
+
+
+async def test_admission_exception_keeps_legacy_pipeline(settings, monkeypatch):
+    config = _config()
+    baseline, processors = await _build_call(config)
+    assert baseline.turn_admission.policy == "legacy"
+    monkeypatch.setattr("voice_runtime.pipeline.resolve_admission_settings", Mock(side_effect=RuntimeError))
+    recorder, actual_processors = await _build_call(config)
+    assert actual_processors == processors
+    assert recorder.turn_admission is None
+    assert _policy_events(recorder) == [{
+        "kind": "turn_policy_fallback", "effective": "legacy",
+        "reason": "admission_error", "error": "RuntimeError",
+    }]

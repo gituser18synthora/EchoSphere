@@ -1119,17 +1119,25 @@ def build_voice_pipeline(
 
     turn = resolve_turn_detection(config, transport_kind)
     gate_conf = resolve_noise_gate(config, transport_kind)
-    admission = resolve_admission_settings(
-        config, transport_kind, settings=settings, legacy_turn=turn, legacy_gate=gate_conf,
-        realtime_endpointing_requested=realtime_endpointing_requested,
-        realtime_endpointing_effective=realtime_endpointing_effective,
-    )
-    recorder.turn_admission = admission
-    if admission.policy_fallback_reason:
-        recorder.add_event(
-            "turn_policy_fallback", requested=admission.policy_requested, effective=admission.policy,
-            reason=admission.policy_fallback_reason, fingerprint=admission.fingerprint,
+    try:
+        admission = resolve_admission_settings(
+            config, transport_kind, settings=settings, legacy_turn=turn, legacy_gate=gate_conf,
+            realtime_endpointing_requested=realtime_endpointing_requested,
+            realtime_endpointing_effective=realtime_endpointing_effective,
         )
+        recorder.turn_admission = admission
+    except Exception as exc:
+        logger.exception("Could not capture turn admission settings")
+        recorder.turn_admission = None
+        recorder.add_event(
+            "turn_policy_fallback", effective="legacy", reason="admission_error", error=type(exc).__name__,
+        )
+    else:
+        if admission.policy_fallback_reason:
+            recorder.add_event(
+                "turn_policy_fallback", requested=admission.policy_requested, effective=admission.policy,
+                reason=admission.policy_fallback_reason, fingerprint=admission.fingerprint,
+            )
     barge_in_min_words = int(round(turn["barge_in_min_words"]))
 
     # Created before the STT/TTS services: the TTS router stamps synthesis
