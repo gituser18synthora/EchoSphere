@@ -345,7 +345,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4b | APPROVED | `64aef15e` | Claude, 2026-12-06 |
 | 4c | APPROVED | `6d8e1760` | Claude, 2026-12-06 |
 | 4d | APPROVED | `65733781` | Claude, 2026-12-06 |
-| 4e | TODO | — | — |
+| 4e | APPROVED | `0b2040ed` | Claude, 2026-12-07 |
 | 5 | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
@@ -855,6 +855,42 @@ Plus guidance: one failure gives `single_failure`; two failures in three attempt
 
 **Run and report.** The new and the turn test files, `tests/unit/test_pipecat_112_followups.py`, every test that reads `voice_runtime/recording.py` (rule 6), the ratchet test, `env/bin/python -m pytest tests/golden -q`, the four `--check` commands with and without `TURN_POLICY=shadow`, `git diff --stat 12862fa6 -- voice_runtime/brain.py` (must print nothing), and the two scripts' outputs.
 
+### Step 5: text
+
+**Purpose.** The evidence gate before any enforcement. Codex writes an addendum, Claude reviews it, and then the work stops for the owner. No code, test or configuration changes in this step. Steps 6a to 9 do not start on the strength of this step alone: they need the reviewed addendum and the owner's go-ahead.
+
+**Do.** Write `docs/TURN_OWNERSHIP_ENFORCEMENT_ADDENDUM_6A.md`. Give the commit it was written against on its first line, and link it from row 5 of the §6 steps table. It has these sections:
+
+1. **Evidence status.** What Step 4e measured (`docs/turn_shadow/report.md`, `docs/turn_shadow/loop_lag.md`, and the reviewer's rerun in the Step 4e review): on what inputs, with what result, and the loop-lag verdict for each N. Then an explicit list of the evidence that does not exist, at least these items:
+   - no real call has run under shadow;
+   - no labeled genuine overlaps (§8 counts zero confirmed);
+   - no device or route measurements;
+   - no calibrated veto.
+
+   Say plainly that every window and threshold of §3.2 and §3.5 is still a trial value.
+   Address the reviewer's loop-lag rerun on an idle machine (Step 4e review). It gave `worse` at eight calls: pooled p99 2.494 ms under legacy against 3.789 ms under shadow, with both shadow runs above both legacy runs. At one and five calls it gave `no_worse`. State what this means for any shadow run on a real line, where production carries about five calls per process. Then propose, without implementing it, how to cut the shadow observer's per-frame cost. Pipecat queues the first push of every frame to it, audio frames included. The ledger's `_seen` set grows for the whole call. The event slice is read at every watched frame.
+2. **6a scope.** The mode `local_legacy_sarvam` only. Starting from the 27 rows of §3.3, list each effect site that 6a would route through the controller: file, function or method, line at the stated commit, the effect (accept and cancel, clear, park and resume, recovery prompt, end of turn), and the grant it needs. List the §3.3 rows that 6a does not touch, with the reason.
+3. **Downstream coverage.** For each grant, the downstream sites it covers, for example one accept grant and the cancellation of TTS, the filler, the duck tail and the transport clear.
+4. **Brain method changes.** For each `ConversationBrain` method that 6a would change, give:
+   - its behavior today;
+   - the legacy and shadow pass-through: the same original call, order, arguments and bytes;
+   - the enforced check;
+   - the lines added and removed;
+   - the effect on `_handle_turn` (ceiling 776 lines) and `process_frame` (ceiling 79 lines).
+5. **Budget.** An explicit calculation against `tests/unit/core_ratchet_baseline.json` (`voice_runtime/brain.py`: 11,772 lines, 267 methods, `_handle_turn` 776, `process_frame` 79; net growth available: 0). Show where every added line is paid for, by extraction to another module or by removal, so that the net is at most 0. If it cannot fit, say so and stop there: more budget is an owner decision (§8).
+6. **Rollback criteria and tests.** Give three things:
+   - what observed evidence would turn 6a off for new admissions;
+   - the existing tests that pin legacy behavior for this mode, by name;
+   - the new tests 6a needs.
+7. **Decisions for the owner.** At least these:
+   - real-call evidence needs `TURN_POLICY=shadow` on a server, which is a configuration change and a restart, so the owner must approve it;
+   - the non-inferiority margins of §7, to be frozen before any holdout;
+   - the termination owner for Twilio, Plivo and Telnyx (§8).
+
+**Rules.** Check every file-and-line reference at the stated commit. Give the source of every number; anything not measured is `unknown`. Do not soften a gap: if 6a cannot be specified safely from the present evidence, the addendum says so.
+
+**Run and report.** `git status --short` must show only the addendum and this plan. Run the ratchet test and `env/bin/python -m pytest tests/golden -q` to show that nothing else changed. Write your report at the end of §11 with the addendum's path and a short list of what is missing.
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -1283,3 +1319,52 @@ The `cv_c337303f00bb` cases keep their expected outcomes.
 - Accepted limits, stated in the report: event times are `read_at_push`; `clarify` and `wf_repeat` stay `unknown`; a simulated guidance delivery stands for what the trial would schedule; the opt-out is a ledger input that defaults to false, and no tenant setting exists yet; the new assembled fixture turns Smart Turn off under both selectors to keep model inference off the virtual clock.
 - Noted for Step 5: the brain records `orchestration_turn` after the turn's LLM stream, so it can arrive after a later caller episode has started. Guidance therefore relies mainly on `stt_segment_appended` for "understood", and on the global clearing of the streak at each `orchestration_turn`.
 - Step 4e text added above. It adds a text-free `turn_shadow_summary` event at the end of a call, with `terminal_seen` and the open comparisons, because Pipecat cancels an observer's task at cleanup without draining its queue (`WorkerObserver.cleanup`).
+
+### Step 4e: report (Codex)
+
+Local implementation on `turn-ownership-audio-quality`, based on `cb906fbb`.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Call-end shadow summary | `voice_runtime/turn_shadow.py`, `voice_runtime/recording.py`, finalize cases in `tests/unit/test_turn_shadow_summary.py` | The observer copies the ledger's terminal flag and open interruption-pair count to the call's sink. Finalize saves the current state even if cleanup canceled the observer before its terminal frame. Only the newest 500 decisions enter the event. The omission count covers both earlier ring eviction and the summary cap. The two scripted final texts and their joined form are absent, and endpoint features serialize as ordinary JSON. A failed summary logs once and the rest of the payload matches the legacy fixture. |
+| Real-loop load measurement | `scripts/turn_shadow_loop_lag.py`, its timing smoke in the new test file, `docs/turn_shadow/loop_lag.json` and `loop_lag.md` | Each trial starts a fresh process with one warmed event loop, interleaved synthetic tenants, one recorder per worker, continuous 16 kHz PCM in 20 ms chunks, and one scripted exchange per call. The driver waits for the mock reply audio and the actual transport interruption. Scripted STT results enter at the assembled mock STT output. The sampler measures independently scheduled 10 ms callbacks and samples each shadow observer queue. |
+| Scripted decision report | `scripts/turn_shadow_report.py`, its timing smoke in the new test file, `docs/turn_shadow/report.json` and `report.md` | The script runs all three assembled exchanges and the existing parameterized decision fixtures. It counts each drained decision once. For each observed call it subtracts the minimum receipt-minus-push interval before computing percentiles. Direct ledger fixtures have no observer queue or sink. |
+
+The scenario report covers 98 scripted traces, including five with an observer (three assembled replays and two observer fixtures) and 93 direct ledger traces. It contains 61 interruption decisions, 81 end-of-thought comparisons, 15 recovery decisions and 60 guidance opportunities. Four recovery comparisons recorded `legacy_redelivers_candidate_prompts`, three for local legacy Sarvam and one for segmented STT. The observed scenario sinks reported zero drops and zero errors. Scripted vetoes, injected delays and virtual clocks do not give production disagreement rates or far-end latency.
+
+**Event-loop gate.** All 12 default 60-second trials finished separately from the suites. Each collected 6,000 samples and drove 3,000 PCM frames and one confirmed interruption per call. The 56 scripted exchanges completed. The observed shadow sinks recorded zero drops and zero errors. The table uses the pooled p99 for each policy. The limit adds the larger absolute same-policy p99 spread to the pooled legacy p99.
+
+| Concurrent calls | Legacy p99 ms | Shadow p99 ms | Legacy / shadow spread ms | Limit ms | Verdict |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 1.493 | 1.483 | 0.031 / 0.018 | 1.524 | `no_worse` |
+| 5 | 26.799 | 25.692 | 7.386 / 0.630 | 34.185 | `no_worse` |
+| 8 | 45.847 | 49.589 | 1.072 / 5.241 | 51.087 | `no_worse` |
+
+At eight calls shadow's measured p99 exceeded legacy by 3.742 ms, within the 5.241 ms repeat spread. At this concurrency, individual runs had 7,719–14,577 of 24,000 PCM slots queued at least 20 ms late, and the largest single input gap was 122.91 ms. The JSON retains these input gaps, per-run stop-to-mock-reply latency, CPU, peak RSS and queue maxima. The script counted each scheduled PCM slot, including frames buffered during a loop stall. Run-to-run variation and the synthetic transport limit interpretation. The reviewer independently reruns the gate. [Loop-lag measurements](turn_shadow/loop_lag.md) · [Scenario counts](turn_shadow/report.md)
+
+Two of the eight-call trials (one per policy) logged an unretrieved async-generator `StopAsyncIteration`. The existing timing logger also discarded negative `stt_final` spans in both policies. The gate measures loop callbacks and the driver measures the actual mock reply at output. Real-call queue delay, far-end audible timing and device behavior remain unmeasured.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_shadow_summary.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_turn_endpointing.py tests/unit/test_recording_timeline.py tests/unit/test_pipecat_112_followups.py tests/unit/test_core_ratchet.py -q --tb=short` | 267 passed, including both real-time script smokes. Three dependency deprecation warnings. Rule 6 source reads include the runtime-directory scan in the Pipecat follow-ups, the ratchet and the turn-module AST guard. |
+| `env/bin/python -m pytest tests/golden -q` | 2,674 passed, one dependency deprecation warning. |
+| `env/bin/python -m tests.golden.brain.record --check` | Default and `TURN_POLICY=shadow` byte-identical. 300 understanding and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical under both selectors. 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical under both selectors. 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical under both selectors. 232 cases, 7,607,579 bytes. |
+| `env/bin/python scripts/turn_shadow_report.py` | Default outputs saved under `docs/turn_shadow/report.{json,md}`. The imported decision suite passed all 126 cases. |
+| `env/bin/python scripts/turn_shadow_loop_lag.py` | Default outputs saved under `docs/turn_shadow/loop_lag.{json,md}`. 72,000 lag samples in legacy, shadow, shadow, legacy order at each concurrency. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` | Empty. The pipeline topology and all existing tests also match the step base. |
+
+### Step 4e: review (Claude)
+
+**APPROVED.** Commit `0b2040ed` (call-end summary, the two scripts, their evidence under `docs/turn_shadow/`, tests). One commit, because the summary tests and the scripts depend on each other.
+
+- I ran the report's command: 267 passed, the two real-time script smoke tests included. Four `--check` commands byte-identical under the default and under `TURN_POLICY=shadow`. `brain.py` untouched; no existing test changed.
+- **Full two-phase check on the tree with Step 4e, alone on the machine:** ordinary phase 11,120 passed, 4 skipped, 1 failed in 9 min 10 s. The failure, `tests/unit/test_runtime_context.py::TestCollectionsCompatibility::test_days_overdue_derives_from_due_date_when_not_supplied` (expects 8 days, gets 7), fails the same way on a clean copy of the branch base: the test builds the due date from the local date (`date.today()`) while the code counts in UTC, so it fails between 00:00 and 05:30 IST, and the run was at 00:48 IST. Pre-existing, outside this plan; timing phase 194 passed in 5 min 25 s (the two new script smoke tests included).
+- **Call-end summary:** added in `SessionRecorder.finalize` after the transcript and before the payload, under a guard that logs a fixed message; nothing is added under legacy. `ShadowSink.summary()` keeps the newest 500 decision records and counts every omitted one, converts them to plain JSON (NaN refused), and reports `terminal_seen` and `open_comparisons`, which the observer refreshes after every observation.
+- **Scripts:** local only. They write only to their output folder, start a fresh process for each loop-lag trial, and reuse helpers from the test modules, which is acceptable for local evidence scripts.
+- **Event-loop gate, my independent rerun alone on the machine** (output kept in the session scratchpad, not committed): 1 call `no_worse` (pooled p99 legacy 2.125 ms, shadow 2.121 ms); 5 calls `no_worse` (3.076 ms, 1.429 ms; legacy spread 5.059 ms); **8 calls `worse`** (2.494 ms, 3.789 ms; legacy spread 0.038 ms, shadow spread 0.310 ms; both shadow runs, 4.020 and 3.711 ms, above both legacy runs, 2.456 and 2.494 ms; maximum lag 20.0 and 23.8 ms against 11.4 and 14.7 ms). The machine was idle, so the lag is far lower than in Codex's run (legacy p99 at eight calls 2.5 ms here against 46 ms there) and the shadow cost shows clearly: about 1.3 ms of p99 at eight calls. By the §7.1 rule shadow is `worse` at eight calls; Step 5 must weigh it, and its text now says so.
+- **What the evidence is and is not.** Every input is scripted or synthetic and no real call was observed; `docs/turn_shadow/report.md` says so on its first line. At eight calls both policies already lag (p99 around 46 to 50 ms, thousands of the 24,000 PCM slots at least 20 ms late), which matches the production load test of 2026-12-03 (one gateway process carries about five calls). At that load the difference between shadow and legacy is inside the repeat spread.
+- Observed, not investigated further: two eight-call trials (one per policy) logged an unretrieved async-generator `StopAsyncIteration` in teardown; it occurs under legacy too.
+- Step 5 text added above. Step 5 is the last approved step; after its review the work stops for the owner.
