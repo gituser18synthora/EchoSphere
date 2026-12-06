@@ -356,6 +356,35 @@ def resolve_tenant_turn_detection(value: Any) -> dict[str, dict[str, dict[str, f
     return result
 
 
+def resolve_tenant_turn_detection_layered(
+    value: Any, transport: str, *, channel_turn_defaults=None, channel_gate_defaults=None,
+) -> tuple[str, dict[str, float], dict[str, float], tuple[str, ...]]:
+    """Resolve one transport and retain the names of its explicit tenant values."""
+    profile = sanitize_tenant_turn_detection(value)
+    mode = profile["mode"]
+    if mode == "recommended":
+        return (
+            mode, dict(TURN_DETECTION_RECOMMENDED[transport]),
+            dict(NOISE_GATE_RECOMMENDED[transport]), (),
+        )
+
+    turn = dict(TURN_DETECTION_DEFAULTS[transport] if channel_turn_defaults is None else channel_turn_defaults)
+    gate = dict(NOISE_GATE_DEFAULTS[transport] if channel_gate_defaults is None else channel_gate_defaults)
+    if mode != "custom":
+        return mode, turn, gate, ()
+
+    groups = profile["overrides"].get(transport, {})
+    tenant_keys = tuple(sorted(
+        f"{group}.{key}" for group, values in groups.items() for key in values
+    ))
+    return (
+        mode,
+        resolve_bounded(groups.get("turn_detection"), turn, TURN_DETECTION_BOUNDS),
+        resolve_bounded(groups.get("noise_gate"), gate, NOISE_GATE_BOUNDS),
+        tenant_keys,
+    )
+
+
 def tenant_turn_detection_payload(value: Any) -> dict[str, Any]:
     """Schema plus stored and effective values returned by the admin API."""
     canonical = sanitize_tenant_turn_detection(value)

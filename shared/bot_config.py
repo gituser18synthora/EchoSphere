@@ -41,7 +41,7 @@ from shared.providers.stt_language_policy import (
     effective_languages,
     resolve_auto_detect_language,
 )
-from shared.turn_detection import resolve_tenant_turn_detection
+from shared.turn_detection import resolve_tenant_turn_detection, sanitize_tenant_turn_detection
 
 logger = logging.getLogger(__name__)
 
@@ -573,6 +573,8 @@ class ResolvedBotConfig:
     # Fully-resolved tenant turn/noise settings for both transports. Loaded
     # once with this call snapshot and then reused entirely in memory.
     turn_detection: dict = field(default_factory=dict)
+    # Sparse source for admission provenance. Older cached configs lack it.
+    turn_detection_profile: dict = field(default_factory=dict)
     silence_timeout: int = 12
     max_call_duration: int = 3600
     # Tenant-configured IANA timezone (tenant_settings.timezone). Grounds the
@@ -1048,9 +1050,8 @@ def _load_config_sync(bot_id: str, require_published: bool) -> ResolvedBotConfig
         tenant_timezone = (
             tenant_settings_row[1] if tenant_settings_row else None
         ) or "UTC"
-        tenant_turn_detection = resolve_tenant_turn_detection(
-            tenant_settings_row[2] if tenant_settings_row else None
-        )
+        stored_turn_profile = tenant_settings_row[2] if tenant_settings_row else None
+        tenant_turn_detection = resolve_tenant_turn_detection(stored_turn_profile)
         human_speech, human_speech_sources = resolve_human_speech_with_sources(
             tenant_human_speech, vbs.human_speech if vbs else None
         )
@@ -1118,6 +1119,7 @@ def _load_config_sync(bot_id: str, require_published: bool) -> ResolvedBotConfig
             human_speech=human_speech,
             human_speech_sources=human_speech_sources,
             turn_detection=tenant_turn_detection,
+            turn_detection_profile=sanitize_tenant_turn_detection(stored_turn_profile),
             silence_timeout=settings.default_silence_timeout,
             max_call_duration=settings.max_call_duration,
             timezone=tenant_timezone,
