@@ -998,7 +998,7 @@ class FillerSafeSerializer(FrameSerializer):
 
 
 def has_termination_owner(provider: str) -> bool:
-    """Whether this build has a PSTN call-end owner for the provider."""
+    """False for the providers whose SDK hang-up this build switches off and does not replace (Twilio, Plivo, Telnyx). FreeSWITCH legs are ended by the host (hangup_channel_soon). Exotel and Vaani end the leg on their side when the media stream stops; this build has not changed or verified that."""
     return provider in ("freeswitch", "exotel", "vaani")
 
 
