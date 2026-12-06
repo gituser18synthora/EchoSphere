@@ -26,15 +26,18 @@ zero external calls — validation still runs, only the HTTP hop is replaced.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
 import threading
 import time
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from shared.orchestration.async_tools import to_thread_abandonable
+from shared.orchestration.operation_reservations import (
+    CompletionState, ReservationStore, argument_digest, reservation_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +71,7 @@ _TYPE_CHECKS = {
 class ToolResult:
     tool: str
     ok: bool
-    status: str  # ok | denied | invalid_args | not_found | error | duplicate
+    status: str  # ok | denied | invalid_args | not_found | error | duplicate | pending | deferred
     data: dict | list | None = None
     mapped: dict = field(default_factory=dict)
     error: str | None = None
@@ -260,6 +263,9 @@ def _load_connection_sync(tenant_id: str, bot_id: str, tool: str) -> dict | None
 class ToolExecutor:
     """One executor per process; every call is fully parameterized."""
 
+    def __init__(self, reservations: ReservationStore | None = None):
+        self.reservations = reservations
+
     async def execute(
         self,
         *,
@@ -274,6 +280,7 @@ class ToolExecutor:
         context_values: dict | None = None,
         mock_results: dict | None = None,
         guardrails=None,
+        operation_id: str | None = None,
     ) -> ToolResult:
         args = dict(args or {})
         started = time.monotonic()
@@ -364,26 +371,89 @@ class ToolExecutor:
         # result instead of acting twice.
         idem_key = None
         if connection["is_state_changing"] and session_id:
-            digest = hashlib.sha256(
-                json.dumps(args, sort_keys=True, default=str).encode()
-            ).hexdigest()[:24]
+            if self.reservations is not None:
+                key = reservation_key(tenant_id, session_id, connection["id"], operation_id, args)
+                return await self._execute_reserved(
+                    self.reservations, key, tool, connection, args, context_values or {},
+                    masked_args, masks, started,
+                )
+            digest = argument_digest(args)
             idem_key = f"toolidem:{session_id}:{connection['id']}:{digest}"
             previous = await self._idempotency_get(idem_key)
             if previous is not None:
                 previous.update({"status": "duplicate"})
-                return ToolResult(
-                    tool=tool, ok=bool(previous.get("ok")), status="duplicate",
-                    data=previous.get("data"), mapped=previous.get("mapped") or {},
-                    latency_ms=0, trace={"request": {"args": masked_args},
-                                         "idempotent_replay": True},
-                )
+                return self._duplicate_result(tool, previous, masked_args)
 
         response, error = await self._request(connection, args, context_values or {})
+        result = self._response_result(tool, connection, response, error, masked_args, masks, started)
+        if idem_key is not None and result.ok:
+            await self._idempotency_put(idem_key, {
+                "ok": result.ok, "data": result.data, "mapped": result.mapped,
+            })
+        return result
+
+    @staticmethod
+    def _duplicate_result(tool, previous, masked_args) -> ToolResult:
+        return ToolResult(
+            tool=tool, ok=bool(previous.get("ok")), status="duplicate",
+            data=previous.get("data"), mapped=previous.get("mapped") or {},
+            latency_ms=0, trace={"request": {"args": masked_args}, "idempotent_replay": True},
+        )
+
+    async def _execute_reserved(
+        self, store: ReservationStore, key: str, tool: str, connection: dict,
+        args: dict, context: dict, masked_args: dict, masks: set[str], started: float,
+    ) -> ToolResult:
+        owner = uuid4().hex
+        try:
+            record, acquired = await store.reserve(key, owner)
+            if acquired:
+                await store.mark_sent(key, owner)
+        except (Exception, asyncio.CancelledError) as exc:
+            # A store can write before our await returns. Release compares both
+            # owner and state, so even a lost mark_sent acknowledgement is safe.
+            try:
+                await asyncio.shield(store.release(key, owner))
+            except Exception:
+                logger.exception("Could not release unsent tool reservation")
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            logger.exception("Could not reserve tool action")
+            return ToolResult(tool=tool, ok=False, status="deferred",
+                              error="This action could not be reserved.")
+
+        if not acquired:
+            if record.state == "succeeded":
+                return self._duplicate_result(tool, record.payload or {}, masked_args)
+            return ToolResult(
+                tool=tool, ok=False, status="pending", error="This action is pending.",
+                trace={"reservation_state": record.state},
+            )
+
+        # From this point the request may have left. Cancellation or an
+        # exception before completion leaves the operation sent for reconciliation.
+        response, error = await self._request(connection, args, context, single_attempt=True)
+        result = self._response_result(tool, connection, response, error, masked_args, masks, started)
+        payload = None
+        state: CompletionState
+        if result.ok:
+            state = "succeeded"
+            payload = {"ok": result.ok, "data": result.data, "mapped": result.mapped}
+        elif response is not None and 400 <= response["status_code"] < 500:
+            state = "failed"
+        else:
+            state = "unknown"
+        try:
+            await store.complete(key, owner, state, payload)
+        except Exception:
+            logger.exception("Could not complete sent tool reservation")
+        return result
+
+    def _response_result(self, tool, connection, response, error, masked_args, masks, started) -> ToolResult:
         latency_ms = round((time.monotonic() - started) * 1000)
 
         if response is None or response["status_code"] == 0:
-            # No HTTP exchange happened (SSRF policy, DNS, connect failure):
-            # that can never satisfy a success condition like "status < 400".
+            # No reliable response can satisfy a condition like "status < 400".
             error = error or "tool request could not be made"
             return ToolResult(tool=tool, ok=False, status="error", error=error,
                               latency_ms=latency_ms,
@@ -395,7 +465,7 @@ class ToolExecutor:
             problems = validate_response(connection.get("response_schema"), data)
             if problems:
                 ok, error = False, "; ".join(problems)
-        result = ToolResult(
+        return ToolResult(
             tool=tool, ok=ok, status="ok" if ok else "error",
             data=data, mapped=self._apply_mapping(connection, data) if ok else {},
             error=None if ok else (error or f"HTTP {response['status_code']}"),
@@ -406,16 +476,11 @@ class ToolExecutor:
                 "response": _mask_fields(data, masks),
             },
         )
-        if idem_key is not None and ok:
-            await self._idempotency_put(idem_key, {
-                "ok": result.ok, "data": result.data, "mapped": result.mapped,
-            })
-        return result
 
     # ── helpers ──────────────────────────────────────────────────────────
 
     async def _request(
-        self, connection: dict, args: dict, context_values: dict
+        self, connection: dict, args: dict, context_values: dict, *, single_attempt: bool = False,
     ) -> tuple[dict | None, str | None]:
         from shared.orchestration.placeholders import resolve_placeholders
         from shared.safe_http import fetch_json
@@ -453,7 +518,7 @@ class ToolExecutor:
             elif connection["auth_type"] == "basic":
                 headers.setdefault("Authorization", f"Basic {secret}")
 
-        attempts = connection["retries"] + 1
+        attempts = 1 if single_attempt else connection["retries"] + 1
         last_error: str | None = None
         for attempt in range(attempts):
             response = await to_thread_abandonable(
