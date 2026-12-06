@@ -336,7 +336,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 
 | Step | Status | Commits | Reviewed |
 | --- | --- | --- | --- |
-| 0 | TODO | — | — |
+| 0 | APPROVED | `53004a1d` | Claude, 2026-12-06 |
 | 1a | TODO | — | — |
 | 1b | TODO | — | — |
 | 2 | TODO | — | — |
@@ -595,3 +595,77 @@ Tests only. No runtime file changes.
 4. Remove the Step 0 `xfail` marker. Add one test that a `manual` request records no fallback event and one that a Deepgram bot still gets `ExternalUserTurnStrategies`.
 
 **Run and report.** The admission test file, `tests/unit/test_sarvam_realtime_stt.py`, `tests/unit/test_sarvam_realtime_echo_guard.py`, `tests/unit/test_deepgram_flux_stt.py`, `tests/unit/test_voice_pipeline_stt_config.py`, the four `--check` commands, the ratchet test.
+
+### Step 2: text
+
+**Purpose.** One frozen record per call of every turn-related setting the call runs on, with the source of each value, plus a policy selector whose default is `legacy`. A call under default settings must not change: the pipeline keeps taking its values from `resolve_turn_detection` and `resolve_noise_gate`, and a legacy call records no new event. Claude ran a prototype of the layered resolver of item 2 against today's resolvers over 320 profile shapes (absent, both presets, every field at minimum, maximum, default, wrong type and out of range, 300 random sparse profiles): zero differences.
+
+**Do.**
+
+1. `shared/config.py`: add `turn_policy: str = "legacy"` beside `smart_turn_enabled`, with a comment. Accepted value in this step: `legacy` only. Step 4 adds `shadow`.
+2. `shared/turn_detection.py`: add one pure function, `resolve_tenant_turn_detection_layered(value, transport, *, channel_turn_defaults=None, channel_gate_defaults=None)`. It sanitizes `value` with `sanitize_tenant_turn_detection`, then resolves in this order: the base is the full Recommended map of that transport when the mode is `recommended`; otherwise the channel default passed in, or the schema default of that transport when none is passed. On mode `custom` the explicit tenant keys are laid over the base with `resolve_bounded`. It returns `mode`, the two resolved maps and `tenant_keys`: the sorted `group.key` names the tenant set explicitly (a value equal to the default, `False` and `0` count as set). Do not change `resolve_tenant_turn_detection`: it is the oracle of the parity test.
+3. `shared/bot_config.py`: add the field `turn_detection_profile: dict = field(default_factory=dict)` after `turn_detection` and fill it in `_load_config_sync` with `sanitize_tenant_turn_detection(...)` of the same row value. `turn_detection` stays as it is. A cached snapshot written before this field loads with `{}`.
+4. New file `voice_runtime/channel_profiles.py`. It contains no numeric setting value: every default is read from `shared/turn_detection.py`.
+   - `ChannelProfile` (frozen): `id`, `transport_kind`, `turn_defaults`, `gate_defaults`. `channel_profile_for(transport_kind)` returns the `browser` or `telephony` profile built from the schema default maps, and `None` for any other kind.
+   - `AdmissionSettings` (frozen, maps read-only and deep-copied): `policy`, `policy_requested`, `policy_fallback_reason`, `transport_kind`, `channel_profile`, `schema_version`, `mode`, `basis` (`layered` or `legacy`), `turn`, `noise_gate`, `tenant_keys`, `process`, `fingerprint`.
+   - `resolve_admission_settings(config, transport_kind, *, settings, legacy_turn, legacy_gate, realtime_endpointing_requested=None, realtime_endpointing_effective=None, channel_profile=None)`. Pure, no import from `voice_runtime.pipeline`.
+     - Use the layered resolver when `config.turn_detection_profile` holds a mode and a channel profile exists for the transport. If its two maps equal `legacy_turn` and `legacy_gate`, the basis is `layered`. If they differ, keep the legacy maps, set basis `legacy` and fallback reason `settings_parity_mismatch`.
+     - Otherwise (older snapshot, direct caller, bot STT fallback, unknown transport) the maps are the legacy maps, basis `legacy`, no tenant keys, no fallback reason.
+     - Policy: `settings.turn_policy` lower-cased and stripped; `legacy` is accepted. Anything else gives policy `legacy` with fallback reason `policy_not_available`, and `policy_requested` reduced to the characters `a-z 0-9 _ -`, at most 32.
+     - `process`: `smart_turn_enabled`, `sarvam_realtime_stt`, the two endpointing values passed in, `sarvam_realtime_stream_type`, `freeswitch_send_kill_audio`, `silence_hold_grace_seconds`, whether the file at `speaker_model_path` exists (cache the check per path for the process), `config.silence_timeout`, and provider and model of `config.stt` and `config.tts`. No key reference, no credential.
+     - `fingerprint`: SHA-256 hex of the canonical JSON (sorted keys, compact separators) of every field above except `fingerprint` itself. No timestamp.
+5. `voice_runtime/recording.py`: in `SessionRecorder.__init__` add `self.turn_admission = None`.
+6. `voice_runtime/pipeline.py:build_voice_pipeline`: directly after `gate_conf = resolve_noise_gate(config, transport_kind)`, call `resolve_admission_settings` with `turn` and `gate_conf` as the legacy maps and with the requested and effective Sarvam realtime endpointing of Step 1b (`None` for both when Sarvam realtime is not used by this call). Store the result with `recorder.turn_admission = ...`. If it carries a fallback reason, record one event `turn_policy_fallback` with `requested`, `effective="legacy"`, `reason` and `fingerprint`. Record nothing otherwise. `turn` and `gate_conf` keep being used exactly as today.
+7. No change to `voice_runtime/brain.py`, to `backend/`, to Studio, or to any existing test.
+
+**Tests: new file `tests/unit/test_turn_admission_settings.py`.**
+
+1. Parity, both transports, for each of these shapes: `None`, `{}`, `system_default`, `recommended`, `custom` with no overrides, an unknown mode, a non-dict; every one of the 46 fields set alone to its minimum, maximum, schema default, a wrong type and an out-of-range value; one profile that sets exactly the 25 keys of the §4.2 manifest on telephony and one that sets them on both transports; 300 sparse profiles from a seeded generator. For each: the layered maps equal `resolve_tenant_turn_detection(value)[transport]`, and for a `ResolvedBotConfig` carrying both fields the way the loader fills them, `resolve_admission_settings` returns basis `layered` and maps equal to `resolve_turn_detection` and `resolve_noise_gate`. Assert the coverage itself: the fields exercised are all 46, and the manifest fixture's key set is the 25 listed in §4.2.
+2. Presence: an explicit value equal to the default, an explicit `False` and an explicit lower bound are in `tenant_keys`; an absent key is not.
+3. Tenant over channel: with an injected `ChannelProfile` whose default for `stop_secs` and for one noise-gate key differs from the schema, an explicit tenant value wins and an absent key takes the channel default; under `recommended` the Recommended value stands.
+4. Legacy basis: a config with only `turn_detection`, a config with only bot STT settings, and an unknown transport kind give basis `legacy` and the legacy maps.
+5. Policy: under the default, `build_voice_pipeline` records no event whose kind starts with `turn_policy` and `recorder.turn_admission.policy == "legacy"`. With `turn_policy` set to `shadow`, to `enforce` and to a 60-character string with capitals and symbols: the pipeline builds, holds the same processor classes in the same order as under the default, and records exactly one `turn_policy_fallback` with the sanitized request. Build the pipeline as `tests/unit/test_sarvam_native_vad_admission.py` does.
+6. Parity mismatch: with the layered resolver patched to return one different value, there is one `turn_policy_fallback` with reason `settings_parity_mismatch` and the admission maps are the legacy maps.
+7. Fingerprint: equal for two builds of the same inputs; different after one tenant value changes and after one process flag changes; the JSON it is computed from contains neither `api_key_reference` nor the value of any key reference in the config.
+8. Snapshot: `ResolvedBotConfig.from_json(config.to_json())` keeps `turn_detection_profile`; JSON without that key loads with `{}`. Writing to `admission.turn` raises; changing the config's profile dict after admission does not change the admission.
+
+**Run and report.** The new file, `tests/unit/test_tenant_turn_detection.py`, `tests/unit/test_delivery_tuning.py`, `tests/unit/test_sarvam_native_vad_admission.py`, `tests/unit/test_identity_reask_before_entry.py`, `tests/unit/test_opening_flow_prewarm.py`, the four `--check` commands, the ratchet test, and `env/bin/python -m pytest tests/golden -q`. Report the exact key-set coverage of test 1.
+
+### Step 0: report (Codex)
+
+Local baseline `880cd75e` on `turn-ownership-audio-quality`.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Media factory contract | `tests/unit/test_media_serializer_factory.py` (new) | Real factory calls cover valid Exotel/Vaani starts, both FreeSWITCH transports, and missing stream identifiers on all five providers that require one. Three strict expected failures assert the SDK delegate and media-only settings. Telnyx uses PCMA to distinguish an explicitly supplied encoding from the PCMU default in both directions. |
+| Sarvam admission contract | `tests/unit/test_sarvam_native_vad_admission.py` (new) | The direct native service rejects the final with `no_vad_speech` when no local VAD frame arrived. The strict expected failure inspects a real assembled pipeline with offline transport endpoints and mock LLM/TTS. It specifies manual endpointing, a local VAD processor, non-external user-turn strategies, and exactly one requested/effective fallback event. |
+| Step tracking | This plan | Section 6 board row and this report. All changes are unstaged and uncommitted. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_media_serializer_factory.py tests/unit/test_sarvam_native_vad_admission.py -q -rx --xfail-tb --tb=short` | 10 passed, 4 strict xfailed, 1 deprecation warning. The traceback check caught an incomplete recorder stub in the initial draft. The final fixture uses an in-memory session recorder and reaches the endpointing assertion. |
+| `env/bin/python -m pytest tests/unit/test_core_ratchet.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_providers_and_audio.py -q` | 86 passed, 4 deprecation warnings. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical for 300 understanding cases and 15 companion identity re-ask cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical for 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical for 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical for 232 cases, 7,607,579 bytes. |
+
+The four expected-failure tracebacks reached the intended defects. Twilio requires `account_sid, auth_token` and Plivo requires `auth_id, auth_token` with SDK auto-hangup enabled. Telnyx lacks the constructor argument `inbound_encoding`. Sarvam admission returned `vad` where the new pipeline contract expects `manual`.
+
+| Golden recording | SHA-256 from `sha256sum` |
+| --- | --- |
+| `tests/golden/brain/understanding.json` | `912152a250a4acd8a455303601b17525de8016764809d1c0f5fe9ae9a376d62e` |
+| `tests/golden/assembly/assembly.jsonl` | `d2117b773dd4bc5d3d1e9d94e8c52ebafe031c764436c28682cd71c63bd58c89` |
+| `tests/golden/reply/reply.jsonl` | `cb9a801e34d08215ccf0ed0b62e2d46f0e108b424f2091cf14e5c722c6622e0b` |
+| `tests/golden/dialog/dialog.jsonl` | `043458ae54028a29b9c23b08c9d517bc148f61d9e053ce90ac85c172645120c3` |
+
+The brain command also checked `tests/golden/brain/reask_before_entry.json`, SHA-256 `4ddd96a3506f84a5a292895a9096be11858232d7c3ef243ff08a7c6ab1dd3dca`. No open Step 0 questions. The full two-phase check belongs to Claude's review under §11.
+
+### Step 0: review (Claude)
+
+**APPROVED.** Commit `53004a1d` (tests only, no runtime file changed, no existing test edited).
+
+- I ran the two new files: 10 passed, 4 strict expected failures. With the markers switched off (`--runxfail`) each of the four fails for the defect it is meant to witness: Twilio and Plivo `ValueError: auto_hang_up is enabled but missing required parameters`, Telnyx `TypeError: missing 1 required positional argument: 'inbound_encoding'`, Sarvam admission `assert 'vad' == 'manual'`.
+- Four `--check` commands byte-identical. The four SHA-256 values in the report match the files. Ratchet and the two existing suites: 86 passed. `tests/golden`: 2,674 passed.
+- Accepted as written: the media tests read the SDK serializer's private `_params`. The SDK is pinned (Pipecat 1.13.0) and there is no public accessor. If an upgrade renames it, these tests fail loudly, which is the wanted outcome.
+- The full two-phase check was not run for this step: it adds tests only. It runs in the review of Step 1b, on the tree with Steps 1a and 1b applied.
