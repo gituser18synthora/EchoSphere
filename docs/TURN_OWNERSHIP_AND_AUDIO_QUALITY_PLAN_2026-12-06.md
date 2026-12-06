@@ -1,6 +1,6 @@
 # EchoSphere turn ownership and audio quality plan — Revision 2
 
-**Status** · Proposed for independent review · 2026-12-06 · local branch `brain-refactor` at `12862fa6b32187643c54327ed05409c24fe20ef2`. Supersedes the 255-line Revision 1 (SHA-256 `4845faef188016250cef1ad5b13951467aacc3774bd6b8ebe90f1f33f39fd226`). This document authorizes planning only. The owner starts implementation separately. Follow [AGENTS.md](../AGENTS.md) and the [brain-refactor common rules](architecture/brain-refactor-steps.md). Codex implements one reviewed step locally, Claude reviews its evidence, and the owner controls progression.
+**Status** · CHANGES REQUESTED by Claude's review of Revision 2 (§9) · 2026-12-06 · local branch `turn-ownership-audio-quality`, created from `brain-refactor` at `12862fa6b32187643c54327ed05409c24fe20ef2` (Revision 2 as written is commit `db8755b0`). All work on this plan and its later steps stays on this branch. Where the brain-refactor common rules name the branch `brain-refactor`, read `turn-ownership-audio-quality`. Supersedes the 255-line Revision 1 (SHA-256 `4845faef188016250cef1ad5b13951467aacc3774bd6b8ebe90f1f33f39fd226`). This document authorizes planning only. The owner starts implementation separately. Follow [AGENTS.md](../AGENTS.md) and the [brain-refactor common rules](architecture/brain-refactor-steps.md). Codex implements one reviewed step locally, Claude reviews its evidence, and the owner controls progression.
 
 ## 0. Revision changelog and review adjudication
 
@@ -214,7 +214,7 @@ Snapshot the effective `SMART_TURN_ENABLED`, `SARVAM_REALTIME_STT`, `SARVAM_REAL
 
 **Persistence and rollback.** Preserve sparse v1, including mode and key presence, as the legacy source. Shadow can run entirely from v1. For the future version-aware PUT, merge only explicitly supplied fields recursively with existing data, using field presence rather than model defaults/truthiness. At the Pydantic boundary use the supplied-field set or `model_dump(exclude_unset=True)`. A missing mode, nested map or sibling key survives. Zero/false are values. An explicit reset-to-inherit operation removes only its named key. Support full-profile restore through an explicit reset/import action with preview. Use expected revision/compare-and-set for concurrent edits, authenticate tenant and audit before/after. For validation errors reject the edit atomically and retain the prior document. Preserve omitted legacy fields in the repaired writer as well. The current v1 PUT replaces the entire sparse object; an old deployed writer cannot guarantee partial-update semantics. Keep v2 in its independent envelope, test old full-document client plus new partial client, avoid mixed unpatched writers to the same v1 lane until compatibility is established. Invalidate tenant/bot + draft/published snapshots after a successful change. Disable v2 for *new* calls to roll back, retain the original v1 document and allow active calls to finish on their pinned versions. Exercise serialization and migration with in-memory fixtures, no DB write in this work.
 
-**Access decision remains open.** C/P below names the proposed technical owner. Existing tenant write access to C/P keys, including custom values, remains a compatibility requirement until the owner decides whether/how to grandfather or remove it. Keep the v1 UI/API/export functional. Scope the new v2 controls to the allowlist without silently changing permissions on an existing interface.
+**Owner decision on ownership (2026-12-06, recorded by Claude from the owner's words).** The owner did not ask for all turn-detection settings to become common. What is important and identical for every tenant stays together in one place. What is tenant-specific stays with the tenant. Consequences that bind this plan: (1) all 46 existing fields stay tenant-writable through the existing interface and stored in `TenantSetting.turn_detection`; (2) the common layer is the decision logic, safety rules, defaults, bounds and schema; (3) an explicit tenant value wins over a channel default, inside the common bounds (this third point is Claude's reading of the decision; the owner can correct it); (4) taking any currently writable field away from tenants needs the owner's approval for that field. §4.1–§4.3 and Step 8 still describe the earlier C/P split and must be rewritten to this decision (§9, R1).
 
 **Per-call adaptation allowlist (exhaustive).** Update measured floor and trusted caller-level distributions within finite channel rolling windows, echo lag/gain/reliability within a validated reference window, and trusted within-thought cadence. Only the *additional* discretionary pause may increase from zero to the smaller of 25% of base and the §3.5 cap. Keep the clean legacy short endpoint. Use current validated floor/level/lag for evidence only under the fixed channel bounds. Unknown, stale and out-of-range observations disable the feature. Route resets, counters, evidence freshness, cooldown timestamps, ring indices, IDs and delivery obligations are bookkeeping. They confer no right to adapt the base VAD/word thresholds, hard limits, language/business rules, provider mode, allowed source set, cooldown or budget.
 
@@ -387,9 +387,87 @@ Run heavy reference correlation/resampling and speaker scoring off-thread in a b
 
 | Decision owner | Open decision | When it matters |
 | --- | --- | --- |
-| Product/platform owner | Whether to retain, grandfather/custom-profile, or retire tenant write access to each C/P field and what import/export must allow. Existing writes remain supported pending that choice. | Before a permission/UI migration, not before legacy defect tests or shadow. |
+| Product/platform owner | **Decided 2026-12-06:** tenant write access to the existing fields is retained (§4.1, owner decision). Only a proposal to move one named field out of tenant control comes back to the owner. | Closed. |
 | Product and voice-runtime owners | Which explicitly non-equivalent profiles (e.g. pure VAD or mandatory multiword floors) may migrate, and acceptable per-channel trade-offs for missed genuine stops, false cuts, response latency, onset loss and prompt burden. Freeze non-inferiority margins before holdout. | Before the corresponding measured enforcement addendum. |
 | Runtime/telephony owner | Which actual provider/channel combinations and controlled test devices can be qualified, and which component demonstrably owns provider call termination on each path. Confirm only contracts that code, tests or authorized integration evidence cannot settle. | Before claiming remote termination, audible stop or route-specific performance. |
 | Platform/data owner | Authorize any future persistent operation reservation or v2 preference storage rollout and designate reconciliation for unknown external results when a downstream lacks a status API. | Before any real persistence or operational change. Local fake-store contract tests can proceed. |
 
 There is **no blocking question for this planning revision or the first offline implementation step**. The current corpus has zero confirmed genuine-overlap positives. The paired TV-with-valid-transcript/quiet-caller slice also has zero confirmed examples in this frozen corpus. Aligned pre-gate/raw double-talk recordings and controlled device calls with far-end timing are still needed. Obtain these for the relevant channels before claiming promotion; unavailable SNR, confidence, lag, route, remote clear or rendered cursor remain unknown. The new selector, controller, shadow report, reviewed enforcement addendum and candidate performance results are future deliverables.
+
+## 9. Review of Revision 2 (Claude, 2026-12-06)
+
+**Verdict: PLAN_REVISION_REQUIRED.** Revision 2 answers the eleven instructions of the first review and its facts hold. Seven points remain. Six are precision gaps that would force the implementer to invent rules. One (R1) is the owner's decision, which Revision 2 was written without.
+
+**What I checked against the code at `12862fa6`.**
+
+- §3.3: all 194 symbols named in the 27 inventory rows exist in the named files. Every test file named there exists.
+- §3.4: the eleven named tests exist.
+- §1: the three golden recordings have the stated sizes (995,483 / 1,168,110 / 7,607,579 bytes).
+- §3.1: `shared/orchestration/delivery.py:delivery_instructions` and `voice_runtime/frames.py:STTFinalMissingFrame` exist.
+- §3.5: `IdentifierCapture.hold_delay` and the 120 s capture lifetime exist. The kind list is incomplete (R5).
+- §1 Telnyx note: correct. In the pinned SDK `inbound_encoding` is used in `serialize` and `outbound_encoding` in `deserialize`.
+- §1 zero-input note: correct. `RealtimeSarvamSTTService.run_stt` never sends exact-zero audio, so a native `vad` repair has to restore the silence the server endpoint needs.
+- Not re-run by me: Codex's in-memory Sarvam probe and its 95-test run. I ran the eleven files of §7 "Existing validation to reuse" plus the ratchet on the same commit: 287 passed.
+
+**Required changes for Revision 3.** Replace text in place. Do not append a second copy of a section. Keep §0 as a short changelog that maps R1–R7 to the changed sections.
+
+**R1. Ownership follows the owner's decision (§4.1, §4.2, §4.3, Step 8, §7 isolation row).**
+
+- Why: §4.2 gives 38 of 46 fields to platform or channel and §4.3 says "No tenant numeric override". The owner decided otherwise (§4.1, owner decision). The code already calls three of those fields tenant opt-ins (`voice_runtime/pipeline.py` lines 1232, 1310, 1313). In the local database 14 of 50 tenants store a profile, 8 of them custom, and 22 of the 25 fields they override are fields the table would lock.
+- Change:
+  1. In §4.2 replace the column "V2 owner" by "Default comes from" (platform or channel). Add one sentence above the table: every row stays tenant-writable.
+  2. One source for defaults and bounds: `shared/turn_detection.py`. A channel profile may carry capability facts and a channel default. It imports bounds from the schema and never overrides an explicit tenant value.
+  3. Precedence everywhere: common default, then channel default, then explicit tenant value inside the common bounds, then bounded per-call adaptation.
+  4. New tenant-facing choices (patience, responsiveness, guidance opt-out, wording) are added as new fields of the existing schema, the way `identity_reask_before_entry_enabled` was added: `shared/turn_detection.py`, then `voice_runtime/pipeline.py`, stored in `TenantSetting.turn_detection`, shown in the existing Studio tab.
+  5. Remove from the required scope: the `TenantSetting.turn_policy_v2` column, the version-aware endpoint and the partial-update PUT. The existing PUT keeps replacing the whole sparse profile, which is safe because Studio keeps sending every field. If Codex still sees a need for one of the three, it goes to §8 as a proposal with the reason.
+  6. Controller internals that are mechanics (ring bytes, candidate caps, reason codes, policy version) stay common. Say so in one line with the reason, so that "no tenant override" applies only to those.
+- Verify: for every stored-profile shape (system default, recommended, custom with the 25 overridden fields) the resolved maps are identical before and after, on fixtures built from the shapes, with no database write. Every field a tenant admin can save today can still be saved.
+
+**R2. Bind the evidence words to signals, and say what the candidate window bounds (§3.2).**
+
+- Why: "attributable", "caller-linked", "corroborated", "independent ingress speech evidence", "measured non-echo near-end activity", "qualified", "trusted cadence" and "credible caller sample" decide the outcome and are not defined. With the default configuration (echo reference off, speaker evidence off, background guard off) rule S may never be satisfiable, and then `rukiye` or `stop` stays unusable on Flux, which accepts only a word count today (`voice_runtime/deepgram_stt.py:209-222`). Separately, the table gives up to 1200 ms per candidate without saying whether an accept that legacy would make can be delayed.
+- Change:
+  1. Add a glossary table: term, the function that produces it (existing, or a named new pure function), unit, availability per mode, availability under the default configuration, value when unavailable.
+  2. State that under the default configuration rule S is not stricter than the existing local short-final rule (`WordConfirmedBargeInStrategy._short_final_reason` with `ConversationBrain._short_barge_in_context`): word class from the brain context, speech activity in the same episode (gate-open span, local VAD span or provider speech span), and no positive veto.
+  3. State in one sentence what "Maximum candidate ms" bounds: the lifetime of a v2-only S candidate and of a provisional park. An accept that legacy makes is never deferred. A veto computation that has not returned at that moment counts as unavailable.
+- Verify: per mode, a fixture where the veto job returns late shows the stop at the legacy time. A Flux fixture with a single final `rukiye` under the default configuration is accepted. The same word with a positive echo veto is not.
+
+**R3. `brain.py` is exactly at its ratchet ceiling (§3.1, §3.3, Steps 4 to 6).**
+
+- Why: `tests/unit/core_ratchet_baseline.json` holds 11,772 lines and 267 methods for `voice_runtime/brain.py`, and the file has 11,772 lines today. One added line or method fails the test. §3.1 says "Publish immutable copies at existing state transitions", which means edits inside the brain, and §3.3 marks about sixty brain methods as "Moved" while legacy must stay byte-identical.
+- Change:
+  1. Step 4 (shadow) edits no line of `brain.py`. The context projection is a read-only adapter in a new module that reads existing brain state on demand, the way `pipeline.py:1413` already passes `brain._short_barge_in_context`. If one line cannot be avoided, list it with the line that is removed for it.
+  2. The Step 5 addendum must contain the brain touch list for the first enforce mode: each effect site that gets a grant check, the pass-through default that keeps legacy byte-identical, the line and method budget, and how the ratchet stays green. A wish to raise the ceiling is a §8 item for the reviewer and the owner. It is not assumed.
+  3. Replace the push wording in §3.1 accordingly.
+- Verify: `git diff --stat` of Step 4 shows no change to `voice_runtime/brain.py`. `tests/unit/test_core_ratchet.py` passes at every commit.
+
+**R4. Critical statement: predicate and text come from existing data (§3.4).**
+
+- Why: "a newly composed, localized declarative sentence" has no composer. A model would add a call and could invent content. A template would need new language resources in core.
+- Change:
+  1. Predicate: the cut reply belongs to a turn with `OpenTurn.workflow_side_effects` true, or to a turn that reported a tool result, and the existing heard rules say it was not heard.
+  2. Text: that turn's own stored reply text, delivered once, delivery only, joined to the next output. A repair prompt counts as the next output. No model call.
+  3. Add a table with the exact expected bot utterances under enforce for four traces: `cv_c337303f00bb` (docket confirmation cut, final missing), the 2026-09-23 announcement that cut the greeting, a missing final while the reply keeps playing, and a provisional pause that ends without commit.
+- Verify: policy-specific copies of those traces assert the utterance sequence, one delivery of the fact, and no replay when the predicate is false.
+
+**R5. Ask kinds and their conditions (§3.5).**
+
+- Why: the kind `hub` is missing. It exists (`shared/orchestration/deterministic_answers.py:56`) and the brain tests for it at `brain.py:5830`. The column "When the extra applies" names conditions (unfinished option, missing time component, incomplete name or address) without a detector.
+- Change: list every value `PendingAsk.kind` takes at runtime, `hub` included. Bind each condition to an existing function (`utterance_looks_complete`, `ends_with_continuation_cue`, `is_short_complete_reply` in `voice_runtime/endpointing.py`, `IdentifierCapture.hold_delay`) or to a named new pure function with unit tests. Where no deterministic detector exists, the extra is 0.
+- Verify: one virtual-clock test per kind and condition.
+
+**R6. Step 1a: say who ends the call (§6).**
+
+- Why: the step leaves the choice open ("only if host control demonstrably ends that leg"). The code settles it: host-side termination exists only for FreeSWITCH (`voice_runtime/app.py:752`, `hangup_channel_soon`). For Twilio, Plivo and Telnyx nothing ends the leg unless the SDK serializer does, and it has never been constructed successfully in this build.
+- Change: Step 1a constructs the three serializers media-only, records one event that termination has no owner on that provider, and lists the three providers as not qualified. Wiring provider credentials for hang-up becomes a §8 item for the owner. Keep the five-provider factory tests.
+- Verify: the factory tests, plus one test that the event is recorded once per call.
+
+**R7. Scope of readiness and a status board (header, §6).**
+
+- Why: Steps 6a to 9 depend on measurements that do not exist yet. An approval of the whole table would approve rules nobody has measured.
+- Change: state at the top of §6 that this plan can be approved for Steps 0 to 5, and that Steps 6a to 9 start only after the Step 5 addendum is reviewed. Add a status board at the top of §6 with the columns Step, Status, Commits, Reviewed, one row per step, all `TODO`.
+- Verify: the board exists and the header names the branch `turn-ownership-audio-quality`.
+
+**Optional.** In §5, let a silence-ladder prompt anchor the shared cooldown as well, so that a quality prompt does not follow it within seconds.
+
+**Hand-back.** Edit only this file. Do not commit: Claude commits the revision after reading it. Set the status line to `READY FOR REVIEW · Revision 3` and stop.
