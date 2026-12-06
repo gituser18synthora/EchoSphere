@@ -1559,7 +1559,9 @@ def build_voice_pipeline(
             context = BrainTurnContext(brain)
             ledger = ShadowLedger(admission.turn_mode)
             sink = ShadowSink()
-            observer = ShadowTurnObserver(context.snapshot, ledger, sink)
+            observer = ShadowTurnObserver(
+                context.snapshot, ledger, sink, lambda cursor: recorder.events[cursor:],
+            )
         except Exception as exc:
             logger.exception("Could not build shadow turn observer")
             recorder.add_event(

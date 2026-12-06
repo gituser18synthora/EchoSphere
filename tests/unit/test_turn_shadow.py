@@ -253,7 +253,7 @@ def test_observer_and_context_have_no_effectful_ports():
                 )
 
 
-def _replay(policy, settings):
+def _replay(policy, settings, second_utterance="Please stop right there"):
     """Drive the production worker on the golden suite's manually advanced loop."""
     loop = VirtualLoop()
 
@@ -297,7 +297,7 @@ def _replay(policy, settings):
         reply_start = len(output.received)
         await worker.queue_frame(frames.VADUserStartedSpeakingFrame(timestamp=loop.wall()))
         await asyncio.sleep(0.04)
-        await worker.queue_frame(frames.TranscriptionFrame("Please stop right there", "caller", "3", finalized=True))
+        await worker.queue_frame(frames.TranscriptionFrame(second_utterance, "caller", "3", finalized=True))
         await asyncio.sleep(0.2)
         assert any(cls is frames.InterruptionFrame for _, cls, _ in output.received[reply_start:])
         await output.broadcast_frame(frames.BotStoppedSpeakingFrame)
@@ -354,3 +354,15 @@ def test_assembled_exchange_has_identical_output_and_recorder_events(settings):
     assert sink.errors == 0
     assert {"legacy_accept", "final", "generation_open"} <= sink.counts().keys()
     assert any(r["kind"] == "legacy_accept" and r["generation"] == 2 for r in sink.records)
+
+
+def test_assembled_stop_compares_interruptions_without_changing_output_or_events(settings):
+    legacy_frames, legacy_events, _ = _replay("legacy", settings, "stop")
+    shadow_frames, shadow_events, sink = _replay("shadow", settings, "stop")
+    assert legacy_frames == shadow_frames
+    assert legacy_events == shadow_events
+    assert sink.errors == 0
+    decision, = [record for record in sink.records if record["kind"] == "interrupt_decision"]
+    assert decision["generation"] == 2
+    assert decision["outcome"] == "agree_accept"
+    assert decision["legacy_reason"] == "contextual short final (attention)"
