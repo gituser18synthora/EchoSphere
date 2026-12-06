@@ -18,7 +18,8 @@ from voice_runtime.barge_in import _SHORT_FINAL_VAD_LOOKBACK_S
 from voice_runtime.stt_recovery import STTFinalMissingFrame
 from voice_runtime.turn_context import TurnContextSnapshot
 from voice_runtime.turn_decisions import (
-    SpeechSpan, VetoResult, candidate_cap_ms, episode_span, positive_veto, short_word_decision,
+    EndpointFeatures, SpeechSpan, VetoResult, candidate_cap_ms, endpoint_features, episode_span,
+    extra_pause_ms, positive_veto, short_word_decision, within_thought_pause_ms,
 )
 
 
@@ -37,6 +38,10 @@ _UNKNOWN = "unknown"
 _UNSEEN_TYPE = object()
 
 
+def _frame_key(frame_id, sibling_id):
+    return frame_id if sibling_id is None else min(frame_id, sibling_id)
+
+
 @dataclass(frozen=True, slots=True)
 class Observation:
     kind: str
@@ -49,6 +54,7 @@ class Observation:
     text_hash: str | None = None
     context: TurnContextSnapshot | None = None
     veto: VetoResult | None = None
+    endpoint_features: EndpointFeatures | None = None
 
 
 @dataclass
@@ -163,8 +169,13 @@ class ShadowSink:
 
 
 class ShadowLedger:
-    def __init__(self, turn_mode: str):
+    def __init__(self, turn_mode: str, base_pause_ms: float | None = None):
         self.turn_mode = turn_mode
+        self._base_pause_ms = base_pause_ms
+        self._cadence_history_ms = deque(maxlen=3)
+        self._turn_gaps_ms = deque(maxlen=3)
+        self._gap_start_ns = None
+        self._last_endpoint_span = 0
         self._cap_ms = candidate_cap_ms(turn_mode)
         self._episode_source = {
             "local_legacy_sarvam": "vad", "local_sarvam_realtime_manual": "vad",
@@ -174,7 +185,7 @@ class ShadowLedger:
         self._pairs: dict[tuple[str, int] | None, _Overlap] = {}
         self._decisions = []
         self.event_cursor = 0
-        self._terminal = False
+        self.terminal_seen = False
         self._generation = 0
         self._audible = None
         self._seen = set()
@@ -182,6 +193,68 @@ class ShadowLedger:
 
     def _episode(self, now):
         return episode_span(self._episode_source, self._spans, now, _LOOKBACK_NS)
+
+    def will_close_user_turn(self, frame_id, sibling_id):
+        turn = self._spans.get("user_turn")
+        return (not self.terminal_seen and turn is not None and turn.closed_ns is None
+                and _frame_key(frame_id, sibling_id) not in self._seen)
+
+    def _track_endpoint(self, obs):
+        if obs.kind == "user_turn_stop":
+            self._cadence_history_ms.extend(self._turn_gaps_ms)
+            self._turn_gaps_ms.clear()
+            self._gap_start_ns = None
+            self._decisions.append(self._end_of_thought(obs))
+        elif self._episode_source == "vad":
+            if obs.kind in ("generation_open", "user_turn_start"):
+                self._gap_start_ns = None
+            elif obs.kind == "vad_stop":
+                turn = self._spans.get("user_turn")
+                if turn is not None and turn.closed_ns is None:
+                    self._gap_start_ns = obs.timestamp
+            elif obs.kind == "vad_start" and self._gap_start_ns is not None:
+                if obs.timestamp >= self._gap_start_ns:
+                    self._turn_gaps_ms.append((obs.timestamp - self._gap_start_ns) / 1_000_000)
+                self._gap_start_ns = None
+
+    def _end_of_thought(self, obs):
+        context, features = obs.context, obs.endpoint_features
+        ask = context.ask_kind if context is not None else None
+        cadence = within_thought_pause_ms(self._cadence_history_ms)
+        extra, cap, reason = extra_pause_ms(ask, features, self._base_pause_ms, cadence)
+        unknown = set(context.unknown if context is not None else ())
+        if ask is None:
+            unknown.add("ask_kind")
+        if self._base_pause_ms is None:
+            unknown.add("base_pause_ms")
+        if cadence is None:
+            unknown.add("cadence_ms")
+        if features is None:
+            unknown.update(("endpoint_features", "word_count"))
+
+        silence = total = relation = _UNKNOWN
+        physical = self._spans.get(self._episode_source) if self._episode_source != "user_turn" else None
+        if (physical is not None and physical.number > self._last_endpoint_span
+                and physical.closed_ns is not None and physical.closed_ns <= obs.timestamp):
+            # A physical span can start before the corresponding user turn.
+            # Never reuse its boundary for a second logical close.
+            self._last_endpoint_span = physical.number
+            silence = (obs.timestamp - physical.closed_ns) / 1_000_000
+            total = min(silence + extra, cap)
+            relation = "same"
+            if total < silence:
+                relation = "earlier"
+            elif total > silence:
+                relation = "later"
+        if silence == _UNKNOWN:
+            unknown.update(("legacy_silence_ms", "candidate_total_ms", "relation"))
+        return dict(
+            kind="end_of_thought", turn_mode=self.turn_mode, user_turn=self._spans["user_turn"].number,
+            timestamp=obs.timestamp, receipt_ns=obs.receipt_ns, ask_kind=ask if ask is not None else _UNKNOWN,
+            legacy_silence_ms=silence, extra_ms=extra, hard_cap_ms=cap, reason=reason,
+            candidate_total_ms=total, relation=relation, cadence_ms=cadence, features=features,
+            word_count=features.word_count if features is not None else None, unknown=tuple(sorted(unknown)),
+        )
 
     def drain_decisions(self):
         decisions, self._decisions = self._decisions, []
@@ -228,8 +301,10 @@ class ShadowLedger:
     def observe(self, obs: Observation, events=()):
         self.event_cursor += len(events)
         record = self._frame_record(obs)
-        if self._terminal:
+        if self.terminal_seen:
             return record
+        if record is not None:
+            self._track_endpoint(obs)
         closing = record is not None and record["kind"] in ("generation_close", "terminal")
         span = self._episode(obs.timestamp)
         key = span.key if span else None
@@ -246,7 +321,7 @@ class ShadowLedger:
         if closing:
             for key in list(self._pairs):
                 self._finish(key, obs.timestamp, obs.receipt_ns)
-            self._terminal = obs.kind == "terminal"
+            self.terminal_seen = obs.kind == "terminal"
         elif self._audible:
             pair = self._overlap(span, obs.kind) if record is not None else self._pairs.get(key)
             if pair is not None:
@@ -260,7 +335,7 @@ class ShadowLedger:
         return record
 
     def _frame_record(self, obs):
-        key = obs.frame_id if obs.sibling_id is None else min(obs.frame_id, obs.sibling_id)
+        key = _frame_key(obs.frame_id, obs.sibling_id)
         if key in self._seen:
             self.duplicates["frame"] += 1
             return None
@@ -298,8 +373,11 @@ class ShadowLedger:
             if kind == "legacy_accept":
                 record["generation"] = self._generation if self._audible else _UNKNOWN
             else:
+                # Choices may contain caller-derived wording. Keep them only
+                # in the transient snapshot used to compute the exact match.
+                context = obs.context.without_options() if obs.context is not None else None
                 record.update(
-                    bot_audible=self._audible, word_count=obs.word_count, text_hash=obs.text_hash, context=obs.context,
+                    bot_audible=self._audible, word_count=obs.word_count, text_hash=obs.text_hash, context=context,
                     short_word_class=obs.context.short_word_class if obs.context is not None else None,
                 )
         return record
@@ -313,6 +391,7 @@ class ShadowTurnObserver(BaseObserver):
         self._sink = sink
         self._events_reader = events_reader
         self._types = dict(_TYPES)
+        self._final_texts: list[str] = []
 
     async def on_push_frame(self, data: FramePushed):
         try:
@@ -325,19 +404,30 @@ class ShadowTurnObserver(BaseObserver):
             if kind is None or not data.first_push:
                 return
             receipt_ns = time.monotonic_ns()
-            word_count = text_hash = context = None
+            word_count = text_hash = context = features = None
             if kind in _TRANSCRIPTS:
                 text = None if kind == "final_missing" else frame.text
                 if text is not None:
                     word_count = len(text.split())
                     text_hash = sha256(text.encode("utf-8")).hexdigest()[:12]
                 context = self._context_reader(text)
+            elif kind == "terminal":
+                self._final_texts.clear()
+            elif kind == "user_turn_stop" and self._ledger.will_close_user_turn(frame.id, frame.broadcast_sibling_id):
+                joined = " ".join(self._final_texts)
+                self._final_texts.clear()
+                context = self._context_reader(joined)
+                features = endpoint_features(joined, context.ask_options, context.identifier_hold_delay)
+            if context is not None:
+                context = context.without_options()
             events = self._events_reader(self._ledger.event_cursor) if self._events_reader is not None else ()
             record = self._ledger.observe(Observation(
                 kind, data.timestamp, receipt_ns, data.direction.name, frame.id, frame.broadcast_sibling_id,
-                word_count, text_hash, context,
+                word_count, text_hash, context, endpoint_features=features,
             ), events)
             if record is not None:
+                if kind == "final" and not self._ledger.terminal_seen:
+                    self._final_texts.append(frame.text)
                 self._sink.append(record)
             for decision in self._ledger.drain_decisions():
                 self._sink.append(decision)

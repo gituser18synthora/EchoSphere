@@ -1557,7 +1557,7 @@ def build_voice_pipeline(
     if admission is not None and admission.policy == "shadow":
         try:
             context = BrainTurnContext(brain)
-            ledger = ShadowLedger(admission.turn_mode)
+            ledger = ShadowLedger(admission.turn_mode, base_pause_ms=admission.turn["user_speech_timeout"] * 1000)
             sink = ShadowSink()
             observer = ShadowTurnObserver(
                 context.snapshot, ledger, sink, lambda cursor: recorder.events[cursor:],

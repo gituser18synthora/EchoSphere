@@ -366,3 +366,101 @@ def test_assembled_stop_compares_interruptions_without_changing_output_or_events
     assert decision["generation"] == 2
     assert decision["outcome"] == "agree_accept"
     assert decision["legacy_reason"] == "contextual short final (attention)"
+
+
+def test_snapshot_reads_ask_options_and_identifier_delay_independently():
+    texts = []
+
+    def hold(text):
+        texts.append(text)
+        return 0.0
+
+    brain = SimpleNamespace(
+        _closing=False, _bot_speaking=False, _reply_audio_started=False, _reply_marker=0,
+        _pending_hub_options=(), _open_turn=SimpleNamespace(text=None, workflow_side_effects=False),
+        _short_barge_in_context=lambda _: None, _identifier_capture=SimpleNamespace(hold_delay=hold),
+        _pending_ask=lambda: SimpleNamespace(question="Choose", kind="choice", options=["first", "second"]),
+    )
+    reader = BrainTurnContext(brain)
+    assert reader.snapshot().identifier_hold_delay is None and not texts
+    active = reader.snapshot("twelve")
+    assert active.ask_options == ("first", "second") and active.identifier_hold_delay == 0.0
+    assert texts == ["twelve"] and active.unknown == ()
+    brain._identifier_capture = None
+    assert reader.snapshot("twelve").identifier_hold_delay is None and texts == ["twelve"]
+
+    def unavailable(*args):
+        raise RuntimeError
+
+    brain._identifier_capture = SimpleNamespace(hold_delay=unavailable)
+    brain._pending_ask = unavailable
+    missing = reader.snapshot("twelve")
+    assert missing.ask_options == () and missing.identifier_hold_delay is None
+    assert set(missing.unknown) == {"ask_kind", "ask_presented", "ask_options", "identifier_hold_delay"}
+
+
+@pytest.mark.parametrize("terminal_frame", [frames.EndFrame, frames.CancelFrame])
+async def test_endpoint_observer_discards_text_after_stops_and_terminal(terminal_frame):
+    finals = ("private-evergreen", "private-summit ٢")
+    joined = " ".join(finals)
+    option = joined.upper()
+    context = TurnContextSnapshot(
+        closing=False, bot_speaking=False, reply_audio_started=False, identifier_capture_active=False,
+        ask_kind="choice", ask_presented=True, reply_marker=0, open_turn_has_text=False,
+        workflow_side_effects=False, short_word_class=None, unknown=(), ask_options=(option,),
+    )
+    reads = []
+
+    def snapshot(text):
+        reads.append(text)
+        return context
+
+    sink = ShadowSink()
+    observer = ShadowTurnObserver(snapshot, ShadowLedger("segmented", base_pause_ms=1000), sink)
+
+    async def push(frame, at):
+        await observer.on_push_frame(FramePushed(None, None, frame, FrameDirection.DOWNSTREAM, at))
+
+    await push(frames.UserStartedSpeakingFrame(), 0)
+    interim = "interim-private-word"
+    await push(frames.InterimTranscriptionFrame(interim, "caller", ""), 1)
+    first = frames.TranscriptionFrame(finals[0], "caller", "")
+    await push(first, 2)
+    await push(first, 3)
+    await push(frames.TranscriptionFrame(finals[1], "caller", ""), 4)
+    stop, sibling = frames.UserStoppedSpeakingFrame(), frames.UserStoppedSpeakingFrame()
+    stop.broadcast_sibling_id, sibling.broadcast_sibling_id = sibling.id, stop.id
+    await push(stop, 5)
+    assert reads[-1] == joined and reads.count(joined) == 1
+    assert observer._final_texts == []
+    endpoint, = [r for r in sink.records if r["kind"] == "end_of_thought"]
+    assert endpoint["word_count"] == 3 and endpoint["features"].exact_option
+    assert endpoint["reason"] == "no_condition"
+    # A delayed sibling from the first stop cannot consume the next final.
+    later = "private-next-final"
+    await push(frames.TranscriptionFrame(later, "caller", ""), 6)
+    await push(sibling, 7)
+    await push(frames.UserStoppedSpeakingFrame(), 7)
+    assert observer._final_texts == [later] and reads[-1] == later
+    await push(terminal_frame(), 8)
+    assert observer._final_texts == []
+    await push(frames.TranscriptionFrame(later, "caller", ""), 9)
+    assert observer._final_texts == [] and sink.errors == 0
+    for text in (*finals, joined, option, interim, later):
+        assert text not in repr(sink.records)
+    assert sink.counts()["end_of_thought"] == 1
+
+
+def test_assembled_endpoint_matches_each_legacy_turn_close(settings):
+    legacy_frames, legacy_events, _ = _replay("legacy", settings)
+    shadow_frames, shadow_events, sink = _replay("shadow", settings)
+    assert legacy_frames == shadow_frames
+    assert legacy_events == shadow_events and sink.errors == 0
+    stops = [r for r in sink.records if r["kind"] == "speech_close" and r["source"] == "user_turn"]
+    endpoints = [r for r in sink.records if r["kind"] == "end_of_thought"]
+    assert stops
+    assert len(endpoints) == sum(cls is frames.UserStoppedSpeakingFrame for _, cls, _ in legacy_frames)
+    assert [(e["user_turn"], e["timestamp"]) for e in endpoints] == [(s["span"], s["timestamp"]) for s in stops]
+    assert endpoints[0]["word_count"] == 5
+    assert "base_pause_ms" not in endpoints[0]["unknown"]
+    assert "Please explain the renewal process" not in repr(sink.records)

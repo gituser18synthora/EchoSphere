@@ -1,6 +1,6 @@
 """Read-only, per-observation view of the conversation state."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from shared.orchestration.deterministic_answers import ASK_KIND_HUB
 
@@ -21,6 +21,12 @@ class TurnContextSnapshot:
     workflow_side_effects: bool | None
     short_word_class: str | None
     unknown: tuple[str, ...]
+    ask_options: tuple[str, ...] = ()
+    identifier_hold_delay: float | None = None
+
+    def without_options(self):
+        """Only the exact-match result can travel with a ledger observation."""
+        return replace(self, ask_options=()) if self.ask_options else self
 
 
 class BrainTurnContext:
@@ -48,6 +54,15 @@ class BrainTurnContext:
                 return ASK_KIND_HUB
             return ask.kind if ask.kind in ASK_KINDS else "none"
 
+        def ask_options():
+            if ask is None:
+                raise ValueError("pending ask unavailable")
+            return tuple(getattr(ask, "options", ()))
+
+        def identifier_hold_delay():
+            capture = brain._identifier_capture
+            return capture.hold_delay(text) if capture is not None else None
+
         return TurnContextSnapshot(
             closing=read("closing", lambda: brain._closing),
             bot_speaking=read("bot_speaking", lambda: brain._bot_speaking),
@@ -60,5 +75,7 @@ class BrainTurnContext:
             workflow_side_effects=read("workflow_side_effects", lambda: brain._open_turn.workflow_side_effects),
             short_word_class=read("short_word_class", lambda: brain._short_barge_in_context(text))
             if text is not None else None,
+            ask_options=read("ask_options", ask_options) or (),
+            identifier_hold_delay=read("identifier_hold_delay", identifier_hold_delay) if text is not None else None,
             unknown=tuple(unknown),
         )
