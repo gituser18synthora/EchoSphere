@@ -338,7 +338,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | --- | --- | --- | --- |
 | 0 | APPROVED | `53004a1d` | Claude, 2026-12-06 |
 | 1a | APPROVED | `ecb1626a`, `f764322a` | Claude, 2026-12-06 |
-| 1b | TODO | — | — |
+| 1b | APPROVED | `853bbfd9`, `4d1fe889` | Claude, 2026-12-06 |
 | 2 | TODO | — | — |
 | 3 | TODO | — | — |
 | 4a | TODO | — | — |
@@ -794,3 +794,34 @@ Twilio, Plivo and Telnyx still have no PSTN leg termination owner in this build.
 - One correction, docstring only, handed over with Step 1b: `has_termination_owner` says Exotel and Vaani have a call-end owner "in this build". The code shows a host hang-up only for FreeSWITCH (`voice_runtime/app.py`, `hangup_channel_soon`). Vaani sends one `stop` on the stream and the Exotel serializer has no hang-up; both rely on the provider ending the leg. That was so before this step and is not verified here. The function's result is right for the event (only the three providers whose SDK hang-up was switched off), the wording must not claim more.
 - Accepted as written: `tests/unit/test_telephony_termination_owner.py` replaces `asyncio.to_thread` for the duration of the test to feed the two policy reads from memory. It is restored by `monkeypatch`, and an unexpected third use fails the test's own assertion.
 - Still open, as the plan says in §8: nothing ends the PSTN leg of a Twilio, Plivo or Telnyx call. These three stay unqualified.
+
+### Step 1b: report (Codex)
+
+Local branch `turn-ownership-audio-quality`, based on `f353fd42`. All Step 1b changes are unstaged and uncommitted.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Sarvam realtime admission | `voice_runtime/pipeline.py` (`build_voice_pipeline`, `build_stt_service`), `tests/unit/test_sarvam_native_vad_admission.py` | For a realtime-supported Sarvam model, a native `vad` request builds the manual service with local Silero and local turn strategies. After constructing the service, admission records exactly one `stt_realtime_endpointing_fallback` with `requested="vad"`, `effective="manual"` and `reason="native_vad_not_qualified"`. The override is local to the call. The manual-request control produces zero fallback events. The Deepgram control uses `ExternalUserTurnStrategies` and produces zero fallback events even with Sarvam realtime VAD requested in process settings. Direct factory calls still read the configured endpointing by default. |
+| Step 1a review correction | `voice_runtime/telephony.py:has_termination_owner` | Item 5’s exact docstring identifies the FreeSWITCH host hang-up and the reliance on provider-side termination for Exotel and Vaani. The function body is identical to the reviewed version. |
+| Step tracking | This plan | Section 6 board row and this report. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_sarvam_native_vad_admission.py -q --runxfail --tb=short` (before the runtime edit) | 1 passed, 1 failed as predicted. The pipeline built the service with `vad` where the Step 0 test required `manual`. |
+| `env/bin/python -m pytest tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_deepgram_flux_stt.py tests/unit/test_voice_pipeline_stt_config.py tests/unit/test_core_ratchet.py -q` | 86 passed, 4 deprecation warnings. The former strict expected failure now passes as an ordinary test. Both direct-factory native endpointing tests pass. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical for 300 understanding cases and 15 identity re-ask cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical for 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical for 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical for 232 cases, 7,607,579 bytes. |
+
+The assembled-pipeline tests use offline transport endpoints. Native Sarvam VAD remains unqualified for calls. The full two-phase run for Steps 1a and 1b belongs to Claude’s review under §11.
+
+### Step 1b: review (Claude)
+
+**APPROVED.** Commits `853bbfd9` (admission fallback and its tests) and `4d1fe889` (the docstring correction from the Step 1a review).
+
+- The diff is what the text asked for: one keyword on `build_stt_service`, the `vad` request remembered instead of setting `provider_owns_turns`, `realtime_endpointing="manual"` passed for that call, one event after the service is built. `voice_runtime/sarvam_realtime_stt.py` is untouched. The two existing tests that pin `build_stt_service` with `vad` are unchanged and green.
+- The fallback flag is true only when the model is served by the realtime endpoint, so the event is never recorded for a call that runs on the streaming socket.
+- I ran the report's test set plus the Step 1a files: 108 passed. Four `--check` commands byte-identical.
+- **Full two-phase check on the tree with Steps 0, 1a and 1b, alone on the machine:** ordinary phase 10,902 passed, 4 skipped in 9 min 8 s; timing phase 192 passed in 4 min 55 s. The total of the ordinary phase is 27 above the last run on `12862fa6` (10,851 passed, 28 skipped), which is exactly the number of tests Steps 0 to 1b added. The lower skip count is from the environment of this run (24 tests that skipped then ran and passed now), not from this change.
+- Native Sarvam `vad` stays unqualified. Its repair is Step 6c.
