@@ -1,0 +1,67 @@
+"""Pin direct Sarvam native VAD behavior and the intended call-admission fallback."""
+
+from unittest.mock import Mock
+
+import pytest
+from pipecat.frames.frames import TranscriptionFrame
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.processors.audio.vad_processor import VADProcessor
+from pipecat.processors.frame_processor import FrameProcessor
+from pipecat.turns.user_turn_processor import UserTurnProcessor
+from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
+
+from shared.bot_config import ResolvedBotConfig
+from shared.config import get_settings
+from voice_runtime.pipeline import build_stt_service, build_voice_pipeline
+from voice_runtime.recording import SessionRecorder
+from voice_runtime.sarvam_realtime_stt import RealtimeSarvamSTTService
+
+
+@pytest.fixture
+def native_vad_config(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sarvam_realtime_stt", True)
+    monkeypatch.setattr(settings, "sarvam_realtime_endpointing", "vad")
+    monkeypatch.setenv("TEST_SARVAM_API_KEY", "test-key")
+    return ResolvedBotConfig(
+        tenant_id="test", bot_id="test", bot_name="Test", version="1", published=True,
+        language="hi-IN", languages=["hi-IN"],
+        stt={"provider": "sarvam", "model": "saaras:v4", "api_key_reference": "env:TEST_SARVAM_API_KEY"},
+        tts={"provider": "mock"}, llm={"provider": "mock"},
+    )
+
+
+async def test_native_vad_final_without_local_vad_is_dropped(native_vad_config):
+    service = build_stt_service(native_vad_config)
+    try:
+        assert isinstance(service, RealtimeSarvamSTTService)
+        assert service.endpointing == "vad"
+        final = TranscriptionFrame(text="rukiye", user_id="caller", timestamp="t", finalized=True)
+        assert service._transcript_drop_reason(final) == "no_vad_speech"
+    finally:
+        await service.cleanup()
+
+
+@pytest.mark.xfail(strict=True, reason="Step 1b: admission fallback to manual")
+async def test_native_vad_request_builds_manual_pipeline(native_vad_config):
+    recorder = SessionRecorder("test-admission", native_vad_config)
+    transport = Mock()
+    transport.input.return_value = FrameProcessor()
+    transport.output.return_value = FrameProcessor()
+    worker, _ = build_voice_pipeline(config=native_vad_config, transport=transport, recorder=recorder)
+    try:
+        [voice_pipeline] = [p for p in worker.pipeline.processors if isinstance(p, Pipeline)]
+        processors = voice_pipeline.processors
+        [service] = [p for p in processors if isinstance(p, RealtimeSarvamSTTService)]
+        [turn_processor] = [p for p in processors if isinstance(p, UserTurnProcessor)]
+        assert service.endpointing == "manual"
+        assert any(isinstance(p, VADProcessor) for p in processors)
+        strategies = turn_processor._user_turn_controller.user_turn_strategies
+        assert not isinstance(strategies, ExternalUserTurnStrategies)
+        [fallback] = [
+            event for event in recorder.events if event["kind"] == "stt_realtime_endpointing_fallback"
+        ]
+        assert fallback["requested"] == "vad"
+        assert fallback["effective"] == "manual"
+    finally:
+        await worker.pipeline.cleanup()
