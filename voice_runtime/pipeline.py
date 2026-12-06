@@ -80,6 +80,7 @@ from shared.providers.stt_language_policy import (
 from voice_runtime.audio_gate import CallerAudioGate
 from voice_runtime.barge_in import WordConfirmedBargeInStrategy
 from voice_runtime.caller_level import CallerLevelBaseline
+from voice_runtime.channel_profiles import resolve_admission_settings
 from voice_runtime.playback_duck import PlaybackDuck
 from voice_runtime.silence_policy import SilencePolicy
 from voice_runtime.brain import ConversationBrain
@@ -1103,20 +1104,32 @@ def build_voice_pipeline(
     # not built at all — running both would double every start/stop signal.
     stt_provider_code = (config.stt or {}).get("provider") or "sarvam"
     provider_owns_turns = stt_provider_code == "deepgram"
-    fallback_from_native_vad = False
-    if stt_provider_code == "sarvam" and get_settings().sarvam_realtime_stt:
+    settings = get_settings()
+    realtime_endpointing_requested = None
+    realtime_endpointing_effective = None
+    if stt_provider_code == "sarvam" and settings.sarvam_realtime_stt:
         # The realtime adapter needs local speech boundaries to admit finals.
         # Use manual endpointing until its native VAD path is qualified.
         from voice_runtime.sarvam_realtime_stt import normalize_endpointing, realtime_model_for
 
-        model = (config.stt or {}).get("model") or get_settings().stt_model or "saaras:v4"
-        fallback_from_native_vad = (
-            realtime_model_for(model) is not None
-            and normalize_endpointing(get_settings().sarvam_realtime_endpointing) == "vad"
-        )
+        model = (config.stt or {}).get("model") or settings.stt_model or "saaras:v4"
+        if realtime_model_for(model) is not None:
+            realtime_endpointing_requested = normalize_endpointing(settings.sarvam_realtime_endpointing)
+            realtime_endpointing_effective = "manual"
 
     turn = resolve_turn_detection(config, transport_kind)
     gate_conf = resolve_noise_gate(config, transport_kind)
+    admission = resolve_admission_settings(
+        config, transport_kind, settings=settings, legacy_turn=turn, legacy_gate=gate_conf,
+        realtime_endpointing_requested=realtime_endpointing_requested,
+        realtime_endpointing_effective=realtime_endpointing_effective,
+    )
+    recorder.turn_admission = admission
+    if admission.policy_fallback_reason:
+        recorder.add_event(
+            "turn_policy_fallback", requested=admission.policy_requested, effective=admission.policy,
+            reason=admission.policy_fallback_reason, fingerprint=admission.fingerprint,
+        )
     barge_in_min_words = int(round(turn["barge_in_min_words"]))
 
     # Created before the STT/TTS services: the TTS router stamps synthesis
@@ -1149,12 +1162,12 @@ def build_voice_pipeline(
         sample_rate=stt_sample_rate,
         recorder=recorder,
         use_provider_vad=not use_vad,
-        realtime_endpointing="manual" if fallback_from_native_vad else None,
+        realtime_endpointing=realtime_endpointing_effective,
         latency=tracker,
         barge_in_min_words=barge_in_min_words,
         spoken_text=spoken_text,
     )
-    if fallback_from_native_vad:
+    if realtime_endpointing_requested == "vad":
         recorder.add_event(
             "stt_realtime_endpointing_fallback",
             requested="vad", effective="manual", reason="native_vad_not_qualified",
