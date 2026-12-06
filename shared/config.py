@@ -191,7 +191,7 @@ class Settings(BaseSettings):
     # kill switch over the tenant ``turn_detection.smart_turn`` mode. False
     # keeps every call on the fixed pause window regardless of tenant config.
     smart_turn_enabled: bool = True
-    # Call admission accepts legacy only until the shadow policy is available.
+    # Call admission accepts legacy (default) and shadow.
     turn_policy: str = "legacy"
     tts_provider: str = "sarvam"
     tts_api_key_reference: str = "env:SARVAM_API_KEY"

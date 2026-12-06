@@ -1123,7 +1123,7 @@ def build_voice_pipeline(
         admission = resolve_admission_settings(
             config, transport_kind, settings=settings, legacy_turn=turn, legacy_gate=gate_conf,
             realtime_endpointing_requested=realtime_endpointing_requested,
-            realtime_endpointing_effective=realtime_endpointing_effective,
+            realtime_endpointing_effective=realtime_endpointing_effective, use_vad=use_vad,
         )
         recorder.turn_admission = admission
     except Exception as exc:

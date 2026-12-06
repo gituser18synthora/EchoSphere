@@ -42,9 +42,24 @@ def channel_profile_for(transport_kind: str) -> ChannelProfile | None:
     )
 
 
+def turn_mode_for(stt_provider: str | None, realtime_endpointing_effective: str | None, use_vad: bool) -> str:
+    if stt_provider == "deepgram":
+        return "deepgram_flux"
+    if not use_vad:
+        return "unknown"
+    if (stt_provider or "sarvam") != "sarvam":
+        return "segmented"
+    if realtime_endpointing_effective == "manual":
+        return "local_sarvam_realtime_manual"
+    if realtime_endpointing_effective == "vad":
+        return "sarvam_realtime_native_vad"
+    return "local_legacy_sarvam"
+
+
 @dataclass(frozen=True)
 class AdmissionSettings:
     policy: str
+    turn_mode: str
     policy_requested: str
     policy_fallback_reason: str | None
     transport_kind: str
@@ -79,6 +94,7 @@ def resolve_admission_settings(
     realtime_endpointing_requested: str | None = None,
     realtime_endpointing_effective: str | None = None,
     channel_profile: ChannelProfile | None = None,
+    use_vad: bool = True,
 ) -> AdmissionSettings:
     if channel_profile is None:
         channel_profile = channel_profile_for(transport_kind)
@@ -104,7 +120,7 @@ def resolve_admission_settings(
             reason = "settings_parity_mismatch"
 
     requested = settings.turn_policy.strip().lower() if isinstance(settings.turn_policy, str) else ""
-    if requested != "legacy":
+    if requested not in ("legacy", "shadow"):
         reason = "policy_not_available"
         requested = re.sub(r"[^a-z0-9_-]", "", requested)[:32]
 
@@ -125,7 +141,8 @@ def resolve_admission_settings(
         "tts_model": tts.get("model"),
     }
     return AdmissionSettings(
-        policy="legacy", policy_requested=requested, policy_fallback_reason=reason,
+        policy=requested if reason is None else "legacy", policy_requested=requested, policy_fallback_reason=reason,
+        turn_mode=turn_mode_for(stt.get("provider"), realtime_endpointing_effective, use_vad),
         transport_kind=transport_kind, channel_profile=channel_profile.id if channel_profile else None,
         schema_version=TURN_DETECTION_SCHEMA_VERSION, mode=mode, basis=basis,
         turn=turn, noise_gate=gate, tenant_keys=tenant_keys, process=process,

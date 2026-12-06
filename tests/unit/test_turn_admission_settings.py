@@ -244,7 +244,7 @@ async def test_policy_selector_preserves_processor_order_and_sanitizes_events(se
     assert baseline.turn_admission.policy == "legacy"
     assert _policy_events(baseline) == []
     for raw, expected in (
-        ("shadow", "shadow"), ("enforce", "enforce"), ("A!b_-?" * 10, "ab_-" * 8),
+        ("enforce", "enforce"), ("A!b_-?" * 10, "ab_-" * 8),
         (" leg!acy ", "legacy"),
     ):
         monkeypatch.setattr(settings, "turn_policy", raw)
