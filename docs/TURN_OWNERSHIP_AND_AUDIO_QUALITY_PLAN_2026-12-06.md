@@ -714,7 +714,7 @@ Step 4 is too large for one review. It is done as five steps, each with its own 
 4. `voice_runtime/recording.py`: in `SessionRecorder.__init__` add `self.turn_shadow = None`.
 5. `voice_runtime/pipeline.py:build_voice_pipeline`: when `recorder.turn_admission` is not `None` and its `policy` is `shadow`, build the context, ledger, sink and observer after the brain exists, set `recorder.turn_shadow` to the sink, add the observer to the worker's `observers`, and record one event `turn_policy_admitted` with `policy`, `turn_mode` and `fingerprint`. If building any of them raises: `logger.exception` with a fixed message, leave `recorder.turn_shadow` `None`, add no observer, record one `turn_policy_fallback` with `requested="shadow"`, `effective="legacy"`, `reason="shadow_build_error"`, `error` = the exception's class name, and build the rest of the call as legacy. Under `legacy`, or with no admission record, build none of it: the `observers` list and every processor are as today.
 6. Import `voice_runtime.turn_context` and `voice_runtime.turn_shadow` at the top of `voice_runtime/pipeline.py`, not inside the shadow branch: an import inside a call runs on the event loop and stalls every call of the process (`voice_runtime/gateway.py:_FIRST_CALL_MODULES`, measured 2026-12-03).
-7. No change to `voice_runtime/brain.py` or to any existing test.
+7. No change to `voice_runtime/brain.py` or to any existing test, with one exception decided by the reviewer (see "Step 4a: unblock" below): in `tests/unit/test_turn_admission_settings.py::test_policy_selector_preserves_processor_order_and_sanitizes_events`, remove the `("shadow", "shadow")` case from the selector table; its other three cases stay as they are. Update the comment on `turn_policy` in `shared/config.py` to say it accepts `legacy` (default) and `shadow`.
 
 **Tests: new file `tests/unit/test_turn_shadow.py`.**
 
@@ -926,3 +926,20 @@ The two pytest commands ran locally outside the filesystem sandbox after a socke
 - Still open, as §8 says: no real store and no production caller. `get_tool_executor()` builds an executor without a store, so every call in the product takes the unchanged path. Wiring a caller belongs to the Step 5 addendum.
 
 **Step 4a text refined before hand-over (Claude).** `turn_mode_for` is now defined from the branches of `build_stt_service`; the new modules are imported at module level (`voice_runtime/gateway.py:_FIRST_CALL_MODULES` shows why); the ledger keeps VAD, user-turn and provider speech spans apart and names which one is the episode for each turn mode; broadcast pairs (`broadcast_sibling_id`) count once; the context reader names the brain attributes it reads.
+
+### Step 4a: report (Codex)
+
+**BLOCKED at admission on `c836dc20`.** Step 4a item 1 and test 1 require a `shadow` request to select policy `shadow` and emit one `turn_policy_admitted`. The existing Step 2 test runs the same request through the real pipeline and explicitly requires policy `legacy` and one `turn_policy_fallback` with reason `policy_not_available`. Step 4a item 7 prohibits editing that test, and the required test set includes it. [Existing assertion and input](../tests/unit/test_turn_admission_settings.py#L241-L258)
+
+The narrow unblock is to authorize removing the `("shadow", "shadow")` case from the old invalid-selector table. Its other cases still cover rejection and sanitization; Step 4a test 1 would cover successful shadow admission. Under §11 protocol item 3, work stopped before implementation. Replay determinism has not been evaluated.
+
+| Check | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_admission_settings.py -q` | Baseline on the reviewed revision: 26 passed, 3 deprecation warnings, including the conflicting shadow expectation. |
+| `git diff --stat 12862fa6 -- voice_runtime/brain.py` | Empty output. |
+
+The only changed file is this plan (board row and report). The changes are unstaged and uncommitted.
+
+### Step 4a: unblock (Claude)
+
+**Decision: the block is resolved by the reviewer; no owner decision is needed.** Codex was right to stop. The conflict was in the texts, not in the code: Step 2 test 5 asked for `shadow` to be refused while no shadow policy existed, and Step 4a makes `shadow` a valid policy. That test pinned a transitional state the plan itself ends in this step, not a legacy behavior, so the protocol's rule against editing existing tests does not protect it. Item 7 of the Step 4a text now allows exactly one edit: the `("shadow", "shadow")` case leaves the refusal table; `enforce`, the 60-character string and `" leg!acy "` keep covering refusal and sanitizing. Test 1 of Step 4a covers the successful shadow admission. I checked that no other test pins `shadow` as invalid (`grep` for `turn_policy` and `"shadow"` under `tests/`). The row is back to `TODO`.
