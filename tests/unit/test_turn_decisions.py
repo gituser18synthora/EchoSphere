@@ -444,3 +444,344 @@ def test_endpoint_total_is_clamped_at_the_row_cap(silence, total, relation):
     ])
     assert (end["cadence_ms"], end["extra_ms"], end["hard_cap_ms"]) == (2000, 250, 3500)
     assert (end["legacy_silence_ms"], end["candidate_total_ms"], end["relation"]) == (silence, total, relation)
+
+
+def _event(kind, **fields):
+    # Deliberately unrelated to every script push and observer receipt clock.
+    return {"kind": kind, "at": "unparseable-wall-clock", **fields}
+
+
+def _records(script, kind):
+    return [r for r in script.decisions if r["kind"] == kind]
+
+
+@pytest.mark.parametrize(("side_effect", "tools", "ask", "critical", "tool_input", "candidate", "outcome"), [
+    (True, "none", True, True, False, "prepend_reply_then_reask_pending_question", "both_prompt_candidate_prepends"),
+    (False, "none", True, False, False, "reask_pending_question", "legacy_redelivers_candidate_prompts"),
+    (False, "same_turn", False, True, True, "prepend_reply_then_ask_repeat", "both_prompt_candidate_prepends"),
+    (False, "previous_turn", False, False, False, "ask_repeat", "legacy_redelivers_candidate_prompts"),
+    (True, "no_turn", True, None, None, "reask_pending_question", "unknown"),
+])
+def test_cv_c337303f00bb_cut_reply_uses_originating_turn(side_effect, tools, ask, critical, tool_input, candidate,
+                                                         outcome):
+    s = Script()
+    tool = _event("tool_executed", result="private-tool-output")
+    if tools == "previous_turn":
+        s.push("user_turn_start", 0)
+        s.push("user_turn_stop", MS, events=[tool, _event("orchestration_turn")])
+    if tools != "no_turn":
+        s.push("user_turn_start", MS + 1)
+        s.push("user_turn_stop", MS + 2)
+    s.push("generation_open", 2 * MS, context=replace(BASE_CONTEXT, workflow_side_effects=side_effect,
+                                                      ask_presented=ask))
+    s.push("vad_start", 3 * MS, events=[tool] if tools == "same_turn" else [])
+    s.push("legacy_accept", 1152 * MS, context=replace(BASE_CONTEXT, workflow_side_effects=not side_effect,
+                                                       ask_presented=not ask))
+    s.push("generation_close", 1200 * MS, events=[tool])  # too late for this cut
+    s.push("vad_stop", 1210 * MS)
+    s.push("final_missing", 1260 * MS, events=[_event("stt_final_missing", generation=79)])
+    assert not _records(s, "recovery_decision")
+    resolved = _event("stt_repeat_requested", attempt=1, action="resume_interrupted_reply")
+    s.push("tts_stop", 4000 * MS, events=[resolved, resolved])  # beyond the transcript lookback
+    s.end(4050 * MS)
+    assert _records(s, "recovery_decision") == [dict(
+        kind="recovery_decision", generation=1, interrupted=True, timestamp=4000 * MS,
+        event_time_source="read_at_push", trigger="missing_final_cut", legacy_action="resume_interrupted_reply",
+        candidate_action=candidate, outcome=outcome, critical=critical, legacy_unheard=True,
+        ask_presented=ask, workflow_side_effects=side_effect, tool_executed_same_turn=tool_input,
+    )]
+    assert "private-tool-output" not in repr(s.decisions)
+
+
+@pytest.mark.parametrize(("trigger", "action", "cut", "unheard"), [
+    ("notice_only", "redeliver_once", True, True),
+    ("reply_still_playing", "none", False, None),
+    ("provisional_released", "resume_parked", False, None),
+])
+def test_recovery_notice_still_playing_and_uncommitted_park(trigger, action, cut, unheard):
+    s = Script()
+    s.push("user_turn_start", 0)
+    s.push("user_turn_stop", 1)
+    s.push("generation_open", 2, context=BASE_CONTEXT)
+    s.push("vad_start", MS)
+    if cut:
+        s.push("legacy_accept", 2 * MS)
+        s.push("final", 3 * MS, events=[_event("recording_announcement_ignored", text="private notice")])
+        assert not _records(s, "recovery_decision")
+        events = [_event("bot_reply_resumed_after_announcement", chars=18)]
+    elif trigger == "reply_still_playing":
+        s.push("final_missing", 3 * MS, events=[_event("stt_final_missing", generation=72)])
+        events = [_event("stt_final_missing_ignored", generation=72, reason="reply_still_playing")]
+    else:
+        s.push("tts_stop", 3 * MS, events=[_event("barge_in_provisional")])
+        s.push("vad_stop", 3 * MS + 1)
+        events = [_event("barge_in_resumed")]
+    s.push("generation_close", 4 * MS, events=events)
+    s.end(5 * MS)
+    assert _records(s, "recovery_decision") == [dict(
+        kind="recovery_decision", generation=1, interrupted=cut, timestamp=4 * MS, event_time_source="read_at_push",
+        trigger=trigger, legacy_action=action, candidate_action=action, outcome="agree",
+        critical=False if cut else None, legacy_unheard=unheard, ask_presented=False,
+        workflow_side_effects=False, tool_executed_same_turn=False if cut else None,
+    )]
+    assert "private notice" not in repr(s.decisions)
+
+
+def _guidance_episode(s, ms, events, *, ask=True):
+    context = replace(BASE_CONTEXT, ask_presented=ask, bot_speaking=False)
+    s.push("vad_start", ms * MS)
+    s.push("user_turn_start", (ms + 1) * MS)
+    s.push("vad_stop", (ms + 2) * MS)
+    s.push("user_turn_stop", (ms + 3) * MS, context=context, events=events)
+    return _records(s, "guidance_opportunity")[-1]
+
+
+def _reject(reason):
+    return _event("stt_segment_rejected", reason=reason, text="private rejected sentence")
+
+
+def test_guidance_persistence_shared_cooldown_and_lifetime_budget():
+    s = Script()
+    fail = [_reject("noise_duration")]
+    first = _guidance_episode(s, 0, fail * 2)
+    assert (first["outcome"], first["decision"], first["reason"]) == ("failure", "suppress", "single_failure")
+    excluded = _guidance_episode(s, 1000, [_reject("low_confidence")])
+    assert excluded["outcome"] == "excluded"
+    for at, expected, budget in [(2000, None, 1), (32_000, "cooldown", 1), (62_000, None, 2),
+                                 (122_000, "budget", 2)]:
+        record = _guidance_episode(s, at, fail)
+        assert record["decision"] == ("suppress" if expected else "deliver")
+        assert (record["reason"], record["budget_used"]) == (expected, budget)
+        assert record["timestamp"] == record["event_at_ns"] == (at + 3) * MS
+        assert record["event_time_source"] == "read_at_push"
+        assert (record["wf_repeat"], record["clarify"]) == ("unknown", "unknown")
+    assert len(_records(s, "guidance_opportunity")) == 6
+    assert "private rejected sentence" not in repr(s.decisions)
+
+
+@pytest.mark.parametrize("repair", [_event("silence_prompt", attempt=1, after_hold=False),
+                                    _event("stt_repeat_requested", attempt=1, action="ask_repeat")])
+def test_shared_cooldown_uses_delivered_legacy_repair_read_time(repair):
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    s.push("tts_stop", 1000 * MS, events=[repair])
+    s.push("generation_open", 1005 * MS, context=replace(BASE_CONTEXT, ask_presented=True))
+    s.push("generation_close", 1100 * MS)
+    record = _guidance_episode(s, 21_000, [_reject("weak_signal:short_duration+single_token")])
+    assert (record["reason"], record["budget_used"]) == ("cooldown", 0)
+
+
+@pytest.mark.parametrize(("code", "classification", "outcome"), [
+    ("no_speech", "intelligibility", "failure"), ("noise_duration", "intelligibility", "failure"),
+    ("impossible_rate", "intelligibility", "failure"), ("weak_signal:single_token+brief", "intelligibility", "failure"),
+    ("weak_signal:single_token+bot_audio_overlap", "excluded", "excluded"),
+    *((code, "excluded", "excluded") for code in
+      ("low_confidence", "unsupported_script", "unsupported_language", "empty", "recording_announcement")),
+    ("new_reason_code", "unknown", "unknown"),
+])
+def test_guidance_keeps_only_rejection_code(code, classification, outcome):
+    s = Script()
+    record = _guidance_episode(s, 0, [_reject(code)])
+    assert (record["rejection_reason"], record["rejection_class"], record["outcome"]) == (code, classification, outcome)
+    assert "private rejected sentence" not in repr(s.decisions)
+
+
+def test_guidance_missing_requires_repair_and_understanding_resets_failures():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    success = _guidance_episode(s, 100, [_reject("no_speech"), _event("stt_segment_appended"), _event("orchestration_turn")])
+    assert success["outcome"] == "understood" and success["decision"] == "suppress"
+    s.push("vad_start", 200 * MS)
+    s.push("vad_stop", 210 * MS)
+    s.push("final_missing", 220 * MS, events=[_event("stt_final_missing", generation=47)])
+    assert len(_records(s, "guidance_opportunity")) == 2
+    s.push("tts_stop", 230 * MS, events=[_event("stt_repeat_requested", action="ask_repeat", attempt=1)])
+    attempt = _records(s, "guidance_opportunity")[-1]
+    assert (attempt["episode"], attempt["outcome"], attempt["reason"]) == (3, "failure", "single_failure")
+
+
+@pytest.mark.parametrize("guard", ["hold", "closing", "pending_final", "unknown_source"])
+def test_guidance_guard_and_opt_out(guard):
+    failure = turn_decisions.GuidanceAttempt(("vad", 1), 1000, "failure")
+    attempts = [failure, replace(failure, episode=("vad", 2), blocker=guard)]
+    assert turn_decisions.guidance_decision(attempts, (), 1100, 0, False) == ("suppress", guard)
+    assert turn_decisions.guidance_decision(attempts, (), 1100, 0, True) == ("suppress", "opted_out")
+
+
+def test_guidance_history_limits_and_duplicate_episode():
+    a = turn_decisions.GuidanceAttempt(("vad", 1), 0, "failure")
+    b = replace(a, episode=("vad", 2), at_ms=60_000)
+    decide = turn_decisions.guidance_decision
+    assert decide([a, b], [], 60_000, 0, False) == ("deliver", None)
+    assert decide([a, b], [0], 60_000, 0, False) == ("deliver", None)
+    assert decide([a, b], [], 60_001, 0, False) == ("suppress", "single_failure")
+    assert decide([a, a], [], 10, 0, False) == ("suppress", "single_failure")
+
+
+def _cut_and_recover(s, accept_events=()):
+    s.push("vad_start", 10 * MS)
+    s.push("legacy_accept", 11 * MS, events=accept_events)
+    # Another accept reads a tool at the same push time, after the first accept.
+    s.push("legacy_accept", 11 * MS, events=[_event("tool_executed")])
+    s.push("tts_stop", 12 * MS, events=[_event("stt_repeat_requested", action="resume_interrupted_reply")])
+    rec, = _records(s, "recovery_decision")
+    return rec
+
+
+def test_same_turn_tool_survives_orchestration_marker_and_filler_generation():
+    s = Script()
+    s.push("user_turn_start", 0, events=[_event("irrelevant")])
+    # The tool occupies the first position in the stop's unread slice.
+    s.push("user_turn_stop", MS, events=[_event("tool_executed")])
+    s.push("tts_stop", 2 * MS, events=[_event("orchestration_turn")])
+    s.push("generation_open", 3 * MS, context=BASE_CONTEXT)  # filler
+    s.push("generation_close", 4 * MS)
+    s.push("generation_open", 5 * MS, context=BASE_CONTEXT)  # reply
+    rec = _cut_and_recover(s)
+    assert rec["generation"] == 2 and rec["tool_executed_same_turn"] is True
+    assert rec["critical"] is True and rec["outcome"] == "both_prompt_candidate_prepends"
+
+
+def test_previous_turn_tool_precedes_reply_turn_cursor():
+    s = Script()
+    s.push("user_turn_start", 0)
+    s.push("user_turn_stop", MS, events=[_event("tool_executed")])
+    s.push("user_turn_start", 2 * MS)
+    s.push("user_turn_stop", 2 * MS)
+    s.push("generation_open", 2 * MS, context=BASE_CONTEXT)
+    rec = _cut_and_recover(s)
+    assert rec["tool_executed_same_turn"] is False
+    assert rec["critical"] is False and rec["outcome"] == "legacy_redelivers_candidate_prompts"
+
+
+def test_tool_first_read_on_legacy_accept_counts():
+    s = Script()
+    s.push("user_turn_start", 0)
+    s.push("user_turn_stop", MS)
+    s.push("generation_open", 2 * MS, context=BASE_CONTEXT)
+    rec = _cut_and_recover(s, [_event("tool_executed")])
+    assert rec["tool_executed_same_turn"] is True
+    assert rec["critical"] is True and rec["outcome"] == "both_prompt_candidate_prepends"
+
+
+def test_greeting_tool_evidence_stays_unknown_without_a_preceding_user_turn_stop():
+    s = Script()
+    s.push("tts_stop", 0, events=[_event("orchestration_turn")])
+    s.push("generation_open", MS, context=BASE_CONTEXT)
+    s.push("user_turn_start", 2 * MS)
+    s.push("user_turn_stop", 3 * MS, events=[_event("tool_executed")])
+    rec = _cut_and_recover(s)
+    assert rec["tool_executed_same_turn"] is None
+    assert rec["critical"] is None and rec["outcome"] == "unknown"
+
+
+def test_newer_speech_supersedes_the_old_cut_and_duplicate_control_counts_once():
+    s = Script()
+    s.push("generation_open", 0, context=BASE_CONTEXT)
+    s.push("vad_start", MS)
+    ignored = _event("stt_final_missing_ignored", generation=13, reason="reply_still_playing")
+    s.push("tts_stop", 2 * MS, events=[ignored, ignored])
+    s.push("legacy_accept", 3 * MS)
+    s.push("vad_stop", 4 * MS, events=[_event("stt_final_missing", generation=14)])
+    s.push("vad_start", 5 * MS)
+    s.push("tts_stop", 6 * MS, events=[_event("stt_repeat_requested", action="resume_interrupted_reply")])
+    rec, = _records(s, "recovery_decision")
+    assert rec["trigger"] == "reply_still_playing" and not rec["interrupted"]
+
+
+def test_guidance_resumed_speech_and_missing_dispositions():
+    s = Script()
+    unknown = _guidance_episode(s, 0, [_reject("noise_duration")], ask=False)
+    assert (unknown["outcome"], unknown["reason"]) == ("unknown", "unknown_source")
+    _guidance_episode(s, 100, [_reject("noise_duration")])
+    ignored = _guidance_episode(s, 200, [_event("stt_final_missing", generation=13),
+                                         _event("stt_final_missing_ignored", generation=13, reason="hold_active")])
+    assert (ignored["outcome"], ignored["reason"], ignored["budget_used"]) == ("excluded", "hold", 0)
+    s.push("vad_start", 300 * MS)
+    s.push("tts_stop", 301 * MS, events=[_reject("no_speech")])
+    s.words("final", 302 * MS, "private fresh final", None, ask_kind="choice")
+    s.push("vad_stop", 303 * MS)
+    rec = _records(s, "guidance_opportunity")[-1]
+    assert (rec["reason"], rec["budget_used"]) == ("pending_final", 0)
+    assert "private fresh final" not in repr(s.decisions)
+
+
+async def test_generation_context_is_read_once_at_open_before_the_brain_rewinds():
+    reads = []
+
+    def snapshot(text):
+        reads.append(text)
+        return replace(BASE_CONTEXT, workflow_side_effects=True, ask_presented=True)
+
+    events = []
+    sink = ShadowSink()
+    observer = ShadowTurnObserver(snapshot, ShadowLedger("segmented"), sink, lambda cursor: events[cursor:])
+
+    async def push(frame, timestamp):
+        await observer.on_push_frame(FramePushed(None, None, frame, FrameDirection.DOWNSTREAM, timestamp))
+
+    await push(frames.UserStartedSpeakingFrame(), 0)
+    await push(frames.UserStoppedSpeakingFrame(), 1)
+    first, twin = frames.BotStartedSpeakingFrame(), frames.BotStartedSpeakingFrame()
+    first.broadcast_sibling_id, twin.broadcast_sibling_id = twin.id, first.id
+    await push(first, MS)
+    await push(twin, MS)
+    await push(frames.VADUserStartedSpeakingFrame(), 2 * MS)
+    await push(frames.InterruptionFrame(), 3 * MS)
+    events.append(_event("stt_repeat_requested", action="resume_interrupted_reply"))
+    await push(frames.BotStoppedSpeakingFrame(), 4 * MS)
+    assert reads == ["", None] and not sink.errors
+    rec, = [r for r in sink.records if r["kind"] == "recovery_decision"]
+    assert rec["critical"] is True and rec["candidate_action"] == "prepend_reply_then_reask_pending_question"
+
+
+def test_guidance_selection_superseded_before_handoff_does_not_start_cooldown():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("noise_duration")])
+    s.push("tts_stop", 50 * MS, events=[_event("silence_prompt", attempt=1)])
+    record = _guidance_episode(s, 100, [_reject("noise_duration")])
+    assert record["decision"] == "deliver" and record["budget_used"] == 1
+    guarded = _guidance_episode(s, 200, [_event("barge_in_background_suppressed"), _reject("noise_duration")])
+    assert guarded["outcome"] == "excluded" and guarded["budget_used"] == 1
+
+
+def test_opted_out_shadow_call_has_its_own_budget():
+    scripts = [Script(), Script()]
+    scripts[1].ledger = ShadowLedger("segmented", guidance_opted_out=True)
+    for s, expected, budget in zip(scripts, ("deliver", "suppress"), (1, 0), strict=True):
+        _guidance_episode(s, 0, [_reject("no_speech")])
+        r = _guidance_episode(s, 100, [_reject("no_speech")])
+        assert (r["decision"], r["budget_used"]) == (expected, budget)
+        assert r["reason"] == ("opted_out" if budget == 0 else None)
+
+
+def test_late_missing_repair_read_at_next_onset_cannot_prompt_over_new_speech():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    s.push("vad_start", 100 * MS)
+    s.push("vad_stop", 200 * MS)
+    s.push("final_missing", 2300 * MS, events=[_event("stt_final_missing", generation=99)])
+    s.push("vad_start", 2500 * MS, events=[_event("stt_repeat_requested", action="ask_repeat")])
+    rec = _records(s, "guidance_opportunity")[-1]
+    assert (rec["episode"], rec["outcome"], rec["reason"], rec["budget_used"]) == (2, "failure", "not_eligible", 0)
+
+
+def test_appended_notice_excluded_without_clearing_the_unresolved_difficulty():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("noise_duration")])
+    notice = _guidance_episode(s, 100, [_event("stt_segment_appended"),
+                                        _event("recording_announcement_ignored", text="private notice")])
+    assert (notice["outcome"], notice["rejection_class"]) == ("excluded", "excluded")
+    assert _guidance_episode(s, 200, [_reject("noise_duration")])["decision"] == "deliver"
+    malformed = _guidance_episode(s, 300, [_reject("private free-form message")])
+    assert malformed["rejection_class"] == "unknown" and malformed["rejection_reason"] is None
+    assert "private" not in repr(s.decisions)
+
+
+def test_only_last_three_eligible_episodes_count_toward_guidance():
+    s = Script()
+    for at, code in enumerate(("no_speech", "unclassified_code", "unclassified_code", "noise_duration")):
+        rec = _guidance_episode(s, at * 1000, [_reject(code)])
+    assert (rec["episode"], rec["decision"], rec["reason"]) == (4, "suppress", "single_failure")
+    next_attempt = _guidance_episode(s, 4000, [_reject("no_speech")])
+    assert next_attempt["decision"] == "deliver"

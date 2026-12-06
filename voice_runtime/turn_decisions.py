@@ -1,4 +1,4 @@
-"""Pure interruption and end-of-thought rules for shadow comparisons."""
+"""Pure rules for shadow turn, recovery and guidance comparisons."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -118,3 +118,78 @@ def extra_pause_ms(ask_kind: str | None, features: EndpointFeatures | None,
     if base_pause_ms is None:
         return 0, hard_cap, "unknown_base_pause"
     return min(maximum, 0.25 * base_pause_ms, max(0, cadence_ms - base_pause_ms)), hard_cap, "cue"
+
+
+def critical_statement(legacy_unheard: bool | None, workflow_side_effects: bool | None,
+                       tool_executed_same_turn: bool | None) -> bool | None:
+    if None in (legacy_unheard, workflow_side_effects, tool_executed_same_turn):
+        return None
+    return legacy_unheard and (workflow_side_effects or tool_executed_same_turn)
+
+
+def recovery_candidate(trigger: str, critical: bool | None, legacy_action: str | None) -> str:
+    """For a cut reply, legacy_action is the ordinary repair selected without the cut."""
+    if trigger == "missing_final_cut":
+        if legacy_action not in ("ask_repeat", "reask_pending_question"):
+            return "unknown"
+        return "prepend_reply_then_" + legacy_action if critical is True else legacy_action
+    return {
+        "notice_only": "redeliver_once",
+        "reply_still_playing": "none",
+        "provisional_released": "resume_parked",
+    }.get(trigger, "unknown")
+
+
+def rejection_class(reason: str | None) -> str:
+    if reason in ("no_speech", "noise_duration", "impossible_rate"):
+        return "intelligibility"
+    if reason and reason.startswith("weak_signal:"):
+        flags = reason.removeprefix("weak_signal:").split("+")
+        if all(flags):
+            return "excluded" if "bot_audio_overlap" in flags else "intelligibility"
+    if reason in ("unsupported_language", "unsupported_script", "recording_announcement", "empty", "low_confidence"):
+        return "excluded"
+    return "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class GuidanceAttempt:
+    episode: tuple[str, int]
+    at_ms: float
+    outcome: str
+    blocker: str | None = None
+
+
+def guidance_decision(attempts, repairs, now_ms, budget_used, opted_out):
+    """Score the current opportunity. Repairs are shadow delivery timestamps in ms."""
+    if opted_out:
+        return "suppress", "opted_out"
+    if not attempts:
+        return "suppress", "not_eligible"
+    current = attempts[-1]
+    if current.blocker:
+        return "suppress", current.blocker
+    if current.outcome != "failure" or not 0 <= now_ms - current.at_ms <= 60_000:
+        return "suppress", "not_eligible"
+    if budget_used >= 2:
+        return "suppress", "budget"
+    recent = set()
+    failures = 0
+    for attempt in reversed(attempts):
+        if not 0 <= now_ms - attempt.at_ms <= 60_000:
+            continue
+        if attempt.outcome == "understood":
+            break
+        if attempt.outcome == "excluded" or attempt.blocker in ("unknown_source", "hold", "closing", "pending_final"):
+            continue
+        if attempt.episode in recent:
+            continue
+        recent.add(attempt.episode)
+        failures += attempt.outcome == "failure"
+        if len(recent) == 3:
+            break
+    if failures < 2:
+        return "suppress", "single_failure"
+    if any(0 <= now_ms - at_ms < 60_000 for at_ms in repairs):
+        return "suppress", "cooldown"
+    return "deliver", None

@@ -1,5 +1,6 @@
 """Passive, call-local observation of legacy turn and playback boundaries."""
 
+import re
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
@@ -18,8 +19,9 @@ from voice_runtime.barge_in import _SHORT_FINAL_VAD_LOOKBACK_S
 from voice_runtime.stt_recovery import STTFinalMissingFrame
 from voice_runtime.turn_context import TurnContextSnapshot
 from voice_runtime.turn_decisions import (
-    EndpointFeatures, SpeechSpan, VetoResult, candidate_cap_ms, endpoint_features, episode_span,
-    extra_pause_ms, positive_veto, short_word_decision, within_thought_pause_ms,
+    EndpointFeatures, GuidanceAttempt, SpeechSpan, VetoResult, candidate_cap_ms, critical_statement,
+    endpoint_features, episode_span, extra_pause_ms, guidance_decision, positive_veto, recovery_candidate,
+    rejection_class, short_word_decision, within_thought_pause_ms,
 )
 
 
@@ -34,6 +36,8 @@ _TYPES = {
 }
 _TRANSCRIPTS = {"final", "interim", "final_missing"}
 _LOOKBACK_NS = round(_SHORT_FINAL_VAD_LOOKBACK_S * 1_000_000_000)
+_REPEAT_PROMPTS = {"ask_repeat", "reask_pending_question"}
+_REASON_CODE = re.compile(r"[a-z][a-z0-9_]*(?::[a-z0-9_]+(?:\+[a-z0-9_]+)*)?")
 _UNKNOWN = "unknown"
 _UNSEEN_TYPE = object()
 
@@ -168,8 +172,289 @@ class ShadowSink:
         return dict(self._counts)
 
 
+@dataclass
+class _RecoveryGeneration:
+    number: int
+    workflow_side_effects: bool | None
+    ask_presented: bool | None
+    user_stop_cursor: int | None
+    interrupted: bool = False
+    episode: tuple[str, int] | None = None
+    same_turn_tool: bool | None = None
+    missing: int | None = None
+    notice: bool = False
+    parked: bool = False
+    parked_episode: tuple[str, int] | None = None
+    release_supported: bool = False
+    resolved: bool = False
+    superseded: bool = False
+    observed_controls: set = field(default_factory=set)
+
+    def accept(self, episode, last_tool_index):
+        if not self.interrupted:
+            self.interrupted = True
+            self.episode = episode
+            if self.user_stop_cursor is not None:
+                self.same_turn_tool = last_tool_index is not None and last_tool_index >= self.user_stop_cursor
+        self.parked = False
+
+    def read(self, event, episode, quiet_caller):
+        """Return a resolved (trigger, legacy action, legacy unheard) or keep waiting."""
+        kind = event.get("kind")
+        if self.resolved or self.superseded:
+            return None
+        linked = self.episode == episode and episode is not None
+        if kind == "stt_final_missing":
+            # A provider retry can run past the transcript lookback. A sole
+            # outstanding cut remains attributable until fresh speech/output.
+            self.missing = event.get("generation") if self.interrupted and (linked or episode is None) else None
+        elif kind == "stt_repeat_requested" and event.get("action") == "resume_interrupted_reply":
+            if self.interrupted and (linked or self.missing is not None and episode is None):
+                return "missing_final_cut", "resume_interrupted_reply", True
+        elif kind == "recording_announcement_ignored" and self.interrupted and linked:
+            self.notice = True
+        elif kind == "bot_reply_resumed_after_announcement" and self.notice:
+            # Legacy emits this for missing-final resumes too. Only an observed
+            # notice on this cut identifies the September 23 delivery path.
+            return "notice_only", "redeliver_once", True
+        elif kind == "stt_final_missing_ignored":
+            if self.missing == event.get("generation"):
+                self.missing = None
+            lost = ("reply_still_playing", event.get("generation"))
+            if event.get("reason") == "reply_still_playing" and not self.interrupted and lost not in self.observed_controls:
+                self.observed_controls.add(lost)
+                return "reply_still_playing", "none", None
+        elif kind == "barge_in_provisional":
+            self.parked = not self.interrupted
+            self.parked_episode = episode
+        elif kind == "barge_in_resumed" and self.parked:
+            self.parked = False
+            self.release_supported = self.parked_episode == episode and quiet_caller
+            release = ("provisional_released", episode)
+            if release not in self.observed_controls:
+                self.observed_controls.add(release)
+                return "provisional_released", "resume_parked", None
+        return None
+
+    def comparison(self, trigger, action, unheard, timestamp):
+        critical = critical_statement(unheard, self.workflow_side_effects, self.same_turn_tool)
+        repair = action
+        if trigger == "missing_final_cut":
+            repair = {True: "reask_pending_question", False: "ask_repeat"}.get(self.ask_presented)
+        candidate = recovery_candidate(trigger, critical, repair)
+        if trigger == "provisional_released" and not self.release_supported:
+            candidate = outcome = _UNKNOWN
+        elif trigger != "missing_final_cut":
+            outcome = "agree"
+        elif critical is None or candidate == _UNKNOWN:
+            outcome = _UNKNOWN
+        elif critical:
+            outcome = "both_prompt_candidate_prepends"
+        else:
+            outcome = "legacy_redelivers_candidate_prompts"
+        return dict(kind="recovery_decision", generation=self.number, interrupted=self.interrupted,
+                    timestamp=timestamp, event_time_source="read_at_push", trigger=trigger,
+                    legacy_action=action, candidate_action=candidate, outcome=outcome,
+                    critical=critical, legacy_unheard=unheard, ask_presented=self.ask_presented,
+                    workflow_side_effects=self.workflow_side_effects, tool_executed_same_turn=self.same_turn_tool)
+
+
+@dataclass
+class _GuidanceEpisode:
+    key: tuple[str, int]
+    listening: bool
+    directed: bool = False
+    outcome: str | None = None
+    rejection: str | None = None
+    reason: str | None = None
+    missing: int | None = None
+    event_ns: int | None = None
+    repeat_selected: bool = False
+    pending_final: bool = False
+    background_suppressed: bool = False
+    blocker: str | None = None
+    recorded: bool = False
+    closed_ns: int | None = None
+
+
+class _Guidance:
+    """One call's shadow opportunities, simulated deliveries and shared repair clock."""
+
+    def __init__(self, opted_out):
+        self.opted_out = opted_out
+        self.episode = None
+        self.history = deque(maxlen=3)
+        self.last_repair_ms = None
+        self.selected_repair_ns = None
+        self.last_silence_prompt = None
+        self.budget_used = 0
+        self.hold = False
+        self.closing = False
+        self.ask_presented = False
+
+    def _finish(self, timestamp, *, blocker=None):
+        ep = self.episode
+        if ep is None or ep.recorded or ep.outcome is None:
+            return None
+        ep.recorded = True
+        outcome = ep.outcome
+        if ep.background_suppressed and outcome != "understood":
+            outcome = "excluded"
+        elif not ep.directed and outcome == "failure":
+            outcome = "unknown"
+        guard = ep.blocker or blocker
+        if self.closing:
+            guard = "closing"
+        elif self.hold:
+            guard = "hold"
+        elif ep.pending_final:
+            guard = "pending_final"
+        elif not ep.directed and outcome == "unknown":
+            guard = "unknown_source"
+        attempt = GuidanceAttempt(ep.key, ep.event_ns / 1_000_000, outcome, guard)
+        repairs = () if self.last_repair_ms is None else (self.last_repair_ms,)
+        decision, reason = guidance_decision([*self.history, attempt], repairs, timestamp / 1_000_000,
+                                             self.budget_used, self.opted_out)
+        if outcome == "understood":
+            self.history.clear()
+        elif outcome in ("failure", "unknown") and guard not in ("closing", "hold", "pending_final", "unknown_source"):
+            self.history.append(attempt)
+        if decision == "deliver":
+            self.last_repair_ms = timestamp / 1_000_000
+            self.budget_used += 1
+        return dict(kind="guidance_opportunity", episode_source=ep.key[0], episode=ep.key[1],
+                    timestamp=timestamp, event_at_ns=ep.event_ns, event_time_source="read_at_push",
+                    outcome=outcome, rejection_class=ep.rejection, rejection_reason=ep.reason,
+                    decision=decision, reason=reason, budget_used=self.budget_used,
+                    clarify="unknown", wf_repeat="unknown")
+
+    def observe(self, obs, edge, span, audible, turn_open, events):
+        records = []
+        key = span.key if span else None
+        ep = self.episode
+        if obs.context is not None:
+            self.closing = obs.context.closing is True
+            self.ask_presented = obs.context.ask_presented is True
+        if edge == "terminal":
+            self.closing = True
+        # On a new onset the cursor can carry the previous episode's repair
+        # or disposition. This caller has not supplied a final on this edge.
+        new_onset = (ep is not None and span is not None and ep.key != key and edge == span.source + "_start")
+        if key is not None and (ep is None or ep.key != key) and not new_onset:
+            previous = self._finish(obs.timestamp, blocker="not_eligible")
+            if previous:
+                records.append(previous)
+            self.episode = ep = _GuidanceEpisode(key, listening=not audible)
+            self.selected_repair_ns = None
+        linked = ep is not None and ep.key == key
+        if linked:
+            ep.closed_ns = span.closed_ns
+            ep.directed |= (ep.listening and self.ask_presented) or edge == "legacy_accept"
+            if edge == "final" and obs.word_count:
+                ep.pending_final = True
+                self.selected_repair_ns = None
+        recent_previous = (new_onset and ep.closed_ns is not None
+                           and 0 <= obs.timestamp - ep.closed_ns <= _LOOKBACK_NS)
+        for event in events:
+            kind = event.get("kind")
+            self._read_repair(ep, event, obs.timestamp)
+            # A missing-final repair can finish beyond the normal transcript
+            # lookback. Only the episode that observed the loss may claim it.
+            missing_link = ep is not None and ep.missing is not None and (
+                kind == "stt_repeat_requested" or
+                kind == "stt_final_missing_ignored" and event.get("generation") == ep.missing
+            )
+            late_loss = (kind == "stt_final_missing" and edge == "final_missing" and key is None
+                         and ep is not None and not ep.recorded and ep.outcome is None)
+            if linked or missing_link or late_loss or recent_previous:
+                self._evidence(ep, kind, event, obs.timestamp)
+        if new_onset:
+            previous = self._finish(obs.timestamp, blocker="not_eligible")
+            if previous:
+                records.append(previous)
+            self.episode = ep = _GuidanceEpisode(key, listening=not audible,
+                                                 directed=not audible and self.ask_presented)
+            self.selected_repair_ns = None
+        if edge == "generation_open" and self.selected_repair_ns is not None:
+            # Selection alone does not prove delivery. First bot audio supplies
+            # the handoff evidence; the event's timestamp remains its read push.
+            read_ms = self.selected_repair_ns / 1_000_000
+            self.last_repair_ms = read_ms if self.last_repair_ms is None else max(self.last_repair_ms, read_ms)
+            self.selected_repair_ns = None
+        quiet = not audible and not turn_open and (span is None or span.closed_ns is not None)
+        if ep is not None and ep.outcome is not None and (edge in ("terminal", "generation_open") or quiet):
+            # A missing final by itself can still be superseded by real input.
+            if ep.missing is None or ep.outcome != "unknown" or edge == "terminal":
+                result = self._finish(obs.timestamp, blocker="not_eligible" if edge == "generation_open" else None)
+                if result:
+                    records.append(result)
+        return records
+
+    def _read_repair(self, ep, event, timestamp):
+        kind = event.get("kind")
+        if kind == "silence_prompt":
+            prompt = (ep.key if ep else None, event.get("attempt"))
+            if prompt != self.last_silence_prompt:
+                self.last_silence_prompt = prompt
+                self.selected_repair_ns = timestamp
+        elif kind == "stt_repeat_requested" and event.get("action") in _REPEAT_PROMPTS:
+            if ep is None or not ep.repeat_selected:
+                self.selected_repair_ns = timestamp
+                if ep is not None:
+                    ep.repeat_selected = True
+        elif kind in ("orchestration_turn", "stt_segment_appended", "hold_acknowledged"):
+            self.selected_repair_ns = None
+        if kind == "hold_acknowledged":
+            self.hold = True
+        elif kind == "hold_ended" or kind == "silence_prompt" and event.get("after_hold"):
+            self.hold = False
+        if kind == "orchestration_turn":
+            self.history.clear()
+
+    def _evidence(self, ep, kind, event, timestamp):
+        if kind == "barge_in_background_suppressed":
+            ep.background_suppressed = True
+            return
+        if kind in ("orchestration_turn", "stt_segment_appended"):
+            ep.outcome, ep.pending_final, ep.directed = "understood", False, True
+            if ep.recorded:
+                self.history.clear()
+        elif kind == "recording_announcement_ignored" and not ep.recorded:
+            # A notice can be recognized only after earlier appended segments
+            # are merged. Its final disposition excludes this episode.
+            ep.outcome, ep.pending_final = "excluded", False
+            ep.reason = "recording_announcement"
+            ep.rejection = "excluded"
+        elif ep.recorded or ep.outcome == "understood":
+            return
+        elif kind == "stt_segment_rejected":
+            # Keep only a machine reason code. The adjacent 'text' and other
+            # diagnostics in this legacy event can contain private caller data.
+            reason = event.get("reason")
+            ep.reason = reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else None
+            ep.rejection = rejection_class(ep.reason)
+            ep.outcome = {"intelligibility": "failure", "excluded": "excluded"}.get(ep.rejection, "unknown")
+            ep.pending_final = False
+        elif kind == "stt_final_missing":
+            ep.missing = event.get("generation")
+            ep.outcome = "unknown"
+        elif kind == "stt_final_missing_ignored":
+            if ep.missing is not None and ep.missing != event.get("generation"):
+                return
+            ep.outcome = "excluded"
+            if event.get("reason") == "hold_active":
+                ep.blocker = "hold"
+        elif kind == "stt_repeat_requested" and ep.missing is not None:
+            ep.outcome = "failure" if event.get("action") in _REPEAT_PROMPTS else "excluded"
+            if event.get("action") == "reask_pending_question":
+                ep.blocker = "not_eligible"  # preserve the specific workflow repair
+        else:
+            return
+        ep.event_ns = timestamp
+
+
 class ShadowLedger:
-    def __init__(self, turn_mode: str, base_pause_ms: float | None = None):
+    def __init__(self, turn_mode: str, base_pause_ms: float | None = None, *, guidance_opted_out=False):
         self.turn_mode = turn_mode
         self._base_pause_ms = base_pause_ms
         self._cadence_history_ms = deque(maxlen=3)
@@ -186,6 +471,10 @@ class ShadowLedger:
         self._decisions = []
         self.event_cursor = 0
         self.terminal_seen = False
+        self._recovery = None
+        self._last_user_stop_cursor: int | None = None
+        self._last_tool_index: int | None = None
+        self._guidance = _Guidance(guidance_opted_out)
         self._generation = 0
         self._audible = None
         self._seen = set()
@@ -193,6 +482,10 @@ class ShadowLedger:
 
     def _episode(self, now):
         return episode_span(self._episode_source, self._spans, now, _LOOKBACK_NS)
+
+    def will_open_generation(self, frame_id, sibling_id):
+        return (not self.terminal_seen and not self._audible
+                and _frame_key(frame_id, sibling_id) not in self._seen)
 
     def will_close_user_turn(self, frame_id, sibling_id):
         turn = self._spans.get("user_turn")
@@ -298,7 +591,39 @@ class ShadowLedger:
         if classification != "none":
             pair.veto_ns, pair.veto_kind = obs.timestamp, classification
 
+    def _track_recovery(self, obs, edge, span, turn_open, events, slice_start):
+        key = span.key if span else None
+        if edge == "user_turn_stop":
+            # Results first read on this stop already belong to its turn.
+            self._last_user_stop_cursor = slice_start
+        for index, event in enumerate(events, start=slice_start):
+            if event.get("kind") == "tool_executed":
+                self._last_tool_index = index
+        recovery = self._recovery
+        if recovery is not None:
+            if edge == "legacy_accept" and self._audible:
+                recovery.accept(key, self._last_tool_index)
+            if recovery.interrupted and key is not None and recovery.episode != key:
+                # InterruptionFrame may precede its complementary user-start
+                # on a path without an earlier acoustic span.
+                if recovery.episode is None and edge == "user_turn_start" and recovery.missing is None:
+                    recovery.episode = key
+                else:
+                    recovery.superseded = True
+            for event in events:
+                result = recovery.read(event, key, not turn_open and (span is None or span.closed_ns is not None))
+                if result:
+                    self._decisions.append(recovery.comparison(*result, obs.timestamp))
+                    recovery.resolved = recovery.interrupted
+        if edge == "generation_open":
+            context = obs.context
+            self._recovery = _RecoveryGeneration(
+                self._generation, context.workflow_side_effects if context else None,
+                context.ask_presented if context else None, self._last_user_stop_cursor,
+            )
+
     def observe(self, obs: Observation, events=()):
+        slice_start = self.event_cursor
         self.event_cursor += len(events)
         record = self._frame_record(obs)
         if self.terminal_seen:
@@ -308,6 +633,13 @@ class ShadowLedger:
         closing = record is not None and record["kind"] in ("generation_close", "terminal")
         span = self._episode(obs.timestamp)
         key = span.key if span else None
+        edge = obs.kind if record is not None else None
+        turn = self._spans.get("user_turn")
+        turn_open = turn is not None and turn.closed_ns is None
+        self._track_recovery(obs, edge, span, turn_open, events, slice_start)
+        self._decisions.extend(self._guidance.observe(
+            obs, edge, span, self._audible, turn_open, events,
+        ))
         if closing:
             # Consume the last event slice before publishing the decisions.
             # With no current join, attribution is possible only if one
@@ -411,6 +743,8 @@ class ShadowTurnObserver(BaseObserver):
                     word_count = len(text.split())
                     text_hash = sha256(text.encode("utf-8")).hexdigest()[:12]
                 context = self._context_reader(text)
+            elif kind == "generation_open" and self._ledger.will_open_generation(frame.id, frame.broadcast_sibling_id):
+                context = self._context_reader(None)
             elif kind == "terminal":
                 self._final_texts.clear()
             elif kind == "user_turn_stop" and self._ledger.will_close_user_turn(frame.id, frame.broadcast_sibling_id):

@@ -31,6 +31,7 @@ from voice_runtime.channel_profiles import turn_mode_for
 from voice_runtime.frames import GreetingPlaybackFrame
 from voice_runtime.latency_breakdown import TurnLatencyBreakdownObserver
 from voice_runtime.recording import SessionRecorder, TurnRecord
+from voice_runtime.stt_recovery import STTFinalMissingFrame
 from voice_runtime.turn_context import BrainTurnContext, TurnContextSnapshot
 from voice_runtime.turn_shadow import Observation, ShadowLedger, ShadowSink, ShadowTurnObserver
 
@@ -253,7 +254,7 @@ def test_observer_and_context_have_no_effectful_ports():
                 )
 
 
-def _replay(policy, settings, second_utterance="Please stop right there"):
+def _replay(policy, settings, second_utterance="Please stop right there", *, missing_final=False):
     """Drive the production worker on the golden suite's manually advanced loop."""
     loop = VirtualLoop()
 
@@ -297,11 +298,24 @@ def _replay(policy, settings, second_utterance="Please stop right there"):
         reply_start = len(output.received)
         await worker.queue_frame(frames.VADUserStartedSpeakingFrame(timestamp=loop.wall()))
         await asyncio.sleep(0.04)
-        await worker.queue_frame(frames.TranscriptionFrame(second_utterance, "caller", "3", finalized=True))
+        if missing_final:
+            # Two stable interims over sustained VAD confirm the cut. The
+            # offline STT leg then reports the loss of this utterance's final.
+            await worker.queue_frame(frames.InterimTranscriptionFrame(second_utterance, "caller", "3"))
+            await asyncio.sleep(0.45)
+            await worker.queue_frame(frames.InterimTranscriptionFrame(second_utterance, "caller", "4"))
+        else:
+            await worker.queue_frame(frames.TranscriptionFrame(second_utterance, "caller", "3", finalized=True))
         await asyncio.sleep(0.2)
         assert any(cls is frames.InterruptionFrame for _, cls, _ in output.received[reply_start:])
         await output.broadcast_frame(frames.BotStoppedSpeakingFrame)
         await asyncio.sleep(0.1)
+        if missing_final:
+            await worker.queue_frame(frames.VADUserStoppedSpeakingFrame(timestamp=loop.wall()))
+            await asyncio.sleep(0.05)
+            recorder.add_event("stt_final_missing", generation=73)
+            await worker.queue_frame(STTFinalMissingFrame(generation=73))
+            assert await output.speech.get() == reply
         await worker.queue_frame(frames.EndWorkerFrame(reason="done"))
         await running
         assert any(cls is frames.EndFrame for _, cls, _ in output.received)
@@ -312,6 +326,10 @@ def _replay(policy, settings, second_utterance="Please stop right there"):
     try:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(settings, "turn_policy", policy)
+            if missing_final:
+                # Exercise the real bounded pause timer on the virtual clock.
+                # Smart Turn model inference runs on an independent thread.
+                patch.setattr(settings, "smart_turn_enabled", False)
             patch.setattr(SessionRecorder, "_persist_event", AsyncMock())
             patch.setattr(sdk_ids, "_COUNTS", defaultdict(itertools.count))
             patch.setattr(sdk_ids, "_ID", itertools.count())
@@ -464,3 +482,17 @@ def test_assembled_endpoint_matches_each_legacy_turn_close(settings):
     assert endpoints[0]["word_count"] == 5
     assert "base_pause_ms" not in endpoints[0]["unknown"]
     assert "Please explain the renewal process" not in repr(sink.records)
+
+
+def test_assembled_missing_final_after_cut_compares_recovery(settings):
+    legacy_frames, legacy_events, _ = _replay("legacy", settings, missing_final=True)
+    shadow_frames, shadow_events, sink = _replay("shadow", settings, missing_final=True)
+    assert shadow_frames == legacy_frames and shadow_events == legacy_events
+    assert sink.errors == 0
+    action, = [e["action"] for e in legacy_events if e["kind"] == "stt_repeat_requested"]
+    recovery, = [r for r in sink.records if r["kind"] == "recovery_decision"]
+    assert recovery["generation"] == 2 and recovery["interrupted"]
+    assert recovery["trigger"] == "missing_final_cut"
+    assert recovery["legacy_action"] == action == "resume_interrupted_reply"
+    assert recovery["candidate_action"] in ("ask_repeat", "reask_pending_question")
+    assert "Please stop right there" not in repr(sink.records)
