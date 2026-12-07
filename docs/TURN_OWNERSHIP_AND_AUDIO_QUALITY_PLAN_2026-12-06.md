@@ -1030,6 +1030,8 @@ These files hold callers' words. Their text never enters git, a committed report
    - shadow sink `errors == 0`, `terminal_seen`, `open_comparisons == 0`;
    - each legacy `InterruptionFrame` pushed while a generation is audible has exactly one interruption comparison with `legacy == "accept"`;
    - each shadow `vad` span corresponds to a VAD start and stop pushed by the VAD processor.
+
+   **Payload objects that compare by identity** (added in the Step 5d unblock). `voice_runtime/frames.py:FillerAudioOwner` is `@dataclass(eq=False)`. Its `token` comes from `uuid4` imported directly into that module, so the test's `uuid.uuid4` patch does not reach it, and two runs never share a token. In each run's frame snapshots, replace every `FillerAudioOwner` with a value projection: `("FillerAudioOwner", turn_id, cancelled at capture, ordinal)`. The ordinal numbers distinct owners in first-seen order within that run, so frames that shared one owner still share one ordinal. Do not drop the field. If another payload object compares by identity, project it the same way: its stable fields plus a first-seen ordinal. List each such object in the report.
 3. Report per clip, text-free: frames fed, VAD spans, legacy accepts, shadow decision counts by kind and outcome, run time.
 
 **Rules.** No runtime file changes, and `voice_runtime/brain.py` untouched. No private audio, transcript text or caller words in git, fixtures, assertion messages or the report: use clip ids and counts. If a seam cannot be made deterministic without changing runtime code (for example, the adapter's receive loop cannot run against a fake), set the row to BLOCKED and name the exact obstacle.
@@ -1037,7 +1039,7 @@ These files hold callers' words. Their text never enters git, a committed report
 **Run and report.**
 - The new module twice: with the private files present, and with them hidden to show the skip.
 - `tests/unit/test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py` and the ratchet test.
-- `git diff --stat 1129a468 -- voice_runtime/` (must print nothing).
+- `git diff --stat e0e18b68 -- voice_runtime/` (must print nothing). The base was `1129a468` until the Step 5d unblock; that was wrong, because Steps 5b and 5c changed runtime files after it.
 
 ### Step 0: report (Codex)
 
@@ -1731,3 +1733,53 @@ At eight calls both new shadow trial p99s (77.408 and 68.115 ms) exceeded both l
   - **Controlled test calls covering those situations.**
   - **The owner's margins** (addendum §7).
 - Local work that needs none of this: the real-mode wiring harness, which is the first item of addendum §6 ("Required new evidence"). Enforce will need it anyway.
+
+### Step 5d: report (Codex)
+
+**BLOCKED under protocol rule 3.** The required command `git diff --stat 1129a468 -- voice_runtime/` reports two files, 61 insertions and 13 deletions. The same command comparing only committed trees (`git diff --stat 1129a468 e0e18b68 -- voice_runtime/`) gives identical output. `git log --oneline 1129a468..e0e18b68 -- voice_runtime/` identifies the approved Step 5b subscription change (`27b62bca`) and Step 5c endpoint-boundary correction (`65fa4a8c`). They affect `voice_runtime/pipeline.py` and `voice_runtime/turn_shadow.py`. The handover-relative check, `git diff --stat e0e18b68 -- voice_runtime/`, is empty. The reviewer needs to correct the required comparison base to make the empty-diff criterion satisfiable while preserving those commits.
+
+| Logical change | File | State at the block |
+| --- | --- | --- |
+| Production-mode private replay | `tests/unit/test_turn_shadow_production_mode.py` (new, unstaged) | Builds legacy and shadow workers in `local_legacy_sarvam` with the real adapter, SDK parser, inline Silero, real turn strategies and brain. The fake network returns finals at their recorded offsets and accepts the adapter's flushes. The replay feeds 20 ms of caller PCM per frame. Bot lifecycle uses the other channel's RMS at −45 dBFS with a six-frame release. These are harness parameters. |
+| Step tracking | This plan | Section 6 row and this report. |
+
+**Replay results at the block.** `env/bin/python -m pytest -q --tb=line -o junit_family=legacy --junitxml=/tmp/step5d-private-counts.xml tests/unit/test_turn_shadow_production_mode.py` completed with 19 passed and 1 failed in 21.24 s. On `continuous_review_1` the first frame mismatch is at zero-based index 946. Both outputs carry a `FillerAudioRawFrame`; the sole differing field is `owner`. `voice_runtime/frames.py:FillerAudioOwner` has identity equality (`@dataclass(eq=False)`), a UUID token and an asyncio cancellation event. The harness compares separately deep-copied frame snapshots. The result establishes a comparison failure. Runtime audio divergence and parity for this clip are both unverified. The comparison still includes the owner. The earlier targeted run with `-k incident_later` passed after binding the VAD timestamp factory to the virtual clock.
+
+Per-clip counts below come from that run's `clip_counts` properties. Frames count 20 ms caller frames per policy run. Accepts count distinct legacy interruption pushes during audible generations. The interruption columns count `interrupt_decision` outcomes. The endpoint columns count `end_of_thought` relations. Guidance counts `guidance_opportunity/understood`. All other decision outcomes, including recovery, had zero records in the 19 passing pairs. Elapsed seconds cover both workers and their comparison. The failing pair stopped before publishing counts.
+
+| Clip ID | Frames | VAD spans | Accepts | Interrupt agree_continue | Interrupt legacy_accept_no_veto | Endpoint same | Endpoint unknown | Guidance understood | Pair seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `incident_later` | 99 | 1 | 1 | 0 | 1 | 1 | 0 | 0 | 0.608 |
+| `incident_now_1` | 140 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.783 |
+| `incident_now_2` | 66 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0.303 |
+| `incident_identity` | 88 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.396 |
+| `incident_yes` | 127 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.542 |
+| `incident_tomorrow` | 72 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.341 |
+| `incident_soft_ok` | 88 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.366 |
+| `recent_normal_1` | 135 | 0 | 1 | 1 | 1 | 0 | 1 | 1 | 0.547 |
+| `recent_normal_2` | 177 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.748 |
+| `start_incident` | 73 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0.550 |
+| `start_quiet` | 89 | 1 | 0 | 2 | 0 | 1 | 0 | 0 | 0.631 |
+| `start_hello` | 70 | 1 | 0 | 1 | 0 | 0 | 0 | 0 | 0.310 |
+| `start_latest` | 83 | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.348 |
+| `soft_recent_1` | 72 | 0 | 1 | 1 | 1 | 0 | 1 | 1 | 0.355 |
+| `soft_recent_2` | 74 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.302 |
+| `soft_overlap` | 66 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0.673 |
+| `overlap_words` | 227 | 2 | 0 | 1 | 0 | 2 | 0 | 1 | 1.165 |
+| `overlap_no` | 70 | 0 | 1 | 1 | 1 | 0 | 1 | 1 | 0.346 |
+| `continuous_review_1` | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown | unknown |
+| `continuous_review_2` | 793 | 3 | 0 | 1 | 0 | 2 | 0 | 2 | 3.988 |
+
+The hidden-files run, `test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py` and `test_core_ratchet.py` remain pending at the protocol stop. The source-reader search found no test referencing either changed file by name. The changes remain local and unstaged on `turn-ownership-audio-quality`; no commit was made.
+
+### Step 5d: unblock (Claude)
+
+**Decision: the reviewer resolves both blocks; no owner decision is needed.** Codex was right to stop.
+
+1. **The comparison base was my text error.** `1129a468` predates the approved Steps 5b and 5c, which changed `voice_runtime/pipeline.py` and `voice_runtime/turn_shadow.py`. The step text now uses `e0e18b68`, the Step 5d handover commit, against which the runtime diff is empty.
+2. **`continuous_review_1` differs only in object identity.**
+   - It is the only clip whose output carries filler audio. `FillerAudioOwner` compares by identity (`eq=False`), and its `token` comes from `uuid4` imported straight into `voice_runtime/frames.py`, out of reach of the test's `uuid.uuid4` patch. No two runs can therefore produce equal owners.
+   - I checked this on a scratch copy outside the repository. It replaces each owner with `("FillerAudioOwner", turn_id, cancelled, first-seen ordinal)` and leaves the harness untouched. With that, `continuous_review_1` passes every check of the harness, the integrity and push audits included.
+   - Item 2 of the step text now requires this value projection, and the same treatment for any other identity-compared payload object.
+
+The row is back to `TODO`. Continue from the unstaged harness. Then run the checks still pending.
