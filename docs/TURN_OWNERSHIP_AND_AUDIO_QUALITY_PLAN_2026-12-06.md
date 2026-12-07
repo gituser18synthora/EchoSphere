@@ -357,7 +357,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
-| L1 | TODO | — | — |
+| L1 | CHANGES REQUESTED | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2389,3 +2389,46 @@ Item 4 permits editing only `test_hello_requests_attention_without_becoming_an_a
 `test_strategy_uses_actual_brain_hearing_context[Hello-False-True]` runs a lone "Hello" through the arbiter with the brain's real context callback, while the bot asks a workflow question, and expects the cut. That is the old behavior the owner reversed: a lone contact check never stops the bot. Its sibling cases (`हाँ` unheard: no cut; `नहीं` heard: cut) pin the answer rule, which L1 keeps.
 
 Item 4 of the step text now authorizes exactly this parameter change, `("Hello", False, True)` → `("Hello", False, False)`, besides the first authorized edit. The test's own assertion that acquiring the floor runs no business logic stays. The row is back to `TODO`.
+
+### Step L1: report (Codex)
+
+**READY FOR REVIEW.** All eleven specified contact phrases held the floor for the bot, as both interims and finals. None confirmed an interruption, including on repeated updates or a subsequent frame past the sustained-VAD deadline. A content-bearing final in the same speech episode still confirmed. The five specified directed-stop finals (including `बस`) and a heard-question `haan` kept their original confirmation reasons.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Hold contact-only transcripts while the bot is speaking | `voice_runtime/barge_in.py`, `voice_runtime/pipeline.py` | The strategy uses the existing `contact_check_only` predicate before its word, stability and context checks. A match clears interim evidence, suppresses the duration fallback for this speech and calls the optional zero-argument hook. The assembled pipeline recorded one `barge_in_contact_check_held` per matching frame, with only kind and timestamp. |
+| Regression coverage for the changed decision | New `tests/unit/test_barge_in_contact_checks.py`; two authorized changes in `tests/unit/test_barge_in_short_finals.py` | The new cases cover contact, sustained speech, hums, stable interims after a hold, directed stops, answers, pipeline recording and opening playback. The renamed Hello test now expects CONTINUE, no reason and no user start. The real-context table changes only the Hello parameter to false. |
+| Step tracking | This plan | Updated the board and added this report after the unblock note. |
+
+**Opening and scope.** The brain-level test used the existing held-segment guard and an in-memory workflow. During an audible opening, the real strategy held the Hello final. The brain buffered it and dropped it as stale at bot stop. The original greeting marker completed once, with no interruption, recovery or generated reply to the Hello. The next `haan` filled the authored identity slot and advanced to the next question. The stale-drop path depends on `held_segment_guard_enabled`; the channel defaults are off. L1 acts when a contact transcript reaches the word-confirmed strategy. A provisional VAD pause, or a duration-based cut that happened before STT supplied text, remains possible.
+
+**Checks on local handover `89c69652`.** The search covered `tests/` for `contact|pickup|hello|attention`. All keyword-matched unit test files ran. The category test named `test_a_contact_check_may_cut_the_bots_speech_with_one_word` asserts lexical classification only. Recovery fixtures that inject an interruption and shadow fixtures that inject a legacy decision still passed. Other matches such as API contact fields, sample upload bytes and opt-in real-provider eval data do not exercise this arbiter.
+
+| Command or selection | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_barge_in_contact_checks.py tests/unit/test_barge_in_short_finals.py` | 66 passed. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_shadow_production_mode.py tests/unit/test_background_replay.py` | 86 passed, zero skipped. All 20 private clips were available. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no -m 'not timing'` with the 100 files described below | 4,449 passed. The complementary `-m timing` invocation deselected all 4,449 (pytest exit 5). This file set contains no timing-marked cases. |
+| `env/bin/python -m pytest tests/golden -q --tb=no --show-capture=no` | 2,674 passed. |
+| `env/bin/python -m tests.golden.{brain,assembly,reply,dialog}.record --check` (one module per invocation) with `TURN_POLICY` unset and again with `TURN_POLICY=shadow` | All eight checks passed byte-identically. Each selector checked 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. No recording changed. |
+| `git diff --stat a7af6cf3 -- voice_runtime/brain.py`, `git diff --stat 89c69652 -- tests/golden`, `git diff --cached --stat`, `git diff --check` | All produced no output. |
+
+The 100-file set is the union of `rg -il 'contact|pickup|hello|attention' tests/unit -g 'test_*.py'` and the `test_*.py` files for `barge_in`, `barge_in_interims`, `barge_in_hybrid`, `barge_in_background`, `turn_shadow`, `pipecat_112_followups`, `core_purity`, `core_ratchet`, `brain_workflow_routing`, `hold_wait_handling`, `pending_ask` and `brain_hybrid_intents`, excluding the separately run production-mode replay. This includes the pickup, November recovery and contact-rule suites and the rule 6 source readers. All changes are local and unstaged on `turn-ownership-audio-quality`.
+
+### Step L1: review (Claude), first round
+
+**CHANGES REQUESTED: one gap.** The arbiter change is right: minimal, placed before both word rules, text-free evidence, exactly the two authorized test edits, `brain.py` untouched. The gap is what happens **after** the greeting at the schema default.
+
+- **The guard's default.** `held_segment_guard_enabled` (`shared/turn_detection.py`) defaults to **0** on browser and telephony. `brain.py` drops a stale held short text at reply end only under that guard: `if self._held_segment_guard and self._drop_stale_held_short_text(): return`, about line 2265. The new opening test sets `brain._held_segment_guard = True`.
+- **What I ran.** On a scratch copy of that test with the guard **off** (outside the repository): the pickup "Hello." was held, then dispatched when the greeting ended (`pickup_hello_answered`). The bot spoke the identity question a second time, right after the greeting had asked it: spoken = [greeting ending "क्या मेरी बात Gaurav जी से हो रही है?", "क्या मेरी बात Gaurav जी से हो रही है?"].
+- **Why it matters.** Before L1 the caller heard a stutter and a full replay. After L1, at the default, the caller hears the question twice. The owner's rule says the check is not taken as an answer, and that should hold for every tenant, not only those with the guard on.
+
+**Requested change.**
+1. **`voice_runtime/brain.py`, at that reply-end check.** Apply the existing stale-held drop to contact-only held text as well, whatever the tenant guard: `if (self._held_segment_guard or _contact_check_only_reply(" ".join(self._pending_segments))) and self._drop_stale_held_short_text(): return`. `_contact_check_only_reply` is the brain's existing import of `contact_check_only`. Format it as the file's style requires. Nothing else in the brain changes. `_drop_stale_held_short_text` keeps all its rules: the hearing-probe exception, identifier capture, the multi-word exemption, the age windows, and the hub/unheard re-ask. Report the new line count, which must stay ≤ 11,772.
+2. **New tests, with the guard off:**
+   - A pickup "Hello." during the opening that the greeting outlasts is dropped (`stale_held_short_dropped`), the greeting plays once, no second question is spoken, and a following "haan" answers the identity question.
+   - A contact check said within the held-short window before the greeting ends keeps today's dispatch (`pickup_hello_answered`); pin what is spoken.
+   - A non-contact short held text ("haan") keeps its exact current path with the guard off.
+3. **Goldens.** Run the four `--check` commands. If any recording changes, do not re-record. Report the cases and first differing lines.
+
+Everything else in the first round stands. Full check of the first-round tree, alone on the machine: four `--check` commands byte-identical under both selectors; ordinary 11,291 passed, 4 skipped, 0 failed (11 min 23 s); timing 194 passed (5 min 27 s); integration exactly the eleven known failures.
