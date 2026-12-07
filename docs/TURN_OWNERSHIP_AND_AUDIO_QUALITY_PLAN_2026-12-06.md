@@ -359,7 +359,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
-| L3 | TODO (text follows after L2) | — | — |
+| L3 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1372,6 +1372,68 @@ This narrows one sentence of §3.2 ("Preserve the explicit transcript-only floor
 **Out of scope here.** These come in later steps, after L2:
 - **L3.** The unheard-reply guard holds an identity answer given at the start of an identity re-ask.
 - **Understanding defects seen in the same call.** A go-ahead plus "what are you saying?" after a hold was taken as a yes. A wait request followed by content in one turn was taken as a hold.
+
+### Step L3: text
+
+**Purpose.** In the owner's DEMO test call (record at the end of §11), the unheard-reply guard (`unheard_reply_guard_enabled`, on for Haier) took two wrong decisions:
+- **The caller answered twice.**
+  - The caller had heard the identity question in the greeting. They answered it 0.05 s after the bot began the rephrased identity question.
+  - The guard treated that answer as a reaction to an unheard reply (`unheard_reply_not_answered`, `early_cut`, 1.3 s played) and asked the same question again.
+- **An answer was applied to a question the caller never heard.**
+  - The caller cut the purpose line with a wait request before its question started (`reply_cut_measured`: 0 of 2 sentences heard).
+  - The hold turn consumed the guard's record. After the hold, the caller's go-ahead plus "what are you saying?" was taken as a yes to the never-heard question, and the bot moved on.
+
+L3 fixes both in `_take_unheard_reply` and changes nothing else in the guard.
+
+**Facts checked in the code** (Claude ran a scratch prototype of exactly these changes outside the repository):
+- **The record.** `_note_unheard_reply` (`voice_runtime/brain.py`) records a cut workflow reply with `reason` `early_cut` (under `_REPLY_HEARD_MIN_S` = 2.0 s played) or `question_not_started`.
+- **The check.** `_take_unheard_reply(text, signal)` pops that record on every caller turn. It returns it only for the caller's very next turn, when the turn is a bare yes/no (`_bare_yes_no_turn`: any turn labelled `affirm` or `refusal`) or an attention reaction. The turn handler then repeats the reply (`_repeat_unheard_reply`) instead of answering.
+- **The identity tracker.** `IdentityConfirmation` (`voice_runtime/identity_confirmation.py`) counts every identity question the bot has spoken, by wording (`observe_bot`, `_asked`). It knows the identity sentences of a text (`_ask_sentences`), including the re-ask ladder rungs.
+- **The hold turn.** It calls `_take_unheard_reply` like any turn (about line 7895). The record is cleared because a `hold` signal is neither bare nor attention. `_hold_ack_reply` (a bare "haan" right after the hold acknowledgement) is computed just after it and only reads state.
+- **Prototype results.**
+  - Unit cases: an identity re-ask after the greeting's identity question is no longer held for a self-identification, a "haan" or a "nahi". An attention reaction is still held. A first-time identity ask cut early is still held. `question_not_started` is unchanged.
+  - The SMS-flow harness of `tests/unit/test_midday_call_review_runtime.py` ran a reply cut 0.9 s in, then "एक मिनट रुकिए।" (acknowledged hold), then "हाँ बोलो।": the reply was repeated, with one `unheard_reply_not_answered`. Without L3 the go-ahead was answered as a yes.
+  - The related suites passed and the four goldens were byte-identical.
+
+**Do.**
+1. **`voice_runtime/identity_confirmation.py`.** Add to `IdentityConfirmation`:
+   ```python
+   def asked_before(self, text: str) -> bool:
+       """Whether ``text`` asks the identity question again: an identity
+       question had already been spoken before the one(s) in ``text``."""
+       asks = self._ask_sentences(text)
+       return bool(asks) and sum(self._asked.values()) > len(asks)
+   ```
+2. **`voice_runtime/brain.py`, `_take_unheard_reply`.** Two changes, nothing else in the guard.
+   - **The hold keeps the record.** The method takes a keyword `waiting: bool = False`. When `waiting` is true and the record exists and this is the record's next turn (`self._turn_counter == record["turn"] + 1`), keep the record for the caller's following turn (`self._unheard_reply = dict(record, turn=self._turn_counter)`) and return None. Say in the docstring: a wait request keeps the record for the caller's turn after the wait.
+   - **An identity re-ask.** Add to the existing condition list one clause: `record["reason"] == "early_cut" and not self._attention_reaction(text) and self._identity.asked_before(record["text"])` returns None. Comment: a cut identity re-ask; the caller answers the question already heard.
+3. **`voice_runtime/brain.py`, the call site** (about line 7895). Compute `hold_ack_reply = self._hold_ack_reply(text, signal, decision)` first, then `unheard = None if completed_followup else self._take_unheard_reply(text, signal, waiting=signal == "hold" or hold_ack_reply)`. Keep the comment about the bare acknowledgement above `hold_ack_reply`. The `_end_hold` line and every branch below stay as they are.
+4. **Budget.** After L2 the brain has 11,701 lines; the prototype added 10. Report the brain line count, which must stay ≤ 11,772, and the method count, which must stay at 267 (no new brain method).
+5. **Tests.** Add a new file, `tests/unit/test_unheard_guard_reask_and_wait.py`. Reuse `tests/unit/test_midday_call_review_runtime.py` (`_sms_call`, `_cut`, `_said`, `_events`) and the identity fixtures of `tests/unit/test_workflow_identity_coherence.py` or `tests/unit/test_identity_reask_before_entry.py`.
+   - **Identity re-ask, unit level.** An `IdentityConfirmation` (standard mode, subject "Gaurav") has observed a greeting ending in "क्या मेरी बात Gaurav जी से हो रही है?" and then the first re-ask rung. A reply made of that rung is cut 1.32 s in.
+     - The next turn's "हाँ बोल रहा हूँ।" (`affirm`), "हाँ" (`affirm`) and "नहीं" (`refusal`) return None.
+     - "हेलो।" returns the record.
+     - Without the greeting's question (a first-time ask), "हाँ" and "हाँ बोल रहा हूँ।" return the record.
+     - A `question_not_started` record over the rung returns the record for "हाँ".
+   - **Identity re-ask, assembled.** A workflow identity gate whose first reply does not confirm identity must re-ask. Use strict mode or a go-ahead the gate does not accept; report what you used.
+     - Answering at the start of the re-ask (cut 0.05 s in) with "हाँ बोल रहा हूँ।" confirms identity.
+     - The next workflow question is spoken once, with no `unheard_reply_not_answered`.
+   - **Wait keeps the record.**
+     - In the SMS-flow harness, cut the reply 0.9 s in, then send "एक मिनट रुकिए।" (one `hold_acknowledged`, record kept), then "हाँ बोलो।". The reply is spoken again, with one `unheard_reply_not_answered`.
+     - After the hold acknowledgement, a bare "हाँ।" inside its window (`hold_ack_reply_ignored`) and then a second "एक मिनट रुकिए।" both keep the record. The following "हाँ बोलो।" gives exactly one repeat. Claude's prototype showed this.
+     - A real answer to a reply the caller had heard (no record) is unchanged.
+     - The repeat still happens once per reply (`test_the_repeat_happens_once_so_the_call_cannot_loop` stays green).
+   - **Every existing test stays unchanged.** Search `tests/` for `unheard`, `_take_unheard_reply`, `hold_ack`, `identity_reask` and `asked_before`, and run what you find. If an existing test pins the old behavior, set the row to BLOCKED and name it.
+6. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+
+**Run and report.**
+- The new file.
+- `test_midday_call_review_runtime.py`, `test_nov23_semantic_turn_recovery.py`, `test_remaining_runtime_corrections.py`, `test_stale_held_short_text.py`, `test_hold_wait_handling.py`, `test_identity_reask_before_entry.py`, `test_workflow_identity_coherence.py`, `test_brain_unheard_reply.py`, `test_barge_in_contact_checks.py` and `test_directed_stop_and_go_ahead.py`.
+- The searched files, the ratchet and purity tests, and `tests/golden`.
+- The eight `--check` runs.
+- `wc -l voice_runtime/brain.py` and `git diff --stat <handover commit> -- voice_runtime/brain.py`.
+
+**Out of scope, open for the owner.** In the same call, a repeated wait followed by a time preference in one turn was taken as a hold. That is the hold corroboration in `shared/orchestration/hold_intent.py`, tuned on 1,841 DEMO calls. Changing it needs the owner's decision and labelled calls. The post-hold go-ahead defect is covered by item 2 of this step.
 
 ### Step 0: report (Codex)
 
