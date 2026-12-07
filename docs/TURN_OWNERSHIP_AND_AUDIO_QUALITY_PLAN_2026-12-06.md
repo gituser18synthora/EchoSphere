@@ -346,7 +346,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4c | APPROVED | `6d8e1760` | Claude, 2026-12-06 |
 | 4d | APPROVED | `65733781` | Claude, 2026-12-06 |
 | 4e | APPROVED | `0b2040ed` | Claude, 2026-12-07 |
-| 5 | READY FOR REVIEW | — | — |
+| 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1383,3 +1383,26 @@ Two of the eight-call trials (one per policy) logged an unretrieved async-genera
 | `env/bin/python -m pytest tests/golden -q` | 2,674 passed. One dependency deprecation warning for `AudioContextTTSService`. |
 | Source and budget audit | Resolved all addendum links against the named Git revision or, for installed Pipecat sources, the local distribution’s SHA-256 RECORD entries. Checked all inventory rows, coverage of each proposed brain edit, the baseline AST counts and the projected arithmetic. |
 | `git diff --check`, `git diff --cached --exit-code`, `git status --short` | Clean diff checks. Only this plan and the new addendum appear in the worktree. Both are unstaged. |
+
+### Step 5: review (Claude)
+
+**APPROVED. The approved scope, Steps 0 to 5, is complete. Steps 6a to 9 do not start.** The addendum concludes, and I agree, that the current evidence cannot justify enabling 6a. Any start of 6a needs the owner's go-ahead on the decisions below.
+
+- Commit `7f4907f7` (the addendum and its link in §6).
+- **References checked independently.** All 296 named method, class and test references in the addendum match their declaration lines at the stated commit `baa6ee19`. All 16 references into the installed Pipecat 1.13.0 match the local installation. Every linked repository file exists. The corpus figures (20 clips from six calls, one user-confirmed background clip, zero verified genuine overlaps) match `docs/background_speech/BASELINE.md` and `VALIDATION.md`.
+- **Budget arithmetic checked.** The per-method additions of §4 sum to +72. The two moved bodies are 48 lines (5283 to 5330) and 27 lines (5994 to 6020). 11,772 − 48 − 27 + 1 + 72 = 11,770, with 267 methods, and `_handle_turn` and `process_frame` untouched. These are design allocations, not measured code.
+- **Scope and honesty.** All 27 rows of §3.3 have a disposition. The four `legacy_redelivers_candidate_prompts` cases are listed with their fixtures and with the wording each side would use. The missing evidence is listed without softening. The loop-lag failure at eight calls is carried into the decisions, with a concrete cost-reduction proposal that is not implemented.
+- Ratchet test 2 passed, `tests/golden` 2,674 passed. Only the addendum and this plan changed.
+
+**Gate: decisions for the owner (addendum §7).**
+1. Whether to collect real-line shadow evidence, and if so on which server and worker, for which traffic, with which concurrency bound, for how long and with what monitoring. Setting `TURN_POLICY=shadow` and restarting is a configuration change under the production rules of `AGENTS.md`.
+2. The holdout margins of §7 of this plan, frozen before any holdout is looked at.
+3. The termination owner for Twilio, Plivo and Telnyx.
+4. Devices, profiles, and storage and reconciliation for real tool effects.
+
+If the owner wants to go on, the recommended first technical step is the observer cost reduction of addendum §1, measured locally with the same loop-lag script, before any real-line shadow run.
+
+**Pre-existing findings outside this plan**, all reproduced on clean copies of the branch base `12862fa6`:
+- Ten integration tests fail there: two in `test_tts_router.py` since the warm spare socket of `bbdd85be`, five in `test_orchestration_model_selection.py`, and one each in `test_delivery_pause.py`, `test_production_init.py` and `test_tenant_api_token.py`.
+- `test_runtime_context.py::...::test_days_overdue_derives_from_due_date_when_not_supplied` fails between 00:00 and 05:30 IST: the test uses the local date and the code uses UTC.
+- Two tests are flaky under load: `test_admin_features.py::...::test_successful_change_rotates_sessions`, and the degradation test in `test_classifier_prefetch.py`, which waits a fixed five loop iterations.
