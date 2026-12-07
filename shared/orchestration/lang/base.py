@@ -101,3 +101,5 @@ class LanguagePack:
     # ("hardship", "payment_intent", …) — the semantic pattern is owned by the
     # signal pack; the pack only adds how this language says it.
     signal_fragments: Mapping[str, str] = field(default_factory=dict)
+    # Single-word stop/wait commands recognized by the contextual interruption reader.
+    directed_stop_words: frozenset[str] = frozenset()

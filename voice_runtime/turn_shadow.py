@@ -74,6 +74,8 @@ class _Overlap:
     deadline_ns: int | None = None
     short_accept_ns: int | None = None
     legacy_accept_ns: int | None = None
+    transcript_classes: list[tuple[int, str | None]] = field(default_factory=list)
+    contact_only_at_accept: bool = False
     veto_ns: int | None = None
     veto_kind: str = "none"
     confirmed_reason: str | None = None
@@ -94,6 +96,8 @@ class _Overlap:
                 self.background_events.add(kind)
 
     def transcript(self, obs, cap_ms):
+        if obs.kind in ("final", "interim"):
+            self.transcript_classes.append((obs.timestamp, obs.context.short_word_class if obs.context else None))
         if self.short_accept_ns is not None or obs.context is None:
             return
         context = obs.context
@@ -108,6 +112,13 @@ class _Overlap:
             self.deadline_ns = obs.timestamp + cap_ms * 1_000_000
         if obs.kind == "final" and obs.timestamp <= self.deadline_ns:
             self.short_accept_ns = obs.timestamp
+
+    def legacy_accept(self, timestamp):
+        self.legacy_accept_ns = timestamp
+        # Freeze the evidence at the first accept. A later push can have the
+        # same clock timestamp, and the recorder may supply the reason later.
+        classes = [value for at, value in self.transcript_classes if at <= timestamp]
+        self.contact_only_at_accept = bool(classes) and all(value == "contact" for value in classes)
 
     def decision(self, turn_mode, end_ns, receipt_ns):
         legacy_ns, candidate_ns = self.legacy_accept_ns, self.short_accept_ns
@@ -124,7 +135,11 @@ class _Overlap:
         else:
             candidate = "none"
 
-        if self.veto_ns is not None and first_accept is not None and self.veto_ns > first_accept:
+        if self.contact_only_at_accept and (self.confirmed_reason or "").startswith(
+            ("contextual short final (", "transcript (", "interim transcript (")
+        ):
+            candidate, candidate_ns, outcome = "overruled", None, "legacy_accept_overruled"
+        elif self.veto_ns is not None and first_accept is not None and self.veto_ns > first_accept:
             outcome = "late_veto_ignored"
         elif legacy_ns is not None:
             outcome = {"accept": "agree_accept", "vetoed": "legacy_accept_vetoed"}.get(
@@ -683,7 +698,7 @@ class ShadowLedger:
             if pair is not None:
                 pair.read_events(events)
                 if record is not None and obs.kind == "legacy_accept" and pair.legacy_accept_ns is None:
-                    pair.legacy_accept_ns = obs.timestamp
+                    pair.legacy_accept(obs.timestamp)
                 elif record is not None and obs.kind in _TRANSCRIPTS:
                     pair.transcript(obs, self._cap_ms)
             if record is not None:

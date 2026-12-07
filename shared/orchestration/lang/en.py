@@ -15,6 +15,7 @@ PACK = LanguagePack(
     courtesy_words=frozenset({"sir", "madam", "mam", "maam", "ma'am", "miss", "mister", "please", "plz", "pls", "dear"}),
     attention_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey", "hmm", "hm", "hmmm", "mm", "mhm"}),
     contact_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey"}),
+    directed_stop_words=frozenset({"stop", "wait"}),
     thanks_words=frozenset({"thanks", "thankyou", "thanku", "thankx", "thnx", "thx", "welcome"}),
     farewell_words=frozenset({"bye", "goodbye", "byebye", "tata", "cheers"}),
     intensifier_words=frozenset({"absolutely", "definitely"}),

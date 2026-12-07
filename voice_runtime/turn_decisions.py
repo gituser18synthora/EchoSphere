@@ -1,10 +1,36 @@
 """Pure rules for shadow turn, recovery and guidance comparisons."""
 
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from statistics import median
 
+from shared.orchestration import lang
+from shared.orchestration.deterministic_answers import contact_check_only
 from voice_runtime.endpointing import ends_with_continuation_cue, is_short_complete_reply, utterance_looks_complete
+
+
+_STOP_WORDS = "|".join(sorted(re.escape(word) for word in lang.union("directed_stop_words", ("en", "hi"))))
+_STOP_PUNCTUATION = re.escape(lang.sentence_terminators(("en", "hi")) + "…")
+DIRECTED_STOP = re.compile(rf"(?:{_STOP_WORDS})[{_STOP_PUNCTUATION}\s]*")
+
+
+def refined_short_word_class(
+    text: str, brain_class: str | None, *, hearing_probe_pending: bool,
+    presence_check_only: Callable[[str], bool] | None, attention_only_turn: Callable[[str], bool] | None,
+) -> str | None:
+    """Refine the captured class with the brain's two stateless lexical predicates."""
+    if brain_class == "attention" and DIRECTED_STOP.fullmatch((text or "").strip().casefold()):
+        return "stop"
+    if brain_class == "answer" or (
+        brain_class == "attention" and hearing_probe_pending and presence_check_only and presence_check_only(text)
+    ):
+        return "answer"
+    if contact_check_only(text) or (attention_only_turn and attention_only_turn(text)):
+        return "contact"
+    # Every current brain attention branch is accounted for above. An
+    # unrecognized branch must not become a directed stop in the snapshot.
+    return None if brain_class == "attention" else brain_class
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +61,8 @@ def episode_span(
 
 
 def short_word_decision(word_class: str | None, episode: SpeechSpan | None, generation_audible: bool) -> str:
-    if word_class in ("attention", "answer") and episode is not None and generation_audible:
+    """Callers supplying the unrefined class may still use 'attention' as an alias for 'stop'."""
+    if word_class in ("stop", "answer", "attention") and episode is not None and generation_audible:
         return "accept"
     return "no_candidate"
 

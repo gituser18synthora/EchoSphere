@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 
 from shared.orchestration.deterministic_answers import ASK_KIND_HUB
+from voice_runtime.turn_decisions import refined_short_word_class
 
 
 ASK_KINDS = frozenset({"yes_no", "choice", ASK_KIND_HUB, "number", "date", "time", "free_text", "none"})
@@ -63,6 +64,14 @@ class BrainTurnContext:
             capture = brain._identifier_capture
             return capture.hold_delay(text) if capture is not None else None
 
+        def short_word_class():
+            raw = brain._short_barge_in_context(text)
+            return refined_short_word_class(
+                text, raw, hearing_probe_pending=getattr(brain, "_hearing_probe_pending", None) is not None,
+                presence_check_only=getattr(brain, "_presence_check_only", None),
+                attention_only_turn=getattr(brain, "_attention_only_turn", None),
+            )
+
         return TurnContextSnapshot(
             closing=read("closing", lambda: brain._closing),
             bot_speaking=read("bot_speaking", lambda: brain._bot_speaking),
@@ -73,8 +82,7 @@ class BrainTurnContext:
             reply_marker=read("reply_marker", lambda: brain._reply_marker),
             open_turn_has_text=read("open_turn_has_text", lambda: brain._open_turn.text is not None),
             workflow_side_effects=read("workflow_side_effects", lambda: brain._open_turn.workflow_side_effects),
-            short_word_class=read("short_word_class", lambda: brain._short_barge_in_context(text))
-            if text is not None else None,
+            short_word_class=read("short_word_class", short_word_class) if text is not None else None,
             ask_options=read("ask_options", ask_options) or (),
             identifier_hold_delay=read("identifier_hold_delay", identifier_hold_delay) if text is not None else None,
             unknown=tuple(unknown),
