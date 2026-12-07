@@ -98,6 +98,10 @@ _COPULA_WORDS = frozenset({"hai", "hain", "है", "हैं"})
 # question: no permission, no refusal, no option.
 _ATTENTION_WORDS = _lang.union("attention_words")
 _CONTACT_WORDS = _lang.union("contact_words")
+_DIRECTED_STOP_WORDS = _lang.union("directed_stop_words")
+_DIRECTED_STOP_ALLOWED = (
+    _DIRECTED_STOP_WORDS | _lang.union("directed_stop_companions") | _NEUTRAL_WORDS | _CONTACT_WORDS
+)
 _THANKS_WORDS = _lang.union("thanks_words")
 _FAREWELL_WORDS = _lang.union("farewell_words")
 _REACTION_MAX_WORDS = 6
@@ -210,6 +214,16 @@ def _reaction_tokens(text: str) -> list[str]:
     for pattern, word in _REACTION_PHRASES:
         folded = pattern.sub(word, folded)
     return _tokens(folded)
+
+
+def directed_stop_only(text: str) -> bool:
+    """A short stop or wait request with no substantive content alongside it."""
+    tokens = _tokens((text or "").replace("…", " "))
+    return (
+        0 < len(tokens) <= _REACTION_MAX_WORDS
+        and all(token in _DIRECTED_STOP_ALLOWED for token in tokens)
+        and any(token in _DIRECTED_STOP_WORDS for token in tokens)
+    )
 
 
 def attention_only(text: str) -> bool:

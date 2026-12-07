@@ -103,3 +103,5 @@ class LanguagePack:
     signal_fragments: Mapping[str, str] = field(default_factory=dict)
     # Single-word stop/wait commands recognized by the contextual interruption reader.
     directed_stop_words: frozenset[str] = frozenset()
+    # Words that may stand beside a directed stop without making it content.
+    directed_stop_companions: frozenset[str] = frozenset()

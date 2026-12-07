@@ -4,10 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from shared.orchestration.deterministic_answers import directed_stop_only
 from tests.unit.test_turn_decisions import MS, Script
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.turn_context import BrainTurnContext
-from voice_runtime.turn_decisions import DIRECTED_STOP, SpeechSpan, short_word_decision
+from voice_runtime.turn_decisions import SpeechSpan, short_word_decision
 
 
 class StubBrain:
@@ -63,11 +64,12 @@ def test_directed_stop_takes_precedence_over_probe_and_contact_predicates():
 @pytest.mark.parametrize(("text", "matches"), [
     *((w, True) for w in ("stop", "wait", "ruko", "rukiye", "rukie", "रुको", "रुकिए", "रुकिये", "बस")),
     ("  WAit…!? ", True), (" रुकिए। ", True),
-    *((w, False) for w in ("wait please", "stopping", "nonstop", "stop,", "bas", "hello", "")),
+    *((w, True) for w in ("wait please", "stop,", "bas")),
+    *((w, False) for w in ("stopping", "nonstop", "hello", "")),
 ])
 def test_directed_stop_pattern_matches_real_brain_branch(text, matches):
     brain = StubBrain()
-    assert (DIRECTED_STOP.fullmatch(text.strip().casefold()) is not None) == matches
+    assert directed_stop_only(text) == matches
     assert (ConversationBrain._short_barge_in_context(brain, text) == "attention") == matches
 
 

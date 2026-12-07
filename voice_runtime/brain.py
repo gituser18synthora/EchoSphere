@@ -106,6 +106,7 @@ from shared.orchestration.deterministic_answers import (
     attention_only as _attention_only_reply,
     closing_reaction,
     contact_check_only as _contact_check_only_reply,
+    directed_stop_only as _directed_stop_only_reply,
     reaction_only as _reaction_only_reply,
     resolve_plain_yes_no,
     resolve_reaction,
@@ -2264,7 +2265,7 @@ class ConversationBrain(FrameProcessor):
                 return
             if (
                 self._held_segment_guard
-                or _contact_check_only_reply(" ".join(self._pending_segments))
+                or _attention_only_reply(" ".join(self._pending_segments))
             ) and self._drop_stale_held_short_text():
                 return
             # Segments held while the bot was audibly speaking (below the
@@ -2684,7 +2685,7 @@ class ConversationBrain(FrameProcessor):
         if not held or newest is None or self._identifier_capture is not None:
             return False
         words = len(meaningful_language_words(held))
-        if words >= _HELD_MULTIWORD_MIN_WORDS:
+        if words >= _HELD_MULTIWORD_MIN_WORDS and not _attention_only_reply(held):
             return False
         age = time.monotonic() - newest
         limit = _HELD_SHORT_MAX_AGE_S
@@ -5765,10 +5766,7 @@ class ConversationBrain(FrameProcessor):
                     return None
             except (AttributeError, TypeError, ValueError):
                 return None
-        if (self._bot_speaking or self._reply_audio_started) and re.fullmatch(
-            r"(?:stop|wait|ruko|rukiye|rukie|रुको|रुकिए|रुकिये|बस)[.!?।…\s]*",
-            (text or "").strip().casefold(),
-        ):
+        if (self._bot_speaking or self._reply_audio_started) and _directed_stop_only_reply(text):
             return "attention"
         if self._identifier_capture is not None:
             return None

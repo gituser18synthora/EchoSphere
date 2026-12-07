@@ -144,7 +144,14 @@ PACK = LanguagePack(
         "हेलो", "हैलो", "हलो", "हॅलो", "हल्लो", "हेल्लो", "हैल्लो", "हालो", "एलो", "अलो", "हाय",
         "suniye", "sunie", "suno", "sunna", "सुनिए", "सुनिये", "सुनो",
     }),
-    directed_stop_words=frozenset({"ruko", "rukiye", "rukie", "रुको", "रुकिए", "रुकिये", "बस"}),
+    directed_stop_words=frozenset({
+        "ruko", "rukiye", "rukie", "रुको", "रुकिए", "रुकिये", "बस",
+        "ruk", "bas", "रुक", "रुकें", "वेट", "स्टॉप", "स्टाप",
+    }),
+    directed_stop_companions=frozenset({
+        "karo", "kijiye", "kariye", "jao", "jaiye", "ja", "na", "zara", "jara", "ek", "minute", "second",
+        "करो", "कीजिए", "करिए", "करिये", "जाओ", "जाइए", "जाइये", "जा", "ना", "ज़रा", "जरा", "एक", "मिनट", "सेकंड",
+    }),
     thanks_words=frozenset({
         "dhanyavaad", "dhanyawad", "dhanyavad", "dhanyabad", "shukriya", "shukria", "meherbani",
         "धन्यवाद", "धन्यवाद्", "शुक्रिया", "मेहरबानी",

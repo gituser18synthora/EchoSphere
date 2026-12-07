@@ -31,13 +31,15 @@ mid-utterance:
   being chopped) no longer applies, and without this the caller's opening
   words waited on the transcript for nothing.
 
-A recognized contact check, pure hum or recording notice never word-confirms, and it
-suppresses the duration fallback for that speech episode until substantive
-text arrives. Before STT identifies speech, the bounded VAD fallback still
+A recognized contact check, go-ahead, pure hum or recording notice suppresses
+word confirmation and the duration fallback for that speech episode until
+substantive text arrives. Before STT identifies speech, the bounded VAD fallback still
 allows callers using providers without interims to interrupt. A final below
 ``min_words`` can also confirm with caller VAD evidence when the brain
 identifies a reply to an already-heard question or a request for attention;
 acquiring the floor is separate from accepting a business answer.
+With the transcript-only floor, only a directed stop or wait can use the
+short-final exception, and only with the brain's attention context.
 
 Hybrid / provisional mode (``provisional_duck=True``): the arbiters above
 decide too late to be gentle and too early to be sure. In provisional mode a
@@ -81,7 +83,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import (
     BaseUserTurnStartStrategy,
 )
 
-from shared.orchestration.deterministic_answers import contact_check_only
+from shared.orchestration.deterministic_answers import attention_only, directed_stop_only
 from shared.orchestration.router import is_bare_hmm
 from voice_runtime.announcements import meaningful_speech_words, strip_recording_announcement
 
@@ -163,8 +165,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         enforce_background: When False the classifier's verdict is recorded
             via ``on_suppressed`` but the interruption proceeds (shadow mode).
         on_confirmed: Evidence hook ``(reason, sustained_seconds)``.
-        on_contact_check: Zero-argument evidence hook for each contact-only
-            interim or final held while the bot is speaking.
+        on_contact_check: Zero-argument evidence hook for each contact check or
+            go-ahead held on an interim or final while the bot is speaking.
         on_provisional_change: Evidence hook ``(state, sustained_seconds)``
             with state ``"provisional"`` or ``"resumed"``.
         on_suppressed: Evidence hook ``(arbiter, sustained_seconds, verdict,
@@ -274,9 +276,10 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         return time.monotonic() - self._vad_speech_since
 
     def _short_final_reason(self, text: str) -> str | None:
-        # The explicitly opted-in transcript-only mode retains its configured
-        # meaningful-word floor. Context does not weaken that noise policy.
-        if self._require_transcript or self._short_final_context is None:
+        # Only a directed stop can pass below the transcript-only floor. It needs
+        # recent caller VAD, brain attention context and the usual caller-level,
+        # start-protection and background checks before confirmation.
+        if self._short_final_context is None or (self._require_transcript and not directed_stop_only(text)):
             return None
         recent_vad = self._vad_speech_since is not None or (
             self._last_vad_stopped_at is not None
@@ -289,9 +292,9 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         except Exception:  # noqa: BLE001 — a failed hint cannot cancel audio
             logger.debug("barge-in short-final context unavailable", exc_info=True)
             return None
-        if context not in ("answer", "attention"):
-            return None
-        return f"contextual short final ({context})"
+        if context == "attention" or (context == "answer" and not self._require_transcript):
+            return f"contextual short final ({context})"
+        return None
 
     async def _begin_provisional(self) -> None:
         if self._provisional:
@@ -422,7 +425,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         elif (
             self._bot_speaking
             and isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame))
-            and contact_check_only(frame.text or "")
+            and attention_only(frame.text or "")
+            and not _non_substantive_transcript(frame.text or "")
         ):
             self._non_substantive = True
             self._interim_words = []
