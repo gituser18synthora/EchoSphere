@@ -359,7 +359,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
-| L3 | TODO | — | — |
+| L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2747,3 +2747,66 @@ That suite runs in Claude's review, on this machine only, as for every earlier s
   - Hums.
   - Speech the duration fallback catches before any transcript exists.
 - **Counting it.** `barge_in_contact_check_held` now also counts held go-aheads. Stops show as `barge_in_confirmed` with reason `contextual short final (attention)`.
+
+### Step L3: report (Codex)
+
+Local handover `cfab2325` on `turn-ownership-audio-quality`. The strict-mode identity replay used the greeting question and a differently worded identity question on the in-memory workflow gate. The first go-ahead left identity unconfirmed. Cutting the re-ask 0.05 s into playback created an `early_cut` record for the identity node. The following self-identification confirmed identity and advanced to the next question exactly once, with zero `unheard_reply_not_answered` events.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| Answer to a repeated identity question | `voice_runtime/identity_confirmation.py` adds `IdentityConfirmation.asked_before`. In `voice_runtime/brain.py`, `_take_unheard_reply` uses it for early cuts. The unit cases in the new `tests/unit/test_unheard_guard_reask_and_wait.py` cover the 1.32 s cut, affirmative and negative replies, self-identification, an attention reaction, a first-time question and `question_not_started`. The same file exercises the strict workflow replay above. |
+| Carry an unheard reply across a wait | In `voice_runtime/brain.py`, `_handle_turn` computes the hold acknowledgement before calling `_take_unheard_reply`. Each consecutive wait turn carries the same record forward by one turn. The SMS tests in the new file cut playback at 0.9 s and verified one repeat after a hold, including when a bare acknowledgement and a second wait intervened. A completed-playout control advanced on the caller's answer. The existing one-repeat limit test passed. |
+| Step tracking | This plan's §6 board row and §11 report. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_unheard_guard_reask_and_wait.py --tb=short --show-capture=no` | Against the handover code, 6 failed and 5 passed. The failures reproduced the repeated identity ask and the record lost on hold. With L3, all 11 passed. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l3_units[@]}" tests/golden` | Final run across 33 unit files and the golden suite: 3,894 passed, 3 dependency deprecation warnings. An earlier 32-file run had one ratchet failure because wrapping the call added two lines to `_handle_turn`. Using the single-line call in item 3 restored its 776-line ceiling. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for each of `brain`, `assembly`, `reply` and `dialog` | All eight checks passed byte-for-byte. Per selector they covered 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. |
+| `wc -l voice_runtime/brain.py`, AST count of direct sync and async methods on `ConversationBrain`, and `git diff --stat cfab2325 -- voice_runtime/brain.py` | 11,709 lines and 267 methods. The diff has 11 insertions and 3 deletions. |
+| `git diff --check`, `git diff --exit-code cfab2325 -- tests/golden`, and `git diff --cached --exit-code` | All clean. The work is unstaged and uncommitted. |
+
+The test selection used `rg -il 'unheard|_take_unheard_reply|hold_ack|identity_reask|asked_before' tests -g 'test_*.py'`. The 25 matching unit files and two matching golden files all ran. The `l3_units` array also included `test_{barge_in_contact_checks,brain_hybrid_intents,core_purity,core_ratchet,directed_stop_and_go_ahead,pending_ask,pipecat_112_followups,workflow_identity_coherence}.py` from `tests/unit/`. The §11 source-reader search for `read_text(` and `getsource(` included the Pipecat test that reads all top-level runtime modules. Verification used local fixtures. Database-writing integration tests and the full two-phase check remain with the reviewer.
+
+### Step L3: review (Claude)
+
+**APPROVED.** Commit `1d615d46`, which contains:
+- `IdentityConfirmation.asked_before`;
+- the two `_take_unheard_reply` changes;
+- the new call-site order;
+- the new test file.
+
+**The change is exactly the text, with one correction by Codex that I accept.** Item 3 of my text showed the new call wrapped over two lines. That adds two lines to `_handle_turn`, which sits at its 776-line ceiling, so the ratchet failed. Codex kept the call on one line. My prototype had not run the ratchet test.
+
+**Checks I ran on the tree, alone on the machine.**
+- The four `--check` commands, byte-identical under both selectors. No golden was re-recorded.
+- Ordinary phase: 11,404 passed, 4 skipped, 1 failed (9 min 59 s). The failure is `test_runtime_context.py::TestCollectionsCompatibility::test_days_overdue_derives_from_due_date_when_not_supplied`. It is the known local-date versus UTC test, which fails between 00:00 and 05:30 IST. The run was at about 00:30 IST, and the test fails the same way on the L3 handover tree.
+- Timing phase: 194 passed (5 min 25 s).
+- Integration: 10 failed, the same known list as for L2.
+- `brain.py`: 11,709 lines and 267 methods, against the 11,772 ceiling. `_handle_turn` is within its ceiling.
+
+**What changes on a real call once deployed.** This applies to tenants with `unheard_reply_guard_enabled`, Haier among them.
+- **Identity re-ask.** Sometimes the identity question has already been asked, in the greeting or earlier. If an answer cuts the re-ask in its first moments, it is now taken as the answer, and there is no third ask.
+  - An attention reaction ("hello") at that moment still gets the question again.
+  - A first-time identity ask cut early is still repeated.
+- **Waits.**
+  - The memory of a reply the caller did not hear is no longer cleared by a wait request ("ek minute", "ruko", "wait karo"). Nor is it cleared by a bare "haan" right after the hold acknowledgement.
+  - When the caller comes back with a yes, a no or a go-ahead, that reply is spoken again once. The go-ahead is no longer taken as a yes.
+- **Unchanged.**
+  - The one-repeat-per-reply limit.
+  - The `question_not_started` and held-answer paths.
+  - Every tenant without the guard.
+
+### What the owner can test after L2 and L3 (Claude, 2026-12-08)
+
+Pull `turn-ownership-audio-quality` on DEMO and restart the gateway instances. Keep `TURN_POLICY=shadow`. Then, on a Haier call:
+1. **Pickup and greeting.** Say "Hello" at pickup, and "haan bolo" or "haan to bolo" while the greeting plays. The greeting plays to its end. Then answer the identity question once ("haan bol raha hoon"); it is accepted the first time.
+2. **Directed stop.** While the bot asks a question, say just "rukiye", "ruko ruko" or "wait karo". The bot stops mid-sentence and then says it is on the line, as for any wait request. The stop shows as `barge_in_confirmed` with reason `contextual short final (attention)`.
+3. **Go-ahead mid-question.** Say "haan bolo" in the middle of a question. The bot keeps speaking.
+4. **Wait, then come back.**
+   1. Cut the long purpose line with "ek minute wait karo" before its question.
+   2. After the bot says it is on the line, come back with "haan bolo".
+   3. The bot speaks the line and its question again.
+5. **Not fixed yet (open).** A wait plus new content in one breath, such as "ruko ruko, haan, do din ke baad", is still taken as a hold.
+
+Claude then reads the calls read-only, as before.
