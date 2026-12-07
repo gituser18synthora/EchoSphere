@@ -349,6 +349,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
 | 5b | APPROVED | `27b62bca`, `e84c6887` | Claude, 2026-12-07 |
 | 5c | APPROVED | `65fa4a8c`, `5335c55b`, `05f7da0a` | Claude, 2026-12-07 |
+| 5d | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1003,6 +1004,40 @@ These files hold callers' words. Their text never enters git, a committed report
    Do not quote any caller words.
 
 **Run and report.** The two test files, `tests/unit/test_turn_shadow_summary.py`, `test_shadow_subscription.py`, `test_turn_decisions.py` and the ratchet test; the four `--check` commands with and without `TURN_POLICY=shadow`; `git diff --stat 1129a468 -- voice_runtime/brain.py` (must print nothing); the run of item 4.
+
+### Step 5d: text
+
+**Purpose.** Addendum §6, first item of "Required new evidence before 6a could qualify": drive the real `build_voice_pipeline` in the production mode `local_legacy_sarvam` — local Silero VAD, the actual legacy Sarvam adapter around a fake socket, the real start and stop strategies — and compare legacy with shadow end to end on real recorded audio. Enforce does not exist yet. This step builds the harness that 6a will reuse, and proves legacy/shadow parity in the mode DEMO runs. No runtime file changes.
+
+**Facts checked in the code.**
+- `_replay` in `tests/unit/test_turn_shadow.py` drives the assembled worker on `tests.golden.assembly.clock.VirtualLoop`. It uses `EchoSTTService` (segmented mock), queues VAD frames itself, and in one variant disables Smart Turn because Smart Turn inference runs on its own thread.
+- Pipecat 1.13 `VADAnalyzer.analyze_audio` runs `_run_analyzer` in a thread executor (`pipecat/audio/vad/vad_analyzer.py:178-194`). On the virtual loop, Silero therefore needs a test shim that calls `_run_analyzer` inline: the same model and code, in the same order.
+- `build_stt_service` builds the legacy adapter `EndpointedSarvamSTTService` (`voice_runtime/sarvam_stt.py:144`) on Pipecat's `SarvamSTTService` and the sarvamai SDK client. Existing tests fake that client and its socket: `tests/unit/test_stt_finalization_latency.py` (`_Client`, `_Socket`), `tests/unit/test_telephony_ingress_evidence.py` (flush), `tests/unit/test_sarvam_first_turn_handshake.py`.
+- Private local clips are in `storage/tmp/background_replay/clips/`: 20 stereo 8 kHz WAV files from DEMO recordings, git-ignored. Caller and bot are on separate channels.
+  - The committed manifest `tests/fixtures/background_replay_manifest.json`, read through `tests/background_replay.load_clips`, gives per clip `start_s`, `end_s`, and segments with `text`, `offset_s`, `during_bot_audio` and the recorded legacy action.
+  - `tests/unit/test_background_replay.py` skips when the private files are absent. Follow that convention.
+
+**Do.**
+1. New module `tests/unit/test_turn_shadow_production_mode.py` with a harness that builds the call through `build_voice_pipeline` for a Sarvam bot on the legacy streaming path (`sarvam_realtime_stt` off), so that `turn_mode_for` yields `local_legacy_sarvam`. The VAD processor, `EndpointedSarvamSTTService`, the user-turn start and stop strategies and the brain must be the production ones. Replace only these:
+   - **The network.** Use a fake sarvamai client and socket. It accepts the audio the adapter sends, honors flush, and returns each manifest segment text as a final, following the adapter's real message protocol. Document whether a final is released at its recorded offset or at the first flush after it.
+   - **LLM and TTS.** Use the offline doubles that `_replay` uses.
+   - **Silero.** Run it inline through a documented shim of `VADAnalyzer.analyze_audio`.
+   - **Smart Turn.** Disable it as `_replay` does, or replace it with a documented deterministic stub.
+   - **Bot speech.** Drive the output side so that the bot is audible when the clip's bot channel has speech energy (document the threshold). Caller speech then overlaps bot audio where the recording says it did.
+2. Run every clip on `VirtualLoop`. Feed the caller channel as 20 ms input audio frames at the virtual cadence. Skip the module when the private files are absent. For each clip run legacy and shadow, and assert:
+   - identical ordered output frames and payload bytes;
+   - identical recorder events, apart from `turn_policy_admitted` and top-level `at`;
+   - shadow sink `errors == 0`, `terminal_seen`, `open_comparisons == 0`;
+   - each legacy `InterruptionFrame` pushed while a generation is audible has exactly one interruption comparison with `legacy == "accept"`;
+   - each shadow `vad` span corresponds to a VAD start and stop pushed by the VAD processor.
+3. Report per clip, text-free: frames fed, VAD spans, legacy accepts, shadow decision counts by kind and outcome, run time.
+
+**Rules.** No runtime file changes, and `voice_runtime/brain.py` untouched. No private audio, transcript text or caller words in git, fixtures, assertion messages or the report: use clip ids and counts. If a seam cannot be made deterministic without changing runtime code (for example, the adapter's receive loop cannot run against a fake), set the row to BLOCKED and name the exact obstacle.
+
+**Run and report.**
+- The new module twice: with the private files present, and with them hidden to show the skip.
+- `tests/unit/test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py` and the ratchet test.
+- `git diff --stat 1129a468 -- voice_runtime/` (must print nothing).
 
 ### Step 0: report (Codex)
 
