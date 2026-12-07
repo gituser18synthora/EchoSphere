@@ -496,3 +496,23 @@ def test_assembled_missing_final_after_cut_compares_recovery(settings):
     assert recovery["legacy_action"] == action == "resume_interrupted_reply"
     assert recovery["candidate_action"] in ("ask_repeat", "reask_pending_question")
     assert "Please stop right there" not in repr(sink.records)
+
+
+@pytest.mark.parametrize(("age_ns", "expected"), [
+    (turn_shadow._LOOKBACK_NS + 1, ("unknown", "unknown", "unknown")),
+    (turn_shadow._LOOKBACK_NS, (2500, 2500, "same")),
+    (100_000_000, (600, 600, "same")),
+])
+def test_endpoint_uses_a_preceding_physical_close_only_within_lookback(age_ns, expected):
+    ledger = ShadowLedger("local_legacy_sarvam")
+    close_ns = 200_000_000
+    turn_open_ns = close_ns + age_ns
+    for frame_id, (kind, at) in enumerate((
+        ("vad_start", 0), ("vad_stop", close_ns), ("user_turn_start", turn_open_ns),
+        ("user_turn_stop", turn_open_ns + 500_000_000),
+    )):
+        ledger.observe(Observation(kind, at, at, "DOWNSTREAM", frame_id))
+    endpoint, = [r for r in ledger.drain_decisions() if r["kind"] == "end_of_thought"]
+    timing = ("legacy_silence_ms", "candidate_total_ms", "relation")
+    assert tuple(endpoint[key] for key in timing) == expected
+    assert set(timing).intersection(endpoint["unknown"]) == (set(timing) if expected[0] == "unknown" else set())

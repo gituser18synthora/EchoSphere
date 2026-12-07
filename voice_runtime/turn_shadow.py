@@ -548,10 +548,13 @@ class ShadowLedger:
 
         silence = total = relation = _UNKNOWN
         physical = self._spans.get(self._episode_source) if self._episode_source != "user_turn" else None
+        user_turn = self._spans["user_turn"]
         if (physical is not None and physical.number > self._last_endpoint_span
-                and physical.closed_ns is not None and physical.closed_ns <= obs.timestamp):
-            # A physical span can start before the corresponding user turn.
-            # Never reuse its boundary for a second logical close.
+                and physical.closed_ns is not None
+                and user_turn.opened_ns - _LOOKBACK_NS <= physical.closed_ns <= obs.timestamp):
+            # A physical span can start before the corresponding user turn, and a
+            # transcript can open the turn just after the span closed. Never reuse
+            # a boundary for a second logical close, nor one older than the lookback.
             self._last_endpoint_span = physical.number
             silence = (obs.timestamp - physical.closed_ns) / 1_000_000
             total = min(silence + extra, cap)
@@ -563,7 +566,7 @@ class ShadowLedger:
         if silence == _UNKNOWN:
             unknown.update(("legacy_silence_ms", "candidate_total_ms", "relation"))
         return dict(
-            kind="end_of_thought", turn_mode=self.turn_mode, user_turn=self._spans["user_turn"].number,
+            kind="end_of_thought", turn_mode=self.turn_mode, user_turn=user_turn.number,
             timestamp=obs.timestamp, receipt_ns=obs.receipt_ns, ask_kind=ask if ask is not None else _UNKNOWN,
             legacy_silence_ms=silence, extra_ms=extra, hard_cap_ms=cap, reason=reason,
             candidate_total_ms=total, relation=relation, cadence_ms=cadence, features=features,
