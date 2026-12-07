@@ -347,6 +347,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4d | APPROVED | `65733781` | Claude, 2026-12-06 |
 | 4e | APPROVED | `0b2040ed` | Claude, 2026-12-07 |
 | 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
+| 5b | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -552,6 +553,8 @@ There is **no blocking question for this planning revision or the first offline 
 ## 11. Implementation: protocol, step texts, reports and reviews
 
 **Owner's instruction, 2026-12-06:** Claude hands the steps to Codex and reviews each one. This covers Steps 0 to 5. Steps 6a to 9 stay behind the Step 5 gate (§6).
+
+**Owner's instruction, 2026-12-07** (after the gate): "abhi plan jo bana hua hai use follow karo aur kam ko aage badho, codex ka kam pura karana hai" — follow this plan as written and continue the work with Codex. The first step after the gate is Step 5b, the observer cost reduction that the Step 5 review recommends. The evidence gates of §6 and the addendum stay in force: no mode is admitted under enforcement until its evidence qualifies it. The record of the owner's real-line shadow run is at the end of this section.
 
 **Protocol for every step.**
 
@@ -890,6 +893,35 @@ Plus guidance: one failure gives `single_failure`; two failures in three attempt
 **Rules.** Check every file-and-line reference at the stated commit. Give the source of every number; anything not measured is `unknown`. Do not soften a gap: if 6a cannot be specified safely from the present evidence, the addendum says so.
 
 **Run and report.** `git status --short` must show only the addendum and this plan. Run the ratchet test and `env/bin/python -m pytest tests/golden -q` to show that nothing else changed. Write your report at the end of §11 with the addendum's path and a short list of what is missing.
+
+### Step 5b: text
+
+**Purpose.** Cut the shadow observer's per-frame cost (addendum §1, "Proposed observer cost reduction") and rerun the event-loop gate. Shadow only: a legacy call keeps the stock Pipecat worker and every byte it has today. `voice_runtime/brain.py` is not touched.
+
+**Facts checked in the code (pinned `pipecat-ai==1.13.0`).**
+- `PipelineWorker.__init__` builds `self._observer = WorkerObserver(observers=observers)` (`pipecat/pipeline/worker.py:598`) after appending its own observers (turn tracking, idle frames) to the same list. It hands that object to every processor at setup (`worker.py:1405`, `1415`) and uses the attribute again at cleanup and pipeline start.
+- Every `FrameProcessor.process_frame` reports a `FrameProcessed` to it (`pipecat/processors/frame_processor.py:849-855`). `WorkerObserver.on_process_frame` (`worker_observer.py:172`) puts that event in the queue of **every** observer through `_send_to_proxy` (`:239`). `WorkerObserver.on_push_frame` (`:180`) puts every first push in every queue. Each put wakes that observer's own task.
+- `ShadowTurnObserver` has no use for processing events or repeated pushes, and returns at once for any frame type outside `_TYPES` (`voice_runtime/turn_shadow.py:747`).
+- Claude's prototype, on the three assembled replays of `tests/unit/test_turn_shadow.py` (`_replay` with "Please stop right there", with "stop", and the missing-final variant): the deliveries to the shadow observer fell from 603, 603 and 727 to 26, 26 and 31. The sink records (apart from `receipt_ns`), the summary, the output frames and the recorder events stayed identical.
+
+**Do.**
+
+1. In `voice_runtime/turn_shadow.py`:
+   - Add `ShadowTurnObserver.wants_frame(self, frame) -> bool`: true when the frame's class, or a base in its MRO, is in `_TYPES`. Use the same per-class cache `self._types` and the same lookup as `on_push_frame`, so the two can never disagree; `on_push_frame` keeps its own checks.
+   - Add `class SubscribingWorkerObserver(WorkerObserver)` overriding `on_push_frame` and `on_process_frame` only. An observer with a callable `wants_frame` attribute is a **subscriber**: it receives a `FramePushed` only on a first push for which `wants_frame(frame)` is true, and never a `FrameProcessed`. Every other observer receives exactly what the stock `WorkerObserver` gives it, in the same order: same first-push bookkeeping in `self._frames_pushed`, same `observe_every_push` rule. Everything else is inherited.
+   - Add `class ShadowPipelineWorker(PipelineWorker)`: call `super().__init__` with the same arguments, then replace `self._observer` with a `SubscribingWorkerObserver` built from the list the stock observer holds (`self._observer._observers`), so Pipecat's own observers keep their order.
+2. In `voice_runtime/pipeline.py:build_voice_pipeline`, construct `ShadowPipelineWorker` only when the shadow observer was built (`shadow_observers` is not empty), and `PipelineWorker` exactly as today otherwise. Import it with the existing module-level import from `voice_runtime.turn_shadow`. Keep the literal `observers=[TurnLatencyBreakdownObserver(recorder)] + shadow_observers` (pinned by `tests/unit/test_pipecat_112_followups.py`).
+3. Not in this step, report only: bounding the ledger's `_seen` set and the recorder slicing in `events_reader`. After this change the shadow handles only watched frames; the real DEMO calls in the record below saw about 100 to 200 watched records per call.
+4. New file `tests/unit/test_shadow_subscription.py`:
+   - **Differential.** Feed a stock `WorkerObserver` and a `SubscribingWorkerObserver` the same scripted sequence: first pushes, a repeated push of the same frame, `FrameProcessed`, pipeline started. Attach the same two recording non-subscriber observers to each, one with `observe_every_push` true and one false. The event lists they record must be identical between the two.
+   - **Subscriber.** A `ShadowTurnObserver` under `SubscribingWorkerObserver` receives only first pushes of watched types, including a subclass of a watched type, in push order, and no `FrameProcessed`.
+   - **Assembly.** Under `TURN_POLICY=shadow`, `build_voice_pipeline` returns a `ShadowPipelineWorker` whose `_observer` is a `SubscribingWorkerObserver` holding the same observer types in the same order as before (the `topology()` helper). Under legacy the worker's type is exactly `PipelineWorker` and its `_observer` is exactly `WorkerObserver`.
+   - **Parity.** For each of the three `_replay` variants named above: shadow output frames and recorder events equal legacy's (as today), and the shadow sink's records and summary equal those of the same replay with `voice_runtime.pipeline.ShadowPipelineWorker` monkeypatched to `PipelineWorker`, compared without `receipt_ns`. Count the calls: under the subscription `on_process_frame` is never called and `on_push_frame` is called only for watched first pushes.
+   - **Pin.** The installed `pipecat-ai` version equals the pin in `requirements.txt`, and the private attributes relied on exist (`PipelineWorker._observer`; `WorkerObserver._observers`, `_proxies`, `_frames_pushed`), so an SDK upgrade must revisit this code.
+5. **Event-loop gate.** On an otherwise idle machine run `env/bin/python scripts/turn_shadow_loop_lag.py --output-dir docs/turn_shadow/step5b` (defaults: 60 s, 1, 5 and 8 calls, order legacy, shadow, shadow, legacy). Leave the committed `docs/turn_shadow/loop_lag.{md,json}` as they are. In the report put the new pooled p99 and verdict per N beside the committed Step 4e run and the reviewer's idle rerun (1: 2.125 / 2.121 ms, 5: 3.076 / 1.429 ms, 8: 2.494 / 3.789 ms `worse`).
+6. **Scenario report.** Run `env/bin/python scripts/turn_shadow_report.py --output-dir <scratch directory>` and compare its decision counts and outcomes per mode with the committed `docs/turn_shadow/report.json`. Only the queue-delay figures may differ. List any other difference with its cause; do not commit the scratch output.
+
+**Run and report.** The new file; `tests/unit/test_turn_shadow.py`, `test_turn_shadow_summary.py`, `test_turn_decisions.py`, `test_turn_admission_settings.py`, `test_pipecat_112_followups.py`, `test_opening_flow_prewarm.py` and the ratchet test; the four `--check` commands with and without `TURN_POLICY=shadow`; `git diff --stat 1129a468 -- voice_runtime/brain.py` (must print nothing); the gate of item 5 and the comparison of item 6.
 
 ### Step 0: report (Codex)
 
@@ -1406,3 +1438,21 @@ If the owner wants to go on, the recommended first technical step is the observe
 - Ten integration tests fail there: two in `test_tts_router.py` since the warm spare socket of `bbdd85be`, five in `test_orchestration_model_selection.py`, and one each in `test_delivery_pause.py`, `test_production_init.py` and `test_tenant_api_token.py`.
 - `test_runtime_context.py::...::test_days_overdue_derives_from_due_date_when_not_supplied` fails between 00:00 and 05:30 IST: the test uses the local date and the code uses UTC.
 - Two tests are flaky under load: `test_admin_features.py::...::test_successful_change_rotates_sessions`, and the degradation test in `test_classifier_prefetch.py`, which waits a fixed five loop iterations.
+
+### Real-line shadow on DEMO (owner, 2026-12-07; record by Claude)
+
+Gate decision 1 was taken by the owner. Claude read the calls read-only (Mongo `conversation_transcripts`, the gateway journal) and changed nothing on DEMO.
+
+- **Setup by the owner.** `1129a468` deployed on DEMO (`echosphere-live`). `TURN_POLICY=shadow` added to its `.env` at 12:06:31 IST. `echosphere-gateway@9101` to `@9104` and `echosphere-voice` restarted at 12:06:38. HAProxy admits at most five connections per gateway instance (`default-server maxconn 5`), so one process carries at most five calls, the concurrency at which both loop-lag runs gave `no_worse`. Test calls by the owner over FreeSWITCH.
+- **Six calls, 12:08 to 12:44 IST.** Three on the Haier bot `bot_450a4f7b4832`, three on the Wordline bot `bot_a9d4caca70dc`, two of them overlapping. Every call was admitted in mode `local_legacy_sarvam` and saved its summary: errors 0, dropped 0, terminal seen, open comparisons 0. No shadow warning in the journal.
+- **Legacy cuts.** Legacy cut the bot ten times; shadow recorded all ten as legacy accepts with the same reason. Two `barge_in_confirmed` events with reason "bot stopped during gated speech" were correctly recorded as no cut.
+- **Totals.**
+  - 32 interruption comparisons: 3 agree accept, 7 legacy accept without veto, 21 agree continue, 1 candidate-only accept.
+  - 59 end-of-thought records, all `same` with 0 ms extra.
+  - 36 guidance opportunities, all suppressed; the hold was correctly blocked with reason `hold`.
+  - 4 recoveries, all `agree` (`reply_still_playing`).
+- **The one disagreement.** `cv_64a3a5c758df`, about 21.9 s into the call: the caller said a lone "Hello" while the bot asked a choice question (paper roll or battery). Legacy held the segment (`stt_segment_held_during_bot_audio`), the bot finished at 24.6 s and the caller then answered the question. Rule S would have cut with about 2.7 s of the question unplayed (`v2_only_accept`, ask kind `choice`, class `attention`). Here legacy was better. It is one case, to be weighed in rule S before 6a.
+- **Seen outside shadow.**
+  - In all three Haier calls a pickup "Hello" at 0.3 to 0.9 s cut the greeting after 1.0 to 1.4 s (`contextual short final (attention)`); the greeting was then replayed in full once (`opening_greeting_recovered`). Shadow agreed with legacy there. The owner considers a greeting cut by a pickup "Hello" wrong. Per the owner's instruction the plan is followed as written, and this is noted for the rule S review.
+  - Sarvam STT lost six caller utterances in the six calls ("no transcript after retried flush; utterance lost").
+- **For analysis.** Shadow's `generation` counts `BotStartedSpeakingFrame`s, while the `generation` in legacy events is the brain's own counter. Match the two by order, not by number.
