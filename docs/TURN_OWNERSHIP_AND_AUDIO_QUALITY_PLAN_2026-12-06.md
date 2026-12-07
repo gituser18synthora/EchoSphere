@@ -353,6 +353,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5c | APPROVED | `65fa4a8c`, `5335c55b`, `05f7da0a` | Claude, 2026-12-07 |
 | 5d | APPROVED | `6487e407` | Claude, 2026-12-07 |
 | 5e | APPROVED | `a83261f8` | Claude, 2026-12-07 |
+| 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
+| 6a2 | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1149,6 +1151,35 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
 - The four `--check` commands with and without `TURN_POLICY=shadow`.
 - `git diff --stat <handover commit> -- voice_runtime/brain.py` (must print nothing).
 - The rerun report's split and totals.
+
+### Step 6a2: text
+
+**Purpose.** Make room in `voice_runtime/brain.py` for the 6a3 hooks, as addendum §5 plans. Move the bodies of the two legacy recovery methods into a new module. Behavior stays byte-identical on every selector.
+
+**Facts checked in the code.**
+- **The brain is at every ceiling.** `brain.py` sits at 11,772 lines, 267 methods, `_handle_turn` 776 and `process_frame` 79 (`tests/unit/core_ratchet_baseline.json`). `git diff --stat 12862fa6 -- voice_runtime/brain.py` is empty, so the addendum's line references still hold.
+- **The two bodies.**
+  - `_resume_missing_stt_final` is declared at 5277; its body after the docstring runs from 5283 to 5330 (48 lines).
+  - `_maybe_resume_interrupted_reply` is declared at 5985; its body runs from 5994 to 6020 (27 lines).
+  - Outside comments, both bodies use only attributes reached through `self` and the builtin `len`. They need no module-level name from `brain.py`, so the new module needs no import of the brain.
+  - Neither body contains an Indic or tenant literal, so the new module stays at zero on the ratchet's literal counts.
+- **The ratchet's rule.** `tests/unit/test_core_ratchet.py` passes reductions and asks for the JSON to be lowered by hand. An increase needs a hand-edited value in the same commit as the code that needs it.
+
+**Do.**
+1. New module `voice_runtime/turn_recovery.py` with two coroutine functions: `resume_missing_stt_final(brain) -> bool` and `maybe_resume_interrupted_reply(brain) -> None`.
+   - Each holds the original body verbatim: statements, comments and internal blank lines, with only `self` renamed to `brain`.
+   - Every call stays dynamically bound through `brain`, so test patches on the instance or class keep working.
+   - Add a module docstring that names the brain methods it serves.
+2. In `brain.py`, keep both methods with their signatures and docstrings. Each body becomes a single delegating line, `return await turn_recovery.resume_missing_stt_final(self)` and `await turn_recovery.maybe_resume_interrupted_reply(self)`, plus one import line. The method count stays 267, and `_handle_turn` and `process_frame` are untouched.
+3. **Ratchet.** Do **not** lower `voice_runtime/brain.py`'s `total_lines` in `core_ratchet_baseline.json` in this step. Addendum §5 earmarks the freed lines for the 6a3 hooks, and 6a3 sets the value to its measured final count, at most 11,772. Report the new line count.
+4. **New tests, existing tests unchanged.**
+   - Each brain method awaits its module function with the brain itself and returns its result (patch the module function).
+   - A source check that each moved body equals the original body at `cefe20f8`, apart from the `self`/`brain` rename. Pin the SHA-256 of each original body, computed once from that commit with lines 5283–5330 and 5994–6020 dedented and `self` renamed to `brain`. The test reads the new module's function source with `inspect.getsource`, strips the signature line, dedents, and compares hashes. It must not call git.
+
+**Run and report.**
+- The new tests, `tests/unit/test_demo_call_runtime_regressions.py`, `test_brain_unheard_reply.py`, `test_turn_shadow.py`, `test_turn_shadow_production_mode.py` (private clips present), `test_core_ratchet.py` and `test_core_purity.py`.
+- The four `--check` commands with and without `TURN_POLICY=shadow`.
+- `wc -l voice_runtime/brain.py`, and `git diff --stat <handover commit> -- voice_runtime/` (only `brain.py` and the new module).
 
 ### Step 0: report (Codex)
 
@@ -2083,3 +2114,71 @@ The owner answered two questions in the question dialog.
    - Seven of them began after the 14:36 IST export. Under the Step 5c review rule they are holdout candidates, and no one has looked at their decisions.
 
 The decisions on the §7 margins, the Twilio/Plivo/Telnyx termination owner and devices remain open (addendum §7).
+
+### Step 6a1: report (Codex)
+
+**READY FOR REVIEW.** The shadow candidate distinguishes a directed stop, a contextual answer and a contact check. A contact check can overrule a transcript-based legacy cut in the comparison only when the pair contains at least one final or interim and every such observation through the first accept is classified as contact. The production-mode replay confirmed legacy/shadow output and recorder parity. Admission continues to refuse enforcement on real calls.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Candidate classification and interruption comparison | `voice_runtime/turn_context.py`, `voice_runtime/turn_decisions.py`, `voice_runtime/turn_shadow.py`, `shared/orchestration/lang/{base,en,hi}.py`, new `tests/unit/test_turn_contact_rule.py` | The directed-stop pattern is compiled in `turn_decisions.py` from the two language packs. A consistency test checks the words, punctuation, case normalization and near misses against the real brain method. The snapshot gives the hearing-probe answer precedence over contact. The pure decision helper retains the old `attention` alias for direct callers. The ledger stores classes and push timestamps, freezes the evidence at accept and can read the arbiter reason later. Mixed input, missing evidence, sustained VAD and bot-stopped reasons keep their original scoring. A contact push received after accept cannot retroactively change it, even at the same timestamp. |
+| Reporting, labeling and cutoff | `scripts/turn_shadow_calls_report.py`, new `tests/unit/test_turn_shadow_report_holdout.py` | The public allowlists include `overruled` and `legacy_accept_overruled`. An overruled row is selected for labeling. A genuine-interrupt label counts as a candidate miss. Backchannel, background and echo labels count as a false cut removed. Tests cover both report formats, a CLI cutoff override, both hash buckets, and calls on either side of the cutoff. |
+| Public DEMO evidence and step tracking | `docs/turn_shadow/demo/report.json`, `docs/turn_shadow/demo/report.md`, this plan | Rebuilt the two public reports from the existing 27-call export. The earlier reviews and parent Step 6a board row are preserved. |
+
+**Cutoff and historical totals.** Holdout eligibility uses the export's `started_at`. Only a known start strictly after `2026-12-07T09:06:00Z` goes through the existing hash split. A call at the exact cutoff, or with a missing or unzoned start, stays in tuning. The cutoff appears in both reports.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Included / exported | 27 / 27 | 27 / 27 |
+| Tuning / holdout calls | 13 / 14 | 27 / 0 |
+| Tuning / holdout labeling rows | 0 / 2 | 2 / 0 |
+| Interruption / end-of-thought / guidance / recovery decisions | 124 / 338 / 146 / 5 | 124 / 338 / 146 / 5 |
+| Matched / audible legacy cuts | 56 / 56 | 56 / 56 |
+
+The 124 historical interruption outcomes comprise 67 `agree_continue`, 51 `legacy_accept_no_veto`, 5 `agree_accept` and 1 `v2_only_accept`. The two selected rows are one `v2_only_accept` and one `earlier` endpoint, both unlabeled. An independent comparison of the regenerated JSON against its handover version verified every per-mode total and every per-call field other than the split. These calls contain decisions recorded under the former rule. The export supplies zero holdout calls and no measured real-call rate for the new overrule.
+
+**Checks on the handover tree plus the unstaged change** (Pipecat 1.13.0, sarvamai 0.1.35).
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_contact_rule.py tests/unit/test_turn_shadow_report_holdout.py tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow.py tests/unit/test_turn_shadow_summary.py tests/unit/test_turn_shadow_calls_report.py tests/unit/test_shadow_subscription.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py tests/unit/test_pipecat_112_followups.py` | 260 passed, including 57 new cases. Three dependency deprecation warnings. The source-reader checks include the decision/context AST checks, the runtime source scan and the language-pack core guard. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_shadow_production_mode.py` | All 45 tests passed with the 20 private WAVs present. One dependency deprecation warning. The harness checked its manifest digests. |
+| `env/bin/python -m tests.golden.brain.record --check`, `env/bin/python -m tests.golden.assembly.record --check`, `env/bin/python -m tests.golden.reply.record --check`, `env/bin/python -m tests.golden.dialog.record --check` | All four byte comparisons passed with `TURN_POLICY` unset and again with `TURN_POLICY=shadow`. All eight commands exited 0. |
+| `git diff --stat cefe20f8 -- voice_runtime/brain.py`, `git diff --check`, `git diff --cached --exit-code` | All produced empty output. No existing test changed. |
+
+The initial direct word pattern triggered the core ratchet's limit on new Indic literals. Moving the spellings into the registered language packs resolved it with the original test and baseline intact.
+
+The public report rerun used the same builder and public writer as the CLI. Only the two public artifacts were written. The private worksheet and subsequent calls were left untouched.
+
+```python
+import json
+from pathlib import Path
+from scripts import turn_shadow_calls_report as reports
+
+source = Path("storage/tmp/turn_shadow_demo/calls")
+documents = (json.loads(path.read_text()) for path in sorted(source.glob("*.json")))
+report, _ = reports.build_report(documents, {})
+reports.write_public_report(Path("docs/turn_shadow/demo"), report)
+```
+
+All changes are unstaged on `turn-ownership-audio-quality` at `cefe20f8`. Claude's full two-phase review is pending.
+
+### Step 6a1: review (Claude)
+
+**APPROVED.** Commits:
+- `8f101020`: refined class, rule and overrule, with tests;
+- `0b9cfa03`: report tool;
+- `3206eb61`: the rebuilt DEMO report.
+
+**Rule.** It matches the amended §3.2. The refined class keeps the brain's own branch order: directed stop, then answer (including a hearing-probe presence reply), then contact. An `"attention"` that matches none of them becomes `None`, never a stop. `short_word_decision` keeps the documented `"attention"` alias, and the existing tests are unchanged.
+
+**Overrule.** The evidence is frozen at the first legacy accept. A contact observation pushed after the accept, even at the same timestamp, cannot change it. Accepts on sustained VAD or a bot stop are never overruled.
+
+**Deviation, accepted.** The text asked for the directed-stop words as a literal in `turn_decisions.py`. That trips the core purity ratchet on new Indic literals, so Codex put the words in a new `directed_stop_words` field of the language packs, as the repository's word-category convention expects. The field is additive and empty by default; no existing word set changed. `DIRECTED_STOP` is compiled from those packs. The consistency test checks words, punctuation, case and near misses against the real `ConversationBrain._short_barge_in_context`.
+
+**Checks I ran.**
+- The four `--check` commands, byte-identical under both selectors.
+- Full two-phase check: ordinary 11,251 passed, 4 skipped, 0 failed (23 min 31 s on a loaded machine); timing 194 passed (5 min 38 s).
+- Integration: 12 failed, 1,063 passed: the eleven known failures plus `test_post_call_memory.py::TestProcessing::test_llm_failure_retries_then_fails_with_fallback`. That test passes alone. Over five reruns of its whole file, four runs passed and one run failed four of its tests in 86 s. It is flaky and environment-bound, and the post-call code touches neither the language packs nor the turn modules. Pre-existing, outside this plan.
+
+**What the DEMO report can and cannot show now.** All 27 calls are tuning under the cutoff, and their decisions were recorded under the former rule. The overrule therefore has no real-call count yet. It needs the new code on DEMO, which is a deployment for the owner to decide on. Note for that decision: after the next deployment the DEMO shadow will record `legacy_accept_overruled` wherever legacy cuts a greeting on a pickup "Hello", which is exactly the case the owner raised.
