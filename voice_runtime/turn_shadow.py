@@ -8,13 +8,15 @@ from dataclasses import asdict, dataclass, field, replace
 from hashlib import sha256
 
 from pipecat.frames.frames import (
-    BotStartedSpeakingFrame, BotStoppedSpeakingFrame, CancelFrame, EndFrame,
+    BotStartedSpeakingFrame, BotStoppedSpeakingFrame, CancelFrame, EndFrame, Frame,
     InterimTranscriptionFrame, InterruptionFrame, ProposedUserStartedSpeakingFrame,
     ProposedUserStoppedSpeakingFrame, TranscriptionFrame, TTSStoppedFrame,
     UserStartedSpeakingFrame, UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame,
 )
-from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.observers.base_observer import BaseObserver, FrameProcessed, FramePushed
+from pipecat.pipeline.worker import PipelineWorker
+from pipecat.pipeline.worker_observer import WorkerObserver
 
 from voice_runtime.barge_in import _SHORT_FINAL_VAD_LOOKBACK_S
 from voice_runtime.stt_recovery import STTFinalMissingFrame
@@ -744,14 +746,21 @@ class ShadowTurnObserver(BaseObserver):
         self._types = dict(_TYPES)
         self._final_texts: list[str] = []
 
+    def _frame_kind(self, frame: Frame) -> str | None:
+        cls = type(frame)
+        kind = self._types.get(cls, _UNSEEN_TYPE)
+        if kind is _UNSEEN_TYPE:
+            kind = next((_TYPES[base] for base in cls.__mro__ if base in _TYPES), None)
+            self._types[cls] = kind
+        return kind
+
+    def wants_frame(self, frame: Frame) -> bool:
+        return self._frame_kind(frame) is not None
+
     async def on_push_frame(self, data: FramePushed):
         try:
             frame = data.frame
-            cls = type(frame)
-            kind = self._types.get(cls, _UNSEEN_TYPE)
-            if kind is _UNSEEN_TYPE:
-                kind = next((_TYPES[base] for base in cls.__mro__ if base in _TYPES), None)
-                self._types[cls] = kind
+            kind = self._frame_kind(frame)
             if kind is None or not data.first_push:
                 return
             receipt_ns = time.monotonic_ns()
@@ -788,3 +797,38 @@ class ShadowTurnObserver(BaseObserver):
                 self._sink.append(decision)
         except Exception:
             self._sink.errors += 1
+
+
+class SubscribingWorkerObserver(WorkerObserver):
+    """Filter subscribed frame events before they enter the observer's queue."""
+
+    async def on_push_frame(self, data: FramePushed):
+        if not self._proxies:
+            return
+
+        frame = data.frame
+        data.first_push = frame.id not in self._frames_pushed
+        if data.first_push:
+            self._frames_pushed[frame.id] = frame
+
+        for proxy in self._proxies.values():
+            if not data.first_push and not proxy.observer.observe_every_push:
+                continue
+            wants_frame = getattr(proxy.observer, "wants_frame", None)
+            if callable(wants_frame) and not (data.first_push and wants_frame(frame)):
+                continue
+            await proxy.queue.put(data)
+
+    async def on_process_frame(self, data: FrameProcessed):
+        if not self._proxies:
+            return
+        for proxy in self._proxies.values():
+            if not callable(getattr(proxy.observer, "wants_frame", None)):
+                await proxy.queue.put(data)
+
+
+class ShadowPipelineWorker(PipelineWorker):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The SDK has finished appending its own observers, in delivery order.
+        self._observer = SubscribingWorkerObserver(observers=self._observer._observers)

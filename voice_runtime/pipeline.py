@@ -94,7 +94,7 @@ from voice_runtime.recording import (
     SessionRecorder,
 )
 from voice_runtime.turn_context import BrainTurnContext
-from voice_runtime.turn_shadow import ShadowLedger, ShadowSink, ShadowTurnObserver
+from voice_runtime.turn_shadow import ShadowLedger, ShadowPipelineWorker, ShadowSink, ShadowTurnObserver
 from voice_runtime.turn_metrics import TurnLatencyTracker, VADLatencyProbe
 from voice_runtime.vad_confidence import (
     ConfidenceTrackingSileroVADAnalyzer,
@@ -1576,7 +1576,8 @@ def build_voice_pipeline(
                 fingerprint=admission.fingerprint,
             )
 
-    worker = PipelineWorker(
+    worker_class = ShadowPipelineWorker if shadow_observers else PipelineWorker
+    worker = worker_class(
         Pipeline(processors),
         params=PipelineParams(
             audio_in_sample_rate=stt_sample_rate,
