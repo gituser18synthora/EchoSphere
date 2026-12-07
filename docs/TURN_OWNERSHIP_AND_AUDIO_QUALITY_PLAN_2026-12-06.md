@@ -348,7 +348,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4e | APPROVED | `0b2040ed` | Claude, 2026-12-07 |
 | 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
 | 5b | APPROVED | `27b62bca`, `e84c6887` | Claude, 2026-12-07 |
-| 5c | TODO | — | — |
+| 5c | APPROVED | `65fa4a8c`, `5335c55b`, `05f7da0a` | Claude, 2026-12-07 |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1624,3 +1624,75 @@ At eight calls both new shadow trial p99s (77.408 and 68.115 ms) exceeded both l
 - **What real-line shadow can and cannot show.** `veto_evidence` is unknown in every comparison, because no echo or background veto runs on real lines (addendum §1). So the candidate differs from legacy only by the short-word rule, and in the one real case that rule was worse.
   - Enforcing 6a today would therefore change behavior where the evidence points against the change, and would bring none of the intended benefit.
   - This is why §6 keeps 6a behind its evidence gate. The next step builds that evidence instead.
+
+### Step 5c: report (Codex)
+
+**READY FOR REVIEW.** Local base `1a9e2828` on `turn-ownership-audio-quality`. The [text-free DEMO report](turn_shadow/demo/report.md) and [machine-readable results](turn_shadow/demo/report.json) cover all 27 exported calls. The historical summaries remain as recorded. The ledger fix applies when observing subsequent events.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Bound the physical close used as the current turn’s endpoint | `voice_runtime/turn_shadow.py`, additions to `tests/unit/test_turn_shadow.py` | A close more than the lookback before turn open now leaves legacy silence, candidate total and relation unknown. The synthetic case one nanosecond outside the window failed before the fix. The exact boundary and a recent pre-turn close retained their original measurements. |
+| Offline export analysis and synthetic tests | `scripts/turn_shadow_calls_report.py`, `tests/unit/test_turn_shadow_calls_report.py` | Tested missing admissions/summaries, nearest unused cut matching, signed offsets and fallback, all selection and paired-label rules, the call-level split and separation of public counts from private context. |
+| DEMO evidence and handover | `docs/turn_shadow/demo/report.md`, `docs/turn_shadow/demo/report.json`, this plan | Public output contains decision categories, counts, call IDs and timing. The private worksheet is `storage/tmp/turn_shadow_demo/labels_todo.csv`, in the ignored directory. No labels were supplied. |
+
+**Health and totals.** All 27 calls were admitted under `shadow` in `local_legacy_sarvam`. All had a summary and saw terminal, with zero errors, drops, open comparisons or omitted decisions. The generated report gives each call’s counters, mode totals by field, and counts of each explicitly named unknown.
+
+| Decision | Stored results |
+| --- | --- |
+| Interruption (124) | 5 agree accept, 67 agree continue, 51 legacy accepts without veto, 1 candidate-only accept. Candidate was accept on 6 and none on 118. Veto evidence was unknown for all 124. |
+| End of thought (338) | 334 same, 3 unknown, 1 earlier. Zero positive extra patience. Reasons were complete 187, no condition 114, identifier 33, unknown cadence 4. The earlier row is the historical stale-span measurement documented in the Step 5b review. It remains in both the totals and the worksheet. |
+| Guidance (146) | All suppressed. Reasons were not eligible 138, hold 5, closing 1, pending final 1, unknown source 1. Outcomes were understood 118, excluded 20, unknown 7, failure 1. |
+| Recovery (5) | All five agree on the still-playing-reply trigger. |
+
+**Cross-checks.** All 56 audible cuts matched distinct legacy accepts within 0.5 s, with zero unmatched cuts or accepts. There were 79 confirmation events, including 13 with the gated-speech bot-stop reason. The per-reason counts are in the public report. Nineteen calls had a matched pair. The median of their per-call offsets (accept minus cut) was +0.086053 s, used as the worksheet fallback for a call without a pair. Legacy and shadow missing finals matched on every call (14 / 14 overall). The hold counts differed on two calls: `cv_64a3a5c758df` had 1 acknowledgment / 2 guidance hold records, and `cv_aff0b8a64b38` had 2 / 3. Both mismatches are retained. The counts alone do not establish why they differ.
+
+**Labeling.** The fixed hash split assigned 13 calls to tuning and 14 to holdout. Tuning had zero selected rows. Holdout had two unlabeled rows: one `interrupt_decision.v2_only_accept` and one `end_of_thought.earlier`. Guidance and recovery yielded zero label rows. No paired outcome has been established from a human label. No pass/fail margin was applied.
+
+| Local command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_turn_shadow_calls_report.py tests/unit/test_turn_shadow.py tests/unit/test_turn_shadow_summary.py tests/unit/test_shadow_subscription.py tests/unit/test_turn_decisions.py tests/unit/test_core_ratchet.py tests/unit/test_pipecat_112_followups.py -q --tb=short` | 200 passed, 3 dependency deprecation warnings. Includes the direct shadow-source AST check, the ratchet and the runtime source scan. The 18 report tests also passed after adding the aggregate counts to the Markdown. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical under the default selector and `TURN_POLICY=shadow`. 300 understanding and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical under both selectors. 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical under both selectors. 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical under both selectors. 232 cases, 7,607,579 bytes. |
+| `env/bin/python scripts/turn_shadow_calls_report.py --input storage/tmp/turn_shadow_demo/calls --output-dir docs/turn_shadow/demo --private-dir storage/tmp/turn_shadow_demo` | Completed locally. An independent comparison with the exports matched all per-mode totals, splits and selected private row IDs. The synthetic privacy marker was absent from both public formats and present in both private context fields. |
+| `git diff --stat 1129a468 -- voice_runtime/brain.py`, `git diff --check`, `git diff --cached --exit-code` | All produced no output. Both public reports are unstaged. |
+
+### Step 5c: review (Claude)
+
+**APPROVED.** Commits:
+- `65fa4a8c`: the ledger fix and its test;
+- `5335c55b`: the report tool and its tests;
+- `05f7da0a`: the text-free DEMO report.
+
+**Ledger fix.** It is as written. I restored the sentence of the comment that explains `_last_endpoint_span`, and extended it to the lookback rule. The new test covers a close one nanosecond outside the window, the exact boundary, and a recent close just before the turn opened.
+
+**Report tool.** It matches the text.
+- Public fields pass through allowlists: machine codes, and the arbiter's numeric reason templates.
+- The private worksheet is written atomically, with mode 0600, into the ignored directory.
+- A label file cannot overwrite the worksheet. An unknown label id is an error.
+
+**Privacy check.** I searched both public files for every word of five or more letters in the 27 exported transcripts. Only the report's own structural words matched (record, terminal, complete, status, health, before, within). There is no non-ASCII text except typography.
+
+**Numbers.** They reproduce my independent pass: 56 of 56 audible cuts; 124, 338, 146 and 5 decisions; 14 of 14 missing finals.
+
+**Checks I ran.**
+- Targeted tests: 200 passed.
+- The four `--check` commands: byte-identical under both selectors.
+- Full two-phase check: ordinary 11,149 passed, 4 skipped, 0 failed (9 min 24 s); timing 194 passed (5 min 26 s).
+- The integration suite was not rerun: no change reaches the legacy path. The ledger runs only under shadow, and the script is offline.
+
+**Findings.**
+- **The hold mismatch is definitional.** A guidance record exists per caller episode, and one hold can span several episodes. In `cv_64a3a5c758df`, one hold covered episodes at 45.4 s and 56.5 s, so equality is not expected. The meaningful check, that every hold-blocked record falls inside a hold window, is a later refinement.
+- **The `earlier` row in the worksheet is the historical stale-span artifact** (Step 5b review), recorded before the fix. Label it `unclear` so it stays out of the paired counts.
+- **Holdout purity.** The reviewer inspected all 27 calls before the split rule was fixed. That includes the only interruption disagreement, `cv_64a3a5c758df`, which the hash puts in the holdout. These 27 calls cannot serve as an untouched holdout and count as tuning. Holdout evidence starts with calls that began after the export (2026-12-07 14:36 IST, `09:06Z`); none of those has been looked at. The script needs a start-time cutoff for the holdout, added in the next step that touches it.
+
+**Where the 6a evidence gate stands.**
+- Real-line shadow works in this mode, and its view of legacy is exact.
+- In ordinary calls the candidate differs from legacy only rarely, by the short-word rule.
+- The candidate's intended benefit, vetoing echo and TV, cannot show up yet: no veto runs on real lines.
+- The gate needs three things:
+  - **Aligned audio of echo, TV and genuine overlap, with labels.** DEMO stores stereo recordings (caller left, bot right), which may serve as aligned caller and sent audio. Copying them off DEMO needs the owner's approval.
+  - **Controlled test calls covering those situations.**
+  - **The owner's margins** (addendum §7).
+- Local work that needs none of this: the real-mode wiring harness, which is the first item of addendum §6 ("Required new evidence"). Enforce will need it anyway.
