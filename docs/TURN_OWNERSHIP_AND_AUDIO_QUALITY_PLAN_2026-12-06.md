@@ -354,7 +354,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5d | APPROVED | `6487e407` | Claude, 2026-12-07 |
 | 5e | APPROVED | `a83261f8` | Claude, 2026-12-07 |
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
-| 6a2 | TODO | — | — |
+| 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
+| 6a3 | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1088,11 +1089,12 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
 
 - **6a1:** the amended rule S in the candidate, shadow only (text below).
 - **6a2:** ratchet room. Move the bodies of `_resume_missing_stt_final` and `_maybe_resume_interrupted_reply` to `voice_runtime/turn_recovery.py` with delegating wrappers (addendum §5). Legacy stays byte-identical.
-- **6a3:** the turn port. An optional brain port, default `None`, and the null-port pass-through hooks of addendum §4. Legacy and shadow stay byte-identical; the ratchet net is ≤ 0.
-- **6a4:** the enforce controller for `local_legacy_sarvam`, covering listen and accept-and-cancel. Only a test-only builder can reach it. The harness compares enforce with legacy on the clips.
-- **6a5:** turn-close and dispatch.
-- **6a6:** speak, repair and terminal grants, with output fences.
-- **6a7:** the validation set of §6 row 6a, and the rollback criteria.
+- **6a3:** the hook design note (documentation only, revised after the 6a2 review). It fixes, for every row of addendum §4, the port call, its exact anchor in the current code, the path taken on denial, and the tests. Claude reviews it against the code before any hook is written.
+- **6a4:** the turn port and the null-port pass-through hooks as the reviewed note specifies. Legacy and shadow stay byte-identical; the ratchet net is ≤ 0.
+- **6a5:** the enforce controller for `local_legacy_sarvam`, covering listen and accept-and-cancel. Only a test-only builder can reach it. The harness compares enforce with legacy on the clips.
+- **6a6:** turn-close and dispatch.
+- **6a7:** speak, repair and terminal grants, with output fences.
+- **6a8:** the validation set of §6 row 6a, and the rollback criteria.
 
 ### Step 6a1: text
 
@@ -1180,6 +1182,38 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
 - The new tests, `tests/unit/test_demo_call_runtime_regressions.py`, `test_brain_unheard_reply.py`, `test_turn_shadow.py`, `test_turn_shadow_production_mode.py` (private clips present), `test_core_ratchet.py` and `test_core_purity.py`.
 - The four `--check` commands with and without `TURN_POLICY=shadow`.
 - `wc -l voice_runtime/brain.py`, and `git diff --stat <handover commit> -- voice_runtime/` (only `brain.py` and the new module).
+
+### Step 6a3: text
+
+**Purpose.** A design note, written before any hook, that pins every brain check site of addendum §4 to the current code. The addendum describes the checks by intent and gives line numbers from before Step 6a2. The hooks are written in 6a4 only after Claude has reviewed this note against the code. Documentation only: no code or test change.
+
+**Base.** The tree at the 6a3 handover commit (see the handover message). `voice_runtime/brain.py` is 11,700 lines after 6a2. The ratchet allows at most 11,772, so the 72 freed lines are the whole budget, and the method count stays 267. `_handle_turn` and `process_frame` get no line.
+
+**Do.** Write `docs/TURN_OWNERSHIP_PORT_6A.md`. Give the commit it was written against on its first line, and link it from row 6a3 of the §6 board. It has these sections:
+
+1. **Port API.** The proposed `voice_runtime/turn_port.py` (created in 6a4).
+   - Name every method the brain will call. Give its arguments: call, stream epoch, input episode or turn revision, output generation, lane and purpose, whichever apply. Give its return type.
+   - Every check is synchronous: no `await`, no event, no clock read, no task. Say how a port supplies a scheduling delegate where addendum §4 asks for one (`_schedule_finalize`), and how a denied candidate leaves buffers, prompt attempts and output slots unconsumed.
+   - Name the identity each grant is bound to (addendum §3), and where the brain gets it.
+2. **Hook table.** One row per §4 row, every method named there, including the two recovery wrappers whose bodies 6a2 moved. Each row gives:
+   - the method;
+   - the **anchor**: the exact current statement the check comes before, quoted, plus its line in the base tree;
+   - the check call;
+   - the **deny path**: which statements are skipped and which still run, such as kept evidence, timer cancellation and frame bookkeeping, as the §4 text requires;
+   - lines added;
+   - the existing tests that pin the legacy path;
+   - the new fake-port test that pins allow and deny.
+
+   Where §4 gives several boundaries for one method (for example `_consume_pending_turn` and `_generate_reply`), give one row per boundary.
+3. **Budget.** A running total against the 72 freed lines: per method, then in total. The method count, and the spans of `_handle_turn` (776) and `process_frame` (79), stay unchanged. If the hooks cannot fit, say exactly where they overflow and stop there. More budget is an owner decision (§8).
+4. **Null-port and allow-all guarantees.**
+   - **Null port.** With the port `None`, each site adds one attribute test and nothing else. List any site where that is not true.
+   - **Allow-all port.** It must reproduce legacy output byte for byte. Describe how a test-only builder injects it into the Step 5d harness without a setting or environment variable. 6a4 will run every harness clip, the golden suites and the brain tests under it.
+5. **Open points.** Every place where addendum §4 is ambiguous or no longer matches the code after Steps 6a1 and 6a2, each with a proposed resolution.
+
+**Rules.** Check every quoted anchor against the base tree. Do not change code, tests or other documents apart from linking row 6a3. If the hooks cannot be specified safely, the note says so.
+
+**Run and report.** `git status --short` (only the note and this plan); the ratchet test; a script or command that checks every quoted anchor occurs exactly once in `voice_runtime/brain.py` at the base. Give the command and its output.
 
 ### Step 0: report (Codex)
 
@@ -2182,3 +2216,47 @@ All changes are unstaged on `turn-ownership-audio-quality` at `cefe20f8`. Claude
 - Integration: 12 failed, 1,063 passed: the eleven known failures plus `test_post_call_memory.py::TestProcessing::test_llm_failure_retries_then_fails_with_fallback`. That test passes alone. Over five reruns of its whole file, four runs passed and one run failed four of its tests in 86 s. It is flaky and environment-bound, and the post-call code touches neither the language packs nor the turn modules. Pre-existing, outside this plan.
 
 **What the DEMO report can and cannot show now.** All 27 calls are tuning under the cutoff, and their decisions were recorded under the former rule. The overrule therefore has no real-call count yet. It needs the new code on DEMO, which is a deployment for the owner to decide on. Note for that decision: after the next deployment the DEMO shadow will record `legacy_accept_overruled` wherever legacy cuts a greeting on a pickup "Hello", which is exactly the case the owner raised.
+
+### Step 6a2: report (Codex)
+
+**READY FOR REVIEW.** Extracting the two recovery bodies reduced `voice_runtime/brain.py` from 11,772 to 11,700 lines. The 72 freed lines are reserved for Step 6a3. The ratchet baseline retains its 11,772-line ceiling.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Legacy recovery extraction and pins | `voice_runtime/brain.py`, new `voice_runtime/turn_recovery.py`, new `tests/unit/test_turn_recovery_delegation.py` | The brain retains both signatures and docstrings. Each wrapper awaits its module function with the same instance. Tests cover both boolean results of missing-final recovery and the interrupted-reply method's `None` contract. Calls inside the extracted functions still dispatch through the brain instance. |
+| Step tracking | This plan | Section 6 board row and this report. |
+
+**Source verification.** The handover copy of `brain.py` matched the bytes at `cefe20f8`. The tests hash the dedented source after each new function's signature, including comments, internal blank lines and the final newline. The reference hashes use the original inclusive line ranges and rename only the standalone `self` identifier.
+
+| Extracted function | Original lines at `cefe20f8` | Verified SHA-256 |
+| --- | --- | --- |
+| `resume_missing_stt_final` | 5283–5330 | `00b3b9b220acc3bf65c4eea3bd84757f5f4e93870883161c5e76accdf2c7f311` |
+| `maybe_resume_interrupted_reply` | 5994–6020 | `e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5` |
+
+A separate whole-file comparison against `f6cb6ba9` verified that the brain diff consists of one import and the two specified delegating lines replacing the original bodies. `ConversationBrain` has 267 direct methods. The sources of `_handle_turn` (776 lines) and `process_frame` (79 lines) matched the handover exactly.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_turn_recovery_delegation.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_brain_unheard_reply.py tests/unit/test_turn_shadow.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py tests/unit/test_pipecat_112_followups.py` | 112 passed, including five new cases and the rule 6 runtime source scan. Three dependency deprecation warnings. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_shadow_production_mode.py` | 45 passed with all 20 private clips present. One dependency deprecation warning. |
+| `env/bin/python -m tests.golden.brain.record --check`, `env/bin/python -m tests.golden.assembly.record --check`, `env/bin/python -m tests.golden.reply.record --check`, `env/bin/python -m tests.golden.dialog.record --check` | All eight runs were byte-identical with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. Each selector checked 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. |
+| `wc -l voice_runtime/brain.py` | 11,700. |
+| `git diff --stat f6cb6ba9 -- voice_runtime/` | Tracked runtime diff lists only `brain.py`, with 3 insertions and 75 deletions. `git ls-files --others --exclude-standard -- voice_runtime/` lists only `turn_recovery.py`. Its separate `git diff --no-index --stat` against `/dev/null` shows 82 added lines. |
+| `git diff --check` and `git diff --cached --exit-code` | Both clean. |
+
+All changes are local and unstaged on `turn-ownership-audio-quality` at `f6cb6ba9`. Claude's full two-phase review is pending.
+
+### Step 6a2: review (Claude)
+
+**APPROVED.** Commit `0897579c`.
+
+**Diff.** The brain diff is exactly the text's: one import, two one-line delegates, and the 75 body lines removed. `brain.py` goes from 11,772 to 11,700 lines and keeps 267 methods. `_handle_turn` and `process_frame` are untouched, and the ratchet baseline is kept as the text says.
+
+**Verbatim move, checked independently.** I took lines 5283–5330 and 5994–6020 from `git show cefe20f8:voice_runtime/brain.py`, dedented them and renamed `self` to `brain`. Their SHA-256 equal the values pinned in `tests/unit/test_turn_recovery_delegation.py`, and that test checks the new module against the same values. The delegation test checks that each brain method awaits its function with the brain itself and returns its result.
+
+**Checks I ran.**
+- The four `--check` commands, byte-identical under both selectors.
+- Full two-phase check: ordinary 11,256 passed, 4 skipped, 0 failed (11 min 5 s); timing 194 passed (5 min 25 s).
+- Integration: exactly the eleven known failures. The flaky post-call memory test passed this time.
+
+**Change to the 6a plan.** The hook sites are the most delicate part of 6a, so the split now puts a design note first (6a3), reviewed against the code, before any hook is written (6a4). The later sub-steps are renumbered (§11, Step 6a split).
