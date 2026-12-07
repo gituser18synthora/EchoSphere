@@ -119,6 +119,8 @@ Keep new code outside the brain. The measured file and existing ratchet both hav
 
 **Default short rule S.** Accept a final when the brain classifies it as an answer or attention request (or the defined readback correction), speech activity belongs to that episode, the addressed output is still audible, and no positive veto covers it. This is at least as permissive as the default local short-final rule. One gate-open, local VAD **or** provider span qualifies activity. A separate residual, speaker match, second transcript or level cutoff is optional. Preserve the explicit transcript-only floor as an opt-in under legacy; keep incompatible profiles in shadow pending an explicit migration. A directed `rukiye`/`stop`/`wait` can claim the floor without a pending ask. Bare `nahi` answers a presented binary/compatible hub ask or corrects a presented structured fact, with no automatic inversion of a stored value. Contextual `haan` answers the presented ask. During an explanation an acknowledgment alone leaves playback running under S. Preserve genuine caller repeats and handoffs. First enforcement adds zero confirmation turns.
 
+**Rule S as amended by the owner, 2026-12-07.** A lone contact check never stops the bot: "hello", "suniye" or "hello ji", in any spelling, including over the greeting and over a question with options. The bot finishes, and the check is not taken as an answer. A directed stop or wait, such as `rukiye`, `ruko`, `stop`, `wait`, `bas` or `ek minute`, still claims the floor without a pending ask. `haan`, `nahi` and other short answers stop the bot only when they answer the ask being presented at that moment. Evidence: on DEMO, legacy held a lone "Hello" during a choice question, the caller then answered it, and the unamended rule would have cut about 2.7 s of the question. This amendment applies to the candidate, which means to shadow and to every enforce mode. Legacy behavior is unchanged.
+
 **Maximum candidate ms bounds the lifetime of a v2-only S candidate and of a provisional park. A legacy accept is never deferred, and any veto computation still pending at that instant counts as unavailable.** Evaluate L on every event/timer tick at its original time. Apply only an already available positive V, otherwise enact an L accept immediately. A result arriving later cannot undo the stop. When L has not accepted, evaluate S as soon as its inputs arrive. Capture original bytes and offsets from first acoustic onset, including pre-roll/preconnect and the head of segmented audio. Begin a v2-only lexical wait on its first relevant word-class observation. Time a provisional park from the instant it holds unsent output. If both exist, use the earlier expiry. Neither timer slides with noise or duplicate updates.
 
 | Actual STT path | Input and acceptance beyond L | Veto and expiry outcome | Maximum candidate ms, trial |
@@ -1997,3 +1999,17 @@ The other items need either enforce code or the owner's data:
 - **Item 5, held-out calls.** It needs labels, the owner's margins, and controlled calls.
 
 This is the second stop for owner decisions; see the summary to the owner.
+
+### Owner decisions after Step 5e (2026-12-07)
+
+The owner answered two questions in the question dialog.
+
+1. **"Start 6a, Hello rule fixed."** Codex writes Step 6a (local Silero + legacy Sarvam) in reviewed sub-steps.
+   - **Never admitted.** Enforcement is admitted for no real call. The admission keeps refusing `enforce` (`policy_not_available`) until the mode qualifies under §7 and the owner decides on promotion. Tests reach enforce only through a test-only path that no setting or environment variable can open.
+   - **Rule S is amended** as recorded in §3.2: contact checks never stop the bot; directed stop/wait words do; short answers do only for the presented ask.
+2. **Recordings: "Yes, copy them."** Read-only copies of the DEMO shadow calls' stereo recordings may live on this machine under `storage/tmp/` (git-ignored, never committed or shared).
+   - Claude copied the 34 shadow calls recorded up to 16:10 IST: 88 MB, sha256 verified against DEMO, file mode 0600.
+   - They are in `storage/tmp/turn_shadow_demo/recordings/<tenant>/<session>.wav`, with `index.tsv` mapping each call id to its file.
+   - Seven of them began after the 14:36 IST export. Under the Step 5c review rule they are holdout candidates, and no one has looked at their decisions.
+
+The decisions on the §7 margins, the Twilio/Plivo/Telnyx termination owner and devices remain open (addendum §7).
