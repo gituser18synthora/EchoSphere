@@ -358,6 +358,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
+| L2 | TODO | — | — |
+| L3 | TODO (text follows after L2) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1268,6 +1270,108 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
 - `test_barge_in_short_finals.py`, `test_barge_in_interims.py`, `test_barge_in_hybrid.py`, `test_pickup_response_before_question.py`, `test_nov23_semantic_turn_recovery.py`, `test_background_replay.py`, `test_turn_shadow.py`, `test_turn_contact_rule.py`, `test_turn_shadow_production_mode.py` (private clips present), `test_pipecat_112_followups.py`, the ratchet and purity tests.
 - The four `--check` commands with and without `TURN_POLICY=shadow`.
 - `git diff --stat <handover commit> -- voice_runtime/brain.py` (must print nothing).
+
+### Step L2: text
+
+**Purpose.** The owner tested L1 on DEMO with a real call and asked to fix what went wrong (record at the end of §11). Two live-path decisions disagreed with the owner's rule S (§3.2):
+- **A directed stop did not stop the bot.** A lone "rukiye" over a question was held.
+  - The Haier tenant runs the opt-in transcript-only floor: `barge_in_require_transcript` = 1 and `barge_in_meaningful_words` = 3.
+  - Under that floor the arbiter grants no short final at all, so no one- or two-word stop can ever claim the floor.
+  - The shadow candidate recorded `v2_only_accept` at that moment.
+- **A go-ahead phrase cut the greeting.** A three-word "haan to bolo" over the end of the greeting confirmed by word count. The identity question was then asked twice more.
+
+L2 makes the live path follow rule S for both cases:
+- A directed stop or wait claims the floor in every tenant profile, including the transcript-only floor.
+- A go-ahead phrase never cuts the bot. That is the whole attention category: "haan bolo", "ji boliye", "bataiye", with or without yes or courtesy words, like L1's contact checks.
+
+This narrows one sentence of §3.2 ("Preserve the explicit transcript-only floor") for directed stops only. Every other short final keeps that floor. Built and tested locally; deployment stays the owner's decision.
+
+**Facts checked in the code** (handover tree; Claude ran a scratch prototype of exactly the changes below outside the repository):
+- **The floor.** `WordConfirmedBargeInStrategy._short_final_reason` (`voice_runtime/barge_in.py`, about line 276) returns None first thing when `self._require_transcript` is set.
+- **The live stop matcher.** `ConversationBrain._short_barge_in_context` (`voice_runtime/brain.py`, about line 5745) recognizes a stop with a hard-coded regex that matches one stop word only:
+  - it matches `stop|wait|ruko|rukiye|rukie|रुको|रुकिए|रुकिये|बस` plus punctuation;
+  - "रुको, रुको", "वेट करो" and "ruk jaiye" fall outside it.
+- **The shadow stop matcher.** `voice_runtime/turn_decisions.py` compiles `DIRECTED_STOP` from the language packs' `directed_stop_words`. `tests/unit/test_turn_contact_rule.py::test_directed_stop_pattern_matches_real_brain_branch` pins the two matchers to the same set.
+- **The go-ahead category.** `attention_only(text)` (`shared/orchestration/deterministic_answers.py`, about line 215) is the content-free attention category: contact checks, go-ahead phrases, hums and returned greetings. A bare "haan", "haan ji" or "ji" is not in it. `contact_check_only` (about line 245) is its contact subset, and its docstring already says go-ahead phrases "invite the bot to go on; they are no reason to stop it mid-sentence".
+- **L1's branch.** It uses `contact_check_only`, about line 422 of `barge_in.py`.
+- **Reply end in the brain.**
+  - About line 2265, `brain.py` runs `_drop_stale_held_short_text` for contact-only held text whatever the guard (L1).
+  - `_drop_stale_held_short_text` keeps every held text of ≥ `_HELD_MULTIWORD_MIN_WORDS` (3) meaningful words.
+  - So with the guard off, a stale "हाँ बोलो। हाँ तो बोलो।" was dispatched at greeting end and the identity question was spoken again. The prototype reproduced this.
+- **Prototype results.**
+  - The new cases behaved as intended.
+  - On the brain opening scenario with the guard on and off, the greeting played once and the next "हाँ बोल रहा हूँ।" confirmed identity on the first answer.
+  - 35 related existing files (1,170 tests) failed only on the four parameters authorized below.
+  - The four goldens were byte-identical.
+
+**Do.**
+1. **Language packs, `shared/orchestration/lang/{base,en,hi}.py`.** New words live only here (core purity ratchet).
+   - Add the field `directed_stop_companions: frozenset[str] = frozenset()` to `base.py`, with a one-line comment: words that may stand beside a directed stop without making it content.
+   - `hi.py` `directed_stop_words`: keep the existing words and add `"ruk"`, `"bas"`, `"रुक"`, `"रुकें"`, `"वेट"`, `"स्टॉप"`, `"स्टाप"`.
+   - `hi.py` `directed_stop_companions`: `"karo"`, `"kijiye"`, `"kariye"`, `"jao"`, `"jaiye"`, `"ja"`, `"na"`, `"zara"`, `"jara"`, `"ek"`, `"minute"`, `"second"`, `"करो"`, `"कीजिए"`, `"करिए"`, `"करिये"`, `"जाओ"`, `"जाइए"`, `"जाइये"`, `"जा"`, `"ना"`, `"ज़रा"`, `"जरा"`, `"एक"`, `"मिनट"`, `"सेकंड"`.
+   - `en.py` `directed_stop_companions`: `"a"`, `"just"`, `"minute"`, `"moment"`, `"second"`, `"sec"`.
+2. **`shared/orchestration/deterministic_answers.py`.** Add `directed_stop_only(text) -> bool`: a directed stop or wait and nothing else.
+   - **Tokens.** Use the module's `_tokens`, and treat "…" as punctuation, so "  WAit…!? " still matches.
+   - **Length.** At most `_REACTION_MAX_WORDS` tokens.
+   - **Allowed words.** Every token is a stop word (`_lang.union("directed_stop_words")`), a companion (`_lang.union("directed_stop_companions")`), a neutral word (`_NEUTRAL_WORDS`) or a contact word (`_CONTACT_WORDS`). At least one token is a stop word.
+   - **Literals.** Add no literal word lists to this module.
+   - **True for:** "रुकिए।", "rukiye", "रुको, रुको।", "अरे रुको, रुको, रुको।", "वेट करो।", "wait karo", "ruk jaiye", "बस बस", "bas", "stop please", "please wait", "wait a second", "ek minute ruko", "hello ruko", "रुकिए जी", "stop,".
+   - **False for:** "ruko mat", "bas itna hi", "bas ho gaya", "ek minute", "hello", "हाँ", "stopping", "nonstop", "", "wait, I have a question", "रुकिए, मुझे कुछ पूछना है".
+3. **`voice_runtime/brain.py`, three edits and nothing else.**
+   - In `_short_barge_in_context`, replace the regex test with the shared matcher, under a new import alias `directed_stop_only as _directed_stop_only_reply` beside the existing ones. The position, the `(self._bot_speaking or self._reply_audio_started)` condition and the `"attention"` return stay. So do the `_closing` and caller-level checks before it.
+   - At reply end (L1's line), use `_attention_only_reply` in place of `_contact_check_only_reply`. The latter stays imported; it has another use.
+   - In `_drop_stale_held_short_text`, the multi-word exemption no longer applies to attention-only held text: `if words >= _HELD_MULTIWORD_MIN_WORDS and not _attention_only_reply(held): return False`. Every other rule of the method stays.
+   - Report the line and method counts. They must stay ≤ 11,772 lines and at 267 methods.
+4. **`voice_runtime/barge_in.py`.**
+   - **The floor.** In `_short_final_reason`, the transcript-only floor still refuses every short final except one for which `directed_stop_only(text)` holds. Such a final goes through the same checks as today:
+     - recent caller VAD;
+     - the brain context `"attention"`;
+     - the background, start-protection and caller-level checks.
+     
+     Rewrite the comment above it to say exactly this.
+   - **The hold.** L1's branch holds while the bot speaks when `attention_only(text)` holds and `_non_substantive_transcript(text)` does not. A hum keeps today's non-substantive handling without the event.
+     - The hook (`on_contact_check`, zero arguments) stays.
+     - The event (`barge_in_contact_check_held`) and its text-free shape stay.
+     - The rest of the branch stays.
+   - **Docstrings.** Update the module docstring and the `on_contact_check` argument text: contact check or go-ahead.
+5. **`voice_runtime/turn_decisions.py`.** `refined_short_word_class` uses `directed_stop_only(text)` in place of `DIRECTED_STOP.fullmatch(...)`. Remove `DIRECTED_STOP`, `_STOP_WORDS`, `_STOP_PUNCTUATION` and any import left unused. Shadow and the live path then share one matcher.
+6. **`voice_runtime/pipeline.py`.** No change.
+7. **Tests.**
+   - **New `tests/unit/test_directed_stop_and_go_ahead.py`.** Reuse the fixtures of `tests/unit/test_barge_in_contact_checks.py` and `tests/unit/test_turn_contact_rule.py`.
+     - **The matcher table** above.
+     - **The arbiter at Haier's floor.** Use `require_transcript=True`, `meaningful_words=3` and the real brain short context (`StubBrain(ask="yes_no")._short_barge_in_context`), with the bot speaking:
+       - the stop finals confirm with reason `contextual short final (attention)`;
+       - "अरे रुको, रुको, रुको।" confirms by count;
+       - "हाँ बोलो।", "हाँ तो बोलो।", "ji boliye" and "haan haan bolo" give CONTINUE, one hook call each and no confirmation;
+       - "हाँ" and "नहीं" give CONTINUE without the hook, because the floor stays;
+       - "ruko mat" gives CONTINUE;
+       - a stop with no recent caller VAD, with start protection and no caller reference, or with a background-suspect verdict does not confirm;
+       - the brain context during closing stays None.
+     - **The arbiter without the floor.** With `min_words` 2 and then 3, the same go-ahead finals give CONTINUE, which changes the old cut by count. The stop finals still confirm.
+     - **Interims.** A go-ahead interim is held with the hook and resets interim stability. A later content-bearing interim or final confirms as today.
+     - **Brain opening scenario, guard on and guard off.** Over the opening greeting, add a two-word go-ahead final aged 6 s and a three-word go-ahead final aged 3 s. Check that:
+       - the greeting plays once;
+       - there is no `opening_greeting_interrupted`, `opening_greeting_recovered` or `pickup_hello_answered`;
+       - nothing is spoken at greeting end;
+       - the next "हाँ बोल रहा हूँ।" confirms identity with no re-ask.
+     - **Brain, guard off, recent go-ahead.** A go-ahead final aged 0.2 s at greeting end. Pin what is spoken, as L1 did for a recent "Hello".
+   - **Authorized edit of exactly one existing test.** It is `tests/unit/test_turn_contact_rule.py::test_directed_stop_pattern_matches_real_brain_branch`.
+     - Import `directed_stop_only` in place of `DIRECTED_STOP` and assert `directed_stop_only(text) == matches` beside the unchanged brain-branch assertion.
+     - In its table only "wait please", "stop," and "bas" change, to True.
+     - Every other case stays, and new cases go in the new file.
+   - **Every other existing test stays unchanged.** Search `tests/` for `require_transcript`, `meaningful_words`, `directed_stop`, `DIRECTED_STOP`, `contact_check`, `attention_only`, `boliye`, `bolo` and `रुक`, and run what you find. If another existing test pins the old behavior, set the row to BLOCKED and name it.
+8. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+
+**Run and report.**
+- The new file and the edited test.
+- The searched files, plus `test_barge_in_contact_checks.py`, `test_barge_in_short_finals.py`, `test_barge_in_interims.py`, `test_barge_in_hybrid.py`, `test_background_opt_in.py`, `test_background_replay.py` and `test_turn_shadow_production_mode.py` (private clips present).
+- Also `test_turn_shadow.py`, `test_turn_decisions.py`, `test_turn_contact_rule.py`, `test_pickup_greeting_recovery.py`, `test_pickup_response_before_question.py`, `test_nov23_semantic_turn_recovery.py`, `test_hold_wait_handling.py`, `test_pipecat_112_followups.py`, the ratchet and purity tests, and `tests/golden`.
+- The eight `--check` runs.
+- `wc -l voice_runtime/brain.py` and `git diff --stat <handover commit> -- voice_runtime/brain.py`.
+
+**Out of scope here.** These come in later steps, after L2:
+- **L3.** The unheard-reply guard holds an identity answer given at the start of an identity re-ask.
+- **Understanding defects seen in the same call.** A go-ahead plus "what are you saying?" after a hold was taken as a yes. A wait request followed by content in one turn was taken as a hold.
 
 ### Step 0: report (Codex)
 
@@ -2483,3 +2587,45 @@ The first-round arbiter, event wiring and two authorized test edits remain in th
 - **Counting it.** `barge_in_contact_check_held` events count how often the rule held the bot's speech. They carry no text.
 
 Deployment to DEMO is the owner's decision.
+
+### Real-line test call after L1 (owner, 2026-12-07; record by Claude)
+
+**Deployment.**
+- The owner pulled `49d457c7` on DEMO at 23:11:33 IST and restarted the four gateway instances at 23:11:56.
+- `TURN_POLICY=shadow` stayed in place.
+- At 23:13:14 the owner made a Haier test call: `cv_659305385d8d`, 121 s, `local_legacy_sarvam`, shadow admitted, summary saved, errors 0.
+- Claude read it read-only and copied its recording to the private local folder, sha256 verified.
+- The two earlier Haier calls at 23:07 ran on the old code.
+
+**Tenant settings in effect.**
+- `barge_in_require_transcript` = 1 and `barge_in_meaningful_words` = 3: the transcript-only floor.
+- `held_segment_guard_enabled` = 1 and `unheard_reply_guard_enabled` on.
+
+**What the recording and the events show.**
+
+| Moment | What happened | Owner's rule |
+| --- | --- | --- |
+| Pickup "Hello" before the greeting's first audio | The greeting synthesis was interrupted at 0.0 s played. The pre-existing opening recovery restarted it, and it then played once. L1 was not involved, because the bot was not yet audible. | Kept. |
+| Two-word go-ahead over the greeting | Held. | Kept. |
+| Three-word go-ahead ("haan to bolo") over the greeting's identity question | Confirmed by word count. The greeting was cut 14.6 s in, near its end. | Missed. A go-ahead invites the bot to go on. Step L2. |
+| Identity answer at the start of the re-ask | The caller self-identified 0.05 s after the rephrased identity question began. The question was cut 1.3 s in, and the unheard-reply guard treated the answer as a reaction to an unheard question (`unheard_reply_not_answered`, `early_cut`). The bot asked the same question again, and the caller had to answer twice. | Missed. The caller had already heard the identity question in the greeting. Step L3. |
+| Lone directed stop ("rukiye") over a question | Held, because the floor grants no short final. The bot finished the question. The shadow candidate: `v2_only_accept`. | Missed. Step L2. |
+| Two-word wait ("wait karo" in Devanagari) over a question | Held by the same floor. The live matcher would not recognize the phrase either. | Missed. Step L2. |
+| Four-word repeated stop over the closing | Cut by word count. The closing was cancelled. | Kept. |
+
+**Understanding defects in the same call, outside the turn arbiter.**
+- After a hold, the caller's turn was a go-ahead plus "what are you saying?". It was classified as a yes to the pending question, and the bot moved on.
+- A repeated wait followed by a time preference in one turn was classified as a hold, so the time preference went unanswered.
+
+These come after L2 and L3 as their own steps.
+
+**Correction (Claude).** My L1 review said directed stop words "can still cut", and the test instructions I gave the owner said "rukiye" would stop the bot. That holds only for tenants without the transcript-only floor. I did not check the Haier tenant's settings before writing it.
+
+### Owner instruction after the test call (2026-12-07, about 23:16 IST)
+
+The owner said the call did not go right, and asked Claude to listen to it, have the problems fixed, move the steps forward and continue with the next steps. The owner will test everything together.
+
+Reading of that instruction:
+- **Next steps.** These are the live-path fixes from this call, in order: L2, then L3, then the understanding steps.
+- **Step 6a stays paused.** It and the steps that depend on it (6b–9) remain paused under the owner's earlier decision. The instruction did not mention it.
+- **L2 and the transcript-only floor.** L2 narrows §3.2's preserved transcript-only floor for directed stops. This follows the owner's amended rule S and the expectation the test call tested. The owner can still reverse it before deployment.
