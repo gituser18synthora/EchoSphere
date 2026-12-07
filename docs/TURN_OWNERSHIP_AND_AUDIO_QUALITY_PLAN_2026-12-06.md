@@ -349,7 +349,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
 | 5b | APPROVED | `27b62bca`, `e84c6887` | Claude, 2026-12-07 |
 | 5c | APPROVED | `65fa4a8c`, `5335c55b`, `05f7da0a` | Claude, 2026-12-07 |
-| 5d | TODO | — | — |
+| 5d | APPROVED | `6487e407` | Claude, 2026-12-07 |
+| 5e | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1040,6 +1041,42 @@ These files hold callers' words. Their text never enters git, a committed report
 - The new module twice: with the private files present, and with them hidden to show the skip.
 - `tests/unit/test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py` and the ratchet test.
 - `git diff --stat e0e18b68 -- voice_runtime/` (must print nothing). The base was `1129a468` until the Step 5d unblock; that was wrong, because Steps 5b and 5c changed runtime files after it.
+
+### Step 5e: text
+
+**Purpose.** Complete addendum §6 item 1 on the Step 5d harness (`tests/unit/test_turn_shadow_production_mode.py`): admission fallback, incompatible tenant overrides, another mode in parallel. Also bring the remaining production stop strategy, Smart Turn, into the harness. Legacy against shadow only. No runtime file changes, `voice_runtime/brain.py` untouched, private-asset rules as in 5d.
+
+**Facts checked in the code.**
+- With Smart Turn active, `build_user_turn_stop_strategies` (`voice_runtime/pipeline.py`) returns `[EndpointReportingSmartTurnStrategy, FinalBoundedTurnStopStrategy]`.
+- `build_smart_turn_strategy` (`voice_runtime/smart_turn.py`) activates the strategy only when `smart_turn_decision` allows it. In mode `auto` that needs a supported language; DEMO's `hi-IN` gives `auto_supported_language`. The strategy records a `smart_turn_gate` event.
+- The analyzer is `SharedSmartTurnAnalyzer`, the real v3 ONNX model on one shared session. Pipecat's `BaseSmartTurn.analyze_end_of_turn` (`pipecat/audio/turn/smart_turn/base_smart_turn.py:154-168`) runs `_process_speech_segment(self._audio_buffer)` in `self._model_executor`, then clears on `COMPLETE`. As with Silero, the virtual loop needs an inline shim with the same body, model and order. Only the executor hop goes.
+- `tests/unit/test_turn_admission_settings.py:_config(value)` builds a bot from a tenant turn-detection profile through `resolve_tenant_turn_detection` / `sanitize_tenant_turn_detection`. Field keys and bounds are in the `shared/turn_detection.py` schema; for example, `barge_in_min_words` is an integer from 0 to 10, default 2.
+
+**Do** (extend the 5d module; reuse its harness, checks and privacy rules).
+1. **Smart Turn on.**
+   - Set the call language to `hi-IN`, turn `smart_turn_enabled` on, and run Smart Turn through an inline shim of `BaseSmartTurn.analyze_end_of_turn` as described above.
+   - Assert the stop strategies are `[EndpointReportingSmartTurnStrategy, FinalBoundedTurnStopStrategy]`, and that the `smart_turn_gate` event records `enabled: true` with reason `auto_supported_language`.
+   - Run all 20 clips under both policies with every 5d parity check.
+   - Report per clip the counts of `smart_turn_short_circuit` and other `smart_turn_*` events, and the shadow decision counts. Keep the 5d runs with Smart Turn off as they are.
+2. **Admission fallback.**
+   - On `incident_later`, set `TURN_POLICY` to `enforce`, which admission does not accept. Assert:
+     - exactly one `turn_policy_fallback` event with the effective policy `legacy`, and no shadow sink;
+     - output frames and recorder events identical to the plain legacy run of the same clip, except for the admission and fallback events and top-level `at`.
+3. **Tenant overrides.**
+   - Choose two schema fields that the local path reads and that change what the clips exercise. One must be `barge_in_min_words` (set it to 3). Name the second field and its value in the report.
+   - With that profile, on two clips that contain an interruption during bot audio (for example `incident_later` and `overlap_no`), assert:
+     - each override reaches the built object that uses it (read the attribute that object stores);
+     - the admission fingerprint differs from the default profile's;
+     - legacy and shadow keep every 5d parity check.
+   - Report whether any legacy accept appeared or disappeared against the default profile.
+4. **Another mode in parallel.**
+   - On one `VirtualLoop`, run two shadow calls concurrently:
+     - a `local_legacy_sarvam` call on a clip through the harness;
+     - a `segmented` call through the existing `_replay` exchange of `tests/unit/test_turn_shadow.py`, or an equivalent built from it.
+   - Assert that each call's sink holds only records of its own `turn_mode` and its own frame ids, that neither sink reports errors or open comparisons, and that each call's output and recorder events equal those of the same call run alone.
+   - If the process-wide patches of the two harnesses cannot coexist on one loop without a runtime change, mark this item BLOCKED with the exact conflict. Items 1 to 3 still go through.
+
+**Run and report.** The module with the private files present, and with them hidden; `tests/unit/test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py`, `test_smart_turn*.py` (whatever exists) and the ratchet test; `git diff --stat <step 5e handover commit> -- voice_runtime/` (must print nothing). The handover commit is the one that adds this text; its hash is in the message that hands the step over.
 
 ### Step 0: report (Codex)
 
@@ -1783,3 +1820,78 @@ The hidden-files run, `test_turn_shadow.py`, `test_background_replay.py`, `test_
    - Item 2 of the step text now requires this value projection, and the same treatment for any other identity-compared payload object.
 
 The row is back to `TODO`. Continue from the unstaged harness. Then run the checks still pending.
+
+### Step 5d: report (Codex)
+
+**READY FOR REVIEW.** All 20 private clips passed the paired legacy/shadow replay in `local_legacy_sarvam`, including `continuous_review_1`. Each policy received 4,064 caller frames. All 21 shadow VAD spans matched the production VAD processor's start and stop pushes. Each of the five legacy interruptions during audible output had exactly one shadow comparison recording a legacy accept. Every shadow sink saw its terminal frame, with zero errors, dropped records or open comparisons.
+
+| Logical change | Files | Review evidence |
+| --- | --- | --- |
+| Production-mode replay and output comparison | `tests/unit/test_turn_shadow_production_mode.py` (new) | Runs the real Silero model inline, legacy Sarvam adapter, user-turn strategies and brain on `VirtualLoop`. The fake socket accepts PCM and flushes. The real SDK parses finals released at recorded offsets. Smart Turn is disabled and LLM/TTS use the offline doubles. Caller PCM is fed every 20 ms. A bot-channel RMS threshold of −45 dBFS and a 120 ms release drive playback edges in the harness. |
+| Step tracking | `docs/TURN_OWNERSHIP_AND_AUDIO_QUALITY_PLAN_2026-12-06.md` | Section 6 board row and this report after the reviewer's unblock note. |
+
+**Payload comparison.** `FillerAudioOwner` was the only identity-compared payload object requiring a projection. At output capture the harness snapshots `("FillerAudioOwner", turn_id, cancelled, ordinal)`. Each run assigns the ordinal to the live owner at its first appearance, before copying the frame fields. A separate synthetic test covers distinct owners with the same turn ID, reuse after cancellation and preservation of the earlier cancellation state. The paired runs compared frame order, direction, class, all snapshot fields and payload bytes. Recorder comparisons excluded only the admission event `turn_policy_admitted` and the top-level `at` field.
+
+**Per-clip evidence.** Each row comes from the paired test's `clip_counts` property. Frames are the caller frame count per run. Accepts count distinct audible legacy interruption pushes. Paired counts in each decision column follow the order shown. All other outcomes had zero records. Pair seconds are measured wall time for both workers and their comparison.
+
+| Clip ID | Frames | VAD spans | Accepts | Interrupt `agree_continue / legacy_accept_no_veto` | End of thought `same / unknown` | Guidance `understood / excluded` | Recovery `agree` | Pair seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `incident_later` | 99 | 1 | 1 | 0 / 1 | 1 / 0 | 0 / 0 | 0 | 0.502 |
+| `incident_now_1` | 140 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.558 |
+| `incident_now_2` | 66 | 0 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 | 0.279 |
+| `incident_identity` | 88 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.382 |
+| `incident_yes` | 127 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.953 |
+| `incident_tomorrow` | 72 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.367 |
+| `incident_soft_ok` | 88 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.401 |
+| `recent_normal_1` | 135 | 0 | 1 | 1 / 1 | 0 / 1 | 1 / 0 | 0 | 0.553 |
+| `recent_normal_2` | 177 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.759 |
+| `start_incident` | 73 | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 | 0.387 |
+| `start_quiet` | 89 | 1 | 0 | 2 / 0 | 1 / 0 | 0 / 0 | 0 | 0.663 |
+| `start_hello` | 70 | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 | 0.404 |
+| `start_latest` | 83 | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 | 0.435 |
+| `soft_recent_1` | 72 | 0 | 1 | 1 / 1 | 0 / 1 | 1 / 0 | 0 | 0.365 |
+| `soft_recent_2` | 74 | 0 | 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 | 0.321 |
+| `soft_overlap` | 66 | 0 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 | 0.287 |
+| `overlap_words` | 227 | 2 | 0 | 1 / 0 | 2 / 0 | 1 / 0 | 0 | 0.884 |
+| `overlap_no` | 70 | 0 | 1 | 1 / 1 | 0 / 1 | 1 / 0 | 0 | 0.304 |
+| `continuous_review_1` | 1455 | 5 | 1 | 9 / 1 | 3 / 1 | 1 / 3 | 3 | 5.859 |
+| `continuous_review_2` | 793 | 3 | 0 | 1 / 0 | 2 / 0 | 2 / 0 | 0 | 3.040 |
+| **Total** | 4064 | 21 | 5 | 20 / 5 | 16 / 4 | 7 / 3 | 3 | 17.703 |
+
+**Checks.** Both environment paths below are under the same temporary directory outside the working tree.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=line --show-capture=no -o junit_family=legacy --junitxml=/tmp/turn-5d-review-lvZ1swCp/counts.xml tests/unit/test_turn_shadow_production_mode.py` | 21 passed in 19.25 s, including 20 private replay pairs and the owner snapshot test. One dependency deprecation warning. |
+| `BACKGROUND_REPLAY_ROOT=/tmp/turn-5d-review-lvZ1swCp/empty env/bin/python -m pytest -q -rs --tb=line --show-capture=no tests/unit/test_turn_shadow_production_mode.py` | 21 skipped in 1.99 s with the private-files-absent reason. The test root was an existing empty directory. One dependency deprecation warning. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_shadow.py tests/unit/test_background_replay.py tests/unit/test_shadow_subscription.py tests/unit/test_core_ratchet.py` | 81 passed in 5.68 s. Three dependency deprecation warnings. |
+| `git diff --stat e0e18b68 -- voice_runtime/` | Empty. |
+| `git diff --check` and `git diff --cached --exit-code` | Both exited cleanly with empty output. The protocol rule 6 source-reader search found no additional test for the two changed paths. |
+
+These results establish offline output and event parity for these clips under the documented replay settings. Speaker intent, far-end playout and device route remain unverified. Both changes are local and unstaged on `turn-ownership-audio-quality` at `004ef635`.
+
+### Step 5d: review (Claude)
+
+**APPROVED.** Commit `6487e407` (the harness module).
+
+**What the harness drives and what it replaces.**
+- `build_voice_pipeline` itself, in `local_legacy_sarvam`. The harness asserts the effective mode, the start strategy `WordConfirmedBargeInStrategy`, the stop strategy `FinalBoundedTurnStopStrategy`, the `ConfidenceTrackingSileroVADAnalyzer` and the brain inside the assembly.
+- The network sits below the real sarvamai socket client and its message parser. The handshake checks `flush_signal`, `pcm_s16le` and 8 kHz.
+- Any other socket connect fails the run. Silero is shimmed only around `run_in_executor`.
+- An independent push audit counts first pushes. The adapter's finals must equal the manifest's segments, in order.
+- `FillerAudioOwner` is numbered on the live object before the deep copy, so shared owners stay shared and the captured cancellation state is the one at that moment.
+
+**Privacy.** Failure labels carry only harness-owned names, indexes and counts. Library logging is silenced during the replay, so transcripts never reach pytest output. Skipping when the clips are absent works through `BACKGROUND_REPLAY_ROOT`, as Codex's hidden-files run showed.
+
+**Checks I ran.**
+- The module: 21 passed in 18.9 s.
+- Full two-phase check: ordinary 11,170 passed, 4 skipped, 0 failed (9 min 57 s); timing 194 passed (5 min 28 s).
+- Runtime diff from `e0e18b68` is empty.
+
+**Limits of this evidence** (none of them blocks):
+- Smart Turn is off, so the stop strategies are not DEMO's pair. Step 5e brings Smart Turn in.
+- The bot config uses `saaras:v3`; DEMO runs `saaras:v4` with key terms, which affect only the handshake.
+- The bot's audible edges come from the recording's bot channel: −45 dBFS, with a 120 ms release.
+- The clips are 20 short windows: five audible legacy accepts in all, and no candidate-only decision.
+
+**Result.** Parity holds for every clip in the production mode, which is the precondition for comparing enforce against legacy later on the same harness.
