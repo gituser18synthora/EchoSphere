@@ -430,6 +430,12 @@ class IdentityConfirmation:
         for sentence in self._ask_sentences(text):
             self._asked[self._wording(sentence)] += 1
 
+    def asked_before(self, text: str) -> bool:
+        """Whether ``text`` asks the identity question again: an identity
+        question had already been spoken before the one(s) in ``text``."""
+        asks = self._ask_sentences(text)
+        return bool(asks) and sum(self._asked.values()) > len(asks)
+
     def times_asked(self, sentence: str) -> int:
         return self._asked[self._wording(sentence)]
 

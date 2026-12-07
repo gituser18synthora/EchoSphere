@@ -5704,9 +5704,14 @@ class ConversationBrain(FrameProcessor):
             "turn": self._turn_counter,
         }
 
-    def _take_unheard_reply(self, text: str, signal: str | None) -> dict | None:
-        """The unheard reply THIS turn must not answer, if any (clears it)."""
+    def _take_unheard_reply(self, text: str, signal: str | None, *, waiting: bool = False) -> dict | None:
+        """Take the unheard reply this turn must not answer, if any.
+
+        A wait request keeps the record for the caller's turn after the wait."""
         record, self._unheard_reply = self._unheard_reply, None
+        if waiting and record is not None and self._turn_counter == record["turn"] + 1:
+            self._unheard_reply = dict(record, turn=self._turn_counter)
+            return None
         if (
             record is None
             or not self._active_workflow
@@ -5717,6 +5722,9 @@ class ConversationBrain(FrameProcessor):
             # well is answered on what they said — the call cannot loop.
             or record["nodes"] == self._unheard_repeated
             or not (self._bare_yes_no_turn(text, signal) or self._attention_reaction(text))
+            # A cut identity re-ask: the caller answers the question already heard.
+            or (record["reason"] == "early_cut" and not self._attention_reaction(text)
+                and self._identity.asked_before(record["text"]))
         ):
             return None
         return record
@@ -7887,11 +7895,11 @@ class ConversationBrain(FrameProcessor):
         # decision stage too); the record joins it now that it exists, so a
         # rewind can also drop the transcript entry.
         self._open_turn.record = turn
-        unheard = None if completed_followup else self._take_unheard_reply(text, signal)
         # The wait the caller asked for ends with their next real turn. A
         # bare "haan" / "ji" right after the acknowledgement only answers the
         # acknowledgement: no reply, and the wait goes on.
         hold_ack_reply = self._hold_ack_reply(text, signal, decision)
+        unheard = None if completed_followup else self._take_unheard_reply(text, signal, waiting=signal == "hold" or hold_ack_reply)
         if signal != "hold" and not hold_ack_reply:
             self._end_hold("caller_turn")
 
