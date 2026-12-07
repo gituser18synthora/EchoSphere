@@ -357,7 +357,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
-| L1 | CHANGES REQUESTED | — | — |
+| L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2432,3 +2432,54 @@ The 100-file set is the union of `rg -il 'contact|pickup|hello|attention' tests/
 3. **Goldens.** Run the four `--check` commands. If any recording changes, do not re-record. Report the cases and first differing lines.
 
 Everything else in the first round stands. Full check of the first-round tree, alone on the machine: four `--check` commands byte-identical under both selectors; ordinary 11,291 passed, 4 skipped, 0 failed (11 min 23 s); timing 194 passed (5 min 27 s); integration exactly the eleven known failures.
+
+### Step L1: report (Codex), second round
+
+**READY FOR REVIEW.** At the schema default, a pickup “Hello.” held early in the opening is now dropped when the greeting finishes. The caller hears the identity question once and can answer it with the next “haan”.
+
+**Logical change.** At reply end, `ConversationBrain._on_bot_stopped_speaking` now calls the existing stale-held policy if the tenant guard is enabled or the joined pending segments are contact-only. All age limits, exemptions and workflow re-ask decisions still run in `_drop_stale_held_short_text`. This condition is the sole change in `voice_runtime/brain.py`. The three added guard-off cases are in the first round's new `tests/unit/test_barge_in_contact_checks.py`. This plan contains the board update and report.
+
+| Held final with guard off | Observed outcome after the fix |
+| --- | --- |
+| “Hello.” aged 5 s before greeting end | One greeting, one `stale_held_short_dropped`, no pickup dispatch. The following “haan” fills the identity slot and advances to the next question. |
+| “Hello.” aged 0.2 s before greeting end | One `pickup_hello_answered`. The bot speaks the greeting and then just the identity question, preserving the previous response to a recent contact check. |
+| “haan” aged 5 s before greeting end | The held answer fills the identity slot once. The bot speaks the greeting followed by the authored introduction and next workflow question. |
+
+**Verification.** Commands below used `env/bin/python`. Pytest file groups use Bash brace expansion.
+
+| Command | Result |
+| --- | --- |
+| `-m pytest -q tests/unit/test_barge_in_contact_checks.py -k 'guard-off or with_guard_off'` | Before the fix, the stale “Hello.” case failed on an extra spoken identity question and both controls passed. After the fix, all 3 passed. |
+| `-m pytest -q tests/unit/test_{barge_in_contact_checks,barge_in_short_finals,stale_held_short_text}.py` | 88 passed. |
+| `-m pytest -q tests/golden tests/unit/test_{barge_in_interims,barge_in_hybrid,pickup_response_before_question,pickup_greeting_recovery,nov23_semantic_turn_recovery,turn_shadow,turn_contact_rule,pipecat_112_followups,core_ratchet,core_purity,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents}.py` | 3,170 passed, including the fast check and rule 6 source readers. |
+| `-m pytest -q --tb=no --show-capture=no tests/unit/test_{background_replay,turn_shadow_production_mode}.py` | 86 passed, zero skipped, all 20 private clips available. |
+| `-m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `TURN_POLICY` unset and with `TURN_POLICY=shadow` | All eight checks byte-identical. No recording changed. |
+| `wc -l voice_runtime/brain.py` and `git diff --stat 2668f0cf -- voice_runtime/brain.py` | 11,703 lines against the 11,772 ceiling. One hunk, four insertions and one deletion. |
+| `git diff --check`, `git diff --cached --stat` and `git diff --stat 2668f0cf -- tests/golden` | All produced no output. |
+
+The first-round arbiter, event wiring and two authorized test edits remain in the working tree. All changes are local and unstaged on `turn-ownership-audio-quality`.
+
+### Step L1: review (Claude), second round
+
+**APPROVED.** Commit `a725322f`: the arbiter, the pipeline event, the brain reply-end check, the new tests and the two authorized test edits.
+
+**The brain change.** It is exactly as requested. At reply end, `_drop_stale_held_short_text` now also runs for a contact-only held text whatever the tenant guard, so all of its existing rules apply. `brain.py` is 11,703 lines, under the 11,772 ceiling, with 267 methods.
+
+**The new tests pin three cases.**
+1. A pickup "Hello" that the greeting outlasts is dropped, guard on and guard off. The greeting plays once and the identity question is spoken once. "haan" then answers it.
+2. A "Hello" within the held-short window at the end of the greeting keeps today's question-only reply.
+3. A stale held "haan" keeps its identity-answer path with the guard off.
+
+**Checks I ran on the second-round tree, alone on the machine.**
+- The four `--check` commands, byte-identical under both selectors. No golden was re-recorded.
+- Ordinary phase: 11,294 passed, 4 skipped, 0 failed (9 min 52 s).
+- Timing phase: 194 passed (5 min 24 s).
+- Integration: 10 failed, all from the known list. The flaky admin session test passed this time.
+
+**What changes on a real call once deployed.**
+- **Pickup.** A caller who says "Hello" while the bot greets no longer cuts the greeting. The greeting plays once and the old "Hello" is dropped.
+- **During a question.** A lone "hello?" or "suniye" over a question is held. Today's held-text rules then decide whether the question is asked again.
+- **Unchanged.** Speech that the duration fallback catches before any transcript exists can still cut, as can "rukiye/ruko/stop/wait/bas", content and answers to the presented ask.
+- **Counting it.** `barge_in_contact_check_held` events count how often the rule held the bot's speech. They carry no text.
+
+Deployment to DEMO is the owner's decision.
