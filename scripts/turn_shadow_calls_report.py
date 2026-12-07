@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
@@ -26,9 +26,9 @@ CODES = {
     "policy": "legacy shadow enforce",
     "turn_mode": "local_legacy_sarvam local_sarvam_realtime_manual sarvam_realtime_native_vad deepgram_flux segmented",
     "outcome": ("agree_accept agree_continue legacy_accept_no_veto v2_only_accept legacy_accept_vetoed "
-                "late_veto_ignored understood failure excluded agree both_prompt_candidate_prepends "
+                "legacy_accept_overruled late_veto_ignored understood failure excluded agree both_prompt_candidate_prepends "
                 "legacy_redelivers_candidate_prompts"),
-    "candidate": "accept none expired vetoed",
+    "candidate": "accept none expired vetoed overruled",
     "relation": "earlier same later",
     "decision": "deliver suppress",
     "reason": ("unknown_features identifier complete no_condition unknown_cadence unknown_base_pause cue opted_out "
@@ -48,10 +48,26 @@ BARGE_REASON = re.compile(
 AGREED_INTERRUPT = {"agree_accept", "agree_continue", "legacy_accept_no_veto"}
 CSV_FIELDS = ("id", "call", "split", "kind", "outcome", "time_s", "offset_source",
               "transcript_rows", "held_segments", "label")
-SPLIT_RULE = "int(sha256(control_plane_id.encode()).hexdigest(), 16) % 2 == 1 assigns holdout; otherwise tuning."
+DEFAULT_HOLDOUT_AFTER = datetime(2026, 12, 7, 9, 6, tzinfo=UTC)
+SPLIT_RULE = ("A known started_at strictly after the UTC cutoff is eligible for the hash split. "
+              "Eligible calls with int(sha256(control_plane_id.encode()).hexdigest(), 16) % 2 == 1 "
+              "enter holdout. All other calls enter tuning.")
 
 
-def split_for(call_id):
+def utc_cutoff(value):
+    stamp = datetime.fromisoformat(value)
+    if stamp.utcoffset() != timedelta(0):
+        raise argparse.ArgumentTypeError("Supply an ISO UTC timestamp with Z or +00:00")
+    return stamp
+
+
+def split_for(call_id, started_at, holdout_after):
+    try:
+        start = datetime.fromisoformat(started_at)
+    except (TypeError, ValueError):
+        return "tuning"
+    if start.utcoffset() is None or start <= holdout_after:
+        return "tuning"
     return "holdout" if int(hashlib.sha256(call_id.encode()).hexdigest(), 16) % 2 else "tuning"
 
 
@@ -192,14 +208,14 @@ def paired_class(kind, outcome, label):
         return None
     if outcome == "v2_only_accept":
         return "candidate_stops_in_time" if label == "genuine_interrupt" else "candidate_false_cut"
-    if outcome == "legacy_accept_vetoed":
+    if outcome in ("legacy_accept_vetoed", "legacy_accept_overruled"):
         return "candidate_miss" if label == "genuine_interrupt" else "candidate_removes_false_cut"
     return {("earlier", "incomplete"): "candidate_premature", ("earlier", "complete"): "candidate_faster",
             ("later", "complete"): "candidate_slower", ("later", "incomplete"): "candidate_avoids_premature_end"}.get(
                 (outcome, label))
 
 
-def build_report(documents, labels):
+def build_report(documents, labels, *, holdout_after=DEFAULT_HOLDOUT_AFTER):
     calls, pending = [], []
     by_mode = defaultdict(new_totals)
     for doc in sorted(documents, key=lambda d: d["control_plane_id"]):
@@ -209,7 +225,8 @@ def build_report(documents, labels):
         summary = next((e for e in events if e["kind"] == "turn_shadow_summary"), None)
         origin = origin_of(events)
         checks = cross_checks(events, summary, origin)
-        call = dict(call=call_id, split=split_for(call_id), admission_present=admission is not None,
+        call = dict(call=call_id, split=split_for(call_id, doc.get("started_at"), holdout_after),
+                    admission_present=admission is not None,
                     policy=category("policy", admission.get("policy")) if admission else None,
                     mode=category("turn_mode", admission.get("turn_mode")) if admission else None,
                     summary_present=summary is not None, included=admission is not None and summary is not None,
@@ -257,7 +274,8 @@ def build_report(documents, labels):
             group["paired"][paired] += 1
     if labels.keys() - ids:
         raise ValueError("Supplied labels include an ID outside the selected decisions")
-    report = dict(split_rule=SPLIT_RULE, calls=calls, included_calls=sum(c["included"] for c in calls),
+    report = dict(split_rule=SPLIT_RULE, holdout_after=holdout_after.isoformat().replace("+00:00", "Z"),
+                  calls=calls, included_calls=sum(c["included"] for c in calls),
                   median_call_offset_s=fallback, by_mode=dict(by_mode), labeling=review)
     return report, rows
 
@@ -314,7 +332,8 @@ def markdown(report):
                      f'{x["stt_final_missing"]} / {show(x["final_missing"])} | '
                      f'{x["hold_acknowledged"]} / {show(x["guidance_hold"])} | '
                      f'{(", ".join(x["mismatches"]) or "none") if m else "unknown"} |')
-    lines.extend(["", "## Labeling and paired counts", "", f'Fixed before labeling: `{report["split_rule"]}`',
+    lines.extend(["", "## Labeling and paired counts", "",
+                  f'Holdout cutoff `{report["holdout_after"]}`. {report["split_rule"]}',
                   "", "Private context uses transcript onset or record time and held-event time within ±5 s of the "
                   "offset-adjusted decision timestamp. The fallback is the median of included calls’ measured offsets. "
                   "With no offset anywhere, time and context are unavailable. Unclear and unlabeled rows remain separate. "
@@ -330,7 +349,13 @@ def markdown(report):
     return "\n".join(lines) + "\n"
 
 
-def write_reports(input_dir, output_dir, private_dir, labels_path=None):
+def write_public_report(output_dir, report):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    (output_dir / "report.md").write_text(markdown(report))
+
+
+def write_reports(input_dir, output_dir, private_dir, labels_path=None, *, holdout_after=DEFAULT_HOLDOUT_AFTER):
     if private_dir.resolve().is_relative_to(output_dir.resolve()):
         raise ValueError("Use a private label directory outside the public report directory")
     todo = private_dir / "labels_todo.csv"
@@ -339,16 +364,14 @@ def write_reports(input_dir, output_dir, private_dir, labels_path=None):
     if not input_dir.is_dir():
         raise ValueError("Input must be an export directory")
     documents = (json.loads(path.read_text()) for path in sorted(input_dir.glob("*.json")))
-    report, rows = build_report(documents, read_labels(labels_path))
+    report, rows = build_report(documents, read_labels(labels_path), holdout_after=holdout_after)
     private_dir.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", dir=private_dir, encoding="utf-8", newline="", delete=False) as private:
         writer = csv.DictWriter(private, fieldnames=CSV_FIELDS)
         writer.writeheader()
         writer.writerows(rows)
     Path(private.name).replace(todo)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    (output_dir / "report.md").write_text(markdown(report))
+    write_public_report(output_dir, report)
 
 
 def main():
@@ -356,8 +379,10 @@ def main():
     for flag in ("--input", "--output-dir", "--private-dir"):
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument("--labels", type=Path)
+    parser.add_argument("--holdout-after", type=utc_cutoff, default=DEFAULT_HOLDOUT_AFTER,
+                        help="Only calls started strictly after this ISO UTC time can enter holdout (default: 2026-12-07T09:06:00Z)")
     args = parser.parse_args()
-    write_reports(args.input, args.output_dir, args.private_dir, args.labels)
+    write_reports(args.input, args.output_dir, args.private_dir, args.labels, holdout_after=args.holdout_after)
 
 
 if __name__ == "__main__":
