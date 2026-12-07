@@ -355,7 +355,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5e | APPROVED | `a83261f8` | Claude, 2026-12-07 |
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
-| [6a3](TURN_OWNERSHIP_PORT_6A.md) | READY FOR REVIEW | — | — |
+| [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
