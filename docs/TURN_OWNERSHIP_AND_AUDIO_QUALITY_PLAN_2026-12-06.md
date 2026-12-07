@@ -119,7 +119,7 @@ Keep new code outside the brain. The measured file and existing ratchet both hav
 
 **Default short rule S.** Accept a final when the brain classifies it as an answer or attention request (or the defined readback correction), speech activity belongs to that episode, the addressed output is still audible, and no positive veto covers it. This is at least as permissive as the default local short-final rule. One gate-open, local VAD **or** provider span qualifies activity. A separate residual, speaker match, second transcript or level cutoff is optional. Preserve the explicit transcript-only floor as an opt-in under legacy; keep incompatible profiles in shadow pending an explicit migration. A directed `rukiye`/`stop`/`wait` can claim the floor without a pending ask. Bare `nahi` answers a presented binary/compatible hub ask or corrects a presented structured fact, with no automatic inversion of a stored value. Contextual `haan` answers the presented ask. During an explanation an acknowledgment alone leaves playback running under S. Preserve genuine caller repeats and handoffs. First enforcement adds zero confirmation turns.
 
-**Rule S as amended by the owner, 2026-12-07.** A lone contact check never stops the bot: "hello", "suniye" or "hello ji", in any spelling, including over the greeting and over a question with options. The bot finishes, and the check is not taken as an answer. A directed stop or wait, such as `rukiye`, `ruko`, `stop`, `wait`, `bas` or `ek minute`, still claims the floor without a pending ask. `haan`, `nahi` and other short answers stop the bot only when they answer the ask being presented at that moment. Evidence: on DEMO, legacy held a lone "Hello" during a choice question, the caller then answered it, and the unamended rule would have cut about 2.7 s of the question. This amendment applies to the candidate, which means to shadow and to every enforce mode. Legacy behavior is unchanged.
+**Rule S as amended by the owner, 2026-12-07.** A lone contact check never stops the bot: "hello", "suniye" or "hello ji", in any spelling, including over the greeting and over a question with options. The bot finishes, and the check is not taken as an answer. A directed stop or wait, such as `rukiye`, `ruko`, `stop`, `wait` or `bas` in their spellings, still claims the floor without a pending ask. `haan`, `nahi` and other short answers stop the bot only when they answer the ask being presented at that moment. Evidence: on DEMO, legacy held a lone "Hello" during a choice question, the caller then answered it, and the unamended rule would have cut about 2.7 s of the question. This amendment applies to the candidate, which means to shadow and to every enforce mode. Legacy behavior is unchanged.
 
 **Maximum candidate ms bounds the lifetime of a v2-only S candidate and of a provisional park. A legacy accept is never deferred, and any veto computation still pending at that instant counts as unavailable.** Evaluate L on every event/timer tick at its original time. Apply only an already available positive V, otherwise enact an L accept immediately. A result arriving later cannot undo the stop. When L has not accepted, evaluate S as soon as its inputs arrive. Capture original bytes and offsets from first acoustic onset, including pre-roll/preconnect and the head of segmented audio. Begin a v2-only lexical wait on its first relevant word-class observation. Time a provisional park from the instant it holds unsent output. If both exist, use the earlier expiry. Neither timer slides with noise or duplicate updates.
 
@@ -1079,6 +1079,76 @@ These files hold callers' words. Their text never enters git, a committed report
    - If the process-wide patches of the two harnesses cannot coexist on one loop without a runtime change, mark this item BLOCKED with the exact conflict. Items 1 to 3 still go through.
 
 **Run and report.** The module with the private files present, and with them hidden; `tests/unit/test_turn_shadow.py`, `test_background_replay.py`, `test_shadow_subscription.py`, `test_smart_turn*.py` (whatever exists) and the ratchet test; `git diff --stat <step 5e handover commit> -- voice_runtime/` (must print nothing). The handover commit is the one that adds this text; its hash is in the message that hands the step over.
+
+### Step 6a: split
+
+Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted throughout (owner decisions after Step 5e). The text of each later sub-step is written after the review of the one before it.
+
+- **6a1:** the amended rule S in the candidate, shadow only (text below).
+- **6a2:** ratchet room. Move the bodies of `_resume_missing_stt_final` and `_maybe_resume_interrupted_reply` to `voice_runtime/turn_recovery.py` with delegating wrappers (addendum §5). Legacy stays byte-identical.
+- **6a3:** the turn port. An optional brain port, default `None`, and the null-port pass-through hooks of addendum §4. Legacy and shadow stay byte-identical; the ratchet net is ≤ 0.
+- **6a4:** the enforce controller for `local_legacy_sarvam`, covering listen and accept-and-cancel. Only a test-only builder can reach it. The harness compares enforce with legacy on the clips.
+- **6a5:** turn-close and dispatch.
+- **6a6:** speak, repair and terminal grants, with output fences.
+- **6a7:** the validation set of §6 row 6a, and the rollback criteria.
+
+### Step 6a1: text
+
+**Purpose.** Implement the owner's amended rule S (§3.2) in the candidate. Shadow uses it now, and every enforce mode will use it later. Legacy does not change, and `voice_runtime/brain.py` is not touched.
+
+**Facts checked in the code.**
+- **Where the class comes from.** `BrainTurnContext.snapshot(text)` takes `short_word_class` from `brain._short_barge_in_context(text)` (`voice_runtime/turn_context.py:76`).
+- **What "attention" covers.** `_short_barge_in_context` (`voice_runtime/brain.py:5788`) returns `"attention"` for three different things, in this order:
+  1. a single directed stop word while the bot is speaking (the regex at `brain.py:5811-5815`: stop, wait, ruko, rukiye, rukie, रुको, रुकिए, रुकिये, बस, after `strip().casefold()`);
+  2. a presence reply to a pending hearing probe (`_hearing_probe_pending` plus `_presence_check_only`);
+  3. a contact check at a presented question (`_attention_only_turn`, or `contact_check_only` from `shared/orchestration/deterministic_answers.py` when hub options exist).
+- **What "answer" covers.** It returns `"answer"` for a bare yes or no at a presented yes/no or hub ask, under its heard conditions.
+- **Legacy's cuts.** Legacy cuts on a contextual short final of either class (`voice_runtime/barge_in.py:272-290`, reason `contextual short final (attention|answer)`). It also cuts on any transcript of at least `barge_in_min_words` words (reason `transcript (N words >= M)`), so "hello hello" cuts by word count.
+- **The scope of `contact_check_only`.** `contact_check_only(text)` is exactly "hello?", "हेलो हेलो", "सुनिए" and the like: content-free contact checks. "boliye", hums and returned greetings already never cut.
+- **The candidate rule today.** `short_word_decision` (`voice_runtime/turn_decisions.py:37`) accepts `"attention"` and `"answer"`. `_Overlap` (`voice_runtime/turn_shadow.py`) scores the first qualifying final against legacy's accept.
+
+**Do.**
+1. **Refined class** (`voice_runtime/turn_context.py` and a pure helper in `voice_runtime/turn_decisions.py`). The first match wins:
+   1. `"stop"`: the brain class is `"attention"` and the text matches `DIRECTED_STOP`. That is a new compiled pattern in `turn_decisions.py` with exactly the brain's words and normalization.
+   2. `"answer"`: the brain class is `"answer"`, or it is `"attention"` with a pending hearing probe and `brain._presence_check_only(text)`.
+   3. `"contact"`: `contact_check_only(text)` or `brain._attention_only_turn(text)` holds, whatever the brain class, including `None`.
+   4. Otherwise the brain class as today.
+
+   The snapshot no longer emits `"attention"`. `short_word_decision` accepts `"stop"` and `"answer"`. It also keeps accepting `"attention"` as an alias of `"stop"`, documented for callers and existing tests that pass the unrefined class. `"contact"` gives `no_candidate`.
+2. **Overruling a legacy cut on a contact check** (`_Overlap` in `turn_shadow.py`). Keep the refined class of every final and interim in the pair. When legacy accepted with a transcript-based reason (`contextual short final …`, `transcript (…)` or `interim transcript (…)`), the overrule applies if both hold:
+   - every final and interim observed in the pair up to the accept time is `"contact"`;
+   - at least one was observed.
+
+   The comparison then records `candidate = "overruled"` and `outcome = "legacy_accept_overruled"`. A legacy accept on sustained VAD or on "bot stopped during gated speech" is never overruled, because a later final cannot undo an earlier accept. Everything else keeps its current scoring.
+3. **Report tool** (`scripts/turn_shadow_calls_report.py`).
+   - Add `legacy_accept_overruled` to the outcome allowlist and to the rows selected for labeling.
+   - Add `overruled` to the candidate allowlist.
+   - Paired classes: overruled + `genuine_interrupt` = candidate miss; overruled + backchannel, background or echo = candidate removes a false cut.
+   - Add the holdout cutoff from the Step 5c review: `--holdout-after` (ISO UTC), default `2026-12-07T09:06:00Z`. A call that started before it is in tuning whatever its hash; after it the hash rule applies. Record the cutoff in both reports.
+   - Rerun the report on the existing export into `docs/turn_shadow/demo`. The 27 calls were recorded under the old rule, so only the split changes.
+4. **New tests only; existing tests stay unchanged.**
+   - **Class table**, through `BrainTurnContext.snapshot` on a stub brain:
+     - stop, rukiye and बस while the bot speaks give `"stop"`;
+     - hello, "हेलो हेलो", सुनिए and "hello ji" give `"contact"`;
+     - haan at a presented yes/no ask gives `"answer"`;
+     - hello at a pending hearing probe gives `"answer"`;
+     - boliye gives `None`.
+   - **Consistency pin.** For the brain's directed-stop words and some near misses, `DIRECTED_STOP` matches exactly when the real `ConversationBrain._short_barge_in_context`, called on a stub, returns `"attention"` through its directed-stop branch (bot speaking, no probe, no presented ask).
+   - **Ledger:**
+     - a pickup "hello" during an audible generation, with legacy reason `contextual short final (attention)`, gives `legacy_accept_overruled`;
+     - a lone "hello" during a choice question with no legacy accept gives `agree_continue`;
+     - "rukiye" keeps `agree_accept`, or `v2_only_accept` without a legacy accept;
+     - a legacy accept on sustained VAD followed by a contact final keeps `legacy_accept_no_veto`;
+     - "hello hello" with reason `transcript (2 words >= 2)` gives `legacy_accept_overruled`;
+     - a contact interim, then a non-contact final before the accept, is not overruled.
+   - **Report tool:** the new outcome in totals, rows and paired classes; the cutoff split.
+
+**Run and report.**
+- The new tests.
+- `tests/unit/test_turn_decisions.py`, `test_turn_shadow.py`, `test_turn_shadow_summary.py`, `test_turn_shadow_calls_report.py`, `test_shadow_subscription.py`, `test_turn_shadow_production_mode.py` (private clips present) and the ratchet test.
+- The four `--check` commands with and without `TURN_POLICY=shadow`.
+- `git diff --stat <handover commit> -- voice_runtime/brain.py` (must print nothing).
+- The rerun report's split and totals.
 
 ### Step 0: report (Codex)
 
