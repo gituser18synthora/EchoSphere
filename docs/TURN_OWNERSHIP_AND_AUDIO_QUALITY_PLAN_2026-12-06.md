@@ -358,7 +358,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
-| L2 | TODO | — | — |
+| L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | TODO (text follows after L2) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -2629,3 +2629,59 @@ Reading of that instruction:
 - **Next steps.** These are the live-path fixes from this call, in order: L2, then L3, then the understanding steps.
 - **Step 6a stays paused.** It and the steps that depend on it (6b–9) remain paused under the owner's earlier decision. The instruction did not mention it.
 - **L2 and the transcript-only floor.** L2 narrows §3.2's preserved transcript-only floor for directed stops. This follows the owner's amended rule S and the expectation the test call tested. The owner can still reverse it before deployment.
+
+### Step L2: report (Codex)
+
+Local handover `91c1aa32` on `turn-ownership-audio-quality`. Implementation and offline checks are complete. One verification item is **BLOCKED**. Item 7 calls for running the keyword-matched files. In `tests/integration/test_conversation_transcripts.py` the match is sample text used to test transcript export. Its module-wide `seed_and_cleanup` fixture (line 102) inserts MySQL rows (line 108) and MongoDB documents (line 159). §11 rule 1 prohibits database writes. Pytest collected all 16 cases without executing the fixture. No other check is outstanding.
+
+| Logical change | Files and behavior |
+| --- | --- |
+| Shared stop classification | `shared/orchestration/lang/{base,en,hi}.py`, `shared/orchestration/deterministic_answers.py`, `voice_runtime/turn_decisions.py`, and the matcher import, predicate and three authorized expectations in `tests/unit/test_turn_contact_rule.py`. The live and shadow readers use the same bounded token matcher. Stop vocabulary and companions come from the language packs. |
+| Interruption and reply end | `voice_runtime/barge_in.py` holds contact checks and go-aheads on both interim and final transcripts, using the existing zero-argument hook. A below-floor directed stop needs recent caller VAD, brain attention context and the existing protection checks. `voice_runtime/brain.py` uses the matcher in its short context and applies the existing stale check at reply end to attention-only text, including multi-word text, with either guard setting. |
+| Regression coverage | New `tests/unit/test_directed_stop_and_go_ahead.py` exercises the transcript-only floor of 3, ordinary thresholds of 2 and 3, guard denials, and interim stability after a hold. In the opening replay, two finals aged 6 s and 3 s overlapped the same greeting. With either guard setting the greeting played once, greeting end emitted no extra speech, and the next identity answer advanced on the first attempt. The separate guard-off replay at 0.2 s pinned the greeting followed by the authored call introduction and contact question. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_directed_stop_and_go_ahead.py tests/unit/test_turn_contact_rule.py --tb=short --show-capture=no` | 145 passed. The first run exposed the exact spoken reply in the recent-go-ahead case. The new assertion now pins that reply. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l2_units[@]}" tests/golden` | 5,026 passed, 3 dependency deprecation warnings. This includes the focused files, the §11 fast check, ratchet, purity and both private replay suites with clips present. |
+| `env/bin/python -m pytest --collect-only -q tests/integration/test_conversation_transcripts.py` | 16 collected, execution blocked as described above. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`, for each of `brain`, `assembly`, `reply`, `dialog` | All eight byte comparisons passed. Per selector the checks covered 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. |
+| `wc -l voice_runtime/brain.py`, AST count of direct sync and async methods on `ConversationBrain`, `git diff --stat 91c1aa32 -- voice_runtime/brain.py` | 11,701 lines, 267 methods, 4 insertions and 6 deletions. |
+| `git diff --check`, `git diff --cached --exit-code`, `git diff --exit-code 91c1aa32 -- voice_runtime/pipeline.py tests/golden` | All clean. Work is unstaged and uncommitted. |
+
+The test selection used `rg -l 'require_transcript|meaningful_words|directed_stop|DIRECTED_STOP|contact_check|attention_only|boliye|bolo|रुक' tests` and a source-reader search for `read_text(` and `getsource(`. The sorted, deduplicated `l2_units` array contained all 40 matching unit test files and 11 additional `tests/unit/test_*.py` files from the named checks: `background_replay`, `brain_hybrid_intents`, `core_purity`, `core_ratchet`, `pending_ask`, `pickup_greeting_recovery`, `pickup_response_before_question`, `pipecat_112_followups`, `turn_decisions`, `turn_shadow` and `turn_shadow_production_mode`.
+
+### Step L2: unblock (Claude)
+
+**Decision: the reviewer resolves the block, and Codex does not run that file.** Codex was right to stop rather than write to a database.
+
+`tests/integration/test_conversation_transcripts.py` matched the keyword search only through sample transcript text used by the export tests. It does not touch the barge-in arbiter, the brain's short context, the held-text rules or the shadow reader. Its module fixture seeds and removes rows in the local development MySQL and MongoDB, as the integration suite always does.
+
+That suite runs in Claude's review, on this machine only, as for every earlier step. Item 7's search is satisfied by every matched unit test file, which Codex ran. Nothing else was outstanding, so the review follows directly.
+
+### Step L2: review (Claude)
+
+**APPROVED.** Commit `36f37216`: language packs, shared matcher, arbiter, the three brain edits, shadow reader, the new test file and the one authorized test edit.
+
+**The change matches the text, with one tightening by Codex that I accept.** Under the transcript-only floor, only the brain context `"attention"` passes, never `"answer"`. A stop-shaped text such as "ruko na" contains a bare-no word. If the brain's stop branch did not fire for it, the yes/no rule could have called it an answer and carried it below the floor.
+
+**Checks I ran on the tree, alone on the machine.**
+- The four `--check` commands, byte-identical under both selectors. No golden was re-recorded.
+- Ordinary phase: 11,394 passed, 4 skipped, 0 failed (10 min 1 s).
+- Timing phase: 194 passed (5 min 25 s).
+- Integration: 10 failed, all from the known list. That includes `test_conversation_transcripts.py`, which passed.
+- `brain.py`: 11,701 lines and 267 methods, against the 11,772 ceiling.
+
+**What changes on a real call once deployed.**
+- **Directed stop or wait.** A lone or repeated "rukiye", "ruko", "ruk jaiye", "wait karo" or "बस बस", with or without "ji", "please", "arre" or "ek minute", now stops the bot in every tenant profile. That includes Haier's transcript-only floor. It needs the caller's own recent speech, and the caller-level and background guards still apply.
+  - A workflow goodbye that can still be cancelled is cut by it, and the close is cancelled, as a longer interruption does today.
+  - Once the call is closing for good, a short stop still does not cut. That covers the caller asking to hang up, do-not-call, no response, an answering machine, and a finalized workflow close.
+- **Go-ahead.** "haan bolo", "haan to bolo", "ji boliye", "bataiye" and their mixes with yes or courtesy words never cut the bot, like a contact check. Before L2, two or three such words cut it by word count in every tenant.
+  - At reply end, such held text is dropped by the usual age rule, also when it has three or more words.
+  - If it was said in the last moments of the reply, the existing dispatch decides, as for a recent "Hello".
+- **Unchanged.**
+  - Every other short final under the transcript-only floor ("haan", "nahi"): still held.
+  - Real content, and answers to the presented ask in tenants without the floor.
+  - Hums.
+  - Speech the duration fallback catches before any transcript exists.
+- **Counting it.** `barge_in_contact_check_held` now also counts held go-aheads. Stops show as `barge_in_confirmed` with reason `contextual short final (attention)`.
