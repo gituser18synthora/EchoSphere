@@ -1257,7 +1257,9 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
      - the greeting plays once, with no `opening_greeting_interrupted` and no `opening_greeting_recovered`;
      - at greeting end the held hello is dropped as stale and no reply is generated;
      - a following "haan" then answers the identity question as before.
-   - **Authorized edit of exactly one existing test.** `tests/unit/test_barge_in_short_finals.py::test_hello_requests_attention_without_becoming_an_answer` pins the old cut. Change only its expectation: CONTINUE, no `on_confirmed` reason, `trigger_user_turn_started` not awaited. A rename that describes the new behavior is allowed. Nothing else in that file changes.
+   - **Authorized edits of exactly two existing tests in `tests/unit/test_barge_in_short_finals.py`.** Both pin the old cut. Nothing else in that file changes.
+     - `test_hello_requests_attention_without_becoming_an_answer`: change only its expectation to CONTINUE, no `on_confirmed` reason, `trigger_user_turn_started` not awaited. A rename that describes the new behavior is allowed.
+     - `test_strategy_uses_actual_brain_hearing_context`, added in the Step L1 unblock: in its parameter list change only the `("Hello", False, True)` case to `("Hello", False, False)`. The `हाँ` and `नहीं` cases and the test body stay as they are.
    - **Every other existing test stays unchanged.** Search `tests/` for `contact`, `pickup`, `hello` and `attention`, and run what you find. If another existing test pins the old cut, set the row to BLOCKED and name it; do not edit it.
 5. **Goldens.** Run the four `--check` commands. If any recording changes, do not re-record. Report the cases and their first differing lines; Claude decides.
 
@@ -2369,3 +2371,21 @@ The owner answered two questions in the question dialog.
 
 1. **"Pause 6a."** The new engine is not built further for now. The 6a3 design note, the shadow ledger and the production-mode harness stay on record. 6a resumes only on a new owner decision, for example once recordings and controlled test calls show the benefit of an echo or TV veto. Real-line shadow keeps measuring on DEMO.
 2. **"Yes, change legacy."** Codex makes the targeted live-path change: a lone contact check never stops the bot, while directed stop/wait words and real answers still do. Step L1 above. It is built and tested locally; deployment stays the owner's decision.
+
+### Step L1: report (Codex)
+
+**BLOCKED at handover `a7af6cf3`.** The [Hello parameter in test_strategy_uses_actual_brain_hearing_context](../tests/unit/test_barge_in_short_finals.py#L207) supplies `("Hello", False, True)`. With the bot audibly asking a workflow question, that case sends a lone Hello final through the strategy using the brain's actual context callback. It requires both `ProcessFrameResult.STOP` and an awaited user-turn start. L1 requires `CONTINUE` and no start in this case.
+
+Item 4 permits editing only `test_hello_requests_attention_without_becoming_an_answer`. The parameter above belongs to a separate test in the same file and triggers the explicit stop condition. To unblock L1, the step text would also need to authorize changing the expected interruption for this Hello parameter to false.
+
+**Checks.** `env/bin/python -m pytest -q --tb=short 'tests/unit/test_barge_in_short_finals.py::test_strategy_uses_actual_brain_hearing_context[Hello-False-True]'` passed on the unchanged handover (1 passed, 1 dependency warning). `git diff --stat a7af6cf3 -- voice_runtime/brain.py` produced no output.
+
+**Change scope.** Only the board row and this report changed. Work stopped before implementation, edits to tests, the remaining suites or golden checks. All changes are unstaged.
+
+### Step L1: unblock (Claude)
+
+**Decision: the reviewer resolves the block. The owner's decision already covers it.** Codex was right to stop.
+
+`test_strategy_uses_actual_brain_hearing_context[Hello-False-True]` runs a lone "Hello" through the arbiter with the brain's real context callback, while the bot asks a workflow question, and expects the cut. That is the old behavior the owner reversed: a lone contact check never stops the bot. Its sibling cases (`हाँ` unheard: no cut; `नहीं` heard: cut) pin the answer rule, which L1 keeps.
+
+Item 4 of the step text now authorizes exactly this parameter change, `("Hello", False, True)` → `("Hello", False, False)`, besides the first authorized edit. The test's own assertion that acquiring the floor runs no business logic stays. The row is back to `TODO`.
