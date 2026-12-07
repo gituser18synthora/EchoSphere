@@ -356,7 +356,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
-| 6a | TODO | — | — |
+| 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
+| L1 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1214,6 +1215,57 @@ Step 6a is large, so it runs as reviewed sub-steps. Enforcement stays unadmitted
 **Rules.** Check every quoted anchor against the base tree. Do not change code, tests or other documents apart from linking row 6a3. If the hooks cannot be specified safely, the note says so.
 
 **Run and report.** `git status --short` (only the note and this plan); the ratchet test; a script or command that checks every quoted anchor occurs exactly once in `voice_runtime/brain.py` at the base. Give the command and its output.
+
+### Step L1: text
+
+**Purpose.** This is an owner decision (question dialog, 2026-12-07, after the 6a3 note). In the live (legacy) path, a lone contact check no longer stops the bot. That covers "Hello", "hello hello" and "suniye" in any spelling, over the greeting or over any question. Directed stop and wait words (rukiye, ruko, stop, wait, bas) and real answers still stop it. The change is built and tested locally only; deploying it to DEMO is the owner's decision. Step 6a is paused and its design stays on record.
+
+**Facts checked in the code.**
+- **The arbiter while the bot speaks.** `WordConfirmedBargeInStrategy.process_frame` (`voice_runtime/barge_in.py`) handles an interim (about lines 418–430) and a final (about lines 431–452) like this:
+  - A non-substantive text (`_non_substantive_transcript`, line 106: a hum, a notice or punctuation) sets `self._non_substantive`, which also stops the sustained-VAD fallback for that speech, and returns CONTINUE.
+  - Otherwise a final with at least `min_words` meaningful words confirms with reason `transcript (N words >= M)`.
+  - A shorter final may confirm through `_short_final_reason` (line 272, reason `contextual short final (…)`), which consults the brain's `_short_barge_in_context`.
+- **What counts as a contact check.** `contact_check_only(text)` (`shared/orchestration/deterministic_answers.py:245`) is exactly the content-free contact check: "hello?", "हेलो हेलो", "सुनिए", optionally with yes or courtesy words. "boliye", hums and returned greetings fall outside it, and any content word ("hello, mera bill galat hai") makes it false.
+- **What happens after the bot stops.** The held segment goes through `_drop_stale_held_short_text` (`voice_runtime/brain.py`).
+  - A short held text older than `_HELD_SHORT_MAX_AGE_S` (2.5 s; with hub options, a window based on the question's length) is dropped at reply end, as its docstring says of "a 'hello' said as the reply began".
+  - With an active workflow and the unheard guard, the question is asked again instead.
+  - At the opening no workflow is active, so a pickup "Hello" from the first seconds of the greeting is dropped when the greeting ends. The caller gets the floor and nothing is replayed.
+- **DEMO evidence.** Three Haier greetings were cut 1.0–1.4 s in by a pickup "Hello" and replayed in full. In one Wordline call legacy held a "Hello" during a choice question, and the caller answered after the question.
+- **No brain change needed.** The arbiter can recognize the contact check before it consults the brain. `_short_barge_in_context`, which the shadow snapshot also reads, and the golden assembly traces of its calls stay as they are.
+
+**Do.**
+1. **`voice_runtime/barge_in.py`.** While the bot speaks, treat an interim or final for which `contact_check_only(text)` holds like a non-substantive transcript, before the word-count rule and before `_short_final_reason`:
+   - set `self._non_substantive = True`;
+   - reset the interim words as the existing non-substantive branch does;
+   - call a new optional hook `on_contact_check()`, which takes no arguments and gets no text;
+   - return CONTINUE.
+
+   A later content-bearing interim or final restores the ordinary rules, as today. Directed stop words are not contact checks and keep their behavior.
+2. **`voice_runtime/pipeline.py`.** Wire `on_contact_check` to record a text-free event per occurrence, `recorder.add_event("barge_in_contact_check_held")`. Keep every literal pinned by `tests/unit/test_pipecat_112_followups.py`.
+3. **`voice_runtime/brain.py`.** No change.
+4. **Tests.**
+   - **New `tests/unit/test_barge_in_contact_checks.py`**, with the bot speaking:
+     - Each of "Hello.", "hello hello", "हेलो हेलो", "हैलो?", "सुनिए", "suniye", "hello ji", "hello sir", "हाँ, हेलो", "hi" and "hey", as an interim and as a final, gives CONTINUE, no confirmation and one hook call per frame, and suppresses the sustained-VAD fallback for that speech.
+     - "rukiye", "ruko", "stop", "wait" and "बस" still confirm through a directed-stop context.
+     - "hello, mera bill galat hai" confirms by word count.
+     - "haan" at a heard question still confirms as an answer.
+     - A hum stays non-substantive.
+     - A contact check followed by a content-bearing final in the same speech confirms on the content.
+     - Report any contact phrase that still confirms.
+   - **Brain-level test** (follow the fixtures of `tests/unit/test_pickup_response_before_question.py`). A pickup "Hello" final during the opening greeting, with the bot audible and no workflow routed:
+     - does not interrupt;
+     - the greeting plays once, with no `opening_greeting_interrupted` and no `opening_greeting_recovered`;
+     - at greeting end the held hello is dropped as stale and no reply is generated;
+     - a following "haan" then answers the identity question as before.
+   - **Authorized edit of exactly one existing test.** `tests/unit/test_barge_in_short_finals.py::test_hello_requests_attention_without_becoming_an_answer` pins the old cut. Change only its expectation: CONTINUE, no `on_confirmed` reason, `trigger_user_turn_started` not awaited. A rename that describes the new behavior is allowed. Nothing else in that file changes.
+   - **Every other existing test stays unchanged.** Search `tests/` for `contact`, `pickup`, `hello` and `attention`, and run what you find. If another existing test pins the old cut, set the row to BLOCKED and name it; do not edit it.
+5. **Goldens.** Run the four `--check` commands. If any recording changes, do not re-record. Report the cases and their first differing lines; Claude decides.
+
+**Run and report.**
+- The new tests and the edited test.
+- `test_barge_in_short_finals.py`, `test_barge_in_interims.py`, `test_barge_in_hybrid.py`, `test_pickup_response_before_question.py`, `test_nov23_semantic_turn_recovery.py`, `test_background_replay.py`, `test_turn_shadow.py`, `test_turn_contact_rule.py`, `test_turn_shadow_production_mode.py` (private clips present), `test_pipecat_112_followups.py`, the ratchet and purity tests.
+- The four `--check` commands with and without `TURN_POLICY=shadow`.
+- `git diff --stat <handover commit> -- voice_runtime/brain.py` (must print nothing).
 
 ### Step 0: report (Codex)
 
@@ -2310,3 +2362,10 @@ Legacy is not lossy here: it merges them into one turn. But a deny-capable desig
 - **(c)** Stop 6a here. Keep shadow as the evaluation tool, and handle concrete behavior asks, such as the pickup "Hello" rule, as targeted legacy changes.
 
 The reviewer's recommendation goes to the owner with the summary.
+
+### Owner decisions after the 6a3 note (2026-12-07)
+
+The owner answered two questions in the question dialog.
+
+1. **"Pause 6a."** The new engine is not built further for now. The 6a3 design note, the shadow ledger and the production-mode harness stay on record. 6a resumes only on a new owner decision, for example once recordings and controlled test calls show the benefit of an echo or TV veto. Real-line shadow keeps measuring on DEMO.
+2. **"Yes, change legacy."** Codex makes the targeted live-path change: a lone contact check never stops the bot, while directed stop/wait words and real answers still do. Step L1 above. It is built and tested locally; deployment stays the owner's decision.
