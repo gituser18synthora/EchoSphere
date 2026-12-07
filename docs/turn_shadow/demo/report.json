@@ -291,7 +291,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -328,7 +328,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -404,7 +404,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -504,7 +504,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -582,7 +582,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -625,7 +625,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -679,7 +679,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -892,7 +892,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -927,7 +927,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -991,7 +991,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -1129,7 +1129,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -1189,7 +1189,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -1248,7 +1248,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -1343,7 +1343,7 @@
       "mode": "local_legacy_sarvam",
       "open_comparisons": 0,
       "policy": "shadow",
-      "split": "holdout",
+      "split": "tuning",
       "summary_present": true,
       "terminal_seen": true
     },
@@ -1392,9 +1392,19 @@
       "terminal_seen": true
     }
   ],
+  "holdout_after": "2026-12-07T09:06:00Z",
   "included_calls": 27,
   "labeling": {
     "holdout": {
+      "by_class": {},
+      "label_status": {
+        "labeled": 0,
+        "unclear": 0,
+        "unlabeled": 0
+      },
+      "paired": {}
+    },
+    "tuning": {
       "by_class": {
         "end_of_thought.earlier": 1,
         "interrupt_decision.v2_only_accept": 1
@@ -1405,17 +1415,8 @@
         "unlabeled": 2
       },
       "paired": {}
-    },
-    "tuning": {
-      "by_class": {},
-      "label_status": {
-        "labeled": 0,
-        "unclear": 0,
-        "unlabeled": 0
-      },
-      "paired": {}
     }
   },
   "median_call_offset_s": 0.086053248,
-  "split_rule": "int(sha256(control_plane_id.encode()).hexdigest(), 16) % 2 == 1 assigns holdout; otherwise tuning."
+  "split_rule": "A known started_at strictly after the UTC cutoff is eligible for the hash split. Eligible calls with int(sha256(control_plane_id.encode()).hexdigest(), 16) % 2 == 1 enter holdout. All other calls enter tuning."
 }
