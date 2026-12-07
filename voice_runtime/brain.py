@@ -191,6 +191,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
+from voice_runtime import turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -5280,54 +5281,7 @@ class ConversationBrain(FrameProcessor):
         Fresh speech/text, a replacement response, and shutdown supersede the
         lost episode. Waiting for the old turn or bot audio to stop does not.
         """
-        if self._pending_missing_stt_generation is None:
-            return False
-        if (
-            self._closing or self._physical_speech_active or self._pending_segments
-            or self._generation_in_flight()
-        ):
-            self._pending_missing_stt_generation = None
-            return False
-        if self._bot_speaking or self._turn_active:
-            return False
-        generation = self._pending_missing_stt_generation
-        self._pending_missing_stt_generation = None
-        if self._hold_active():
-            # The caller asked for time and is doing something else (talking
-            # to someone, turning pages). Speech that produced no transcript
-            # is not a failed answer: asking the waiting question again two
-            # seconds after "I am on the line" (DEMO cv_9b2f1839a044) is the
-            # opposite of waiting.
-            self._recorder.add_event(
-                "stt_final_missing_ignored", generation=generation,
-                reason="hold_active",
-            )
-            self._arm_silence_timer()
-            return False
-        if self._stt_repeat_prompts >= 2:
-            return False
-        self._cancel_workflow_close("stt_final_missing")
-        self._stt_repeat_prompts += 1
-        self._disarm_silence_timer()
-        if self._interrupted_reply:
-            # The lost speech's audio cut a reply the caller never heard out
-            # (DEMO cv_c337303f00bb: the docket confirmation was cut after
-            # 1.15 s and replaced by a generic clarification; the caller then
-            # asked whether the ticket had been raised). Nothing was
-            # understood, so the cut reply is what the caller still needs.
-            self._recorder.flush_event_soon(
-                "stt_repeat_requested", attempt=self._stt_repeat_prompts,
-                action="resume_interrupted_reply",
-            )
-            await self._maybe_resume_interrupted_reply()
-            return True
-        self._recorder.flush_event_soon(
-            "stt_repeat_requested", attempt=self._stt_repeat_prompts,
-            action="reask_pending_question" if self._missing_stt_pending_question()
-            else "ask_repeat",
-        )
-        await self._say(self._missing_stt_repeat_prompt())
-        return True
+        return await turn_recovery.resume_missing_stt_final(self)
 
     def _missing_stt_pending_question(self) -> str:
         if self._active_workflow and self._pending_context_clarification is not None:
@@ -5991,33 +5945,7 @@ class ConversationBrain(FrameProcessor):
         UserStoppedSpeakingFrame — consuming it there lost the greeting to
         dead air on every live transport (2026-09-23 runtime test).
         """
-        reply = self._interrupted_reply
-        if not reply:
-            return
-        if (
-            self._closing
-            or self._bot_speaking
-            or self._turn_active
-            or self._pending_segments
-            or self._generation_in_flight()
-        ):
-            return
-        self._interrupted_reply = None
-        self._recorder.add_event(
-            "bot_reply_resumed_after_announcement", chars=len(reply)
-        )
-        # The browser client drops all audio after an `interruption` event
-        # until the next reply announces itself (bot_text or
-        # bot_speaking_started, src/services/voiceClient.ts). A re-spoken
-        # reply is delivery-only (no bot_text: it is already in the
-        # transcript), so it must lift that gate itself or the caller hears
-        # nothing (2026-09-24 runtime test: the whole resumed greeting was
-        # discarded client-side).
-        await self._notify_client({"type": "event", "name": "bot_speaking_started"})
-        # Delivery-only: the reply is already in history and the transcript.
-        await self._speak_transient(reply)
-        if self._completed_workflow is not None and reply == self._workflow_farewell_text:
-            await self._close_workflow_completed(self._completed_workflow)
+        await turn_recovery.maybe_resume_interrupted_reply(self)
 
     async def _begin_hangup(self, text: str | None) -> None:
         """Caller asked to end the call — highest-priority, irreversible.

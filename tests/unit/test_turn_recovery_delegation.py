@@ -1,0 +1,37 @@
+"""Pin the two legacy recovery bodies and their ConversationBrain entry points."""
+
+import hashlib
+import inspect
+from textwrap import dedent
+from unittest.mock import AsyncMock
+
+import pytest
+
+from voice_runtime import turn_recovery
+from voice_runtime.brain import ConversationBrain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "result"), [
+    ("resume_missing_stt_final", False),
+    ("resume_missing_stt_final", True),
+    ("maybe_resume_interrupted_reply", None),
+])
+async def test_brain_awaits_recovery_with_itself(monkeypatch, method, result):
+    brain = ConversationBrain.__new__(ConversationBrain)
+    delegate = AsyncMock(return_value=result)
+    monkeypatch.setattr(turn_recovery, method, delegate)
+
+    assert await getattr(brain, "_" + method)() is result
+    delegate.assert_awaited_once_with(brain)
+
+
+# cefe20f8 brain.py, inclusive lines 5283–5330 and 5994–6020 respectively.
+# The pins include comments and final newlines, with only the self identifier renamed.
+@pytest.mark.parametrize(("function", "expected"), [
+    (turn_recovery.resume_missing_stt_final, "00b3b9b220acc3bf65c4eea3bd84757f5f4e93870883161c5e76accdf2c7f311"),
+    (turn_recovery.maybe_resume_interrupted_reply, "e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5"),
+])
+def test_recovery_body_matches_original(function, expected):
+    _, body = inspect.getsource(function).split("\n", 1)
+    assert hashlib.sha256(dedent(body).encode("utf-8")).hexdigest() == expected
