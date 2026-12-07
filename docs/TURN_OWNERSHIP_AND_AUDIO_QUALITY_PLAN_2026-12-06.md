@@ -350,7 +350,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5b | APPROVED | `27b62bca`, `e84c6887` | Claude, 2026-12-07 |
 | 5c | APPROVED | `65fa4a8c`, `5335c55b`, `05f7da0a` | Claude, 2026-12-07 |
 | 5d | APPROVED | `6487e407` | Claude, 2026-12-07 |
-| 5e | TODO | — | — |
+| 5e | APPROVED | `a83261f8` | Claude, 2026-12-07 |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1895,3 +1895,105 @@ These results establish offline output and event parity for these clips under th
 - The clips are 20 short windows: five audible legacy accepts in all, and no candidate-only decision.
 
 **Result.** Parity holds for every clip in the production mode, which is the precondition for comparing enforce against legacy later on the same harness.
+
+### Step 5e: report (Codex)
+
+**READY FOR REVIEW.** All four items passed on `turn-ownership-audio-quality` at handover `5e12af78`. With Smart Turn on, legacy and shadow matched on every clip. The model triggered the brain's short circuit on five clips. The concurrent calls also matched their standalone runs.
+
+| Logical change | File | Evidence |
+| --- | --- | --- |
+| Smart Turn replay | `tests/unit/test_turn_shadow_production_mode.py` | The `hi-IN` call builds `EndpointReportingSmartTurnStrategy` with the real `SharedSmartTurnAnalyzer`, followed by `FinalBoundedTurnStopStrategy`. Both policies record one enabled `smart_turn_gate` with reason `auto_supported_language` per clip. The virtual-loop shim runs the SDK's segment processing inline, clears on `COMPLETE`, and returns the state and metrics. The 20 Smart Turn off pairs from Step 5d also pass. |
+| Admission fallback | Same test module | On `incident_later`, `TURN_POLICY=enforce` produced exactly one `turn_policy_fallback` with `requested=enforce`, `effective=legacy` and reason `policy_not_available`. There was no shadow sink. The ordered output matched plain legacy. Recorder events matched after excluding the admission/fallback events and top-level `at`. |
+| Tenant overrides | Same test module | A custom telephony profile set `barge_in_min_words=3` and `start_secs=0.8` s. The latter changes the duration of speech Silero needs before declaring onset. Both policies read back the values from `WordConfirmedBargeInStrategy._min_words` and the VAD analyzer's `params.start_secs`. Each fingerprint differed from the default for the **same** policy. Both override pairs passed every 5d parity check. |
+| Concurrent mode isolation | Same test module | A recorded `local_legacy_sarvam` call and the synthetic `segmented` greeting, reply and interruption exchange overlapped on one `VirtualLoop`. Push times verified overlapping media. A test-only counter assigned disjoint even/odd sequences to SDK IDs, class counters and deterministic UUIDs in the two task contexts. Each solo rerun used its original sequence. Frame IDs stayed in the comparisons. |
+| Step tracking | `docs/TURN_OWNERSHIP_AND_AUDIO_QUALITY_PLAN_2026-12-06.md` | Section 6 board and this report. |
+
+**Smart Turn results per clip.** The counts come from the final module run's `smart_counts` properties. Gate and short-circuit counts are per policy. These were the only `smart_turn_*` recorder event kinds observed. The remaining columns count shadow records, with paired outcomes in the order shown. Every other decision outcome had zero records.
+
+| Clip ID | `smart_turn_gate` | `smart_turn_short_circuit` | Interrupt `agree_continue / legacy_accept_no_veto` | End of thought `same / unknown` | Guidance `understood / excluded` | Recovery `agree` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `incident_later` | 1 | 0 | 0 / 1 | 1 / 0 | 0 / 0 | 0 |
+| `incident_now_1` | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `incident_now_2` | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 |
+| `incident_identity` | 1 | 1 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `incident_yes` | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `incident_tomorrow` | 1 | 1 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `incident_soft_ok` | 1 | 1 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `recent_normal_1` | 1 | 0 | 1 / 1 | 0 / 1 | 1 / 0 | 0 |
+| `recent_normal_2` | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `start_incident` | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 |
+| `start_quiet` | 1 | 0 | 2 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `start_hello` | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 |
+| `start_latest` | 1 | 0 | 0 / 0 | 1 / 0 | 0 / 0 | 0 |
+| `soft_recent_1` | 1 | 0 | 1 / 1 | 0 / 1 | 1 / 0 | 0 |
+| `soft_recent_2` | 1 | 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 |
+| `soft_overlap` | 1 | 0 | 1 / 0 | 0 / 0 | 0 / 0 | 0 |
+| `overlap_words` | 1 | 0 | 1 / 0 | 2 / 0 | 1 / 0 | 0 |
+| `overlap_no` | 1 | 0 | 1 / 1 | 0 / 1 | 1 / 0 | 0 |
+| `continuous_review_1` | 1 | 1 | 9 / 1 | 3 / 1 | 1 / 3 | 3 |
+| `continuous_review_2` | 1 | 1 | 1 / 0 | 3 / 0 | 2 / 0 | 0 |
+| **Total** | 20 | 5 | 20 / 5 | 17 / 4 | 7 / 3 | 3 |
+
+Each policy received 4,064 caller frames. The independent push audit matched all 21 VAD spans and all five audible legacy interruptions to the corresponding shadow records. Every sink saw terminal with zero errors, dropped records and open comparisons. These are offline parity measurements. Inline inference on a virtual clock does not measure deployment latency.
+
+**Tenant profile results.** The `override_counts` properties compare legacy accepts by audible generation and push timestamp. One accept disappeared on each clip under the combined override. The experiment does not attribute the difference to either field individually or establish caller intent.
+
+| Clip ID | Default accepts | Custom accepts | Appeared | Disappeared |
+| --- | ---: | ---: | ---: | ---: |
+| `incident_later` | 1 | 0 | 0 | 1 |
+| `overlap_no` | 1 | 0 | 0 | 1 |
+
+**Concurrent and standalone results.** The `concurrent_counts` property gives the counts below. Both calls matched their own solo frame sequence, payloads, recorder events (including admission, with only top-level `at` removed), and complete ordered shadow records. For each sink, every record carrying a mode named its own mode. Every recorded frame ID and broadcast sibling ID appeared in that worker's independent first-push audit. The workers' observed frame-ID sets were disjoint. Both sinks saw terminal with zero errors, dropped records and open comparisons.
+
+| Mode | Output frames | Recorder events | Shadow records | Distinct referenced frame IDs |
+| --- | ---: | ---: | ---: | ---: |
+| `local_legacy_sarvam` | 137 | 17 | 13 | 20 |
+| `segmented` | 46 | 21 | 20 | 26 |
+
+**Checks.** The XML and the empty replay root were in the same temporary directory outside the repository.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no -o junit_family=legacy --junitxml=/tmp/turn-5e-review-OBQnroCG/final-counts.xml tests/unit/test_turn_shadow_production_mode.py` | 45 passed in 52.04 s, one dependency deprecation warning. |
+| `BACKGROUND_REPLAY_ROOT=/tmp/turn-5e-review-OBQnroCG/empty env/bin/python -m pytest -q -rs --tb=no --show-capture=no tests/unit/test_turn_shadow_production_mode.py` | 45 skipped with the private-files-absent reason in 1.99 s, one dependency deprecation warning. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_turn_shadow.py tests/unit/test_background_replay.py tests/unit/test_shadow_subscription.py tests/unit/test_smart_turn*.py tests/unit/test_core_ratchet.py` | 106 passed in 8.93 s, three dependency deprecation warnings. The glob selected `test_smart_turn.py` and `test_smart_turn_short_circuit.py`. |
+| `git diff --stat 5e12af78 -- voice_runtime/` | Empty. |
+| `git diff --check` and `git diff --cached --exit-code` | Both clean. The rule 6 source-reader search found no additional test for the two changed files. |
+
+Only the harness and this plan have unstaged changes. Claude's full two-phase review remains pending.
+
+### Step 5e: review (Claude)
+
+**APPROVED.** Commit `a83261f8` (harness extension).
+
+**What the extension adds.** The Step 5d parity test is unchanged in what it runs (Smart Turn off). The extension adds four tests on the same harness:
+- Smart Turn parity on all 20 clips, with the real model inline and both production stop strategies;
+- unsupported-policy fallback;
+- tenant overrides on two clips;
+- two calls in parallel.
+
+**How it was checked.** Every check reads its evidence independently:
+- override values are read back from `WordConfirmedBargeInStrategy._min_words` and the VAD analyzer's `start_secs`;
+- the parallel test confirms overlapping media on the shared clock;
+- frame-ID provenance comes from each worker's own push audit;
+- each concurrent call's shadow records equal its solo run.
+
+The deterministic disjoint ID sequences for concurrent calls are test-only.
+
+**Checks I ran.**
+- The module: 45 passed in 44.6 s.
+- Full two-phase check: ordinary 11,194 passed, 4 skipped, 0 failed (10 min 24 s); timing 194 passed (5 min 32 s).
+- Runtime diff from `5e12af78` is empty.
+
+**Notes.**
+- The override experiment shows that a stricter profile removes one legacy interruption on each of the two clips. Codex reports it correctly as combined: the experiment does not attribute the effect to either field, and it establishes no caller intent.
+- Smart Turn short-circuited five clips, with parity intact. On a virtual clock, inline inference says nothing about latency.
+
+**Where this leaves the plan.** Item 1 of addendum §6, mode and transport wiring for legacy and shadow, is now covered in the production mode, including admission fallback, a tenant override and another mode in parallel. Its enforce half needs enforce code.
+
+The other items need either enforce code or the owner's data:
+- **Item 2, matched pairs.** The ledger already has event-only veto injections from Step 4. Discrimination needs labeled aligned audio, and no veto producer runs at all.
+- **Items 3 and 4, endpoint races and output effects.** They are defined against enforce.
+- **Item 5, held-out calls.** It needs labels, the owner's margins, and controlled calls.
+
+This is the second stop for owner decisions; see the summary to the owner.
