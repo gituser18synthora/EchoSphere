@@ -31,7 +31,7 @@ mid-utterance:
   being chopped) no longer applies, and without this the caller's opening
   words waited on the transcript for nothing.
 
-A recognized pure hum or recording notice never word-confirms, and it
+A recognized contact check, pure hum or recording notice never word-confirms, and it
 suppresses the duration fallback for that speech episode until substantive
 text arrives. Before STT identifies speech, the bounded VAD fallback still
 allows callers using providers without interims to interrupt. A final below
@@ -81,6 +81,7 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import (
     BaseUserTurnStartStrategy,
 )
 
+from shared.orchestration.deterministic_answers import contact_check_only
 from shared.orchestration.router import is_bare_hmm
 from voice_runtime.announcements import meaningful_speech_words, strip_recording_announcement
 
@@ -162,6 +163,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         enforce_background: When False the classifier's verdict is recorded
             via ``on_suppressed`` but the interruption proceeds (shadow mode).
         on_confirmed: Evidence hook ``(reason, sustained_seconds)``.
+        on_contact_check: Zero-argument evidence hook for each contact-only
+            interim or final held while the bot is speaking.
         on_provisional_change: Evidence hook ``(state, sustained_seconds)``
             with state ``"provisional"`` or ``"resumed"``.
         on_suppressed: Evidence hook ``(arbiter, sustained_seconds, verdict,
@@ -180,7 +183,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         on_confirmed=None, speech_classifier=None, enforce_background: bool = True,
         on_suppressed=None, require_transcript: bool = False,
         meaningful_words: int = 2, start_protection: bool = False,
-        caller_reference_ready=None, short_final_context=None, **kwargs
+        caller_reference_ready=None, short_final_context=None, on_contact_check=None, **kwargs
     ):
         self._require_transcript = bool(require_transcript)
         self._meaningful_words = max(1, int(meaningful_words))
@@ -205,6 +208,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         # join journalctl lines to Mongo by wall-clock). The pipeline wires
         # this to the session recorder.
         self._on_confirmed = on_confirmed
+        self._on_contact_check = on_contact_check
         self._speech_classifier = speech_classifier
         self._enforce_background = bool(enforce_background)
         self._on_suppressed = on_suppressed
@@ -415,6 +419,15 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
             self._last_suppressed_at = None
             self._interim_words = []
             await self._end_provisional(resumed=True, sustained=sustained)
+        elif (
+            self._bot_speaking
+            and isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame))
+            and contact_check_only(frame.text or "")
+        ):
+            self._non_substantive = True
+            self._interim_words = []
+            await _call_hook(self._on_contact_check)
+            return ProcessFrameResult.CONTINUE
         elif isinstance(frame, InterimTranscriptionFrame):
             if self._bot_speaking:
                 if _non_substantive_transcript(frame.text or ""):

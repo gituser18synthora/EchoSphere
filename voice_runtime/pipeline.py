@@ -1417,6 +1417,7 @@ def build_voice_pipeline(
                     "barge_in_confirmed", reason=why,
                     sustained_s=round(sustained, 2) if sustained is not None else None,
                 ),
+                on_contact_check=lambda: recorder.add_event("barge_in_contact_check_held"),
                 # Hybrid mode: provisional pause at VAD start, commit after
                 # barge_in_commit_secs or the word threshold, resume otherwise.
                 provisional_duck=playback_duck is not None,

@@ -65,14 +65,15 @@ async def test_one_word_final_to_heard_question_gets_the_floor(clock, text):
     assert s._on_provisional.await_count == 1
 
 
-async def test_hello_requests_attention_without_becoming_an_answer(clock):
+async def test_hello_keeps_the_bot_speaking(clock):
     reasons = []
     s = make(short_final_context=lambda _: "attention",
              on_confirmed=lambda reason, _: reasons.append(reason))
     await overlap(s)
     clock[0] += .3
-    assert await s.process_frame(final("Hello.")) == ProcessFrameResult.STOP
-    assert reasons == ["contextual short final (attention)"]
+    assert await s.process_frame(final("Hello.")) == ProcessFrameResult.CONTINUE
+    assert reasons == []
+    s.trigger_user_turn_started.assert_not_awaited()
 
 
 @pytest.mark.parametrize("context", [None, "unheard", "unknown"])
@@ -204,7 +205,7 @@ async def test_bad_context_callback_preserves_reply(clock):
 
 
 @pytest.mark.parametrize("text,heard,interrupts", [
-    ("हाँ", False, False), ("नहीं", True, True), ("Hello", False, True),
+    ("हाँ", False, False), ("नहीं", True, True), ("Hello", False, False),
 ])
 async def test_strategy_uses_actual_brain_hearing_context(clock, text, heard, interrupts):
     from tests.unit.test_brain_turn_taking import make_brain

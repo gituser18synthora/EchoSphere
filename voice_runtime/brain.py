@@ -2262,7 +2262,10 @@ class ConversationBrain(FrameProcessor):
         ):
             if self._drop_filler_only_held_text():
                 return
-            if self._held_segment_guard and self._drop_stale_held_short_text():
+            if (
+                self._held_segment_guard
+                or _contact_check_only_reply(" ".join(self._pending_segments))
+            ) and self._drop_stale_held_short_text():
                 return
             # Segments held while the bot was audibly speaking (below the
             # barge-in word threshold) get their turn now that the caller
