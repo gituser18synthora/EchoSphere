@@ -347,7 +347,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 4d | APPROVED | `65733781` | Claude, 2026-12-06 |
 | 4e | APPROVED | `0b2040ed` | Claude, 2026-12-07 |
 | 5 | APPROVED | `7f4907f7` | Claude, 2026-12-07 |
-| 5b | TODO | — | — |
+| 5b | APPROVED | `27b62bca`, `e84c6887` | Claude, 2026-12-07 |
+| 5c | TODO | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -923,6 +924,86 @@ Plus guidance: one failure gives `single_failure`; two failures in three attempt
 
 **Run and report.** The new file; `tests/unit/test_turn_shadow.py`, `test_turn_shadow_summary.py`, `test_turn_decisions.py`, `test_turn_admission_settings.py`, `test_pipecat_112_followups.py`, `test_opening_flow_prewarm.py` and the ratchet test; the four `--check` commands with and without `TURN_POLICY=shadow`; `git diff --stat 1129a468 -- voice_runtime/brain.py` (must print nothing); the gate of item 5 and the comparison of item 6.
 
+### Step 5c: text
+
+**Purpose.** Make the real-line shadow calls usable as evidence for the §7 decision rule: addendum §6, "Performance and held-out calls" (pre-registered split, denominators, unknowns, paired results). Fix the one shadow measurement defect those calls exposed. Legacy behavior does not change; `voice_runtime/brain.py` is not touched.
+
+**Input.** Claude exports each shadow call read-only from DEMO to `storage/tmp/turn_shadow_demo/calls/<control_plane_id>.json`; `storage/tmp/` is in `.gitignore`. 27 calls are there now. Each file is the call's `conversation_transcripts` document reduced to these keys:
+- `session_id`, `control_plane_id`, `bot_id`, `channel`;
+- `started_at` (ISO, UTC), `duration_sec`, `end_reason`;
+- `turns`: `role`, `text`, `ts`, `audioStartTs`;
+- `events`: every event as stored, each with `kind` and an ISO `at`.
+
+These files hold callers' words. Their text never enters git, a committed report or a test fixture.
+
+**Facts from the export (Step 5b review).**
+- The call's time origin is its `call_started` event.
+- Legacy's audible cuts are the `barge_in` events with `during_bot_audio: true`. Each matches one interruption comparison with `legacy == "accept"`, whose `legacy_at_ns` (pipeline clock) lies about 0.1 s after the event. `barge_in_confirmed` is not a cut count.
+- The defect: in `cv_ac2cd066578a`, user turn 7 measured its silence from a VAD span that had closed about 4.3 s before that user turn opened.
+
+**Do.**
+
+1. **Ledger fix** in `ShadowLedger._end_of_thought` (`voice_runtime/turn_shadow.py`). Use the physical span's close as this turn's boundary only when that close is no earlier than `_LOOKBACK_NS` before the current user turn opened (`self._spans["user_turn"].opened_ns`). Otherwise keep `legacy_silence_ms`, `candidate_total_ms` and `relation` unknown, as when no span qualifies. Add these to `tests/unit/test_turn_shadow.py` as new tests (existing tests unchanged):
+   - **The defect:** a span closes, a user turn opens more than the lookback later with no new span, then stops. All three values are unknown.
+   - **The kept path:** a span closes, and a user turn opens within the lookback (a short final confirmed by transcript after the VAD stop), then stops. Measured exactly as today.
+2. **Report tool** `scripts/turn_shadow_calls_report.py --input DIR --output-dir DIR --private-dir DIR [--labels CSV]`. It uses only the standard library and repository code, with no network and no database. It writes `report.md` and `report.json` (text-free) to `--output-dir`, and `labels_todo.csv` to `--private-dir`.
+   - **Health, per call (text-free).**
+     - Admitted policy and mode, taken from `turn_policy_admitted`.
+     - Whether a summary is present; `errors`, `dropped`, `terminal_seen`, `open_comparisons` and `decisions_dropped`; decision counts by kind.
+     - A call without admission or without a summary is listed, and excluded from the totals.
+   - **Totals, per mode (text-free).**
+     - Interruption comparisons, by `outcome`, `legacy_reason` and `candidate`.
+     - End of thought, by `relation`, by `reason`, and by whether `extra_ms > 0`.
+     - Guidance, by `decision`, `reason` and `outcome`; recovery, by `trigger` and `outcome`.
+     - How often each name appears in `unknown`.
+   - **Cross-checks, per call (text-free).**
+     - **Audible cuts:** match each audible cut to the nearest unmatched shadow legacy accept within 0.5 s. Report matched pairs, cuts without an accept, accepts without a cut, and the median of accept minus cut as the call's clock offset.
+     - **Other legacy events, counted beside:** `barge_in_confirmed`, split by reason; `stt_final_missing` against `counts["final_missing"]`; `hold_acknowledged` against guidance records whose reason is `hold`.
+     - Report a mismatch. Do not correct it.
+   - **Rows for labeling (private).** One row for each of these decisions:
+     - an interruption comparison whose outcome is not `agree_accept`, `agree_continue` or `legacy_accept_no_veto`;
+     - an end of thought with `extra_ms > 0` or a `relation` other than `same` and `unknown`;
+     - a guidance record with `decision == "deliver"`;
+     - a recovery whose outcome is not `agree`.
+
+     Each row carries:
+     - a stable `id`: `<control_plane_id>:<kind>:<timestamp>`;
+     - call, kind and outcome;
+     - the time from call start, in seconds: the decision `timestamp` minus the call's clock offset, or minus the median offset of all calls when the call has no matched pair (marked as such);
+     - transcript rows within ±5 s of that time, and `stt_segment_held_during_bot_audio` texts in the same window;
+     - an empty `label` column.
+   - **Pre-registered split.** A call is in the holdout when `int(sha256(control_plane_id.encode()).hexdigest(), 16) % 2 == 1`, otherwise in tuning. The rule is fixed now, before any label exists. Record each call's split in the text-free report.
+   - **With `--labels`** (CSV with `id` and `label`), count each paired class per split. Do not apply any pass or fail rule: the margins are the owner's decision (§8).
+
+     Labels for interruption rows are `genuine_interrupt`, `backchannel`, `background`, `echo` and `unclear`. The paired classes:
+     - `v2_only_accept` + genuine = candidate stops in time where legacy missed;
+     - `v2_only_accept` + backchannel, background or echo = candidate false cut;
+     - `legacy_accept_vetoed` + genuine = candidate miss;
+     - `legacy_accept_vetoed` + any other label except `unclear` = candidate removes a false cut;
+     - `late_veto_ignored` = informational.
+
+     Labels for end-of-thought rows are `complete`, `incomplete` and `unclear`. The paired classes:
+     - `earlier` + incomplete = candidate premature;
+     - `earlier` + complete = candidate faster;
+     - `later` + complete = candidate slower;
+     - `later` + incomplete = candidate avoids a premature end.
+
+     Count `unclear` and unlabeled rows separately.
+3. **Tests**, new `tests/unit/test_turn_shadow_calls_report.py`, on synthetic documents only. Cover:
+   - health counting, a missing summary and a missing admission;
+   - cut matching, including a duplicate `barge_in_confirmed` and a "bot stopped during gated speech";
+   - offset estimation with and without pairs;
+   - every row-selection rule, stable ids, determinism of the split, and label aggregation;
+   - **text-free outputs:** give a caller turn a unique marker string and assert it appears in neither `report.md` nor `report.json`.
+4. **Run it on the export:** `--input storage/tmp/turn_shadow_demo/calls --output-dir docs/turn_shadow/demo --private-dir storage/tmp/turn_shadow_demo`. Leave `docs/turn_shadow/demo/` unstaged for Claude's commit. In the report give:
+   - the call count and health;
+   - the totals and the cross-check results;
+   - the number of label rows by class.
+
+   Do not quote any caller words.
+
+**Run and report.** The two test files, `tests/unit/test_turn_shadow_summary.py`, `test_shadow_subscription.py`, `test_turn_decisions.py` and the ratchet test; the four `--check` commands with and without `TURN_POLICY=shadow`; `git diff --stat 1129a468 -- voice_runtime/brain.py` (must print nothing); the run of item 4.
+
 ### Step 0: report (Codex)
 
 Local baseline `880cd75e` on `turn-ownership-audio-quality`.
@@ -1456,3 +1537,90 @@ Gate decision 1 was taken by the owner. Claude read the calls read-only (Mongo `
   - In all three Haier calls a pickup "Hello" at 0.3 to 0.9 s cut the greeting after 1.0 to 1.4 s (`contextual short final (attention)`); the greeting was then replayed in full once (`opening_greeting_recovered`). Shadow agreed with legacy there. The owner considers a greeting cut by a pickup "Hello" wrong. Per the owner's instruction the plan is followed as written, and this is noted for the rule S review.
   - Sarvam STT lost six caller utterances in the six calls ("no transcript after retried flush; utterance lost").
 - **For analysis.** Shadow's `generation` counts `BotStartedSpeakingFrame`s, while the `generation` in legacy events is the brain's own counter. Match the two by order, not by number.
+
+### Step 5b: report (Codex)
+
+**READY FOR REVIEW.** Local base `3841009e` on `turn-ownership-audio-quality`. The subscription preserved the three scripted exchanges and reduced the callbacks delivered to shadow. The event-loop gate returned `no_worse` at one and five calls and **`worse` at eight calls**.
+
+| Logical change | Files | Observable behavior |
+| --- | --- | --- |
+| Shadow observer subscription and regression tests | `voice_runtime/turn_shadow.py`, `voice_runtime/pipeline.py`, new `tests/unit/test_shadow_subscription.py` | The subscription shares the existing per-class frame-kind cache with the callback. The shadow worker filters before enqueue. Subscribed observers receive only watched first pushes and zero processed frames. Stock observers retain their push preferences, processed frames and lifecycle ordering. Legacy and shadow-build fallback use the stock worker. |
+| Local gate evidence and review handover | New `docs/turn_shadow/step5b/loop_lag.json` and `loop_lag.md`, this plan | The new files hold the default gate's trials and pooled comparison. The committed Step 4e reports remain unchanged. |
+
+**Assembled replay.** The counts below sum calls to `on_push_frame` and `on_process_frame` on the shadow observer. The test compared stock shadow with subscribed shadow and with legacy on the same virtual-clock input. Output frames and recorder events matched across all three runs for each input. The full sink records and summary matched between the two shadow runs after removing only `receipt_ns`. Every subscribed callback was a first push of a watched frame, in the same order as stock.
+
+| Replay | Stock shadow callbacks | Subscribed push callbacks | Subscribed process callbacks |
+| --- | ---: | ---: | ---: |
+| “Please stop right there” | 603 | 26 | 0 |
+| “stop” | 603 | 26 | 0 |
+| Missing final after the cut | 727 | 31 | 0 |
+
+**Event-loop gate.** Each cell gives the legacy / shadow pooled p99 in milliseconds and the verdict from that run. The comparison uses the larger within-policy repeat spread as its allowance. [Committed Step 4e gate](turn_shadow/loop_lag.md) · [Step 4e reviewer's idle rerun](#step-4e-review-claude) · [Step 5b gate](turn_shadow/step5b/loop_lag.md) · [Step 5b raw measurements](turn_shadow/step5b/loop_lag.json)
+
+| Concurrent calls | Committed Step 4e | Reviewer's idle rerun | Step 5b |
+| ---: | --- | --- | --- |
+| 1 | 1.493 / 1.483 · `no_worse` | 2.125 / 2.121 · `no_worse` | 1.896 / 1.857 · `no_worse` |
+| 5 | 26.799 / 25.692 · `no_worse` | 3.076 / 1.429 · `no_worse` | 11.171 / 8.553 · `no_worse` |
+| 8 | 45.847 / 49.589 · `no_worse` | 2.494 / 3.789 · `worse` | 49.726 / 74.556 · **`worse`** |
+
+The default 12 sequential trials collected 6,000 samples each. Every scripted exchange completed, with zero sink drops or errors. The tests finished before the gate started and no other task from this step ran alongside it. Before launch the local process check showed no competing test or benchmark. The final preflight `vmstat` samples showed 1–2% user CPU and 20–29% I/O wait. Absolute timings varied materially across the three runs.
+
+At eight calls both new shadow trial p99s (77.408 and 68.115 ms) exceeded both legacy p99s (54.713 and 41.609 ms). Pooled shadow exceeded the 62.830 ms gate limit. Maximum sampled shadow queue depth was 4 in both eight-call trials, compared with 75 and 65 in the committed Step 4e trials. Queue depth and callback reduction are measured; the cause of the remaining lag is unknown. Eight-call capacity remains unqualified.
+
+**Scenario comparison.** The scratch report and committed `docs/turn_shadow/report.json` matched on all per-mode decision counts, outcomes, reasons, unknowns, sample counts and sink results across 98 traces. Totals were 61 interruption comparisons, 81 end-of-thought comparisons, 15 recovery decisions and 60 guidance opportunities. Only the `relative_delay_ms` values on calls 45 and 92 differed. Both directly exercised an observer with a live receipt clock. Comparing the full parsed JSON after excluding those timing fields yielded equality. The scratch report stayed outside the worktree.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_shadow_subscription.py -q --tb=short --junitxml=/tmp/turn5b-subscription.xml -o junit_family=legacy` | 7 passed. The replay counts above are the recorded pytest properties. The SDK pin and private-field checks passed on Pipecat 1.13.0. |
+| `env/bin/python -m pytest tests/unit/test_turn_shadow.py tests/unit/test_turn_shadow_summary.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_pipecat_112_followups.py tests/unit/test_opening_flow_prewarm.py tests/unit/test_core_ratchet.py -q --tb=short` | 204 passed, including the ratchet and source-reading guards. The two pytest invocations emitted dependency deprecation warnings. |
+| `env/bin/python -m tests.golden.brain.record --check` | Byte-identical with default and `TURN_POLICY=shadow`. 300 understanding and 15 identity cases. |
+| `env/bin/python -m tests.golden.assembly.record --check` | Byte-identical with both selectors. 200 cases, 995,483 bytes. |
+| `env/bin/python -m tests.golden.reply.record --check` | Byte-identical with both selectors. 134 cases, 1,168,110 bytes. |
+| `env/bin/python -m tests.golden.dialog.record --check` | Byte-identical with both selectors. 232 cases, 7,607,579 bytes. |
+| `env/bin/python scripts/turn_shadow_loop_lag.py --output-dir docs/turn_shadow/step5b` | Completed the default 60-second trials at 1, 5 and 8 calls, in legacy, shadow, shadow, legacy order. Verdicts above. |
+| `env/bin/python scripts/turn_shadow_report.py --output-dir <scratch directory>` | Completed all 126 fixture cases. Parsed comparison above. |
+| `git diff --stat 1129a468 -- voice_runtime/brain.py`, `git diff --check`, `git diff --cached --exit-code` | All produced no output. No existing test was edited. |
+
+**Deferred under item 3.** The ledger's `_seen` set still grows over the call and `events_reader` still slices the recorder list at each watched frame. The DEMO record above gives the scale of about 100–200 watched records per call. The local gate did not isolate either cost.
+
+### Step 5b: review (Claude)
+
+**APPROVED.** Commits `27b62bca` (subscription, worker selection, tests) and `e84c6887` (Codex's gate run under `docs/turn_shadow/step5b/`).
+
+- **Code.** It matches the text.
+  - `SubscribingWorkerObserver` gives every non-subscriber exactly the stock delivery. The differential test drives first, repeated, unwatched, processed, started and subclass events through both observers.
+  - A subscriber gets only the first pushes it watches, and no processing events.
+  - `ShadowPipelineWorker` swaps the observer after Pipecat has appended its own. Legacy, and a shadow whose observer failed to build, keep the stock worker. `brain.py` is untouched.
+  - Delivery counts in the replays: 603 → 26, 603 → 26 and 727 → 31, the same as my prototype.
+- **Checks I ran.**
+  - The four `--check` commands, byte-identical under both selectors.
+  - Full two-phase check on the tree: ordinary phase 11,128 passed, 4 skipped, 0 failed (9 min 46 s); timing phase 194 passed (5 min 25 s).
+  - `tests/integration`: 11 failed, 1,064 passed. These are exactly the known failures: the ten that fail on the base, plus the flaky admin session test. Nothing new failed.
+- **Event-loop gate: inconclusive at eight calls.**
+
+  | Calls | Codex's run, legacy / shadow p99 (ms) | My rerun at 14:00 IST, legacy / shadow p99 (ms) |
+  | ---: | --- | --- |
+  | 1 | 1.896 / 1.857, `no_worse` | 1.938 / 1.958, `no_worse` |
+  | 5 | 11.171 / 8.553, `no_worse` | 12.642 / 19.742, `no_worse` |
+  | 8 | 49.726 / 74.556, `worse` | 36.203 / 36.177, `no_worse` |
+
+  Both runs were noisy. Legacy p99 at eight calls was 35 to 55 ms in both, against 2.5 ms in my idle rerun of Step 4e at 00:47; this WSL2 machine shares the host's CPU, which is busy in the daytime. In my run the shadow trials alone were 17.3 and 42.4 ms. Neither eight-call verdict is evidence.
+  - At one and five calls, all four runs (Step 4e committed, my Step 4e rerun, both Step 5b runs) gave `no_worse`.
+  - The deterministic evidence of the cost cut stands: about 95 % fewer deliveries, and a maximum shadow queue of 4 at eight calls, down from 65 to 75 in the committed Step 4e trials. CPU seconds per trial stayed within the noise (shadow / legacy between 0.95 and 1.11).
+  - **Consequence:** the qualified operating point stays at five calls per process at most, which DEMO enforces (`maxconn 5` per gateway instance). Eight-call capacity remains unqualified; a rerun at a quiet hour may settle it.
+- **Note.** `SubscribingWorkerObserver` calls `getattr(..., "wants_frame")` for every proxy on every event. This is cheap and acceptable; it could be cached per proxy if a later profile shows it.
+
+**Real-line evidence at 14:36 IST (export of 27 calls, read-only).**
+- Calls: 27, all admitted in `local_legacy_sarvam` and all with a summary, on eight bots between 12:08 and 13:57 IST. Several calls overlapped.
+- Shadow health: errors 0, drops 0, terminal seen in every call, open comparisons 0, omitted decisions 0.
+- **Legacy cuts.** Legacy's audible cuts are the `barge_in` events with `during_bot_audio: true`: 56 in 27 calls. Each matched exactly one shadow comparison with `legacy == "accept"`, about 0.1 s later, and no shadow accept lacked a cut.
+  - `barge_in_confirmed` does not count cuts. It repeats within 10 ms for one cut (VAD fallback, then transcript). It appears for "bot stopped during gated speech" (13 times). And it appears with no audio playing: in `cv_aff0b8a64b38`, five confirmations in two seconds while the bot faced a recorded call-hold announcement.
+- **Totals.**
+  - 124 interruption comparisons: 5 agree accept, 51 legacy accept without veto, 67 agree continue, 1 candidate-only accept (the "Hello" case above).
+  - 338 end of thought: 334 `same`, 3 `unknown`, 1 `earlier`.
+  - 146 guidance opportunities, all suppressed.
+  - 5 recoveries, all `agree`.
+- **The one `earlier` endpoint is a ledger defect, not a candidate decision.** In `cv_ac2cd066578a`, user turn 7 (pipeline 48.19 s), the caller's "4A" (VAD span 8, closed at about 43.3 s) was held during bot audio and handled by identifier capture without a user-turn stop. The next words ("theek hai", about 47.6 s) produced no VAD span. At the stop of turn 7 the ledger took span 8's close as this turn's boundary: `legacy_silence_ms` 4,937 against the 3,500 ms cap. Step 5c fixes it.
+- **What real-line shadow can and cannot show.** `veto_evidence` is unknown in every comparison, because no echo or background veto runs on real lines (addendum §1). So the candidate differs from legacy only by the short-word rule, and in the one real case that rule was worse.
+  - Enforcing 6a today would therefore change behavior where the evidence points against the change, and would bring none of the intended benefit.
+  - This is why §6 keeps 6a behind its evidence gate. The next step builds that evidence instead.
