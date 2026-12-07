@@ -355,7 +355,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 5e | APPROVED | `a83261f8` | Claude, 2026-12-07 |
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
-| 6a3 | TODO | — | — |
+| [6a3](TURN_OWNERSHIP_PORT_6A.md) | READY FOR REVIEW | — | — |
 | 6a | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -2260,3 +2260,53 @@ All changes are local and unstaged on `turn-ownership-audio-quality` at `f6cb6ba
 - Integration: exactly the eleven known failures. The flaky post-call memory test passed this time.
 
 **Change to the 6a plan.** The hook sites are the most delicate part of 6a, so the split now puts a design note first (6a3), reviewed against the code, before any hook is written (6a4). The later sub-steps are renumbered (§11, Step 6a split).
+
+### Step 6a3: report (Codex)
+
+**READY FOR REVIEW.** The [hook design note](TURN_OWNERSHIP_PORT_6A.md) and its board link are the single documentation change at handover `360434ba`. The note maps the brain-facing calls, grant origins, allow/deny effects, legacy pins and proposed fake-port cases to 52 checked source locations.
+
+**Implementation finding.** The direct placement costs an estimated 86 lines against 72 available. The no-response latch is the first over-budget site. A dispatch can yield before taking the pending segments, and a workflow transfer can yield before queuing its control. Checking only the addendum's late anchors cannot protect those effects. The note identifies the remaining ownership gaps and proposes a revision-owned dispatch coordinator for review. A safe in-budget implementation has not been established.
+
+**Checks on the local branch.**
+
+- `env/bin/python -m pytest -q tests/unit/test_core_ratchet.py` — 2 passed.
+- The following command reads the verifier from the note and checks the quoted statements, exact locations, method spans and line-cost total against the committed blob. Output follows.
+
+```sh
+awk '/^```python$/{copy=1;next} /^```$/{copy=0} copy' docs/TURN_OWNERSHIP_PORT_6A.md | env/bin/python -
+```
+
+```text
+360434ba: 52 anchors, each occurs exactly once at its stated location
+brain: 11700 lines, 267 methods, _handle_turn 776, process_frame 79
+direct layout: +86 lines; allowance 72; excess 14
+```
+
+- Rule 6 search of `tests/` for source-reading tests and the two document names found no test reading either document.
+- `git diff --stat 360434ba -- voice_runtime tests`, `git diff --cached --stat` and `git diff --check` produced no output.
+- `git status --short` showed only these two paths.
+
+```text
+ M docs/TURN_OWNERSHIP_AND_AUDIO_QUALITY_PLAN_2026-12-06.md
+?? docs/TURN_OWNERSHIP_PORT_6A.md
+```
+
+### Step 6a3: review (Claude)
+
+**The note is APPROVED as a design record. Implementation of 6a stops here for an owner decision**, as addendum §5 requires when the hooks do not fit.
+
+**Checked independently.** I ran the note's verifier on the base: 52 anchors, each exactly once at the stated line; 11,700 lines and 267 methods; `_handle_turn` 776; `process_frame` 79; direct layout +86 against 72 allowed. I read `_consume_pending_turn` at the base. It awaits `_cancel_finalize`, `_stop_backchannel_monitor` and, on the straggler path, a cancel and a rollback, and only then joins and clears the **shared** `_pending_segments` buffer. Segments that arrived during those awaits are taken with it.
+
+Legacy is not lossy here: it merges them into one turn. But a deny-capable design that checks only at entry, after identifier recovery and before spawn would drop a newer caller's words. The note's counterexample is correct.
+
+**What the note establishes.**
+1. The addendum's direct-hook layout costs at least 86 brain lines against 72, before the race fixes it lists.
+2. Per-boundary checks inside the brain cannot by themselves protect dispatch, transfer latches or SDK-side interruption. Those need ownership outside the brain: a revision-owned dispatch coordinator, grants bound at the origin and carried across SDK queues, and media-side fences.
+3. No safe in-budget implementation exists today.
+
+**Options for the owner.**
+- **(a)** Approve a structural redesign: the dispatch coordinator, with a new line count and race tests, before any hook.
+- **(b)** Approve more ratchet room in `brain.py`, which on its own does not remove the races.
+- **(c)** Stop 6a here. Keep shadow as the evaluation tool, and handle concrete behavior asks, such as the pickup "Hello" rule, as targeted legacy changes.
+
+The reviewer's recommendation goes to the owner with the summary.
