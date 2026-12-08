@@ -361,7 +361,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
-| L5 | TODO (handed to Codex 2026-12-08) | — | — |
+| L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -3093,3 +3093,67 @@ Claude then reads the calls read-only, as before.
 - Fix the full replay through Codex (Step L5). It is the symptom the owner reported at 12:44, from a different cause.
 - 6a stays paused.
 - The owner tests everything together after the next push.
+
+### Step L5: report (Codex)
+
+Local handover `78abc9ff` on `turn-ownership-audio-quality`. In the synthetic pickup fixture, the 97-character greeting had 4.85 s of reported audio. The fallback put the question threshold at 5.50 s. Using the completed length put it at 3.85 s. At the 4.75 s cut a salutation produced only the closing question, with `pickup_hello_answered.opening_heard` false, no identity confirmation and no decision call. Under the answer contract, all three yes forms cleared both pickup predicates. A 1.0 s cut still led to one full replay after a salutation.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| Greeting timing and recovery | `voice_runtime/brain.py`: `_on_reply_tts_complete` stores the total sentence seconds on the opening after successful synthesis with the matching marker. `_greeting_question_heard_after` uses that total to estimate the voice's rate and falls back to 14 characters/s for a missing or zero duration. `_pickup_response_before_question` and `_answer_pickup_hello` use the same threshold. The full-greeting playback fence and recorder event fields retain their existing meanings. |
+| Regression coverage | New `tests/unit/test_greeting_question_heard_timing.py` uses the existing greeting, cut and pickup fixtures. It covers the estimate, early and late cuts, Latin and Devanagari salutations and answer-contract routing. With an absent report, interruption report, stale marker or failed completion, the duration key stayed absent and the same late cut used the fallback. |
+| Step tracking | Section 6 board row and this section 11 report. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_greeting_question_heard_timing.py --tb=short --show-capture=no` | Handover runtime: 7 failed and 6 passed, including both unwanted full replays and the three late yes forms classified as pickup responses. With L5: 13 passed. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l5_suites[@]}" tests/unit/test_{core_ratchet,core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents}.py tests/golden` | 3,980 passed, 3 dependency deprecation warnings. The array contained all 20 unit source files matched by the L5 search. The run included the fast check and the §11 tests that read the brain source. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`, for each of `brain`, `assembly`, `reply` and `dialog` | All eight byte comparisons passed. Each selector checked 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. |
+| `wc -l voice_runtime/brain.py` and a Python AST comparison against `git show 78abc9ff:voice_runtime/brain.py` | 11,722 lines and 267 direct methods on `ConversationBrain`. The 776-line `_handle_turn` source is identical to the handover. |
+| `git diff --stat 78abc9ff`, `git status --short --branch` and `wc -l tests/unit/test_greeting_question_heard_timing.py` | The tracked diff covers the plan and the brain (+22/−9 in the brain). The new 93-line test file is untracked. |
+| `git diff --exit-code 78abc9ff -- voice_runtime/tts_router.py tests`, `git diff --check` and `git diff --cached --exit-code` | All clean. Work is unstaged and uncommitted. |
+
+Validation used local fixtures. The question threshold remains an estimate of playout timing. Far-end hearing and live STT accuracy were not measured in this step.
+
+### Step L5: review (Claude)
+
+**Verdict: APPROVED** (`773a8814`).
+
+**Code.** It matches the step text.
+- `_on_reply_tts_complete` stores `opening["audio_s"]` only for the greeting's own marker, after a successful synthesis that reports sentences. A failed completion still sets only `failed`.
+- `_greeting_question_heard_after(text, audio_s=None)` keeps today's formula at 14 characters a second when no length is known (a zero length included). Otherwise it uses `len(text) / audio_s`.
+- `_pickup_response_before_question` and `_answer_pickup_hello` share that threshold. `recover` also requires that the question was not heard.
+- No new method, `_handle_turn` unchanged at 776 lines, no new event and no new event field. The brain has 11,722 lines and 267 methods.
+- `voice_runtime/tts_router.py` and the existing tests have no diff against `78abc9ff`.
+- **The total is the playout length** in both router modes. Pause mode adds its inter-sentence silence and in-reply breaths to `audio_bytes` and to a sentence's share (`_materialize_gap`), so the rate includes them.
+- **A greeting without a question mark** (an inbound "How can I help you, Sir.") gives an empty `entry_question`. A salutation at its end then gets the canned acknowledgement, as after a fully played greeting.
+
+**Tests.**
+- The new file has 13 cases on the existing greeting fixtures.
+- I put the handover brain back under it:
+  - 7 fail: the two estimate tests, both late salutations and the three late yes forms.
+  - 6 pass: the salutation and the yes over the intro, and the four reports without a completed length.
+- With L5 all 13 pass, stable over 3 runs.
+
+**Full check on the final tree.**
+- Goldens: 8 of 8 byte-identical (legacy and `TURN_POLICY=shadow`).
+- Ordinary phase: 11,422 passed (L4's 11,409 plus the 13 new), 0 failed.
+- Timing phase: 194 passed.
+- Integration: 10 failed, all on the known list from the 2026-12-06 base run. The flaky password-change test passed this time.
+
+**Behavior after L5.**
+- **Cut after the question.** A greeting cut after its question had played (timed at the voice's own rate) is no longer spoken again in full. A pickup salutation gets only the question, as after a fully played greeting. In an answer-contract flow, a yes answers it.
+- **Cut over the intro.** The greeting is spoken again in full, once, as before.
+- **No completed synthesis report** (a cut during synthesis): the 14 characters a second estimate decides, as before.
+- **The DEMO call.** With L5, the late answer that STT turned into a salutation would have got only the question.
+
+**Open, for the owner (pre-existing).** See the out-of-scope notes of the step text.
+
+### What the owner can test after L5 (Claude, 2026-12-08)
+
+Deploy as before: pull on DEMO, then restart `'echosphere-gateway@*'` when no call is active. Keep `TURN_POLICY=shadow`. Then, on a bot whose greeting ends with a question (Zepto MDND, Haier):
+1. **Answer as the question ends.** Say "haan ji" just as the greeting's question finishes, over its last word. The bot takes it as the answer and goes on. The greeting is not repeated.
+2. **Hello as the question ends.** Say "hello" at the same moment. The bot asks only the question again, not the whole greeting.
+3. **The earlier checks** after L2, L3 and L4 are unchanged.
+
+Claude then reads the calls read-only, as before.
