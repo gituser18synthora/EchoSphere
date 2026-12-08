@@ -9,7 +9,7 @@ after_cancel), the router's start-up connect (it only created the provider
 since 2026-08-05, so every greeting paid the handshake; then it connected in
 the background and the greeting, dispatched meanwhile, still logged a
 "first" cold connect on 38/38 live calls — now it starts in setup() and the
-StartFrame waits for it, bounded) and its ``tts_cold_connect`` recording.
+first reply waits for it within a bound measured from start) and its ``tts_cold_connect`` recording.
 """
 
 import asyncio
@@ -207,7 +207,7 @@ class TestRouter:
         await router.start(object())
         assert provider.calls.count(("connect",)) == 1   # start reuses it
 
-    async def test_start_holds_until_the_socket_is_open(self, _bare_parents):
+    async def test_first_reply_waits_until_the_socket_is_open(self, _bare_parents):
         class Slow(FakeProvider):
             async def connect(self):
                 await asyncio.sleep(0.15)
@@ -218,13 +218,13 @@ class TestRouter:
         router = self._router(provider, recorder=recorder)
         await router.setup(object())
         await router.start(object())
-        # The greeting's frames queue behind this StartFrame: by the time
-        # they are processed the socket is open.
+        assert not any(e["kind"] == "tts_startup_connect" for e in recorder.events)
+        await router._await_startup_connect()
         assert ("connect",) in provider.calls
         event = next(e for e in recorder.events if e["kind"] == "tts_startup_connect")
         assert event["timed_out"] is False and event["held_ms"] >= 100
 
-    async def test_a_slow_handshake_stops_holding_the_start(self, _bare_parents, monkeypatch):
+    async def test_a_slow_handshake_stops_holding_the_first_reply(self, _bare_parents, monkeypatch):
         monkeypatch.setattr(tts_router, "_STARTUP_CONNECT_WAIT_S", 0.05)
 
         class Hung(FakeProvider):
@@ -236,6 +236,7 @@ class TestRouter:
         router = self._router(Hung(), recorder=recorder)
         await router.setup(object())
         await router.start(object())
+        await router._await_startup_connect()
         event = next(e for e in recorder.events if e["kind"] == "tts_startup_connect")
         assert event["timed_out"] is True and event["held_ms"] < 500
         assert not router._startup_connect.done()        # still connecting, not cancelled
@@ -246,7 +247,7 @@ class TestRouter:
         provider = FakeProvider()
         router = self._router(provider)
         await router.start(object())
-        assert ("connect",) in provider.calls
+        await _wait_for(lambda: ("connect",) in provider.calls)
 
     async def test_the_greeting_finds_an_open_socket(self, _bare_parents, monkeypatch):
         """End to end with the real Sarvam adapter: setup() + start(), then the
@@ -259,6 +260,7 @@ class TestRouter:
             router._default_engine["api_key_reference"] = "env:SARVAM_UNIT_TEST_KEY"
             await router.setup(object())
             await router.start(object())
+            await router._await_startup_connect()
             engine = router._engine_for_language("hi-IN")
             provider = await router._get_provider(engine, "hi-IN")
             await provider.synthesize_stream("Namaste.", generation_id="greeting")

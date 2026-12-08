@@ -36,6 +36,7 @@ from pipecat.frames.frames import (
     Frame,
     LLMFullResponseEndFrame,
     StartFrame,
+    SystemFrame,
     TTSAudioRawFrame,
     TTSStoppedFrame,
 )
@@ -109,11 +110,11 @@ _SUPPORTED_RATES = {
 # dialer hangs up.
 _FIRST_AUDIO_TIMEOUT_S = 4.0
 
-# Longest the router's start waits for the call's first TTS socket. The
-# greeting's text queues behind the StartFrame, so it is synthesized on an
-# open socket instead of paying the handshake as a "first" cold connect
-# (38/38 live demo calls 2026-10-26, waited p50 96 ms). A slower handshake
-# stops holding the start here and the greeting waits on the same connect.
+# The first reply waits for the call's first TTS socket up to this bound,
+# counted from the router's start, so the greeting is synthesized on an open
+# socket instead of paying the handshake as a "first" cold connect (38/38 live
+# demo calls 2026-10-26, waited p50 96 ms). A slower handshake releases the
+# reply, which then waits on the same connect inside synthesis.
 _STARTUP_CONNECT_WAIT_S = 1.5
 
 # Failure categories that no retry, fallback or later turn can heal: the
@@ -337,6 +338,8 @@ class StreamingTTSRouter(TTSService):
         self._pumps: dict[tuple, asyncio.Task] = {}
         # The call's first socket, opened from setup() (see start()).
         self._startup_connect: asyncio.Task | None = None
+        self._startup_deadline: float | None = None
+        self._startup_wait_started: float | None = None
         self._generations: dict[str, _Generation] = {}
         # Pause mode: provider sub-generation id → pipecat audio-context id.
         self._subgenerations: dict[str, str] = {}
@@ -369,37 +372,52 @@ class StreamingTTSRouter(TTSService):
         self._startup_connect = self._begin_startup_connect()
 
     async def start(self, frame: StartFrame):
-        """Hold the StartFrame until the first socket is open (bounded).
+        """Give the greeting a bounded wait for a warm socket before synthesis.
 
-        Measured against Sarvam bulbul:v3: ~715ms to first audio on a cold
-        WebSocket versus ~35ms once it is up. The greeting's text frames
-        queue behind this StartFrame, so waiting here means the greeting is
-        synthesized on an open socket: no "first" cold connect inside the
-        one turn where the caller is already waiting through ring and pickup
-        (before, the handshake ran in the background and the greeting,
-        dispatched meanwhile, waited on it on 38/38 live calls).
+        Measured against Sarvam bulbul:v3: ~715 ms to first audio on a cold
+        WebSocket versus ~35 ms once it is up.
 
-        Best-effort by construction: a failure is logged and left to the
-        normal synthesis path, which has fallback and retry; a handshake
-        slower than _STARTUP_CONNECT_WAIT_S stops holding the start. Warm-up
-        must never be able to stop a call from starting.
+        Pipecat's input task handles StartFrame, then prioritizes system frames
+        over queued data. On DEMO (2026-12-08), waiting here let an interruption
+        overtake the queued greeting, so both the original and its recovery played.
+        Waiting on the first downstream data or control frame puts the greeting
+        in the processing task where the interruption can cancel it.
+
+        The connect is best effort. After a failure or timeout, normal synthesis
+        handles the provider connection, retry and fallback.
         """
         await super().start(frame)
         task = self._startup_connect or self._begin_startup_connect()
-        if task is None:
+        if task is not None:
+            self._startup_deadline = asyncio.get_running_loop().time() + _STARTUP_CONNECT_WAIT_S
+
+    async def _await_startup_connect(self) -> None:
+        """Hold the call's first downstream reply frame until the start-up
+        socket is open, or until the bound counted from start().
+
+        Runs in the processing task: an interruption cancels this wait and
+        the frames queued behind it. The connect, the deadline and the first
+        wait's start survive for the next frame.
+        """
+        deadline = self._startup_deadline
+        if deadline is None:
             return
-        started = asyncio.get_running_loop().time()
+        loop = asyncio.get_running_loop()
+        if self._startup_wait_started is None:
+            self._startup_wait_started = loop.time()
+        task = self._startup_connect
         timed_out = False
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=_STARTUP_CONNECT_WAIT_S)
-        except asyncio.TimeoutError:
-            timed_out = True
+        if task is not None and not task.done():
+            _, pending = await asyncio.wait({task}, timeout=max(0.0, deadline - loop.time()))
+            timed_out = bool(pending)
+        held_ms = round((loop.time() - self._startup_wait_started) * 1000, 1)
+        self._startup_deadline = self._startup_wait_started = None
+        if timed_out:
             logger.warning(
-                "tts-router: start-up connect still pending after %.1fs; the "
-                "first reply waits on it", _STARTUP_CONNECT_WAIT_S,
+                "tts-router: start-up connect still pending after %.1fs; releasing first reply",
+                _STARTUP_CONNECT_WAIT_S,
             )
-        held_ms = round((asyncio.get_running_loop().time() - started) * 1000, 1)
-        logger.info("tts-router: start-up connect held the start %.0f ms", held_ms)
+        logger.info("tts-router: start-up connect held the first reply %.0f ms", held_ms)
         if self._recorder is not None:
             self._recorder.add_event(
                 "tts_startup_connect", held_ms=held_ms, timed_out=timed_out,
@@ -577,6 +595,9 @@ class StreamingTTSRouter(TTSService):
 
     # ── frame handling ──────────────────────────────────────────────────
     async def process_frame(self, frame: Frame, direction: FrameDirection):
+        if (self._startup_deadline is not None and direction == FrameDirection.DOWNSTREAM
+                and not isinstance(frame, SystemFrame)):
+            await self._await_startup_connect()
         if isinstance(frame, SwitchVoiceLanguageFrame):
             if frame.language and frame.language != self._current_language:
                 engine = self._engine_for_language(frame.language)
