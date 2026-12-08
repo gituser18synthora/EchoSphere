@@ -360,7 +360,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
-| L4 | TODO (handed to Codex 2026-12-08) | — | — |
+| L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2930,3 +2930,76 @@ Claude then reads the calls read-only, as before.
 - Fix the double greeting through Codex (Step L4). It is a live-path defect of the same kind as L2 and L3.
 - 6a stays paused.
 - The owner tests everything together after the next push.
+
+### Step L4: report (Codex)
+
+Local handover `f6361c0f` on `turn-ownership-audio-quality`. On the handover code the assembled brain, streaming router and paced FreeSWITCH output reproduced two syntheses of the greeting. With L4, the pickup interruption reached the queued greeting before its first audio. The same replay produced one synthesis, one `opening_greeting_recovered` event, audio packets and one `opening_greeting_heard` event for the recovery marker. The fake provider opened one connection. This verifies local queue and output ordering. Far-end playback on a new DEMO call remains unmeasured.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| Interruptible start-up wait | In `voice_runtime/tts_router.py`, `StreamingTTSRouter.start` sets the deadline using the original 1.5 s bound. The first downstream non-system frame waits in `_await_startup_connect`. Cancelling that wait preserves the connection task, deadline and first-wait timestamp. The completed wait emits one `tts_startup_connect` event with `held_ms` and `timed_out`. |
+| Router and pickup regressions | New `tests/unit/test_tts_startup_interruption.py` exercises real Pipecat queues with a gated fake connection. The interrupted greeting is discarded and the next reply is synthesized once on that connection. An uninterrupted reply waits for the socket. With a hung handshake, the reply is released at the deadline measured from router start and the connection task can still finish. The fourth test covers the assembled pickup replay above. |
+| Existing warm-socket contract | In `tests/unit/test_sarvam_tts_warm_spare.py` the four authorized `TestRouter` cases and module docstring now locate the wait at the first reply. |
+| Step tracking | This plan's §6 board row and §11 report. |
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_tts_startup_interruption.py --tb=short --show-capture=no` on the handover code | 3 failed, 1 passed. The router synthesized the interrupted greeting, the timeout event counted from start, and the assembled replay synthesized two copies. Ordinary warm-up passed. |
+| `env/bin/python -m pytest -q tests/unit/test_tts_startup_interruption.py tests/unit/test_sarvam_tts_warm_spare.py --tb=short --show-capture=no` | 17 passed, including the interrupted-wait assertion that the router handles the interruption while the socket is still gated. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l4_suites[@]}" tests/golden tests/unit/test_{brain_workflow_routing,pending_ask,brain_hybrid_intents,hold_wait_handling,core_purity}.py` | 4,051 passed, 210 warnings. The array contained all 47 files from the L4 filename search, including the core ratchet, Pipecat source reader and private production-mode replay. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`, for each of `brain`, `assembly`, `reply` and `dialog` | All eight byte comparisons passed. Each selector checked 300 understanding cases, 15 identity re-asks, 200 assemblies, 134 replies and 232 dialogs. |
+| `git diff --stat f6361c0f`, `git status --short --branch`, `wc -l tests/unit/test_tts_startup_interruption.py` | The tracked diff covers the plan, router (+37/−29) and warm-spare tests (+8/−6). The new 194-line test file is untracked. |
+| `git diff --exit-code f6361c0f -- voice_runtime/brain.py tests/golden`, `git diff --check`, `git diff --cached --exit-code` | All clean. Work is unstaged and uncommitted. |
+
+The search `rg -il 'tts_startup_connect|_startup_connect|_STARTUP_CONNECT_WAIT_S|start-up connect' tests` matched the two test files in the focused run. The §11 search for `read_text(` and `getsource(` covered source readers for the router. All verification ran locally.
+
+### Step L4: review (Claude)
+
+**Verdict: APPROVED** (`1e4ba5d3`).
+
+**Code.** It matches the step text.
+- `start()` no longer waits; it sets the deadline when a connect task exists.
+- `_await_startup_connect()` waits with `asyncio.wait`, which never cancels the connect. A cancelled wait keeps the deadline and the first wait's start. One `tts_startup_connect` event is recorded, with the same fields.
+- `process_frame` gates downstream non-system frames only.
+- Unchanged: `setup()`, `_begin_startup_connect`, `_warm_engine`, `_shutdown_providers` and the bound's value.
+- `voice_runtime/brain.py` and `tests/golden` have no diff against `f6361c0f`.
+- No code outside the router reads `tts_startup_connect`.
+
+**Tests.**
+- The four edits in `tests/unit/test_sarvam_tts_warm_spare.py` are exactly the authorized ones.
+- The new file runs through real Pipecat queues. The provider's connect is gated by an event, so no assertion depends on connect timing.
+- I put the handover router back under the new file: three of its four tests fail.
+  - The interrupted greeting is synthesized.
+  - The bound is counted from the first wait instead of from start.
+  - The assembled pickup synthesizes two greetings.
+- The plain wait test passes on both, as expected. With L4 all four pass, stable over 11 runs.
+
+**Reviewer edits (comments only).**
+- I restored the measured reason for the wait in the `start()` docstring and in the bound's comment: ~715 ms cold vs ~35 ms warm, and the 38/38 live calls.
+- I added a docstring to `_await_startup_connect`.
+
+**Full check on the final tree.**
+- Goldens: 8 of 8 byte-identical (legacy and `TURN_POLICY=shadow`).
+- Ordinary phase: 11,409 passed, 0 failed.
+- Timing phase: 194 passed.
+- Integration: 11 failed, all on the known list from the 2026-12-06 base run.
+  - The three router tests fail on the same assertion as on the base: the mock server sees 2 connections (the warm spare socket), not 1.
+  - The password-change test is the known flaky one: it passed in the L3 run.
+
+**Behavior after L4.**
+- **Before the greeting's first audio.** The caller's speech start cancels the greeting in both windows, the start-up wait and synthesis, as the brain expects. After a pickup salutation the greeting then plays once, after the caller stops speaking.
+- **During the greeting's audio.** Speech follows L1 and L2 as before.
+- **`tts_startup_connect`.** It now times the first reply's wait, recorded when the first downstream non-system frame is processed. Before, it timed the StartFrame hold.
+
+**Open, for the owner (pre-existing).** Before the greeting's first audio, first words that are neither a salutation nor a go-ahead still lose the greeting. L4 widens that window by the start-up wait, which is about 0–105 ms on a warm connect and was 674 ms in this call. The out-of-scope note of the step text gives the numbers.
+
+### What the owner can test after L4 (Claude, 2026-12-08)
+
+Deploy as before: push, pull on DEMO, then restart `'echosphere-gateway@*'` when no call is active. Keep `TURN_POLICY=shadow`. Then:
+1. **Hello right at pickup.** Say "Hello" the moment the call connects, before the bot speaks.
+   - The bot waits for the hello to end, then speaks the greeting once, from the start.
+   - The events show `opening_greeting_interrupted` (0.0 s played), then one `opening_greeting_recovered` and one `opening_greeting_heard`.
+2. **Hello while the greeting plays.** Say "Hello" after the greeting has begun. The greeting goes on to its end and is not repeated (L1).
+3. **The L2 and L3 checks** in "What the owner can test after L2 and L3" are unchanged.
+
+Claude then reads the calls read-only, as before.
