@@ -5545,8 +5545,13 @@ class ConversationBrain(FrameProcessor):
 
     def _on_reply_tts_complete(self, frame: ReplyTTSCompleteFrame) -> None:
         opening = self._opening_greeting
-        if opening and frame.marker == opening["marker"] and frame.failed:
-            opening["failed"] = True
+        if opening and frame.marker == opening["marker"]:
+            if frame.failed:
+                opening["failed"] = True
+            elif frame.sentences:
+                # Individual streaming sentence shares are approximate. Their total
+                # gives the completed audio length for timing the greeting's question.
+                opening["audio_s"] = sum(seconds for _, seconds in frame.sentences)
         if frame.marker != self._reply_marker or not self._reply_nodes:
             return
         if frame.failed:
@@ -7384,10 +7389,11 @@ class ConversationBrain(FrameProcessor):
         return self._pickup_hello_only(text) or self._pickup_response_before_question(text)
 
     @staticmethod
-    def _greeting_question_heard_after(text: str) -> float:
-        """Seconds of greeting audio after which its closing question (the
-        name it asks for) has reached the caller: the sentences before it at
-        ~14 characters a second, plus the first half of the question itself."""
+    def _greeting_question_heard_after(text: str, audio_s: float | None = None) -> float:
+        """Estimate when the intro and half the closing question (capped at 1.5 s) have played.
+
+        On DEMO (2026-12-08) the 14 chars/s fallback put the question past the
+        end of a fast greeting. Use its own rate when synthesis reports its length."""
         sentences = [
             part for part in _FAREWELL_SENTENCE_SPLIT.split((text or "").strip()) if part.strip()
         ]
@@ -7395,7 +7401,8 @@ class ConversationBrain(FrameProcessor):
             return 0.0
         question = sentences[-1]
         before = max(0, len((text or "").strip()) - len(question))
-        return before / 14.0 + min(1.5, len(question) / 28.0)
+        rate = len(text.strip()) / audio_s if audio_s else 14.0
+        return before / rate + min(1.5, len(question) / (2 * rate))
 
     def _pickup_response_before_question(self, text: str) -> bool:
         """A pickup response to a greeting whose question was not played yet.
@@ -7422,7 +7429,9 @@ class ConversationBrain(FrameProcessor):
         heard = without_stray_fragments(text)
         if not (_attention_only_reply(heard) or yes_no_polarity(heard) == "yes"):
             return False
-        return float(opening["played"] or 0.0) < self._greeting_question_heard_after(opening["text"])
+        return float(opening["played"] or 0.0) < self._greeting_question_heard_after(
+            opening["text"], opening.get("audio_s")
+        )
 
     def _interrupt_opening_greeting(self) -> None:
         opening = self._opening_greeting
@@ -7498,8 +7507,12 @@ class ConversationBrain(FrameProcessor):
         from shared.orchestration.phrases import entry_question
 
         reply = ""
+        # A cut can discard the final playback fence after the question has played.
+        question_heard = opening["interrupted"] and opening["played"] >= self._greeting_question_heard_after(
+            opening["text"], opening.get("audio_s")
+        )
         recover = bool((opening["interrupted"] or opening["failed"])
-                       and not opening["heard"] and not opening["recovered"])
+                       and not opening["heard"] and not opening["recovered"] and not question_heard)
         if recover:
             reply = opening["text"]
             # Router sentence byte shares may describe only a synthesized
