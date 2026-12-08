@@ -360,6 +360,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
+| L4 | TODO (handed to Codex 2026-12-08) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1434,6 +1435,88 @@ L3 fixes both in `_take_unheard_reply` and changes nothing else in the guard.
 - `wc -l voice_runtime/brain.py` and `git diff --stat <handover commit> -- voice_runtime/brain.py`.
 
 **Out of scope, open for the owner.** In the same call, a repeated wait followed by a time preference in one turn was taken as a hold. That is the hold corroboration in `shared/orchestration/hold_intent.py`, tuned on 1,841 DEMO calls. Changing it needs the owner's decision and labelled calls. The post-hold go-ahead defect is covered by item 2 of this step.
+
+### Step L4: text
+
+**Purpose.** In the owner's DEMO test call of 2026-12-08 at 12:41 (record at the end of §11), the owner said "Hello" at pickup. The greeting then played twice in full, back to back.
+- **The race.** The caller spoke while the call's first TTS socket was still connecting (674 ms). `StreamingTTSRouter.start()` holds the StartFrame until that start-up connect is done (`70fc8c07`, 2026-10-26), so the greeting's frames waited behind it in the router's input queue.
+- **Why the interruption missed.** The hello's speech start broadcast an `InterruptionFrame`. It is a SystemFrame, and Pipecat dequeues SystemFrames before data frames. The router handled the interruption first, found nothing to cancel, and synthesized the greeting afterwards.
+- **Why the caller heard it twice.** The brain had correctly taken the interruption as cancelling the queued greeting (`opening_greeting_interrupted`, 0.0 s played). At the pickup turn it spoke the greeting once more (`opening_greeting_recovered`).
+- **Why it shows now.** Before L1 and L2, the hello's final cut the playing first copy by transcript. Now a contact check or a go-ahead no longer cuts, so both copies play.
+
+L4 moves the wait out of `start()`. The call's first downstream non-system frame waits instead, in Pipecat's processing task, where an interruption cancels it like any queued reply. The brain does not change.
+
+**Facts checked in the code** (Claude ran a scratch prototype of exactly this change outside the repository):
+- **Pipecat 1.13.**
+  - `FrameProcessorQueue` (`pipecat/processors/frame_processor.py`) dequeues in three tiers: the StartFrame, then SystemFrames, then data and control frames.
+  - The input task processes system frames itself, so `start()` runs there. It moves every other frame to the process queue.
+  - `_start_interruption` cancels the process task and resets the process queue. Frames still in the input queue are untouched.
+- **The router** (`voice_runtime/tts_router.py`).
+  - `setup()` begins the connect (`_begin_startup_connect`).
+  - `start()` waits for it with `asyncio.wait_for(asyncio.shield(task), timeout=_STARTUP_CONNECT_WAIT_S)` and records `tts_startup_connect` (`held_ms`, `timed_out`).
+  - `_shutdown_providers` cancels a connect that is still pending.
+- **The brain** (`voice_runtime/brain.py`).
+  - On the caller's speech start it calls `_interrupt_opening_greeting()` (its comment: "also cancel a queued greeting before its first audio").
+  - `_answer_pickup_hello` speaks an interrupted, unheard greeting once more.
+  - Both are right once the interruption really cancels the queued greeting.
+- **DEMO data** (read-only; 905 calls since 2026-11-20 have the start-up event).
+  - 19 greetings were interrupted before any audio.
+  - 2 of those interruptions fell inside the start-up wait.
+  - The owner's call is the only recovered greeting whose first copy also played.
+- **Prototype results.**
+  - **Router alone.** A pipeline test uses the router with a 0.4 s connect, queues a greeting, then an `InterruptionFrame` during the connect. It fails on the current code (the greeting is synthesized) and passes with the change. The next reply is synthesized on the same socket, with one connect.
+  - **Assembled.** A brain + router + paced-output test sends a pickup hello during a 0.5 s connect. The current code synthesizes the greeting twice; with the change, once.
+  - **Tests that pin the old wait.** Four tests in `tests/unit/test_sarvam_tts_warm_spare.py::TestRouter` pin where the wait used to be. They are listed in Do 3.
+  - **Suites and goldens.** The tts, router, filler, greeting, pickup, transcript-playout, production-mode and ratchet suites passed: 1,110 tests plus those four, after the edits in Do 3. The four goldens were byte-identical under both selectors.
+
+**Do.**
+1. **`voice_runtime/tts_router.py`.**
+   - **`start()`.**
+     - It keeps `await super().start(frame)`, and starts the connect when `setup()` did not (`self._startup_connect or self._begin_startup_connect()`).
+     - It no longer waits. When a connect task exists, it sets `self._startup_deadline = loop.time() + _STARTUP_CONNECT_WAIT_S`.
+     - Rewrite its docstring. Say why the greeting waits for the connect, and why the wait is not in `start()` (the queue tiers and this DEMO call). Keep the best-effort contract.
+   - **New method `_await_startup_connect()`.**
+     - It records when the first wait began in `self._startup_wait_started`, kept across an interrupted wait.
+     - If the connect task exists and is not done, it runs `await asyncio.wait({task}, timeout=max(0.0, deadline - loop.time()))`. `asyncio.wait` never cancels the task; a cancelled caller just propagates `CancelledError`.
+     - It then clears `_startup_deadline` and logs. It records the same `tts_startup_connect` event with the same fields: `held_ms`, counted from the first wait, and `timed_out`.
+     - It warns on a timeout, as `start()` did.
+   - **`process_frame`.** Its first statement: `if self._startup_deadline is not None and direction == FrameDirection.DOWNSTREAM and not isinstance(frame, SystemFrame): await self._await_startup_connect()`. Non-system frames are processed in the processing task. System frames, `InterruptionFrame` included, never wait. Import `SystemFrame`.
+   - **State and comment.** Initialize `_startup_deadline` and `_startup_wait_started` to None in `__init__`. Update the `_STARTUP_CONNECT_WAIT_S` comment: the first reply waits, counted from the router's start.
+   - **Nothing else changes:** `setup()`, `_begin_startup_connect`, `_warm_engine`, `_shutdown_providers` and the bound's value.
+2. **Tests.** Add a new file, `tests/unit/test_tts_startup_interruption.py`, through real Pipecat queues. Use `PipelineWorker`, `_run_worker` and `until` from `tests/unit/test_filler_interruption_pipeline.py`, and `FakeProvider` and `FakeRecorder` from `tests/unit/test_tts_router_flush_finals.py`. Give the router a fake key through `api_key_reference: "env:…"` and a monkeypatched variable.
+   - **Interrupted during the connect.** Queue an interruption while the connect is pending.
+     - Nothing is synthesized after the connect.
+     - The next reply is synthesized once, on the same socket (one `connect`).
+     - `tts_startup_connect` has `timed_out` False.
+   - **No interruption.** Synthesis starts only after the connect, and `held_ms` covers most of the connect time.
+   - **Hung handshake.** The first reply is released at the bound (`timed_out` True), and the connect is not cancelled.
+   - **End to end.** Assemble brain + router (slow-connect provider) + paced output: `ObservedOutput` with the FreeSWITCH serializer, as in `tests/unit/test_pickup_greeting_pipeline.py`.
+     1. Speak the greeting.
+     2. During the connect, queue `UserStartedSpeakingFrame` and `InterruptionFrame`.
+     3. Send a "hello" final and `UserStoppedSpeakingFrame`.
+     4. Check: exactly one greeting is synthesized (the recovery), `opening_greeting_recovered` once, the recovered greeting is heard (`opening_greeting_heard`), and one connect.
+
+   Claude's prototype of these tests lives outside the repository. Write your own.
+3. **Authorized edits**, only in `tests/unit/test_sarvam_tts_warm_spare.py::TestRouter`:
+   - **`test_start_holds_until_the_socket_is_open`.** Rename it; it now tests that the first reply waits.
+     - After `start()` there is no `tts_startup_connect` event yet.
+     - After `await router._await_startup_connect()` the connect is done, and the event has `timed_out` False and `held_ms` ≥ 100.
+   - **`test_a_slow_handshake_stops_holding_the_start`.** Rename it. Call `_await_startup_connect()` after `start()`, with the same assertions.
+   - **`test_start_without_setup_still_connects`.** Wait for the connect (`_wait_for`) instead of asserting right after `start()`.
+   - **`test_the_greeting_finds_an_open_socket`.** Call `_await_startup_connect()` after `start()` and before synthesizing.
+   - **Module docstring.** Update its sentence about the StartFrame wait.
+
+   If any other existing test pins the old behavior, set the row to BLOCKED and name it.
+4. **Brain.** Do not change it. `git diff <handover commit> -- voice_runtime/brain.py` must be empty.
+5. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+
+**Run and report.**
+- The new file and `tests/unit/test_sarvam_tts_warm_spare.py`.
+- Every file from `ls tests/unit/*.py | grep -i -E "tts|router|filler|greeting|opening|pickup|startup|transcript_playout|core_ratchet|pipecat_112|sarvam|shadow_production"`.
+- Search `tests/` for `tts_startup_connect`, `_startup_connect`, `_STARTUP_CONNECT_WAIT_S` and `start-up connect`, and run what you find.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope, open for the owner.** Before the greeting's first audio, a caller's first words that are neither a pickup salutation nor a go-ahead still cancel the greeting. The bot then answers them without having introduced itself. This is pre-existing: 12 of the 19 pre-audio interruptions on DEMO since 2026-11-20 had no greeting recovery. Whether the opening greeting should be protected from pre-audio speech is a behavior decision for the owner.
 
 ### Step 0: report (Codex)
 
@@ -2810,3 +2893,40 @@ Pull `turn-ownership-audio-quality` on DEMO and restart the gateway instances. K
 5. **Not fixed yet (open).** A wait plus new content in one breath, such as "ruko ruko, haan, do din ke baad", is still taken as a hold.
 
 Claude then reads the calls read-only, as before.
+
+### Real-line test calls after L2 and L3 (owner, 2026-12-08; record by Claude)
+
+**Deployment.**
+- The owner pushed `33db6b15` and pulled it on DEMO. The four gateway instances restarted at 10:31:40 IST, and `TURN_POLICY=shadow` stayed in place.
+- From 10:59 to 12:42 IST, DEMO took 12 calls: 6 phone and 6 browser.
+
+**Owner report (about 12:44 IST).** In one call the owner said "Hello", and the bot repeated the whole greeting. Claude read that call read-only: `cv_12e583584e30` (Zepto MDND bot, FreeSWITCH, 12:41:38, 112 s, shadow admitted, recording on DEMO).
+
+**What the recording and the events show** (seconds from call start):
+
+| Time | What happened |
+| --- | --- |
+| 0.16 | The greeting is queued. The router holds its StartFrame for the start-up TTS connect. |
+| 0.70 | The caller's speech starts. `UserTurnProcessor` broadcasts an interruption, and the brain records `opening_greeting_interrupted` (0.0 s played). |
+| 0.84 | The connect is done (`tts_startup_connect`, 674 ms). The router handles the queued interruption first, then synthesizes the greeting. |
+| 1.13–6.6 | The first copy plays in full. |
+| 1.22 | The hello's final arrives. It is held as a contact check (L1). |
+| 2.26 | The pickup turn: `opening_greeting_recovered`. The greeting is queued again. |
+| 6.6–12.6 | The second copy plays in full. A go-ahead over it is held (L2) and dropped at its end (`stale_held_short_dropped`). |
+| 14.5 | The identity answer is accepted on the first try. |
+
+**Cause.** An interruption that arrives during the router's start-up hold overtakes the greeting it should cancel; Step L4 gives the detail.
+- **Before L1 and L2.** The hello's final cut the first copy by transcript, so the caller heard a fragment and then one greeting.
+- **Now.** A contact check or a go-ahead no longer cuts, so both copies play.
+
+**Frequency on DEMO** (905 calls since 2026-11-20 with the start-up event):
+- 19 greetings were interrupted before any audio.
+- 2 of those interruptions fell inside the start-up wait.
+- This call is the only recovered greeting whose first copy also played.
+
+**Pre-existing, found on the way (open for the owner).** 12 of the 19 pre-audio interruptions had no greeting recovery: the caller's first words were neither a pickup salutation nor a go-ahead. The bot answered them without having introduced itself, in one call after more than 10 s of silence. Step L4's out-of-scope note covers this.
+
+**Reading of the owner's report.**
+- Fix the double greeting through Codex (Step L4). It is a live-path defect of the same kind as L2 and L3.
+- 6a stays paused.
+- The owner tests everything together after the next push.
