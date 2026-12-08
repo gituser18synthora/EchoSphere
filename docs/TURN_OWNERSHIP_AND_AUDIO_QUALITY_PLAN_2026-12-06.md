@@ -361,6 +361,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
+| L5 | TODO (handed to Codex 2026-12-08) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1517,6 +1518,54 @@ L4 moves the wait out of `start()`. The call's first downstream non-system frame
 - The eight `--check` runs and `git diff --stat <handover commit>`.
 
 **Out of scope, open for the owner.** Before the greeting's first audio, a caller's first words that are neither a pickup salutation nor a go-ahead still cancel the greeting. The bot then answers them without having introduced itself. This is pre-existing: 12 of the 19 pre-audio interruptions on DEMO since 2026-11-20 had no greeting recovery. Whether the opening greeting should be protected from pre-audio speech is a behavior decision for the owner.
+
+### Step L5: text
+
+**Purpose.** In a DEMO call of 2026-12-08 at 17:57 (record at the end of §11), the bot spoke its whole greeting again after the caller had answered it.
+- **The cut.** The caller answered the greeting's question as it ended. The barge-in discarded the last ~0.1 s of greeting audio, so the playback fence never came and the greeting counted as unheard (`opening_greeting_interrupted`, 5.06 s played).
+- **The replay.** Live STT turned the answer into a pickup salutation. `_answer_pickup_hello` speaks an interrupted, unheard greeting again in full (`opening_greeting_recovered`).
+- **A correct yes would have fared the same** in this answer-contract flow. `_pickup_response_before_question` compares the played seconds with `_greeting_question_heard_after(text)`, which assumes 14 characters a second. This voice speaks about 20: the 104-character greeting lasted about 5.2 s, and the estimate put its question at 5.79 s.
+
+L5 times the question at the greeting's own speaking rate once its synthesized length is known. A greeting cut after its question had played is then no longer spoken again in full: a pickup salutation gets only the question (as after a fully played greeting), and a yes answers it.
+
+**Facts checked in the code** (Claude ran a prototype of exactly this change outside the repository):
+- **The router.** When a marked generation's synthesis completes, `ReplyTTSCompleteFrame.sentences` lists (characters, audio seconds) per sentence (`voice_runtime/tts_router.py`, the completion push). The greeting carries a marker (`_push_reply_marker`). In streaming mode the split between sentences is a character-share approximation (`_sentence_index`), but the total is the exact synthesized length. L5 uses only the total.
+- **The brain** (`voice_runtime/brain.py`).
+  - `_on_reply_tts_complete` reads that frame for the greeting only to set `failed`.
+  - `_greeting_question_heard_after` has one caller, `_pickup_response_before_question` (and `tests/unit/test_pickup_response_before_question.py`).
+  - In `_answer_pickup_hello`, `recover` is: interrupted or failed, not heard, not yet recovered. Otherwise the reply is `entry_question(opening["text"])` with `pickup_hello_answered`.
+  - Ratchet: 11,709 lines (ceiling 11,772); 267 methods (the ceiling: no new method); `_handle_turn` 776 lines (the ceiling: untouched).
+  - The goldens record `opening_greeting_interrupted` and `pickup_hello_answered`, so no event or event field may change.
+- **DEMO data** (read-only, since 2026-11-20). 47 greetings were spoken again: 7 cut before any audio, 38 after less than 60 % of their estimated audio, 2 after more than 90 % (this call and `cv_381a226ea384`, 2026-12-04).
+- **Prototype results.** 13 new tests: 7 fail on the current brain, and all pass with the change. The 20 unit files that touch the greeting, pickup or identity rule (1,082 tests) pass with the ratchet and purity tests. The four goldens were byte-identical under both selectors. The brain grew to 11,722 lines.
+
+**Do.**
+1. **`voice_runtime/brain.py`.**
+   - **`_on_reply_tts_complete`.** After the `failed` branch: when the frame's marker is the greeting's, the frame is not failed and it has sentences, store `opening["audio_s"]`, the sum of the sentence seconds. Comment why. Do not add the key to `_prepare_opening_greeting`; read it with `opening.get("audio_s")`.
+   - **`_greeting_question_heard_after(text, audio_s=None)`.** Same sentence split. `rate = len(text.strip()) / audio_s` when `audio_s` is truthy, else 14.0. Return `before / rate + min(1.5, len(question) / (2 * rate))`. With no `audio_s` the result must be exactly today's. Update the docstring with this DEMO reason.
+   - **`_pickup_response_before_question`.** Pass `opening.get("audio_s")`.
+   - **`_answer_pickup_hello`.** `question_heard` = the greeting was interrupted and its played seconds are at least `_greeting_question_heard_after(opening["text"], opening.get("audio_s"))`. `recover` also requires `not question_heard`. Comment why.
+   - **Nothing else.** No new method, no change to `_handle_turn`, no new event and no new event field.
+2. **Tests.** Add `tests/unit/test_greeting_question_heard_timing.py`, built on the fixtures of `tests/unit/test_pickup_greeting_recovery.py` (`brain`, `greet`, `cut`, `hello_turn`, `spoken`, `GREETING`, `QUESTION`). The router reports a length that makes the voice 20 characters a second, through `ReplyTTSCompleteFrame` for the greeting's marker.
+   - **The estimate.** It is unchanged with no length or a zero length, equal at 14 characters a second and smaller at 20.
+   - **Salutation after the question.** Cut 0.1 s before the reported end, then a salutation (Latin and Devanagari forms). The bot speaks `[GREETING, QUESTION]`. There is no `opening_greeting_recovered`; `pickup_hello_answered` has `opening_heard` False. Identity is not confirmed, and no decision call is made.
+   - **Salutation over the intro.** Same length, cut at 1.0 s: the greeting is spoken again in full, once.
+   - **Answer contract.** After the question, yes forms are neither `_pickup_response_before_question` nor `_pickup_hello_pending`. Over the intro (1.0 s), a yes is still pending.
+   - **No completed length.** No report, a `ReplyTTSInterruptedFrame`, a stale marker or a failed completion: the key stays absent, and the same late cut replays the greeting in full (the estimate decides).
+
+   Claude's prototype of these tests lives outside the repository. Write your own.
+3. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+4. **Router.** Do not change it. `git diff <handover commit> -- voice_runtime/tts_router.py` must be empty.
+5. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+
+**Run and report.**
+- The new file.
+- Every file from `grep -rlE "_opening_greeting|ReplyTTSCompleteFrame|opening_greeting|pickup|_greeting_question_heard_after|identity_rule|GreetingPlay" tests/unit`, with `tests/unit/test_core_ratchet.py` and `tests/unit/test_core_purity.py`.
+- The eight `--check` runs, `git diff --stat <handover commit>` and the brain's line count.
+
+**Out of scope, open for the owner.**
+- The barge-in that cut the greeting's last 0.1 s was confirmed on 1 s of sustained speech before any transcript existed: the first live transcript came in another script and was re-transcribed. The L1 contact-check hold needs that text. This is unchanged.
+- An answer that live STT turns into a salutation still gets the question once more; after L5 it is only the question.
 
 ### Step 0: report (Codex)
 
@@ -3003,3 +3052,44 @@ Deploy as before: push, pull on DEMO, then restart `'echosphere-gateway@*'` when
 3. **The L2 and L3 checks** in "What the owner can test after L2 and L3" are unchanged.
 
 Claude then reads the calls read-only, as before.
+
+### Real-line test calls after L4 (2026-12-08; record by Claude)
+
+**Deployment.**
+- DEMO runs `84d6869f`. The four gateway instances restarted at 15:25:22 IST, and `TURN_POLICY=shadow` stayed in place.
+- From 16:15 to 18:14 IST, DEMO took 10 phone calls on 6 bots: three Trivitron bots (4 calls), Wordline (3), Zepto MDND (2) and Haier (1). All were admitted as shadow, and every summary has errors 0 and dropped 0.
+- About 18:30 IST the owner asked Claude to check them. Claude read the events of all ten and the recordings of five, read-only on DEMO.
+
+**L1 to L4 on the real line.**
+- **L4.** No greeting played twice. The start-up wait held the first reply 0 ms in nine calls and 257 ms in one. No caller spoke before the greeting's first audio, so the pre-audio path did not run.
+- **L1 and L2.** Two contact checks during bot speech were held (`barge_in_contact_check_held`): a salutation over an identifier question, and a short acknowledgement over a closing line. A directed stop with a wait phrase cut a purpose line, and the bot acknowledged a hold.
+- **L3.** An affirmative with content 0.91 s into a question gave `unheard_reply_not_answered`, and the question was asked again. After the hold the caller asked what the bot had been saying. The off-script answer gave the purpose in one line and asked the pending question again; the reason sentence of the cut line was not repeated.
+
+**The finding: a greeting spoken again in full after it was answered** (`cv_8753beea4944`, Zepto MDND, 17:57:48, 79 s; seconds from call start):
+
+| Time | What happened |
+| --- | --- |
+| 0.44–5.50 | The greeting plays. The bot channel of the recording has the whole greeting, its question included. |
+| about 5.2 | The caller answers as the question ends. |
+| 5.50 | A provisional barge-in pauses playback with about 0.1 s of greeting audio left. |
+| 6.51 | The barge-in is confirmed on 1 s of sustained speech, with no transcript yet: the first live transcript came in another script and was re-transcribed at 6.83. `opening_greeting_interrupted` records 5.06 s played; the playback fence never comes. |
+| 8.21 | Live STT has turned the answer into a pickup salutation (a batch transcription of the recording reads a yes). `_answer_pickup_hello` records `opening_greeting_recovered`, and the greeting is spoken again in full. |
+| 14.0 | The caller answers the replay as it ends, and identity is confirmed. |
+
+**Cause.**
+- An interrupted greeting without its playback fence counts as unheard, however much of it played.
+- Its question counts as heard after `_greeting_question_heard_after`, which assumes 14 characters a second. This voice speaks about 20: the 104-character greeting lasted about 5.2 s, and the estimate put its question at 5.79 s. So even a correctly transcribed yes would have been taken as a pickup word in this answer-contract flow, and the greeting spoken again.
+
+**Frequency on DEMO** (since 2026-11-20). 47 greetings were spoken again: 7 cut before any audio, 38 after less than 60 % of their estimated audio, and 2 after more than 90 % (this call and `cv_381a226ea384`, 2026-12-04).
+
+**Seen on the way, not changed (pre-existing).**
+- **Long bot silences** in three calls (`cv_242a32cab780`, `cv_b2fc3a270fc0` and the end of `cv_00e8ae0f7835`): the recordings show the caller speaking without a break, and the bot waited. At the start of `cv_00e8ae0f7835`, VAD held a 7.7 s segment of mostly low-level sound after the caller's first words, and 8.5 s passed before the bot's next line.
+- **`cv_bbb65fa26025`.** A one-word acknowledgement cut the greeting at 2.46 s. The word count (2) came from the live transcript in another script, before its re-transcription (1 word).
+- **`cv_3cebbafb5ebd`.** A two-word acknowledgement cut a closing line (the legacy short-final rule).
+- **`cv_8753beea4944`.** A remark right after the identity answer superseded the answer's unplayed reply. The bot answered the remark and asked the identity question again.
+- **Script.** Two LLM replies carried words in another script, which were stripped before TTS.
+
+**Reading.**
+- Fix the full replay through Codex (Step L5). It is the symptom the owner reported at 12:44, from a different cause.
+- 6a stays paused.
+- The owner tests everything together after the next push.
