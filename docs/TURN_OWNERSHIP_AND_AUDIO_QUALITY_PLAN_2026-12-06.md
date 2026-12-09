@@ -362,6 +362,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
+| L6 | TODO (handed to Codex 2026-12-09) | — | — |
+| L7 | TODO (handed to Codex 2026-12-09, after L6) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1566,6 +1568,128 @@ L5 times the question at the greeting's own speaking rate once its synthesized l
 **Out of scope, open for the owner.**
 - The barge-in that cut the greeting's last 0.1 s was confirmed on 1 s of sustained speech before any transcript existed: the first live transcript came in another script and was re-transcribed. The L1 contact-check hold needs that text. This is unchanged.
 - An answer that live STT turns into a salutation still gets the question once more; after L5 it is only the question.
+
+### Step L6: text
+
+**Purpose.** On 2026-12-09 two DEMO calls and six production calls accepted the caller's identity from a word that could not have answered the identity question (record at the end of §11).
+- **A held word.** A one-word yes spoken 1.2 s into the greeting was held while the greeting played. A later cut dispatched it alone, and it started the workflow.
+- **A later yes.** A greeting was cut before its question. The caller's first turn was side talk, and the bot's reply asked something else. The next one-word yes started the workflow. The identity question was never played in that call.
+- **A yes over the intro.** On production, greetings cut in their first seconds were followed by a reply that began with a yes.
+
+Three rules turn a yes into the opening's workflow entry: the router's leading affirmation (`affirm_entry_workflow`), a sample match of the confirmation intent (`intent_workflow`), and the model's reading (`llm_affirm_entry_workflow`, or `llm_intent_workflow` naming the confirmation intent). None of them asks whether the opening question was heard. `_pickup_response_before_question` does ask, but only for a plain yes or an attention phrase, only in an answer-contract flow, only on the first reply, and by the seconds played at the cut.
+
+**The rule L6 adds.** A yes starts the opening's workflow only when the caller could have heard the opening question. Otherwise the bot asks that question, once, and the next yes answers it.
+- **Unheard** is decided where the brain retires the opening today, at the caller's first substantive turn:
+  - the greeting was cut, or its synthesis failed, before its playback fence; and
+  - what had played **when the words of this turn began** is less than `_greeting_question_heard_after(text, audio_s)`. When the turn's speech began before the cut, the seconds played at the cut are reduced by the time between the two. With no speech start on record, the seconds played at the cut decide.
+- **While unheard**, a decision that would start the opening's workflow through its confirmation becomes `entry_resume`: the bot speaks the pending opening question, as it already does for an acknowledgement that did not route. Nothing of that turn is kept as an identity or decision outcome.
+- **It ends** when the opening question has been asked again: the bot's own re-ask once it was spoken, in whatever wording or language, or any later reply that ends on the identity question or on the opening's own question. A re-ask that was rewound with its turn never played and ends nothing.
+- **Every other meaning keeps its route**: a refusal, a wrong number, a question, a do-not-call request, another journey.
+- **Scope.** Bots whose opening question gates a workflow (`router.affirm_entry` is set) and that have no collections policy. `_pickup_response_before_question` stays as it is, answer-contract flows only: there a plain yes or attention phrase on the first reply still gets the greeting again. L6 holds what that guard does not catch, on every gated bot.
+
+**Facts checked in the code** (Claude ran a prototype of exactly this change outside the repository):
+- **Ratchet** (`tests/unit/core_ratchet_baseline.json`).
+  - `voice_runtime/turn_understanding.py` is at its ceiling of 743 lines: the change there must be net zero.
+  - `voice_runtime/brain.py`: 11,722 of 11,772 lines; 267 methods (the ceiling: no new method); `_handle_turn` 776 lines (the ceiling: one line is swapped, none added).
+  - `shared/orchestration/router.py`, `voice_runtime/identity_confirmation.py` and `voice_runtime/turn_recovery.py` are not size-tracked.
+- **Goldens.** A dialog golden records the whole opening dictionary in `open_turn_semantic_snapshot` (case `pickup_after_cut`). A new key written by `_interrupt_opening_greeting` changes that recording, so the cut time is a brain attribute, not a key.
+- **The brain** (`voice_runtime/brain.py`).
+  - `_handle_turn` retires the opening with `self._opening_greeting = None`, right after the pickup check. `audio_started_at` is in scope there: the wall-clock start of the turn's earliest accepted speech episode (`TranscriptSpeechTiming`).
+  - `_consume_pending_turn` calls `_begin_reply_tracking()` before the turn runs, so `_reply_audio_started_at` is already None in `_handle_turn`. The time of the cut has to be kept at the cut.
+  - After understanding, a CHAT decision with an affirm signal and a pending opening question becomes `entry_resume` (the block before `identity = self._identity`). The `entry_resume` branch of the dispatch chain speaks `_pending_opening_question()`, adapted when the conversation language differs.
+  - `self._goal_session.apply(orchestrated)` moves the goal session's identity state on a `confirmed` decision. A held turn must therefore carry no decision.
+  - `_rollback_open_turn` sets `_last_bot_reply` back to the previous bot turn when the rewound turn's reply never played.
+  - A greeting can be generated (`_say_opening_greeting(text, authored=False)`). The re-ask always comes from the authored greeting (`_pending_opening_question`).
+- **The understanding stage** (`voice_runtime/turn_understanding.py`). `run()` ends with `collaborators.router.apply_entry_fallback(...)`, the one call every decision passes after the model stage. `collaborators.identity` is the call's `IdentityConfirmation`.
+- **Prototype results.** 23 new tests: 21 fail on the current code, and all pass with the change. A wide related selection passes with the ratchet and purity tests: 2,385 tests, the new ones of L6 and L7 included (opening, pickup, greeting, understanding, identity, router, recovery, unheard, hold, workflow, brain). The four goldens were byte-identical under both selectors. No existing test changed. The brain grows to 11,724 lines.
+- **DEMO data** (read-only, since 2026-11-20). 166 greetings were interrupted before their playback fence. In 28 of them the first routed turn was the opening's yes, on a greeting that ends with a question. By the brain's own estimate, 20 to 23 of those greetings had been cut before the question, and 2 to 4 more yes words were spoken before it (the range is the estimate at 20 and at 14 characters a second). 1 to 6 would stand.
+
+**Do.**
+1. **`voice_runtime/identity_confirmation.py`, `IdentityConfirmation.__init__`.** Two attributes with a comment: `opening_unheard: str | None = None` (the rendered opening whose question the caller has not heard) and `opening_reasked = False` (the bot has been told to ask it again).
+2. **`voice_runtime/turn_recovery.py`.** A new function `retire_opening_greeting(brain, audio_started_at)`. Import `entry_question` from `shared.orchestration.phrases` at module level. Give it a docstring that states the rule and the two DEMO cases.
+   - It takes the opening and sets `brain._opening_greeting = None`, in every case.
+   - **An opening was pending** (the first substantive turn). Reset both attributes, then set `opening_unheard = opening["text"]` only when all of these hold:
+     - `brain._policy is None`, and `brain._pending_opening_question()` is not empty (a gate exists and the authored greeting has a question);
+     - the opening is not `heard`, and it is `interrupted` or `failed`;
+     - `entry_question(opening["text"])` is not empty;
+     - the seconds heard are less than `brain._greeting_question_heard_after(opening["text"], opening.get("audio_s"))`. The seconds heard are `opening["played"]`, reduced by `brain._opening_cut_at - audio_started_at` (never below zero) when both times are known and the speech began before the cut.
+   - **No opening was pending** (a later turn) and `opening_unheard` is set. Compare `brain._last_bot_reply` with it:
+     - equal: nothing was spoken since, so a re-ask that was rewound never played. Set `opening_reasked = False`.
+     - different, and `opening_reasked` is set, or `identity.is_identity_ask(last)`, or `entry_question(last) == entry_question(opening_unheard)`: the question has been asked again. Set `opening_unheard = None`.
+     - otherwise leave both.
+3. **`voice_runtime/brain.py`** (two added lines and one swapped line; no new method).
+   - `__init__`: `self._opening_cut_at: float | None = None`, next to `_opening_greeting`.
+   - `_interrupt_opening_greeting`: `self._opening_cut_at = time.time()`, after `played` is stored. Do not add a key to the opening dictionary.
+   - `_handle_turn`: replace `self._opening_greeting = None` with `turn_recovery.retire_opening_greeting(self, audio_started_at)`. Keep the two comment lines above it. `_handle_turn` stays at 776 lines.
+4. **`shared/orchestration/router.py`, `apply_entry_fallback`.** A new keyword `question_unheard: bool = False`. Before the existing checks:
+   - when `question_unheard`, `active_workflow is None`, `allow_affirm_entry`, an affirm entry exists, the decision is `WORKFLOW` with `action == self._affirm_entry[1]`, and `decision.signal == "affirm" or decision.intent == self._affirm_entry[0]`:
+   - return `RouteDecision(kind=RouteKind.CHAT, confidence=decision.confidence, reason="entry_resume", signal="affirm")`.
+   - Extend the docstring: what `question_unheard` means, and that every other meaning keeps its route.
+5. **`voice_runtime/turn_understanding.py`, the end of `run()`** (net zero lines; no line over 119 characters).
+   - Pass `question_unheard=bool(collaborators.identity.opening_unheard)` to `apply_entry_fallback`.
+   - The `entry_fallback` trace stage stays byte-identical for today's outcomes: `decided` with reason `entry_reprompt`, otherwise `passed` with `unchanged`. For the new outcome it is `decided` with reason `entry_resume`.
+   - When the returned reason is `entry_resume`: the result carries `classification=None` and `orchestrated=None`, and `collaborators.identity.opening_reasked` is set to True.
+   - The prototype fits this by folding the four-line `trace.add` call into two lines.
+6. **Nothing else.** No new event, no new event field, no new port, no change to `_pickup_response_before_question` or `_answer_pickup_hello`.
+7. **Tests.** Add `tests/unit/test_opening_answer_before_question.py`, on the fixtures of `tests/unit/test_pickup_greeting_recovery.py` (`brain`, `greet`, `cut`, `hello_turn`, `spoken`, `GREETING`, `QUESTION`) and `greet_with_completed_audio`, `LATE_CUT_S` from `tests/unit/test_greeting_question_heard_timing.py`. Give the brain a gate: a `TurnRouter` whose confirmation intent has bare yes samples and routes to a workflow, the same list in `_config.intents`, a stand-in `_workflows`, and `_handle_workflow` and `_generate_reply` as `AsyncMock`.
+   - **Yes over the intro** (cut at 0.8 s; Latin and Devanagari forms, a leading yes with more words). The bot speaks `[GREETING, QUESTION]`. The workflow is not entered, identity is not confirmed, the route is `entry_resume`, and the trace has the `entry_fallback` stage `decided` with `entry_resume`. The next yes enters the workflow and is not held.
+   - **Yes after the question** (completed audio, cut at `LATE_CUT_S`): entered as today, nothing held.
+   - **Another meaning** over the intro (a transfer request): its own route, nothing held.
+   - **A later yes.** Cut at 0.8 s, a first turn that is a question, a reply that does not ask the opening question, then a yes: held, the question is asked. The next yes enters.
+   - **The reply asked it.** The same, but the reply ends with the opening question: the yes enters, and `opening_unheard` is None.
+   - **The model's reading.** The router routes to chat, `_classify_turn` returns an affirm signal without an intent: held (`llm_affirm_entry_workflow` is replaced), identity not confirmed.
+   - **A spoken re-ask in other words** (make `_pending_opening_question` return another wording): the yes after it enters. The hold happened once.
+   - **A re-ask that never played** (set `_last_bot_reply` back to the greeting after the hold): the next yes is held again.
+   - **`retire_opening_greeting` by time**, with `_opening_cut_at` at a fixed time and a late cut: no speech start, speech after the cut and speech 0.2 s before it are heard; speech 3 s before it is unheard. Also: a cut over the intro, a failed synthesis, a heard opening, an opening that was not interrupted, and a greeting without a question.
+   - **Scope.** With a policy, or with a router that has no affirm entry, `opening_unheard` stays None.
+   - **`apply_entry_fallback` alone.** Held: the affirm entry, the model's affirm entry, and the confirmation intent without a signal. Not held: `question_unheard` False, `allow_affirm_entry` False, an active workflow, another workflow, a question signal with another intent, a chat decision, and a router without an entry.
+
+   Claude's prototype of these tests lives outside the repository. Write your own.
+8. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+9. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+
+**Run and report.**
+- The new file.
+- Every file from `grep -rlE "_opening_greeting|opening_greeting|pickup|entry_resume|entry_reprompt|apply_entry_fallback|affirm_entry|identity_rule|IdentityConfirmation|turn_understanding|turn_recovery" tests/unit`, with `tests/unit/test_core_ratchet.py` and `tests/unit/test_core_purity.py`.
+- The eight `--check` runs, `git diff --stat <handover commit>`, and the line counts of `voice_runtime/brain.py` and `voice_runtime/turn_understanding.py`.
+
+**Out of scope, open for the owner.**
+- **A "no" before the question.** A denial said before the opening question still routes as today. L6 covers acceptance only.
+- **Collections-policy bots** keep their own identity state and are not changed.
+- **The speech start is the turn's earliest accepted speech.** A caller who said a word over the intro and answered again after the question, in one turn, is asked the question once more.
+- **The response is the question alone**, also when the greeting was cut over its intro. The full greeting is spoken again only by the existing pickup paths.
+
+### Step L7: text
+
+**Purpose.** In the DEMO call `cv_947b100b3d52` (2026-12-09, record at the end of §11) a one-word yes after a wait was applied as the answer to a question of which 1.28 s had played. The tenant has the unheard-reply guard on, and L3 keeps the unheard record across a wait. Neither ran.
+- **Cause.** `_take_unheard_reply` accepts the record only on turn `record["turn"] + 1`. `_handle_turn` increments `_turn_counter` at every dispatch. A dispatch that a late final rewinds before it is understood (`turn_merged_late_final`) still counts. In this call the caller's turn was rewound three times: the reply was noted on turn 9, and the wait arrived as turn 13.
+- **L7.** The record follows the caller's turn through rewinds.
+
+**Facts checked in the code** (prototype outside the repository):
+- `_rollback_open_turn` has three callers: the late-final merge in `_consume_pending_turn`, the speech-resume merge in the user-started handler, and the rewind after an early endpoint when speech resumes. All of them put the text back for a merged dispatch.
+- A turn that reached its answer has already called `_take_unheard_reply`: the record is then gone, or stamped with that turn's own counter for a wait. So a record that is still stamped `_turn_counter - 1` at a rewind belongs to a turn that was never understood.
+- A superseded turn needs no change. With an active workflow, a turn whose engine step has not committed is always merged (`uncommitted_workflow_turn`), and a committed one has already taken the record.
+- When the rewound turn's own workflow step is rolled back, `_rollback_open_turn` clears the record afterwards, as today.
+- **Prototype results.** 5 new tests through real frames: 3 fail on the current code, and all pass with the change. The related selection and the goldens are those of L6, run on both changes together: 2,385 passed, 8 of 8 byte-identical. The brain grows by one line, to 11,725.
+
+**Do.**
+1. **`voice_runtime/turn_recovery.py`.** A new function `carry_unheard_reply(brain)`: when `brain._unheard_reply` is not None and its `turn` equals `brain._turn_counter - 1`, set its `turn` to `brain._turn_counter`. The docstring states the cause and this DEMO case.
+2. **`voice_runtime/brain.py`, `_rollback_open_turn`.** One line, `turn_recovery.carry_unheard_reply(self)`, after `text, record, workflow_turn = claimed`. No other change: no new method, `_handle_turn` untouched.
+3. **Tests.** Add `tests/unit/test_unheard_reply_across_rewound_turns.py`, on `_sms_call`, `_cut`, `_said`, `_events` and `SMS_STEPS` from `tests/unit/test_midday_call_review_runtime.py`. Rewind through real frames: hold understanding open (`_classify_turn` and `_take_decision` wait on an event), send `UserStartedSpeakingFrame`, a final and `UserStoppedSpeakingFrame`, wait until the turn is dispatched, then send `UserStartedSpeakingFrame` again and check `turn_merged_late_final`.
+   - **Answer after rewinds** (0, 1 and 3 rewinds): a go-ahead after the cut repeats the unheard reply once (`unheard_reply_not_answered`).
+   - **Wait after rewinds.** Three rewinds, then a wait request: `hold_acknowledged`, and the record is kept with the wait turn's counter. A one-word yes after the wait repeats the reply.
+   - **An answered turn ends the record.** A substantive turn after the cut clears it, as today.
+
+   Claude's prototype of these tests lives outside the repository. Write your own.
+4. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+5. **Goldens.** As in L6.
+
+**Run and report.**
+- The new file.
+- Every file from `grep -rlE "_unheard_reply|unheard_reply|turn_merged_late_final|late_transcript_merge|_rollback_open_turn|turn_recovery" tests/unit`, with `tests/unit/test_core_ratchet.py`.
+- The eight `--check` runs, `git diff --stat <handover commit>` and the brain's line count.
+
+**Out of scope.** A turn that took the record and was rewound before its repeat was audible (a window of one TTS start) still loses it. Restoring it needs the open turn's snapshot, which the dialog goldens record.
 
 ### Step 0: report (Codex)
 
@@ -3157,3 +3281,70 @@ Deploy as before: pull on DEMO, then restart `'echosphere-gateway@*'` when no ca
 3. **The earlier checks** after L2, L3 and L4 are unchanged.
 
 Claude then reads the calls read-only, as before.
+
+### Real-line test calls of 2026-12-09 (owner; record by Claude)
+
+**Where the calls went.**
+- DEMO runs `f361d3e9` (L5). The owner pulled it, the four gateway instances restarted at 10:30:59 IST, and `TURN_POLICY=shadow` stayed in place.
+- The owner's test campaign of 11:02 IST reached **production** (`aurexion-voicebot`), not DEMO: 17 Haier calls. Production runs `voice-improvements` at `7de3512` (2026-12-03) with no `TURN_POLICY` line, so that campaign exercised none of L1 to L5.
+- DEMO took 16 calls from 11:44 to 12:35 IST. The owner's four Haier calls started at 12:35. Claude read those four and two Jio calls. Everything was read-only, on both servers.
+
+**Production, 17 Haier calls (code without L1 to L5).**
+- 9 calls completed and the caller ended 8, five of them within 11 s, during an 18 s greeting that begins with a test notice.
+- 12 greetings were cut, 6 of them by sustained speech alone. The production Haier tenant requires no transcript for a barge-in and uses a 0.8 s VAD fallback; on DEMO a transcript is required and the fallback is 1.0 s.
+- In 6 calls identity was accepted from words said before the identity question had played.
+- One turn ended on the platform's error line. Flow v85 routes one answer through 31 nodes, and the interpreter's budget is 30 (`max_node_steps`). Since 2026-11-01 this happened in 14 of 112 Haier calls on production and in 3 of 588 on DEMO. The repair has been in the repository since 2026-11-26 (`haier/setup/haier_answer_options_repair.py`, budget 120) and is published on neither server.
+- Several cuts came from a lone contact check or a go-ahead, which L1 and L2 hold.
+
+**DEMO, L5 code.**
+- `cv_f4cc325f573b` (Haier) ran clean, and `cv_aeaa2ef5cf63` had silence prompts only. In `cv_c401e32ca283` side talk cut the greeting at 2.07 s; the bot asked the identity question and the caller left.
+- `cv_ee2c5f83c3a0` (Jio): a salutation after a fully played greeting got only the question (`pickup_hello_answered`, opening heard).
+- No caller answered or greeted exactly as the greeting's question ended, so the L5 moment was not exercised.
+
+**Finding 1: identity accepted though the caller had not heard the question.** Neither flow uses the answer contract, so the pickup guard was off.
+
+`cv_eebb8855a07c` (Jio; seconds from call start):
+
+| Time | What happened |
+| --- | --- |
+| 0.4 | The greeting starts. |
+| 1.6 | A one-word yes is spoken. It is held as short speech during the greeting (`stt_segment_held_during_bot_audio`). |
+| 6.18 | Sustained speech cuts the greeting with 5.77 s played (`opening_greeting_interrupted`). Both transcripts of that speech are rejected (unsupported script). |
+| 8.61 | The held word is dispatched alone as the caller's turn; its audio start is 1.60. |
+| 10.09–10.17 | Route `affirm_entry_workflow`, then `workflow_identity_accepted`. The first business question is spoken. |
+
+`cv_947b100b3d52` (Haier):
+
+| Time | What happened |
+| --- | --- |
+| 0.2 | The greeting starts with a test notice. |
+| 6.66 | Speech cuts it with 6.22 s played, before its identity question. |
+| 24.6 | After seven rewinds, the caller's long side talk is dispatched as one turn. A context reply answers it and asks a different question (26.8). |
+| 32.4 | A one-word yes matches a sample of the confirmation intent (`intent_workflow`). `workflow_identity_accepted` follows at 32.7. |
+
+The identity question was not played once in this call.
+
+**Cause.** Three rules turn a yes into the opening's workflow entry: the router's leading affirmation, a sample match of the confirmation intent, and the model's reading of the turn. None asks whether the opening question was heard. `_pickup_response_before_question` does, but only for a plain yes or an attention phrase, only in an answer-contract flow, only on the first reply, and by the seconds played at the cut rather than by when the words were spoken.
+
+**Frequency on DEMO** (since 2026-11-20). 166 greetings were interrupted before their playback fence. In 28 of them the first routed turn was the opening's yes, on a greeting that ends with a question. By the brain's own estimate, 20 to 23 of those greetings had been cut before the question, and 2 to 4 more yes words were spoken before it. The range is the estimate at 20 and at 14 characters a second. 1 to 6 would stand.
+
+**Finding 2: an answer applied to a question that was not heard** (`cv_947b100b3d52`; the tenant has the unheard-reply guard on).
+
+| Time | What happened |
+| --- | --- |
+| 32.7 | The purpose line and its question start. |
+| 34.18 | A cut after 1.28 s (`workflow_reply_interrupted`; `reply_cut_measured` heard 0 of 2 sentences). The guard notes the reply as unheard, on turn 9. |
+| 38.3–47.2 | The caller's turn is dispatched and rewound three times by late finals (`turn_merged_late_final`). The dispatches take turn ids 10, 11 and 12. |
+| 52.03 | The merged turn, id 13, is a wait request (`hold_acknowledged`). |
+| 55.64 | A one-word yes after the wait, id 14, is applied as the answer (`decision_skipped_deterministic`), and the next question is asked. |
+
+**Cause.** `_take_unheard_reply` accepts the record only on turn `record["turn"] + 1`. Every dispatch increments the counter, also one that is rewound before it is understood. After three rewinds the wait arrived as turn 13 instead of 10, and the record was dropped. L3's rule, that a wait keeps the record, never ran.
+
+**Seen on the way, not changed.**
+- **`cv_947b100b3d52`.** One question was asked four times: an affirmative that also complained about the repetition was read as a complaint. That is the flow's understanding. The unpublished Haier repair declares answer options for this question.
+- **Three "please repeat" prompts in one call** were three separate lost Sarvam transcripts. The prompt counter resets on every accepted segment.
+
+**Reading.**
+- Fix both findings through Codex: Step L6 (a yes starts the opening's workflow only after a heard question) and Step L7 (the unheard record follows the caller's turn through rewinds).
+- 6a stays paused.
+- Open for the owner, each needing its own approval: publish the Haier repair on DEMO and on production; align the production Haier turn-detection settings with DEMO; deploy L1 to L7 on production after the DEMO tests.
