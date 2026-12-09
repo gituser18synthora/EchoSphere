@@ -1335,6 +1335,7 @@ class ConversationBrain(FrameProcessor):
         # evidence across turn resets so a pickup "hello" cannot lose the
         # company/agent introduction or confirm the caller's identity.
         self._opening_greeting: dict | None = None
+        self._opening_cut_at: float | None = None
         self._queuing_opening_greeting = False
         # Platform no-response policy (see voice_runtime.silence_policy): ONE
         # timer, armed when the bot falls quiet with nothing pending, reset by
@@ -7440,6 +7441,7 @@ class ConversationBrain(FrameProcessor):
             return
         opening["interrupted"] = True
         opening["played"] = self._reply_played_seconds()
+        self._opening_cut_at = time.time()
         self._recorder.add_event(
             "opening_greeting_interrupted", marker=opening["marker"],
             played_s=round(opening["played"], 2),
@@ -7554,7 +7556,7 @@ class ConversationBrain(FrameProcessor):
             return
         # The first substantive reply belongs to normal routing. A later
         # hello in a workflow can never resurrect the initial introduction.
-        self._opening_greeting = None
+        turn_recovery.retire_opening_greeting(self, audio_started_at)
         completed_followup = (
             self._completed_workflow is not None and self._active_workflow is None
         )

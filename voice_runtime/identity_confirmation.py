@@ -369,6 +369,10 @@ class IdentityConfirmation:
     def __init__(self, *, mode: str, subject_name: str = "", reask_before_entry: bool = False) -> None:
         self.reask_before_entry = reask_before_entry
         self.entry_reask_used = False
+        # Keep the rendered opening until a subsequent reply asks its unheard question.
+        self.opening_unheard: str | None = None
+        self.opening_reasked = False
+        self.opening_spoken: int | None = None  # Bot turns on record when the previous caller turn began.
         self.mode = mode
         self.subject_name = (subject_name or "").strip()
         self.confirmed = False

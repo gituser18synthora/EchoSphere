@@ -1,5 +1,43 @@
 """Legacy recovery bodies for ConversationBrain._resume_missing_stt_final and _maybe_resume_interrupted_reply."""
 
+from shared.orchestration.phrases import entry_question
+
+
+def retire_opening_greeting(brain, audio_started_at: float | None) -> None:
+    """Hold opening confirmation until the caller could have heard its question.
+
+    In one DEMO call an early yes was held until a later cut. In another, a
+    yes answered an unrelated follow-up after the greeting was cut. Measure
+    playback at speech onset and keep the question pending across such turns.
+    """
+    opening = brain._opening_greeting
+    brain._opening_greeting = None
+    identity = brain._identity
+    if opening is not None:
+        identity.opening_unheard = None
+        identity.opening_reasked = False
+        if (brain._policy is None and not opening["heard"] and (opening["interrupted"] or opening["failed"])
+                and brain._pending_opening_question() and entry_question(opening["text"])):
+            played = opening["played"]
+            cut_at = brain._opening_cut_at
+            if audio_started_at is not None and cut_at is not None and audio_started_at < cut_at:
+                played = max(0.0, played - (cut_at - audio_started_at))
+            if played < brain._greeting_question_heard_after(opening["text"], opening.get("audio_s")):
+                identity.opening_unheard = opening["text"]
+    if identity.opening_unheard is None:
+        return
+
+    spoken = sum(turn.role == "bot" for turn in brain._recorder.turns)
+    if opening is None:
+        last = brain._last_bot_reply
+        if spoken == identity.opening_spoken:
+            # A rewind removes the unplayed re-ask, restoring the previous bot-turn count.
+            identity.opening_reasked = False
+        elif (identity.opening_reasked or identity.is_identity_ask(last)
+              or entry_question(last) == entry_question(identity.opening_unheard)):
+            identity.opening_unheard = None
+    identity.opening_spoken = spoken
+
 
 async def resume_missing_stt_final(brain) -> bool:
     if brain._pending_missing_stt_generation is None:

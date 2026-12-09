@@ -272,6 +272,7 @@ _R1_WITHOUT_TRACE_SHA256 = "0409e889a8081eec1a187b6679bbf8885c0cae206e0f504b8f89
 
 def _recorded_understanding_turns():
     rows = harness.load_recordings()["cases"] + harness.load_recordings(harness.REASK_RECORDING)["cases"]
+    rows += harness.load_recordings(harness.UNHEARD_RECORDING)["cases"]
     for row in rows:
         expected = row["expected"]
         turns = expected["turns"] if "turns" in expected else [expected]
@@ -291,6 +292,7 @@ def test_recorded_route_owner_agrees_with_every_final_route_reason():
         "context_clarification_return_to_business": "context_clarification_return",
         "workflow_answer_ambiguous": "ambiguous_workflow_answer",
         "entry_reprompt": "entry_fallback",
+        "entry_resume": "entry_fallback",
         "identity_reask_before_entry": "identity_reask_before_entry",
         "identity_explicit_reask": "identity_rule",
     }

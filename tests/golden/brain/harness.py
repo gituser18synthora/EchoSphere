@@ -41,6 +41,7 @@ from tests.unit.test_brain_collection_policy import _WorkflowStub, bot_replies, 
 HERE = Path(__file__).resolve().parent
 RECORDING = HERE / "understanding.json"
 REASK_RECORDING = HERE / "reask_before_entry.json"
+UNHEARD_RECORDING = HERE / "opening_unheard.json"
 EVENTS = frozenset((
     "turn_understanding",
     "deterministic_fast_path", "decision_skipped_deterministic", "identity_rule",
@@ -225,7 +226,8 @@ async def replay_case(case):
         for key, value in case.get("state", {}).items():
             if key == "identity_mode":
                 brain._identity.mode = value
-            elif key in {"reask_before_entry", "entry_reask_used"}:
+            elif key in {"reask_before_entry", "entry_reask_used", "opening_unheard", "opening_reasked",
+                         "opening_spoken"}:
                 setattr(brain._identity, key, value)
             else:
                 setattr(brain, "_" + key, value)
@@ -343,6 +345,9 @@ async def replay_case(case):
                     "state": {
                         **({"entry_reask_used": brain._identity.entry_reask_used}
                            if "reask_before_entry" in case.get("state", {}) else {}),
+                        **({"opening_unheard": brain._identity.opening_unheard,
+                            "opening_reasked": brain._identity.opening_reasked}
+                           if "opening_unheard" in case.get("state", {}) else {}),
                         "caller_turn": normalized(user_turns[0]),
                         "history_tail": brain._history[-brain_module._HISTORY_MAX_TURNS:],
                         "open_turn_text": brain._open_turn.text,

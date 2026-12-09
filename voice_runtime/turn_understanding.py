@@ -206,27 +206,27 @@ class TurnUnderstanding:
         decision, classification, signal = self._reconcile_signal(
             turn, ports, collaborators, decision, classification, orchestrated, trace,
         )
-        (
-            decision, classification, orchestrated, signal, context_clarification_reply,
-        ) = self._resolve_clarification(
+        decision, classification, orchestrated, signal, context_clarification_reply = self._resolve_clarification(
             turn, ports, collaborators, decision, classification, orchestrated, signal, trace,
         )
         decision = self._identity_reask_before_entry(
             decision, orchestrated, ports, collaborators, trace,
         )
-        trace_before = decision
-        decision = collaborators.router.apply_entry_fallback(
-            decision, active_workflow=ports.active_workflow,
-            allow_affirm_entry=not ports.workflow_ever_routed,
+        entry = collaborators.router.apply_entry_fallback(
+            decision, active_workflow=ports.active_workflow, allow_affirm_entry=not ports.workflow_ever_routed,
+            question_unheard=bool(collaborators.identity.opening_unheard),
         )
-        trace.route_change(trace_before, decision, "entry_fallback")
-        trace.add(
-            "entry_fallback", decision.reason == "entry_reprompt", "router",
-            "entry_reprompt" if decision.reason == "entry_reprompt" else "unchanged",
-        )
+        trace.route_change(decision, entry, "entry_fallback")
+        if entry.reason == "entry_resume":
+            trace.add("entry_fallback", True, "router", "entry_resume")
+            classification = orchestrated = None
+            collaborators.identity.opening_reasked = True
+        else:
+            reprompt = entry.reason == "entry_reprompt"
+            trace.add("entry_fallback", reprompt, "router", "entry_reprompt" if reprompt else "unchanged")
         ports.add_event("turn_understanding", **trace.as_event())
         return UnderstandingResult(
-            decision=decision, classification=classification, orchestrated=orchestrated,
+            decision=entry, classification=classification, orchestrated=orchestrated,
             signal=signal, fast_path=fast_path,
             context_clarification_reply=context_clarification_reply, handled=False,
         )

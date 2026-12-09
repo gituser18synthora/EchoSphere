@@ -395,6 +395,7 @@ class TurnRouter:
         *,
         active_workflow: str | None = None,
         allow_affirm_entry: bool = True,
+        question_unheard: bool = False,
     ) -> RouteDecision:
         """Keep an unclear opening reply on its configured pending question.
 
@@ -403,7 +404,19 @@ class TurnRouter:
         explicitly declares ``fallback_behavior=clarify`` opts in. The caller
         of this method speaks the pending opening question with a short
         clarification, without invoking the free-chat system prompt.
+
+        When the caller could not have heard the opening question, ask it
+        again before accepting its confirmation. Every other meaning keeps
+        its route.
         """
+        if (
+            question_unheard and active_workflow is None and allow_affirm_entry
+            and self._affirm_entry is not None and decision.kind == RouteKind.WORKFLOW
+            and decision.action == self._affirm_entry[1]
+            and (decision.signal == "affirm" or decision.intent == self._affirm_entry[0])
+        ):
+            return RouteDecision(kind=RouteKind.CHAT, confidence=decision.confidence,
+                                 reason="entry_resume", signal="affirm")
         if (
             active_workflow is not None
             or not allow_affirm_entry

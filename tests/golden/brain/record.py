@@ -7,7 +7,8 @@ import hashlib
 import json
 
 from tests.golden.brain.cases import cases
-from tests.golden.brain.harness import REASK_RECORDING, RECORDING, replay_case
+from tests.golden.brain.harness import REASK_RECORDING, RECORDING, UNHEARD_RECORDING, replay_case
+from tests.golden.brain.opening_unheard_cases import CASES as UNHEARD_CASES
 from tests.golden.brain.reask_before_entry_cases import CASES as REASK_CASES
 
 
@@ -23,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Compare without writing")
     args = parser.parse_args()
-    for path, inputs in ((RECORDING, cases()), (REASK_RECORDING, REASK_CASES)):
+    for path, inputs in ((RECORDING, cases()), (REASK_RECORDING, REASK_CASES), (UNHEARD_RECORDING, UNHEARD_CASES)):
         document = asyncio.run(recording(inputs))
         encoded = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
         if args.check:
