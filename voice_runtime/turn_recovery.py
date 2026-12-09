@@ -118,3 +118,15 @@ async def maybe_resume_interrupted_reply(brain) -> None:
     await brain._speak_transient(reply)
     if brain._completed_workflow is not None and reply == brain._workflow_farewell_text:
         await brain._close_workflow_completed(brain._completed_workflow)
+
+
+def carry_unheard_reply(brain) -> None:
+    """Keep the previous reply pending when an unfinished caller turn is rewound.
+
+    Each dispatch increments the turn counter. In DEMO call cv_947b100b3d52,
+    three rewinds put the wait beyond the guard's next-turn check, so a later
+    yes advanced the workflow after only 1.28 seconds of its question.
+    """
+    record = brain._unheard_reply
+    if record is not None and record["turn"] == brain._turn_counter - 1:
+        record["turn"] = brain._turn_counter

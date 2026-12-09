@@ -4606,6 +4606,7 @@ class ConversationBrain(FrameProcessor):
         """
         claimed = claimed if claimed is not None else self._claim_open_turn()
         text, record, workflow_turn = claimed
+        turn_recovery.carry_unheard_reply(self)
         audio_start = self._claimed_audio_starts.pop(id(claimed), None)
         snapshot = self._claimed_semantic_snapshots.pop(id(claimed), None)
         if snapshot is not None:
