@@ -362,8 +362,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
-| L6 | TODO (unblocked 2026-12-09: item 10 added, the code so far stays) | — | — |
-| L7 | TODO (handed to Codex 2026-12-09, after L6) | — | — |
+| L6 | CHANGES REQUESTED (one gap: a re-ask rewound after another reply) | — | Claude, 2026-12-09 |
+| L7 | READY FOR REVIEW | — | Codex, 2026-12-09 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1605,7 +1605,10 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
 - **DEMO data** (read-only, since 2026-11-20). 166 greetings were interrupted before their playback fence. In 28 of them the first routed turn was the opening's yes, on a greeting that ends with a question. By the brain's own estimate, 20 to 23 of those greetings had been cut before the question, and 2 to 4 more yes words were spoken before it (the range is the estimate at 20 and at 14 characters a second). 1 to 6 would stand.
 
 **Do.**
-1. **`voice_runtime/identity_confirmation.py`, `IdentityConfirmation.__init__`.** Two attributes with a comment: `opening_unheard: str | None = None` (the rendered opening whose question the caller has not heard) and `opening_reasked = False` (the bot has been told to ask it again).
+1. **`voice_runtime/identity_confirmation.py`, `IdentityConfirmation.__init__`.** Three attributes with a comment:
+   - `opening_unheard: str | None = None`: the rendered opening whose question the caller has not heard.
+   - `opening_reasked = False`: the bot has been told to ask it again.
+   - `opening_last_reply: str | None = None` (added by the review): the bot reply that was last when the caller's previous turn began.
 2. **`voice_runtime/turn_recovery.py`.** A new function `retire_opening_greeting(brain, audio_started_at)`. Import `entry_question` from `shared.orchestration.phrases` at module level. Give it a docstring that states the rule and the two DEMO cases.
    - It takes the opening and sets `brain._opening_greeting = None`, in every case.
    - **An opening was pending** (the first substantive turn). Reset both attributes, then set `opening_unheard = opening["text"]` only when all of these hold:
@@ -1613,10 +1616,12 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
      - the opening is not `heard`, and it is `interrupted` or `failed`;
      - `entry_question(opening["text"])` is not empty;
      - the seconds heard are less than `brain._greeting_question_heard_after(opening["text"], opening.get("audio_s"))`. The seconds heard are `opening["played"]`, reduced by `brain._opening_cut_at - audio_started_at` (never below zero) when both times are known and the speech began before the cut.
-   - **No opening was pending** (a later turn) and `opening_unheard` is set. Compare `brain._last_bot_reply` with it:
-     - equal: nothing was spoken since, so a re-ask that was rewound never played. Set `opening_reasked = False`.
-     - different, and `opening_reasked` is set, or `identity.is_identity_ask(last)`, or `entry_question(last) == entry_question(opening_unheard)`: the question has been asked again. Set `opening_unheard = None`.
+   - **No opening was pending** (a later turn) and `opening_unheard` is set. Take `last = brain._last_bot_reply`:
+     - `last` equals `opening_unheard` or `opening_last_reply`: nothing was spoken since the previous turn, so a re-ask that was rewound never played. Set `opening_reasked = False`.
+     - otherwise, when `opening_reasked` is set, or `identity.is_identity_ask(last)`, or `entry_question(last) == entry_question(opening_unheard)`: the question has been asked again. Set `opening_unheard = None`.
      - otherwise leave both.
+     - Then, in every case, store `opening_last_reply = last`.
+   - **Where `opening_unheard` is set** (the pending branch), also store `opening_last_reply = brain._last_bot_reply` (added by the review, with the `opening_last_reply` comparison above).
 3. **`voice_runtime/brain.py`** (two added lines and one swapped line; no new method).
    - `__init__`: `self._opening_cut_at: float | None = None`, next to `_opening_greeting`.
    - `_interrupt_opening_greeting`: `self._opening_cut_at = time.time()`, after `played` is stored. Do not add a key to the opening dictionary.
@@ -1641,6 +1646,11 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
    - **A spoken re-ask in other words** (make `_pending_opening_question` return another wording): the yes after it enters. The hold happened once.
    - **A re-ask that never played** (set `_last_bot_reply` back to the greeting after the hold): the next yes is held again.
    - **`retire_opening_greeting` by time**, with `_opening_cut_at` at a fixed time and a late cut: no speech start, speech after the cut and speech 0.2 s before it are heard; speech 3 s before it is unheard. Also: a cut over the intro, a failed synthesis, a heard opening, an opening that was not interrupted, and a greeting without a question.
+   - **A re-ask rewound after another reply** (added by the review). Through a real rewind, not by setting `_last_bot_reply`:
+     - Cut at 0.8 s, a first turn that is a question, a reply that does not ask the opening question, and the bot frames that mark that reply as played.
+     - A yes through real frames. Keep its generation open after the re-ask is queued (wrap `_say` so that it waits after the original call), then send `UserStartedSpeakingFrame`: `turn_merged_late_final` is recorded.
+     - The merged turn is held again. The yes after that re-ask enters the workflow.
+     - The same rewind for a yes on the first turn: held again.
    - **A held word, through the turn path** (added with the unblock). Completed audio, a cut at `LATE_CUT_S`, then `_handle_turn` with `_turn_audio_start` set 3 s before now: held, the question is asked, and the next yes enters. This is the Jio call of the record.
    - **Scope.** With a policy, or with a router that has no affirm entry, `opening_unheard` stays None.
    - **`apply_entry_fallback` alone.** Held: the affirm entry, the model's affirm entry, and the confirmation intent without a signal. Not held: `question_unheard` False, `allow_affirm_entry` False, an active workflow, another workflow, a question signal with another intent, a chat decision, and a router without an entry.
@@ -1651,10 +1661,10 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
 10. **A recording for the new trace reason** (added 2026-12-09, see "Step L6: unblock"). Every reason literal of a `trace.add` call must occur in a frozen recording (`test_every_authored_trace_reason_occurs_in_the_recording`). `entry_resume` gets its own recording, the way `reask_before_entry.json` was added for its stage.
    - **`tests/golden/brain/harness.py`** (three additive edits; no existing row changes).
      - `UNHEARD_RECORDING = HERE / "opening_unheard.json"`.
-     - The case-state keys `opening_unheard` and `opening_reasked` are set on `brain._identity`, in the branch that sets `reask_before_entry`.
+     - The case-state keys `opening_unheard`, `opening_reasked` and `opening_last_reply` are set on `brain._identity`, in the branch that sets `reask_before_entry`.
      - When a case's state has `opening_unheard`, the recorded `state` also carries the identity's `opening_unheard` and `opening_reasked` after the turn.
    - **`tests/golden/brain/opening_unheard_cases.py`.** Build the cases with `entry_case(..., enabled=False)` from `reask_before_entry_cases.py`. The base state is `opening_unheard` = a greeting that ends with a question, and `last_bot_reply` = the same greeting. The harness brain has no pending opening, so `retire_opening_greeting` takes its later-turn branch.
-     - **Held:** a leading affirmation; a sample match of the confirmation intent ("haan"); the model's affirm ("I am on the line"); the model's `confirmed` decision; a re-ask that was rewound (`opening_reasked` True while the greeting is still the last reply).
+     - **Held:** a leading affirmation; a sample match of the confirmation intent ("haan"); the model's affirm ("I am on the line"); the model's `confirmed` decision; a re-ask that was rewound (`opening_reasked` True while the greeting is still the last reply); a re-ask that was rewound after another reply (added by the review: `opening_reasked` True, and the last reply and `opening_last_reply` are the same other reply).
      - **Not held:** another meaning (a wrong-number reply); the re-ask was spoken (`opening_reasked` True and the last reply is the question); a reply asked the question (the last reply ends with the greeting's question); after a workflow (`workflow_ever_routed`).
      - No policy case: `retire_opening_greeting` never sets the state for a policy bot.
    - **`tests/golden/brain/record.py`.** A third pair in the loop of `main`. Write the recording with `env/bin/python -m tests.golden.brain.record`. Afterwards `git status` must not list `understanding.json` or `reask_before_entry.json`, and the printed hashes of both must equal those of the handover commit.
@@ -3403,3 +3413,66 @@ The identity question was not played once in this call.
 - **Checked in a prototype on Codex's tree** (outside the repository). 9 cases. `tests/golden/brain`: 687 passed. The whole `tests/golden` folder with the L6 unit file and the ratchet tests: 2,734 passed. The two existing recordings kept their hashes under both selectors. The new case of item 7 passes.
 
 L6 is back to `TODO`. L7 follows it, unchanged.
+
+### Step L6: report 2 (Codex)
+
+**READY FOR REVIEW at unblock base `faf44cc6`.** The held-word test drives `_handle_turn` with an onset three seconds before a late cut. The first yes produces the opening question once and leaves identity unconfirmed. The next yes enters the workflow. The former trace-coverage blocker passes with the new recording.
+
+- **Opening gate and call-path coverage.** The runtime hunks in `shared/orchestration/router.py` and `voice_runtime/{identity_confirmation,turn_recovery,brain,turn_understanding}.py` are the reviewed L6 work from the first report. Item 7 extends `tests/unit/test_opening_answer_before_question.py` to 33 cases.
+- **Frozen trace proof.** Under `tests/golden/brain/`, `opening_unheard_cases.py`, `opening_unheard.json` and `test_opening_unheard.py` add five held and four unaffected cases. The held rows show `entry_resume`, a requested re-ask, and zero workflow and goal-apply calls. `harness.py` exposes the two identity fields only for the new inputs. `record.py` includes the third corpus. The two edits in `test_understanding_trace.py` include it in the reason coverage and attribute the new reason to `entry_fallback`.
+
+| Command or check | Local result before L7 |
+| --- | --- |
+| `env/bin/python -m tests.golden.brain.record` with a temporary write guard that byte-compared the two frozen outputs and allowed only the new recording to be written | 300 understanding, 15 identity re-ask and 9 unheard-opening cases. The new file's SHA-256 was `167820ba8232e476dcc24cd9d765747dd03923e8efddd44f2e6b5d2885ba155f`. |
+| `git show faf44cc6:tests/golden/brain/<file> \| sha256sum`, working-tree `sha256sum`, and `git status --short --` both frozen paths | The recorder, handover and working-tree hashes agreed. `understanding.json` was `912152a250a4acd8a455303601b17525de8016764809d1c0f5fe9ae9a376d62e` and `reask_before_entry.json` was `4ddd96a3506f84a5a292895a9096be11858232d7c3ef243ff08a7c6ab1dd3dca`. Neither file appeared in status. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py tests/golden/brain/{test_opening_unheard,test_understanding_trace}.py` | 77 passed, including the test that blocked the first handover. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${units[@]}" tests/unit/test_{core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents}.py tests/golden` | 3,986 passed, one dependency deprecation warning. The array held all 24 Python files matched by the L6 search, including the ratchet and recovery source reader. This run included the whole golden folder. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | 8/8 byte-identical. Per selector, the three brain files covered 300, 15 and 9 cases. Assembly, reply and dialog covered 200, 134 and 232. |
+| `git diff --stat faf44cc6` before this report, `wc -l voice_runtime/{brain,turn_understanding}.py`, AST method count, `git diff --check` and cached diff | 9 tracked files, 75 insertions and 18 deletions, plus the four untracked files named above. Brain 11,724 lines, understanding 743, 267 direct brain methods and 776 lines in `_handle_turn`. Whitespace and index checks passed. |
+
+### Step L7: report (Codex, after the unblock)
+
+**READY FOR REVIEW.** A caller who gives the go-ahead after a cut now hears the interrupted question once, including after one or three redispatches. A wait after three rewinds keeps the record through to the next one-word yes. A substantive answer still takes its authored workflow branch.
+
+**One logical change, separate from L6.** In `voice_runtime/brain.py`, the L7 hunk is the single call in `_rollback_open_turn` immediately after unpacking `claimed`. In `voice_runtime/turn_recovery.py`, the L7 hunk adds `carry_unheard_reply` at the end of the file. It advances the pending record's turn number only if it belongs to the immediately preceding dispatch. The existing workflow rollback still clears its own invalidated reply. The new `tests/unit/test_unheard_reply_across_rewound_turns.py` uses the in-memory SMS workflow and real start, transcript and stop frames. It waits for understanding to begin before resuming speech and verifies the merge event and the reconstructed user turn. The yes after the wait is placed outside the hold acknowledgement's reply window.
+
+| Command or check | Local result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_unheard_reply_across_rewound_turns.py` | Before the runtime change, 3 failed and 2 passed. The one- and three-rewind answers advanced the workflow, and the three-rewind wait lost the record. After the change all 5 passed, including the zero-rewind and substantive-answer controls. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${units[@]}" tests/unit/test_{core_ratchet,core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents}.py tests/golden` | 3,641 passed, three dependency deprecation warnings. The array held all 22 Python files matched by the L7 search. The combined run also emitted two pending `_silence_watch` task notices. A focused rerun of the new file with `PYTHONASYNCIODEBUG=1` passed all 5 without a pending-task notice. The source of the two notices in the combined run is unverified. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | 8/8 byte-identical after L7. Per selector, 300 understanding, 15 identity re-ask, 9 unheard opening, 200 assembly, 134 reply and 232 dialog cases. |
+| `git diff --stat faf44cc6` immediately before this report and `git diff -U0 faf44cc6 -- voice_runtime/brain.py` | Both steps together had 9 tracked files, 105 insertions and 19 deletions plus 5 untracked files. L7 accounted for one brain line, the 12-line addition in recovery and its own 98-line untracked test file. |
+| `wc -l voice_runtime/{brain,turn_understanding}.py`, AST count, `git diff --check`, cached diff and frozen-recording diff against `faf44cc6` | Brain 11,725 lines, understanding 743. The brain has 267 direct methods and `_handle_turn` spans 776 lines. Whitespace, index and frozen-file checks passed. |
+
+Validation used local calls with synthetic inputs. The separate window where a turn already consumed the record and its repeat was rewound before playback remains outside L7.
+
+### Step L6: review (Claude)
+
+**CHANGES REQUESTED: one gap.** Everything else is accepted as it is.
+
+**The gap.** After a hold, `opening_reasked` ends the hold at the next turn unless the last bot reply is still the greeting. That detects a rewound re-ask only when the greeting was the reply before it.
+- The Haier call of the record had another reply in between: greeting cut, side talk, a context reply, then the yes.
+- When that yes is held and its turn is rewound before the re-ask plays, `_rollback_open_turn` sets `_last_bot_reply` back to the context reply, not to the greeting.
+- The merged turn then sees `opening_reasked` set and a last reply that differs from the greeting. The hold ends, and the yes starts the workflow. The question has still not been played once.
+
+I reproduced this through a real rewind on the handed-over tree: the workflow is entered. That caller's first turn was redispatched seven times, so rewinds are ordinary there.
+
+**The correction** (step text items 1, 2, 7 and 10 are amended).
+- `IdentityConfirmation.opening_last_reply`: the bot reply that was last when the caller's previous turn began.
+- `retire_opening_greeting`, later-turn branch: when the last reply equals `opening_unheard` or `opening_last_reply`, nothing was spoken since the previous turn, so `opening_reasked` is reset and the hold stays. Then `opening_last_reply` is stored. The pending branch stores it where it sets `opening_unheard`.
+- Two unit cases through a real rewind, and one more golden case. The harness sets `opening_last_reply` on the identity.
+- Nothing else changes: not `voice_runtime/brain.py`, not `voice_runtime/turn_understanding.py`, not the router.
+
+**Prototype of the correction** (outside the repository, on the handed-over tree).
+- The two real-rewind cases pass. On the handed-over code, the case with another reply in between fails.
+- `tests/golden/brain` with the L6 and L7 unit files and the ratchet tests: 728 passed.
+- The new recording has 10 cases. The two existing recordings kept their hashes.
+
+**Accepted as handed over.**
+- **Router.** The hold sits before the existing checks and needs all of: the flag, no active workflow, the entry still allowed, a workflow decision on the entry's own action, and an affirm signal or the confirmation intent.
+- **Understanding.** Net zero lines (743). The existing two trace outcomes are unchanged. The held turn carries no classification and no decision.
+- **Brain.** Two added lines and one swapped line for L6: 267 methods, `_handle_turn` at 776 lines.
+- **Unit tests.** 33 cases. On the handover runtime 32 fail and the transfer control passes.
+- **The third recording.** Its 9 rows fail on the handover runtime. The two existing recordings are byte-identical under both selectors.
+
+**L7, read with it.** The code matches its step text: one line in `_rollback_open_turn` and `carry_unheard_reply`. Its tests drive real frames; on the handover runtime 3 fail and the 2 controls pass. I see nothing to change. Its review follows with the full check on the final tree.
