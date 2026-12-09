@@ -362,7 +362,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
-| L6 | TODO (handed to Codex 2026-12-09) | — | — |
+| L6 | TODO (unblocked 2026-12-09: item 10 added, the code so far stays) | — | — |
 | L7 | TODO (handed to Codex 2026-12-09, after L6) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1641,16 +1641,36 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
    - **A spoken re-ask in other words** (make `_pending_opening_question` return another wording): the yes after it enters. The hold happened once.
    - **A re-ask that never played** (set `_last_bot_reply` back to the greeting after the hold): the next yes is held again.
    - **`retire_opening_greeting` by time**, with `_opening_cut_at` at a fixed time and a late cut: no speech start, speech after the cut and speech 0.2 s before it are heard; speech 3 s before it is unheard. Also: a cut over the intro, a failed synthesis, a heard opening, an opening that was not interrupted, and a greeting without a question.
+   - **A held word, through the turn path** (added with the unblock). Completed audio, a cut at `LATE_CUT_S`, then `_handle_turn` with `_turn_audio_start` set 3 s before now: held, the question is asked, and the next yes enters. This is the Jio call of the record.
    - **Scope.** With a policy, or with a router that has no affirm entry, `opening_unheard` stays None.
    - **`apply_entry_fallback` alone.** Held: the affirm entry, the model's affirm entry, and the confirmation intent without a signal. Not held: `question_unheard` False, `allow_affirm_entry` False, an active workflow, another workflow, a question signal with another intent, a chat decision, and a router without an entry.
 
    Claude's prototype of these tests lives outside the repository. Write your own.
-8. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
-9. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. If any recording changes, do not re-record. Report the cases and their first differing lines.
+8. **Existing tests.** None should change, apart from the two edits that item 10 authorizes in `tests/golden/brain/test_understanding_trace.py`. If another one does, set the row to BLOCKED and name it.
+9. **Goldens.** Run the four `--check` commands with `TURN_POLICY` unset and with `TURN_POLICY=shadow`. No existing recording may change: do not re-record one. If one differs, report the cases and their first differing lines. Item 10 adds one new brain recording, which the brain `--check` then also covers.
+10. **A recording for the new trace reason** (added 2026-12-09, see "Step L6: unblock"). Every reason literal of a `trace.add` call must occur in a frozen recording (`test_every_authored_trace_reason_occurs_in_the_recording`). `entry_resume` gets its own recording, the way `reask_before_entry.json` was added for its stage.
+   - **`tests/golden/brain/harness.py`** (three additive edits; no existing row changes).
+     - `UNHEARD_RECORDING = HERE / "opening_unheard.json"`.
+     - The case-state keys `opening_unheard` and `opening_reasked` are set on `brain._identity`, in the branch that sets `reask_before_entry`.
+     - When a case's state has `opening_unheard`, the recorded `state` also carries the identity's `opening_unheard` and `opening_reasked` after the turn.
+   - **`tests/golden/brain/opening_unheard_cases.py`.** Build the cases with `entry_case(..., enabled=False)` from `reask_before_entry_cases.py`. The base state is `opening_unheard` = a greeting that ends with a question, and `last_bot_reply` = the same greeting. The harness brain has no pending opening, so `retire_opening_greeting` takes its later-turn branch.
+     - **Held:** a leading affirmation; a sample match of the confirmation intent ("haan"); the model's affirm ("I am on the line"); the model's `confirmed` decision; a re-ask that was rewound (`opening_reasked` True while the greeting is still the last reply).
+     - **Not held:** another meaning (a wrong-number reply); the re-ask was spoken (`opening_reasked` True and the last reply is the question); a reply asked the question (the last reply ends with the greeting's question); after a workflow (`workflow_ever_routed`).
+     - No policy case: `retire_opening_greeting` never sets the state for a policy bot.
+   - **`tests/golden/brain/record.py`.** A third pair in the loop of `main`. Write the recording with `env/bin/python -m tests.golden.brain.record`. Afterwards `git status` must not list `understanding.json` or `reask_before_entry.json`, and the printed hashes of both must equal those of the handover commit.
+   - **`tests/golden/brain/test_opening_unheard.py`.**
+     - Every case replays to its recorded row, as in `test_reask_before_entry`.
+     - Every held row has the understanding reason `entry_resume`, no workflow call, no `goal_session.apply` call, and `opening_reasked` True.
+     - No other row has that reason.
+   - **`tests/golden/brain/test_understanding_trace.py`**, two authorized edits and nothing else.
+     - `_recorded_understanding_turns` also reads `harness.UNHEARD_RECORDING`.
+     - `fixed_reasons` in `test_recorded_route_owner_agrees_with_every_final_route_reason` gains `"entry_resume": "entry_fallback"`.
+   - **Prototype result** (on Codex's L6 tree, outside the repository): 9 cases; `tests/golden/brain` 687 passed; the brain `--check` identical under both selectors, with the hashes of the two existing recordings unchanged.
 
 **Run and report.**
 - The new file.
 - Every file from `grep -rlE "_opening_greeting|opening_greeting|pickup|entry_resume|entry_reprompt|apply_entry_fallback|affirm_entry|identity_rule|IdentityConfirmation|turn_understanding|turn_recovery" tests/unit`, with `tests/unit/test_core_ratchet.py` and `tests/unit/test_core_purity.py`.
+- The whole `tests/golden` folder with pytest.
 - The eight `--check` runs, `git diff --stat <handover commit>`, and the line counts of `voice_runtime/brain.py` and `voice_runtime/turn_understanding.py`.
 
 **Out of scope, open for the owner.**
@@ -3348,3 +3368,38 @@ The identity question was not played once in this call.
 - Fix both findings through Codex: Step L6 (a yes starts the opening's workflow only after a heard question) and Step L7 (the unheard record follows the caller's turn through rewinds).
 - 6a stays paused.
 - Open for the owner, each needing its own approval: publish the Haier repair on DEMO and on production; align the production Haier turn-detection settings with DEMO; deploy L1 to L7 on production after the DEMO tests.
+
+### Step L6: report (Codex)
+
+**BLOCKED on the existing trace-coverage contract.** Item 5 requires a decided `entry_fallback` stage with reason `entry_resume`. The fast check includes `tests/golden/brain/test_understanding_trace.py::test_every_authored_trace_reason_occurs_in_the_recording`. It compares every authored trace reason with the union of the reasons in `understanding.json` and `reask_before_entry.json`. Its exact result was `missing_from_recording=['entry_resume'], not_authored=[]`. The new synthetic tests exercise that reason. The existing test reads only the two frozen recordings. Items 8 and 9 preserve the existing tests and recordings. Completing the gate requires a reviewer decision on where the new trace proof can count.
+
+**One logical change, left unstaged at handover `0f124c59`.** `voice_runtime/brain.py` records the cut time and passes the turn's speech onset to `voice_runtime/turn_recovery.py::retire_opening_greeting`. The helper tracks the unheard rendered question and its re-ask in the call's `IdentityConfirmation` in `voice_runtime/identity_confirmation.py`. `shared/orchestration/router.py::TurnRouter.apply_entry_fallback` withholds confirmation into the opening workflow when its question was unheard. `voice_runtime/turn_understanding.py::TurnUnderstanding.run` discards that turn's classification and decision before dispatch speaks the question. The new `tests/unit/test_opening_answer_before_question.py` covers speech onset, later answers, a spoken or rewound re-ask, model and router decisions, and the limits of the gate.
+
+| Command or check | Local result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py` | 32 passed. |
+| `rg -l --type py '_opening_greeting\|opening_greeting\|pickup\|entry_resume\|entry_reprompt\|apply_entry_fallback\|affirm_entry\|identity_rule\|IdentityConfirmation\|turn_understanding\|turn_recovery' tests/unit` | 24 Python test files, including the ratchet and recovery delegation. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l6_units[@]}" tests/unit/test_{core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents}.py tests/golden` using the sorted search matches | 3,975 passed, 1 failed. Only the trace-coverage test named above failed. The ratchet and purity checks passed. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for each of `brain`, `assembly`, `reply` and `dialog` | All eight byte-identical. Per selector, 300 understanding cases, 15 identity re-asks, 200 assembly, 134 reply and 232 dialog. |
+| `wc -l voice_runtime/brain.py voice_runtime/turn_understanding.py` and Python AST count | 11,724 and 743 lines respectively. The brain has 267 direct methods. `_handle_turn` occupies 776 lines. |
+| `git diff --stat 0f124c59` before the reports | 6 tracked files, 65 insertions and 15 deletions including the in-progress row. The new 198-line test file is untracked and separate from this count. |
+| `git diff --check`, `git diff --cached --exit-code`, `git diff --exit-code 0f124c59 -- tests/golden` | All exited 0. Validation used local synthetic calls and replay checks. |
+
+### Step L7: report (Codex)
+
+**BLOCKED before implementation.** The board orders L7 after L6. Section 11 rule 3 stops work at the L6 trace-coverage conflict above. L7 has no runtime hunk, test file or validation result in this handover.
+
+### Step L6: unblock (Claude)
+
+**Decision: the new trace reason gets its own frozen recording. Codex was right to stop, and the gap was in the step text.**
+
+- **What I missed.** My prototype run covered `tests/unit` and the four `--check` commands, not the pytest files under `tests/golden`. The line "no existing test changed" in the step text was therefore not checked against `tests/golden/brain/test_understanding_trace.py`.
+- **Why a recording and not another reason.** The coverage test exists so that every trace reason has a frozen example. Reusing `entry_reprompt` for the hold would record a wrong reason. `reask_before_entry.json` is the precedent: a new stage came with its own small recording, and the main recording stayed as it was.
+- **What stays.** The L6 code and `tests/unit/test_opening_answer_before_question.py` of the blocked handover. I read both, and they match items 1 to 7. Keep them.
+- **What is added.**
+  - Item 10: the third brain recording, its cases and its test, and the two authorized edits in the trace test.
+  - Item 7: one more case, a held word through the turn path.
+  - Run and report: the whole `tests/golden` folder with pytest.
+- **Checked in a prototype on Codex's tree** (outside the repository). 9 cases. `tests/golden/brain`: 687 passed. The whole `tests/golden` folder with the L6 unit file and the ratchet tests: 2,734 passed. The two existing recordings kept their hashes under both selectors. The new case of item 7 passes.
+
+L6 is back to `TODO`. L7 follows it, unchanged.
