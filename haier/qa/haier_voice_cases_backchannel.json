@@ -1,0 +1,989 @@
+{
+ "version": 1,
+ "bot_id": "bot_450a4f7b4832",
+ "notes": "Acknowledgements while the bot speaks (plan Step L8, 2026-12-09). Synthetic caller sentences only. The title of each case says what must happen. Timing-sensitive: run one or two calls at a time; a call whose identity answer is misheard, or that hits a local workflow timeout, is rerun.",
+ "payloads": {
+  "customer_refused_visit": {
+   "customer_name": "Rohan",
+   "product_name": "Split AC",
+   "rejection_reason": "customer_refused_visit",
+   "l3_tagging": "installation",
+   "rejection_reason_label": "the visit was declined when our technician called"
+  }
+ },
+ "global_say_none": [],
+ "cases": [
+  {
+   "id": "BC-01",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "one word 'haan' 4 s into the purpose line, then silence -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ।",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-02",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'theek hai' 4 s into the purpose line, then silence -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "ठीक है।",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-03",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'haan ji' 6 s into the purpose line, then silence -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ जी।",
+     "after": "bot_start",
+     "delay": 6.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-04",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "three acknowledgements over one purpose line -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ।",
+     "after": "bot_start",
+     "delay": 2.5,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "say": "अच्छा।",
+     "after": "immediate",
+     "delay": 2.5,
+     "over_line": true
+    },
+    {
+     "say": "ठीक है।",
+     "after": "immediate",
+     "delay": 2.5,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-05",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "English 'Okay.' 4 s into the purpose line -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "Okay.",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-06",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'achha achha' 7 s into the purpose line -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "अच्छा अच्छा।",
+     "after": "bot_start",
+     "delay": 7.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-07",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'nahin nahin' 4 s into the purpose line, then silence -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "नहीं नहीं।",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-08",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'haan sahi hai' 5 s into the purpose line -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ सही है।",
+     "after": "bot_start",
+     "delay": 5.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-09",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'ji haan' about 1.3 s before the question ends -> it is the answer, next question",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "जी हाँ।",
+     "after": "bot_start",
+     "delay": 14.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 10
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-10",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "a question 4 s into the purpose line -> the bot stops and answers",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "एक मिनट, आप कहाँ से बोल रहे हैं?",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 12
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "events_any": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-11",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'ek minute rukiye' 4 s into the purpose line -> the bot stops and waits",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "एक मिनट रुकिए।",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 8
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "events_any": [
+     "barge_in_confirmed"
+    ],
+    "say_none": [
+     "मना किया था"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-12",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'haan ji' after the complete question -> next question",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ जी।"
+    },
+    {
+     "silence": 8
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-13",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "content answer over the last second of the question -> the answer, next question",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ, कॉल आया था।",
+     "after": "bot_start",
+     "delay": 14.3,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 10
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-14",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'haan ji' while the bot answers the caller's own question -> the bot goes on, the waiting question is not answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "आप कौन सी company से बोल रहे हैं?"
+    },
+    {
+     "say": "हाँ जी।",
+     "after": "bot_start",
+     "delay": 1.5,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 12
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 2
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-15",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'theek hai' while the bot answers the caller's own question -> the bot goes on, the waiting question is not answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "आप कौन सी company से बोल रहे हैं?"
+    },
+    {
+     "say": "ठीक है।",
+     "after": "bot_start",
+     "delay": 1.5,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 12
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 2
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-16",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'theek hai' while the bot gives a longer answer to the caller's own question -> the bot goes on, the waiting question is not answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "ये call किस बारे में है, और आप कौन सी company से बोल रही हैं?"
+    },
+    {
+     "say": "ठीक है।",
+     "after": "bot_start",
+     "delay": 1.5,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 12
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 2
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-17",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "English 'Yes.' 4 s into the purpose line -> the bot goes on, nothing is answered",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "Yes.",
+     "after": "bot_start",
+     "delay": 4.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "silence": 16
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "मना किया था"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1
+    },
+    "say_any": [
+     "कोई call आया था"
+    ],
+    "events_none": [
+     "barge_in_confirmed"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-18",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'ji' early inside the second question, the answer right after the question ends -> the answer, the question is not put again",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "जी हाँ।"
+    },
+    {
+     "say": "जी।",
+     "after": "bot_start",
+     "delay": 4.2,
+     "min_line_s": 0.5,
+     "over_line": true
+    },
+    {
+     "say": "हाँ, उस टाइम मना कर दिया था।",
+     "quiet_s": 0.7,
+     "delay": 0.0
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "service की requirement"
+    ],
+    "say_count_max": {
+     "मना किया था": 1
+    },
+    "open_ok": true,
+    "say_none": [
+     "request आगे forward"
+    ]
+   }
+  },
+  {
+   "id": "BC-19",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "'ji' early inside the second question, then silence -> the question is put again once, then the answer is taken",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "जी हाँ।"
+    },
+    {
+     "say": "जी।",
+     "after": "bot_start",
+     "delay": 4.2,
+     "min_line_s": 0.5,
+     "over_line": true
+    },
+    {
+     "silence": 7.5,
+     "after": "immediate"
+    },
+    {
+     "say": "हाँ, उस टाइम मना कर दिया था।"
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "service की requirement"
+    ],
+    "say_count_max": {
+     "मना किया था": 2
+    },
+    "open_ok": true
+   }
+  },
+  {
+   "id": "BC-20",
+   "reason": "customer_refused_visit",
+   "category": "backchannel",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "whole call: acknowledgements over two bot lines, real answers after each question -> re-dispatch, every question once",
+   "patterns": [
+    "BC"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, मैं ही बोल रहा हूँ।"
+    },
+    {
+     "say": "हाँ।",
+     "after": "bot_start",
+     "delay": 3.0,
+     "min_line_s": 2.0,
+     "over_line": true
+    },
+    {
+     "say": "अच्छा।",
+     "after": "immediate",
+     "delay": 3.5,
+     "over_line": true
+    },
+    {
+     "say": "जी हाँ।"
+    },
+    {
+     "say": "जी।",
+     "after": "bot_start",
+     "delay": 0.2,
+     "min_line_s": 0.5,
+     "over_line": true
+    },
+    {
+     "say": "हाँ, उस टाइम मना कर दिया था।"
+    },
+    {
+     "say": "हाँ, अब इंस्टॉलेशन चाहिए।"
+    },
+    {
+     "say": "हाँ, कर दीजिए।"
+    }
+   ],
+   "expect": {
+    "outcome_in": [
+     "redispatch"
+    ],
+    "say_count_max": {
+     "कोई call आया था": 1,
+     "मना किया था": 1
+    },
+    "say_none": [
+     "confirm नहीं कर पाई",
+     "पूरी तरह confirm नहीं हो पाई",
+     "सुन पा रहे"
+    ],
+    "closes_within_s": 18
+   }
+  }
+ ]
+}

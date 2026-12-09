@@ -21,7 +21,10 @@ Options: --only ID[,ID], --repeat N, --cases FILE, --artifacts DIR, --port N
 (local only: a second voice worker started from another code tree).
 
 Turn options: ``after`` ("bot_done" default | "bot_start" | "bot_end" |
-"immediate"; "bot_end" counts ``delay`` from the end of the bot's line,
+"immediate"; "bot_done" takes ``quiet_s``, the bot silence that ends its
+line (1.5 s unless given), and waits out a line the turn before spoke over
+(``over_line``); "bot_start" takes ``min_line_s`` to skip a shorter bot sound
+before the line; "bot_end" counts ``delay`` from the end of the bot's line,
 negative = over its last words, and needs ``min_speech_s``: the seconds of
 bot speech that line has before its last sentence arrives),
 ``delay`` seconds, ``silence`` seconds, ``hangup``, ``noise`` ("babble"),
@@ -313,14 +316,30 @@ async def run_call(env: str, sid: str, turns: list[dict], voice: Voice, case_see
                 after = turn.get("after", "bot_done")
                 delay = float(turn.get("delay", 0.6 if after == "bot_done" else 0.0))
                 if after == "bot_done":
-                    ok = await wait_until(lambda: call.last_bot_start_after(last_caller_end) is not None, BOT_WAIT_S)
+                    # A word said over the bot's line (``over_line`` on the turn
+                    # before) leaves that line still playing: it is the line to
+                    # wait out, no new one starts.
+                    over_line = idx > 0 and turns[idx - 1].get("over_line") and call.bot_speaking()
+                    ok = over_line or await wait_until(lambda: call.last_bot_start_after(last_caller_end) is not None, BOT_WAIT_S)
                     if not ok:
                         call.log.append(f"{call.rel(call.now())} turn{idx}: bot never started after caller")
-                    await wait_until(lambda: (not call.bot_speaking()) and call.now() - call.speech_end() >= QUIET_S, BOT_WAIT_S + 30)
+                    # ``quiet_s``: a caller who answers sooner than the usual
+                    # 1.5 s after the bot's last word (longer than a pause
+                    # between two sentences of one line).
+                    quiet = float(turn.get("quiet_s", QUIET_S))
+                    await wait_until(lambda: (not call.bot_speaking()) and call.now() - call.speech_end() >= quiet, BOT_WAIT_S + 30)
                     await asyncio.sleep(delay)
                 elif after == "bot_start":
-                    ok = await wait_until(lambda: call.last_bot_start_after(last_caller_end) is not None, BOT_WAIT_S)
-                    start = call.last_bot_start_after(last_caller_end) or call.now()
+                    # ``min_line_s``: count from the first bot speech that is at
+                    # least this long, so a short acknowledgement sound played
+                    # ahead of the reply is not taken for the start of the line.
+                    need = float(turn.get("min_line_s", 0.0))
+
+                    def line_start(since=last_caller_end, need=need):
+                        return next((s for s, e in call.bot_segments if s >= since and e - s >= need), None)
+
+                    ok = await wait_until(lambda: line_start() is not None, BOT_WAIT_S)
+                    start = line_start() or call.now()
                     await asyncio.sleep(max(0.0, start + delay - call.now()))
                 elif after == "bot_end":
                     # ``delay`` seconds after the end of the bot speech buffered
