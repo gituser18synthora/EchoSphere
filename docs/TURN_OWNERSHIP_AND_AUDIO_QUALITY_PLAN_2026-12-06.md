@@ -362,8 +362,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
-| L6 | CHANGES REQUESTED (round 2: "nothing was spoken" must not compare texts) | — | Claude, 2026-12-09 |
-| L7 | READY FOR REVIEW | — | Codex, 2026-12-09 |
+| L6 | APPROVED | `4170aba5` | Claude, 2026-12-09 |
+| L7 | APPROVED | `7ee862d9` | Claude, 2026-12-09 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -3523,3 +3523,100 @@ I reproduced this through a real rewind on the handed-over tree: the workflow is
 - Both real-rewind cases still pass.
 - Hello over the intro, then yes: the played replay lets the yes in, the cut replay holds it.
 - `tests/golden/brain` with the L6 and L7 unit files and the ratchet tests: 731 passed. The two existing recordings kept their hashes.
+
+### Step L6: report 4 (Codex)
+
+**READY FOR REVIEW at round 2 handover `86700eb5`.** Both question-only greetings reproduced the defect locally. After a cut at 0.2 s the bot re-asked its question. Even after the playback frames, the next yes failed to enter the workflow. With the correction, each greeting gets one re-ask and the yes following playback enters exactly once. Both real rewinds still hold the merged answer. After a pickup hello, the yes enters when the replay reaches its playback fence and stays held when the replay is cut at 0.5 s.
+
+- **Runtime.** In `voice_runtime/identity_confirmation.py`, `opening_spoken` stores the recorded bot-turn count for this call. In `voice_runtime/turn_recovery.py`, `retire_opening_greeting` counts only while an unheard question is pending. An unchanged count keeps the hold across a rewind. A new bot turn lets the existing re-ask and question checks run even when the words repeat exactly.
+- **Regression evidence.** In `tests/unit/test_opening_answer_before_question.py`, four frame-driven cases cover the two greeting forms and the two replay outcomes. The simulated text-only rewind was removed. Under `tests/golden/brain/`, `harness.py`, `opening_unheard_cases.py`, `test_opening_unheard.py` and `opening_unheard.json` cover 11 cases. The new same-word re-ask row records `intent_workflow` and one workflow call. The six held rows record `entry_resume` and zero workflow calls.
+
+| Command or check | Local result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py -k 'question_only_greeting or after_pickup_hello or real_rewind'` before the runtime correction | Both question-only cases failed at the workflow-entry assertion. The two replay and two real-rewind controls passed. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py` after the correction | 38 passed. |
+| `env/bin/python -m tests.golden.brain.record` with the two frozen paths compare-only for this invocation | Only `opening_unheard.json` was written. Its SHA-256 is `91eb949bc93d76209b267d4b67c67c7c20eb0cfbf897c18651532d8b613dbe87`. The hashes of `understanding.json` and `reask_before_entry.json` matched the handover. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${units[@]}" tests/unit/test_{core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents,unheard_reply_across_rewound_turns}.py tests/golden` | 3,998 passed, one dependency deprecation warning. The array held all 24 Python files from the L6 search, including the ratchet and recovery source reader. The run included the full golden folder and the L7 tests. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | 8/8 byte-identical. Per selector, the brain recordings covered 300, 15 and 11 cases. Assembly, reply and dialog covered 200, 134 and 232. |
+| `git diff --stat 86700eb5` before this report, `wc -l voice_runtime/{brain,turn_understanding}.py`, SHA-256 comparisons, `git diff --check` and cached diff | The cumulative unstaged diff against the plan commit covered 9 tracked files, 96 insertions and 18 deletions, with 5 untracked files outside that stat. Brain has 11,725 lines and understanding 743. Brain, understanding, router, the L7 helper and its test file matched their pre-round bytes. Whitespace and index checks passed. |
+
+### Step L6: review, final (Claude)
+
+**Verdict: APPROVED** (`4170aba5`).
+
+**Code.** It matches the step text as amended by the unblock and the two review rounds.
+- **`retire_opening_greeting`** (`voice_runtime/turn_recovery.py`).
+  - At the first substantive turn it decides "unheard" from the seconds played when the caller's speech began, against the L5 threshold.
+  - On later turns the hold ends once a reply stands on record since the previous turn and the question has been asked again: the bot's own re-ask, an identity question, or a reply that ends on the opening's question.
+  - "A reply stands" is the count of bot turns on record. It is counted only while a question is unheard.
+- **Router.** The hold sits before the existing checks of `apply_entry_fallback` and needs the entry's own workflow action with an affirm signal or the confirmation intent.
+- **Understanding.** 743 lines, net zero. The two existing trace outcomes are unchanged. The held turn carries no classification and no decision.
+- **Brain.** Two added lines and one swapped line: 11,724 lines with L6 alone, 267 methods, `_handle_turn` at 776 lines. No new event and no new event field.
+
+**Tests.**
+- `tests/unit/test_opening_answer_before_question.py` has 38 cases. On the runtime without L6, 37 fail and the transfer control passes.
+- The third brain recording has 11 cases, 6 held and 5 not. All 11 fail on the runtime without L6.
+- The two authorized edits in `tests/golden/brain/test_understanding_trace.py` are the only changes to an existing test.
+
+**What the review changed, and why.**
+- **Unblock.** The new trace reason needed a frozen recording. My prototype run had not included the pytest files under `tests/golden`.
+- **Round 1.** A re-ask rewound after another reply ended the hold.
+- **Round 2.** Comparing reply texts made a greeting that is only its question hold every later yes. That signal was mine, in the step text and again in round 1. The count of bot turns replaces it.
+
+**Behavior after L6**, for a bot whose opening question gates a workflow and that has no collections policy.
+- **A yes before the question was heard** does not start the workflow. The bot asks the opening question once, and the next yes is taken.
+  - This covers a yes over the intro, and a word spoken early that is dispatched after a later cut.
+  - It also covers a yes after side talk, when the reply in between did not ask the question.
+  - It holds whichever rule read the yes: the router's affirmation, a sample of the confirmation intent, or the model.
+- **A yes after the question** is taken at once, as with L5.
+- **Every other meaning** keeps its route: a wrong number, a refusal, a question, a transfer request.
+- **Hello over the intro** still gets the greeting again. A yes after that replay is taken when the replay played, and held when it was cut.
+
+**Open, for the owner.** The out-of-scope notes of the step text stand: a "no" before the question, collections-policy bots, and the question alone as the response.
+
+### Step L7: review (Claude)
+
+**Verdict: APPROVED** (`7ee862d9`).
+
+**Code.** It matches the step text: `carry_unheard_reply` in `voice_runtime/turn_recovery.py`, and one line in `_rollback_open_turn` right after the claimed turn is unpacked.
+- All three callers of `_rollback_open_turn` rewind an open turn, so the record moves only with a real redispatch.
+- A turn that already took the record leaves it gone, or stamped with its own counter for a wait. Neither is moved.
+- A rewound workflow step still clears the record afterwards, as before.
+- The brain has 11,725 lines. `_handle_turn` is untouched.
+
+**Tests.** `tests/unit/test_unheard_reply_across_rewound_turns.py` has 5 cases through real frames. On the runtime without L7, 3 fail and the 2 controls pass.
+
+**Behavior after L7**, for a tenant with the unheard-reply guard on. A go-ahead or a one-word yes after a cut question gets that question again, also when the caller's turn was redispatched before it was understood, and also when a wait request came in between.
+
+**The two pending-task notices** of Codex's combined run are not in the log of my full run. That log does not print the captured output of passing tests, so it does not prove their absence. Codex's focused rerun with asyncio debug showed none, and no test failed on them.
+
+### Full check on the final tree (Claude, 2026-12-09)
+
+Run once on `7ee862d9`, alone on the machine.
+- **Goldens:** 8 of 8 (legacy and `TURN_POLICY=shadow`). The two existing brain recordings and the assembly, reply and dialog recordings are byte-identical. The new brain recording matches under both selectors.
+- **Ordinary phase:** 11,476 passed, 4 skipped, 0 failed. That is L5's 11,422 plus the 54 new cases.
+- **Timing phase:** 194 passed.
+- **Integration:** 11 failed.
+  - 10 are on the known list from the 2026-12-06 base run.
+  - The eleventh is `tests/integration/test_tenant_api_token.py::TestRotationAndRevocation::test_rotate_replaces_and_revokes`. It tests the control plane's API tokens against the local development database. Run alone on the tree without L6 and L7, it passed twice and failed twice. It is flaky and unrelated to these steps.
+- **The L6 commit on its own** (`4170aba5`): the L6 unit file, `tests/golden/brain`, the ratchet and purity tests and the two greeting test files pass (806), and the brain `--check` is identical.
+
+### What the owner can test after L6 and L7 (Claude, 2026-12-09)
+
+Deploy as before: pull on DEMO, then restart `'echosphere-gateway@*'` when no call is active. Keep `TURN_POLICY=shadow`. Call DEMO, not production: production does not have L1 to L7.
+
+**L6, on a bot whose greeting ends with an identity question (Haier, Jio, Zepto MDND).**
+1. **Yes over the intro.** Say "haan" in the first two seconds of the greeting, then stay silent. The bot does not start its business questions. It asks the identity question once. Say "haan" after it: the bot goes on.
+2. **Side talk, then yes.** Interrupt the greeting early with a question such as "kaun bol raha hai?". After the bot's reply, say "haan". If that reply did not ask the identity question, the bot asks it now. Identity is accepted only after that.
+3. **Yes after the question.** Let the greeting finish, or answer as its question ends. The bot accepts it at once and does not repeat the question.
+4. **Wrong number over the intro.** Say "galat number hai" early. The bot handles it as a wrong number, as before.
+
+**L7, on Haier** (its unheard-reply guard is on).
+5. **Cut a question, hesitate, wait, yes.** When the bot starts a workflow question, cut it in its first second with broken words ("ek... ek minute..."), pausing between them. Then say "ek minute rukiye". After the bot's acknowledgement, say "haan". The bot asks the cut question again. It does not move on to the next question.
+
+**Not covered, as noted in the step texts.**
+- A "no" said before the identity question still routes as before.
+- Bots with a collections policy keep their own identity handling.
+- The earlier checks after L2 to L5 are unchanged.
+
+Claude then reads the calls read-only, as before.
