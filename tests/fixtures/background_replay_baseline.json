@@ -157,7 +157,7 @@
     "label": "caller_interruption_candidate",
     "review": "unverified",
     "classification": "unknown",
-    "interrupted": true,
+    "interrupted": false,
     "recorded_interrupted": true,
     "accepted": true
   },
@@ -166,7 +166,7 @@
     "label": "continuous_speech_review",
     "review": "unverified",
     "classification": "unknown",
-    "interrupted": true,
+    "interrupted": false,
     "recorded_interrupted": true,
     "accepted": true
   },

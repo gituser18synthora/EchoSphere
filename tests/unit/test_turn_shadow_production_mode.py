@@ -578,8 +578,8 @@ def test_unsupported_policy_falls_back_to_legacy():
         compare_delivery(legacy, fallback, exclude_events={"turn_policy_admitted", "turn_policy_fallback"})
 
 
-@pytest.mark.parametrize("clip_id", ["incident_later", "overlap_no"])
-def test_tenant_overrides(clip_id, record_property):
+@pytest.mark.parametrize(("clip_id", "interrupts"), [("incident_later", True), ("overlap_no", False)])
+def test_tenant_overrides(clip_id, interrupts, record_property):
     fields = {"barge_in_min_words": 3, "start_secs": 0.8}
     profile = {"mode": "custom", "overrides": {"telephony": {"turn_detection": fields}}}
     with private_clip(clip_id) as (clip, path):
@@ -595,7 +595,7 @@ def test_tenant_overrides(clip_id, record_property):
         metrics = compare(legacy, shadow)
         original = Counter(baseline.audit.accepts)
         changed = Counter(legacy.audit.accepts)
-        check(bool(original), "default interruption during playback")
+        check(bool(original) is interrupts, "default interruption during playback")
         metrics.update(default_accepts=original.total(), appeared=(changed - original).total(),
                        disappeared=(original - changed).total())
         record_property("override_counts", json.dumps(metrics, sort_keys=True))

@@ -103,6 +103,7 @@ from shared.orchestration.delivery import delivery_instructions
 from shared.orchestration.deterministic_answers import (
     ASK_KIND_HUB,
     DeterministicAnswer,
+    acknowledgement_only,
     attention_only as _attention_only_reply,
     closing_reaction,
     contact_check_only as _contact_check_only_reply,
@@ -192,7 +193,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import turn_recovery
+from voice_runtime import overlap_speech, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -555,6 +556,9 @@ _HOLD_ACK_REPLY_WINDOW_S = 8.0
 # Generic answers only: a question, a request, an identifier or a correction
 # says something on its own and is handled exactly as before.
 _UNHEARD_BLOCKED_SIGNALS = frozenset({"affirm", "refusal"})
+# Unheard-reply records that stop a turn for every bot; the barge-in reasons
+# do so with the tenant's guard, or when the turn is only an acknowledgement.
+_UNHEARD_FOR_EVERY_BOT = ("tts_failed", "held_answer_before_question_end")
 # Speech that starts within this long after the caller's previous speech ended
 # is a CONTINUATION of the utterance the pipeline answered too early and merges
 # into it; a later start is a new, separate turn even when the previous
@@ -1377,7 +1381,8 @@ class ConversationBrain(FrameProcessor):
         self._reply_marker = 0
         self._reply_marker_pushed = False
         self._reply_tts_complete = False
-        self._reply_heard = False
+        self._reply_heard = self._reply_reasked = False
+        self._bot_line = overlap_speech.BotLine()
         # When the reply's audio started (monotonic) and, after a barge-in,
         # the cut reply awaiting the router's per-sentence report.
         self._reply_audio_started_at: float | None = None
@@ -2202,6 +2207,7 @@ class ConversationBrain(FrameProcessor):
             await self._discard_held_multiword("stale_new_reply")
         if self._reply_audio_started_at is None:
             self._reply_audio_started_at = time.monotonic()
+        await self._bot_line.audible(self)
         opening = self._opening_greeting
         if opening and opening["marker"] == self._reply_marker and not opening["interrupted"]:
             opening["audio_seen"] = True
@@ -2214,6 +2220,7 @@ class ConversationBrain(FrameProcessor):
     async def _on_bot_stopped_speaking(self, frame: Frame, direction: FrameDirection):
         if not self._backchannel_active:
             self._recorder.add_event("bot_audio_end", audio_end_ts=time.time())
+            self._bot_line.quiet()
         self._bot_speaking = False
         if self._backchannel_active:
             self._end_backchannel_window()
@@ -2264,7 +2271,10 @@ class ConversationBrain(FrameProcessor):
         ):
             if self._drop_filler_only_held_text():
                 return
-            if (
+            settled = overlap_speech.settle_held_acknowledgement(self)
+            if settled == "dropped":
+                return
+            if settled is None and (
                 self._held_segment_guard
                 or _attention_only_reply(" ".join(self._pending_segments))
             ) and self._drop_stale_held_short_text():
@@ -2274,7 +2284,7 @@ class ConversationBrain(FrameProcessor):
             # has heard the reply out. They settled while the bot spoke,
             # so the settled grace applies — the full finalize grace here
             # was pure dead time on every held backchannel.
-            await self._schedule_finalize(self._settled_grace())
+            await self._schedule_finalize(self._settled_grace() + self._bot_line.grace)
         else:
             # The bot fell quiet with nothing in hand: from here the
             # caller's silence is measured.
@@ -2508,6 +2518,7 @@ class ConversationBrain(FrameProcessor):
             started if started is not None and self._pending_newest_final_at - started <= 15.0
             else self._pending_newest_final_at
         )
+        overlap_speech.caller_went_on(self)
         provenance = dict(provenance or self._final_provenance(None))
         provenance["caller_confirmed"] = (
             self._turn_active or self._confirmed_buffer_continuation(provenance)
@@ -2754,7 +2765,8 @@ class ConversationBrain(FrameProcessor):
             return False
         if provenance is not None and self._confirmed_buffer_continuation(provenance):
             return False
-        return len(meaningful_language_words(text)) >= _HELD_MULTIWORD_MIN_WORDS
+        return (len(meaningful_language_words(text)) >= _HELD_MULTIWORD_MIN_WORDS
+                and not acknowledgement_only(text))
 
     async def _hold_multiword_segment(
         self, text: str, provenance: dict | None = None,
@@ -5500,7 +5512,7 @@ class ConversationBrain(FrameProcessor):
         self._reply_text = ""
         self._reply_marker_pushed = False
         self._reply_tts_complete = False
-        self._reply_heard = False
+        self._reply_heard = self._reply_reasked = False
         self._reply_audio_started_at = None
         self._reply_pause_started_at = None
         self._reply_paused_seconds = 0.0
@@ -5508,6 +5520,7 @@ class ConversationBrain(FrameProcessor):
 
     def _note_reply_playback_pause(self, active: bool) -> None:
         """Delivery callback: a provisional output pause is not heard audio."""
+        self._bot_line.hold(active)
         now = time.monotonic()
         if active:
             if self._reply_pause_started_at is None:
@@ -5586,6 +5599,7 @@ class ConversationBrain(FrameProcessor):
         if self._reply_heard or not self._reply_nodes:
             return
         self._reply_heard = True
+        self._reply_reasked = all(node in self._heard_nodes for node in self._reply_nodes)
         for node in self._reply_nodes:
             if node not in self._heard_nodes:
                 self._heard_nodes.append(node)
@@ -5698,12 +5712,9 @@ class ConversationBrain(FrameProcessor):
     ) -> None:
         """Remember a workflow reply the caller could not have heard.
 
-        ``tts_failed`` (no audio was ever produced) applies to every bot; the
-        barge-in reasons only with the tenant's guard enabled.
+        Kept for every bot; ``_take_unheard_reply`` decides whose turn it stops.
         """
         if not nodes or not (text or "").strip():
-            return
-        if reason != "tts_failed" and not self._unheard_reply_guard:
             return
         self._unheard_reply = {
             "nodes": tuple(str(node) for node in nodes), "played": float(played),
@@ -5729,6 +5740,10 @@ class ConversationBrain(FrameProcessor):
             # well is answered on what they said — the call cannot loop.
             or record["nodes"] == self._unheard_repeated
             or not (self._bare_yes_no_turn(text, signal) or self._attention_reaction(text))
+            # A cut reply is on record for every bot; without the tenant's
+            # guard only an acknowledgement is kept from answering it.
+            or not (self._unheard_reply_guard or record["reason"] in _UNHEARD_FOR_EVERY_BOT
+                    or acknowledgement_only(text))
             # A cut identity re-ask: the caller answers the question already heard.
             or (record["reason"] == "early_cut" and not self._attention_reaction(text)
                 and self._identity.asked_before(record["text"]))
@@ -5801,6 +5816,9 @@ class ConversationBrain(FrameProcessor):
             return None
         if self._reply_heard or (
             self._reply_nodes and all(node in self._heard_nodes for node in self._reply_nodes)
+            # ... and the re-ask is all the reply says: under an explanation
+            # spoken before it the word waits for the end of the reply.
+            and overlap_speech.opens_with_its_ask(self._reply_text, request=True)
         ) or (not self._bot_speaking and not self._reply_audio_started):
             return "answer"
         return None

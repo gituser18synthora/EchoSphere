@@ -38,7 +38,7 @@ from shared.orchestration.ask_resolution import (
     ASK_KIND_YES_NO,
     positional_choice,
 )
-from shared.orchestration.router import classify_user_signal, looks_like_question
+from shared.orchestration.router import classify_user_signal, is_bare_hmm, looks_like_question
 from shared.orchestration.spoken_numbers import is_number_word, verbalized_digits
 from shared.orchestration.visit_datetime import (
     extract_day,
@@ -238,6 +238,32 @@ def attention_only(text: str) -> bool:
     if not all(t in plain or t in _ATTENTION_WORDS for t in tokens):
         return False
     return any(t in _ATTENTION_WORDS for t in tokens) or "?" in (text or "")
+
+
+_SENTENCE_BREAK = re.compile("[" + re.escape(_lang.sentence_terminators()) + "]+")
+_ACKNOWLEDGEMENT_MAX_SENTENCES = 4
+
+
+def acknowledgement_only(text: str) -> bool:
+    """Recognize short strings of yes, no, agreement or listening hums,
+    including their polite forms. Questions, contact checks, stop requests
+    and acknowledgements followed by substantive words keep their own meaning."""
+    if not text or any(mark in text for mark in ("?", "？", "؟")):
+        return False
+    parts = [part.strip() for part in _SENTENCE_BREAK.split(text) if part.strip()]
+    return 0 < len(parts) <= _ACKNOWLEDGEMENT_MAX_SENTENCES and all(_one_acknowledgement(p) for p in parts)
+
+
+def _one_acknowledgement(text: str) -> bool:
+    tokens = _reaction_tokens(text)
+    if not tokens or len(tokens) > _REACTION_MAX_WORDS:
+        return False
+    hum = is_bare_hmm(text)
+    if directed_stop_only(text) or (attention_only(text) and not hum):
+        return False
+    if yes_no_polarity(text) is not None or hum:
+        return True
+    return len(tokens) <= 3 and classify_user_signal(text) in (SIGNAL_YES, SIGNAL_NO)
 
 
 def without_stray_fragments(text: str) -> str:

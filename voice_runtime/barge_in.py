@@ -83,7 +83,9 @@ from pipecat.turns.user_start.base_user_turn_start_strategy import (
     BaseUserTurnStartStrategy,
 )
 
-from shared.orchestration.deterministic_answers import attention_only, directed_stop_only
+from shared.orchestration.deterministic_answers import (
+    acknowledgement_only, attention_only, directed_stop_only,
+)
 from shared.orchestration.router import is_bare_hmm
 from voice_runtime.announcements import meaningful_speech_words, strip_recording_announcement
 
@@ -431,6 +433,23 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
             self._non_substantive = True
             self._interim_words = []
             await _call_hook(self._on_contact_check)
+            return ProcessFrameResult.CONTINUE
+        elif (
+            self._bot_speaking
+            and isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame))
+            and acknowledgement_only(frame.text or "")
+            and not _non_substantive_transcript(frame.text or "")
+        ):
+            # "haan", "theek hai", "achha achha", "okay okay": while the bot
+            # talks these are as often "I am listening" as an answer. Neither
+            # their word count nor the time they took to say stops the bot;
+            # only the brain's view that they answer the ask being presented.
+            if isinstance(frame, TranscriptionFrame):
+                why = self._short_final_reason(frame.text or "")
+                if why is not None and not self._background_suspect("short_transcript"):
+                    return await self._confirm(why)
+            self._non_substantive = True
+            self._interim_words = []
             return ProcessFrameResult.CONTINUE
         elif isinstance(frame, InterimTranscriptionFrame):
             if self._bot_speaking:

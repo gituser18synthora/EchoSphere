@@ -413,9 +413,23 @@ async def test_the_repeat_happens_once_so_the_call_cannot_loop(monkeypatch):
 async def test_without_the_tenant_flag_nothing_changes(monkeypatch):
     brain = await _sms_call(monkeypatch, guard=False)
     _cut(brain, 1.37)
-    assert brain._unheard_reply is None
     await brain._handle_turn("नहीं नहीं आई है।")
     assert _said(brain)[-1] == GOODBYE and not _events(brain, "unheard_reply_not_answered")
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "repeat"), [("no", True), ("no more help needed", False)])
+async def test_guard_off_repeats_a_cut_step_once_for_a_plain_acknowledgement(monkeypatch, answer, repeat):
+    brain = await _sms_call(monkeypatch, guard=False)
+    _cut(brain, 0.8)
+    await brain._handle_turn(answer)
+    if repeat:
+        assert _said(brain)[-1] == SMS_STEPS
+        _cut(brain, 0.8)
+        await brain._handle_turn(answer)
+    assert len(_events(brain, "unheard_reply_not_answered")) == int(repeat)
+    assert _said(brain)[-1] == GOODBYE
     await brain.cleanup()
 
 
