@@ -362,7 +362,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
 | L4 | APPROVED | `1e4ba5d3` | Claude, 2026-12-08 |
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
-| L6 | CHANGES REQUESTED (one gap: a re-ask rewound after another reply) | — | Claude, 2026-12-09 |
+| L6 | CHANGES REQUESTED (round 2: "nothing was spoken" must not compare texts) | — | Claude, 2026-12-09 |
 | L7 | READY FOR REVIEW | — | Codex, 2026-12-09 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -1608,7 +1608,7 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
 1. **`voice_runtime/identity_confirmation.py`, `IdentityConfirmation.__init__`.** Three attributes with a comment:
    - `opening_unheard: str | None = None`: the rendered opening whose question the caller has not heard.
    - `opening_reasked = False`: the bot has been told to ask it again.
-   - `opening_last_reply: str | None = None` (added by the review): the bot reply that was last when the caller's previous turn began.
+   - `opening_spoken: int | None = None` (review, round 2; it replaces `opening_last_reply`): the number of bot turns on record when the caller's previous turn began.
 2. **`voice_runtime/turn_recovery.py`.** A new function `retire_opening_greeting(brain, audio_started_at)`. Import `entry_question` from `shared.orchestration.phrases` at module level. Give it a docstring that states the rule and the two DEMO cases.
    - It takes the opening and sets `brain._opening_greeting = None`, in every case.
    - **An opening was pending** (the first substantive turn). Reset both attributes, then set `opening_unheard = opening["text"]` only when all of these hold:
@@ -1616,12 +1616,14 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
      - the opening is not `heard`, and it is `interrupted` or `failed`;
      - `entry_question(opening["text"])` is not empty;
      - the seconds heard are less than `brain._greeting_question_heard_after(opening["text"], opening.get("audio_s"))`. The seconds heard are `opening["played"]`, reduced by `brain._opening_cut_at - audio_started_at` (never below zero) when both times are known and the speech began before the cut.
+   - **`spoken`** (review, round 2): the number of turns in `brain._recorder.turns` whose role is `"bot"`. A rewind and `_supersede_unheard_reply` both delete the record of a reply that never played, so this number goes back with them. Texts are not compared: a re-ask can repeat the words of the reply before it.
    - **No opening was pending** (a later turn) and `opening_unheard` is set. Take `last = brain._last_bot_reply`:
-     - `last` equals `opening_unheard` or `opening_last_reply`: nothing was spoken since the previous turn, so a re-ask that was rewound never played. Set `opening_reasked = False`.
+     - `spoken == opening_spoken`: no reply stands since the previous turn began, so a re-ask that was rewound never played. Set `opening_reasked = False`. Keep a one-line comment that says so.
      - otherwise, when `opening_reasked` is set, or `identity.is_identity_ask(last)`, or `entry_question(last) == entry_question(opening_unheard)`: the question has been asked again. Set `opening_unheard = None`.
      - otherwise leave both.
-     - Then, in every case, store `opening_last_reply = last`.
-   - **Where `opening_unheard` is set** (the pending branch), also store `opening_last_reply = brain._last_bot_reply` (added by the review, with the `opening_last_reply` comparison above).
+     - Then, in every case, store `opening_spoken = spoken`.
+     - `last` is no longer compared with `opening_unheard`.
+   - **Where `opening_unheard` is set** (the pending branch), also store `opening_spoken = spoken`.
 3. **`voice_runtime/brain.py`** (two added lines and one swapped line; no new method).
    - `__init__`: `self._opening_cut_at: float | None = None`, next to `_opening_greeting`.
    - `_interrupt_opening_greeting`: `self._opening_cut_at = time.time()`, after `played` is stored. Do not add a key to the opening dictionary.
@@ -1644,7 +1646,9 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
    - **The reply asked it.** The same, but the reply ends with the opening question: the yes enters, and `opening_unheard` is None.
    - **The model's reading.** The router routes to chat, `_classify_turn` returns an affirm signal without an intent: held (`llm_affirm_entry_workflow` is replaced), identity not confirmed.
    - **A spoken re-ask in other words** (make `_pending_opening_question` return another wording): the yes after it enters. The hold happened once.
-   - **A re-ask that never played** (set `_last_bot_reply` back to the greeting after the hold): the next yes is held again.
+   - **A re-ask that never played**: the two real-rewind cases below. Remove the case that only sets `_last_bot_reply` back to the greeting: it leaves the re-ask on record, which a rewind never does.
+   - **A greeting that is only its question** (review, round 2). Two greetings: a single question that is not an identity question, and a single sentence with a salutation and the identity question. Cut at 0.2 s, then a yes: held, and the question is asked once. After the bot frames that mark the re-ask as played, the next yes enters the workflow.
+   - **Hello over the intro, then yes** (review, round 2). The replayed greeting plays through its fence (`GreetingPlayedFrame`): the yes enters and nothing is held. The replayed greeting is cut at 0.5 s: the yes is held.
    - **`retire_opening_greeting` by time**, with `_opening_cut_at` at a fixed time and a late cut: no speech start, speech after the cut and speech 0.2 s before it are heard; speech 3 s before it is unheard. Also: a cut over the intro, a failed synthesis, a heard opening, an opening that was not interrupted, and a greeting without a question.
    - **A re-ask rewound after another reply** (added by the review). Through a real rewind, not by setting `_last_bot_reply`:
      - Cut at 0.8 s, a first turn that is a question, a reply that does not ask the opening question, and the bot frames that mark that reply as played.
@@ -1661,11 +1665,14 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
 10. **A recording for the new trace reason** (added 2026-12-09, see "Step L6: unblock"). Every reason literal of a `trace.add` call must occur in a frozen recording (`test_every_authored_trace_reason_occurs_in_the_recording`). `entry_resume` gets its own recording, the way `reask_before_entry.json` was added for its stage.
    - **`tests/golden/brain/harness.py`** (three additive edits; no existing row changes).
      - `UNHEARD_RECORDING = HERE / "opening_unheard.json"`.
-     - The case-state keys `opening_unheard`, `opening_reasked` and `opening_last_reply` are set on `brain._identity`, in the branch that sets `reask_before_entry`.
+     - The case-state keys `opening_unheard`, `opening_reasked` and `opening_spoken` are set on `brain._identity`, in the branch that sets `reask_before_entry`.
      - When a case's state has `opening_unheard`, the recorded `state` also carries the identity's `opening_unheard` and `opening_reasked` after the turn.
-   - **`tests/golden/brain/opening_unheard_cases.py`.** Build the cases with `entry_case(..., enabled=False)` from `reask_before_entry_cases.py`. The base state is `opening_unheard` = a greeting that ends with a question, and `last_bot_reply` = the same greeting. The harness brain has no pending opening, so `retire_opening_greeting` takes its later-turn branch.
-     - **Held:** a leading affirmation; a sample match of the confirmation intent ("haan"); the model's affirm ("I am on the line"); the model's `confirmed` decision; a re-ask that was rewound (`opening_reasked` True while the greeting is still the last reply); a re-ask that was rewound after another reply (added by the review: `opening_reasked` True, and the last reply and `opening_last_reply` are the same other reply).
-     - **Not held:** another meaning (a wrong-number reply); the re-ask was spoken (`opening_reasked` True and the last reply is the question); a reply asked the question (the last reply ends with the greeting's question); after a workflow (`workflow_ever_routed`).
+   - **`tests/golden/brain/opening_unheard_cases.py`.** Build the cases with `entry_case(..., enabled=False)` from `reask_before_entry_cases.py`. The base state is `opening_unheard` = a greeting that ends with a question, `last_bot_reply` = the same greeting, and `opening_spoken` = 0. The harness brain has no pending opening and no bot turn on record, so `retire_opening_greeting` takes its later-turn branch and finds that no reply stands since the previous turn. A case in which a reply was spoken since sets `opening_spoken` to None.
+     - **Held:** a leading affirmation; a sample match of the confirmation intent ("haan"); the model's affirm ("I am on the line"); the model's `confirmed` decision; a re-ask that was rewound (`opening_reasked` True while the greeting is still the last reply); a re-ask that was rewound after another reply (`opening_reasked` True, and the last reply is another reply).
+     - **Not held:** another meaning (a wrong-number reply); after a workflow (`workflow_ever_routed`); and three cases with a reply spoken since:
+       - the re-ask was spoken (`opening_reasked` True, the last reply is the question);
+       - the re-ask was spoken in the greeting's own words (`opening_reasked` True, the last reply is still the greeting text);
+       - a reply asked the question (the last reply ends with the greeting's question).
      - No policy case: `retire_opening_greeting` never sets the state for a policy bot.
    - **`tests/golden/brain/record.py`.** A third pair in the loop of `main`. Write the recording with `env/bin/python -m tests.golden.brain.record`. Afterwards `git status` must not list `understanding.json` or `reask_before_entry.json`, and the printed hashes of both must equal those of the handover commit.
    - **`tests/golden/brain/test_opening_unheard.py`.**
@@ -3476,3 +3483,43 @@ I reproduced this through a real rewind on the handed-over tree: the workflow is
 - **The third recording.** Its 9 rows fail on the handover runtime. The two existing recordings are byte-identical under both selectors.
 
 **L7, read with it.** The code matches its step text: one line in `_rollback_open_turn` and `carry_unheard_reply`. Its tests drive real frames; on the handover runtime 3 fail and the 2 controls pass. I see nothing to change. Its review follows with the full check on the final tree.
+
+### Step L6: report 3 (Codex)
+
+**READY FOR REVIEW.** On the working tree handed over at `bfb2710a`, one of the two new frame-driven cases reproduced the defect. When rollback restored an intervening context reply, the merged confirmation entered the workflow. The first-turn control passed. With the correction, both merged turns queue the identity question again. After the bot playback frames for that re-ask, the next yes enters the workflow exactly once.
+
+- **Runtime.** `voice_runtime/identity_confirmation.py` adds the per-call `opening_last_reply`. In `voice_runtime/turn_recovery.py`, `retire_opening_greeting` saves the last bot reply when it first marks the question unheard. On later turns it compares the current reply with both the greeting and the previously saved reply before updating that value. A rewind to the intervening reply therefore keeps the question pending.
+- **Evidence.** `tests/unit/test_opening_answer_before_question.py` adds two cases that pause the generation after the original `_say`, resume caller speech, and verify `turn_merged_late_final`, the restored reply and subsequent dispatch. Under `tests/golden/brain/`, `harness.py` accepts the new identity input and `opening_unheard_cases.py`, `test_opening_unheard.py` and `opening_unheard.json` add one held case. Its recorded outcome is `entry_resume` with zero workflow calls and zero goal applications.
+
+| Command or check | Local result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py -k real_rewind` before the fix | 1 failed (workflow entered after another reply), 1 passed (first-turn control). |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_opening_answer_before_question.py tests/golden/brain/test_opening_unheard.py` | 45 passed, covering 35 unit cases and 10 recorded cases. |
+| `env/bin/python -m tests.golden.brain.record` with the two frozen outputs set to compare-only for this invocation | Only `opening_unheard.json` was written. Its new SHA-256 is `d51dec0941fa9135aff38d387f5b443eb0c7a79b9ad25caafc535192cd1fa80c`. Omitting just the tenth case in memory reproduced the previous nine-case file's hash, `167820ba8232e476dcc24cd9d765747dd03923e8efddd44f2e6b5d2885ba155f`. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${units[@]}" tests/unit/test_{core_purity,pipecat_112_followups,brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents,unheard_reply_across_rewound_turns}.py tests/golden` | 3,994 passed, one dependency deprecation warning. The array held all 24 Python files matched by the L6 search, including the ratchet and recovery source reader. The run covered the full golden folder and the L7 tests. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | 8/8 byte-identical. Per selector the brain recordings covered 300, 15 and 10 cases, and the other suites covered 200, 134 and 232. Both frozen brain files matched their handover SHA-256 values. |
+| `git diff --stat bfb2710a` before this report, `wc -l voice_runtime/{brain,turn_understanding}.py`, before/after SHA-256 checks and index check | Cumulative unstaged work against the plan commit showed 9 tracked files, 92 insertions and 18 deletions, with 5 untracked files outside that stat. Brain has 11,725 lines and understanding 743. The brain, understanding, router, L7 helper and L7 test file matched their pre-round bytes. The index was empty. |
+
+### Step L6: review, round 2 (Claude)
+
+**CHANGES REQUESTED: one correction, caused by the reviewer's design.** Report 3 did what round 1 asked, and its two real-rewind cases are right. The fault is in the signal I specified.
+
+**The fault.** "Nothing was spoken since the previous turn" is decided by comparing reply texts: the last reply equals the greeting (my step text) or the reply stored a turn earlier (my round 1 correction). A re-ask can repeat those words.
+- **A greeting that is only its question.** The re-ask is then the greeting text itself. After a played re-ask the last reply still equals the greeting, so the next yes is held again.
+- **Measured on the handed-over tree.**
+  - A single question that is not an identity question: five more yes answers were all held. Nothing ends it, because the same words are spoken every time.
+  - A single sentence with the identity question: one extra hold. The identity ladder rewords the third ask, and only that ends it.
+- The same holds whenever the pickup path has just spoken the question alone and the re-ask repeats it.
+
+**The correction** (step text items 1, 2, 7 and 10 are amended).
+- Count the bot turns on record instead of comparing texts. A rewind and `_supersede_unheard_reply` delete the record of a reply that never played, so the count goes back exactly then.
+- `IdentityConfirmation.opening_spoken` replaces `opening_last_reply`. `retire_opening_greeting` compares the count, and no longer compares the last reply with the greeting.
+- Tests: the two greetings above; hello over the intro and then yes, with the replay played and with the replay cut; the case that fakes a rewind by setting `_last_bot_reply` goes, since the real-rewind cases cover it.
+- Golden cases: the base state gets `opening_spoken` = 0, the spoken cases set it to None, and one case is added (a re-ask spoken in the greeting's words). 11 cases.
+- Nothing else changes: not `voice_runtime/brain.py`, not `voice_runtime/turn_understanding.py`, not the router, not L7.
+
+**Prototype of the correction** (outside the repository, on the handed-over tree).
+- Both greetings: asked once, and the next yes enters.
+- Both real-rewind cases still pass.
+- Hello over the intro, then yes: the played replay lets the yes in, the cut replay holds it.
+- `tests/golden/brain` with the L6 and L7 unit files and the ratchet tests: 731 passed. The two existing recordings kept their hashes.
