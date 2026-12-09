@@ -364,6 +364,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L5 | APPROVED | `773a8814` | Claude, 2026-12-08 |
 | L6 | APPROVED | `4170aba5` | Claude, 2026-12-09 |
 | L7 | APPROVED | `7ee862d9` | Claude, 2026-12-09 |
+| L8 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1727,6 +1728,146 @@ Three rules turn a yes into the opening's workflow entry: the router's leading a
 - The eight `--check` runs, `git diff --stat <handover commit>` and the brain's line count.
 
 **Out of scope.** A turn that took the record and was rewound before its repeat was audible (a window of one TTS start) still loses it. Restoring it needs the open turn's snapshot, which the dialog goldens record.
+
+### Step L8: text
+
+**Purpose.** Owner request of 2026-12-09: while the bot talks, a caller says "haan", "hmm", "achha", "theek hai", "okay", "yes" or "no" the way a listener does. The runtime takes these words as the next workflow answer and moves on. The owner asks for three outcomes, for every bot and language and at every point of the call:
+- **a listening signal**: the bot goes on and nothing is answered;
+- **a real interruption**: the bot stops and responds, as today;
+- **a valid answer**: accepted once the question has been said, even while some audio is still playing.
+
+No keyword filter and no "ignore speech during TTS": the decision uses what the bot was saying, how far the question had been delivered, when the word was spoken, and what it means.
+
+**What the traces and LOCAL audio show** (read-only; the record with the numbers is at the end of §11).
+- **Three paths take the word today.**
+  - **The arbiter cuts the bot.** `WordConfirmedBargeInStrategy` confirms a transcript of `min_words` words ("theek hai", "haan ji" are two) and, without a transcript, speech longer than `vad_fallback_secs`.
+  - **A held word is dispatched.** A word below the word gate is held while the bot speaks and dispatched when the bot falls quiet, as the answer to the question that reply ended with. The two protections that exist (`_drop_stale_held_short_text` by age, the unheard-reply repeat) run only with the tenant toggles `held_segment_guard` and `unheard_reply_guard`, or for an attention phrase.
+  - **Understanding accepts it.** After the ask was delivered, an acknowledgement is taken as a free-text value. That is a different finding and not part of this step.
+- **Not every such word is a listening signal.** Of 229 acknowledgement-only turns on DEMO that began while a reply was playing (977 calls since 2026-11-20, timing approximate), 72 began inside the answer window of the reply's question and were answers. A rule that ignores these words under bot audio would break them.
+- **The interruption is half of the damage.** Of the 119 that began before the ask, in its first second, or over a reply with no question, 73 cut the bot.
+- **The word does not decide; the time does.** The same "haan" is an answer in the last second of a question and a listening signal eight seconds before it.
+
+**The rule L8 adds** (one rule for every tenant; no new setting).
+- **An acknowledgement** is text that is nothing but acknowledgements: yes, no and okay words, "achha", a listening hum, with or without a form of address, one or a few in a row. A contact check ("hello?"), a stop or wait request, and anything with content are not acknowledgements and keep today's handling.
+- **It never stops the bot by its word count or its duration.** It stops the bot only where the brain already says a bare yes or no answers the ask being presented (`_short_barge_in_context` returns `"answer"`).
+- **It is judged when the bot falls quiet**, by when the caller began to say it:
+  - **The bot's line** is everything the bot says until it falls quiet: one reply, or an answer to the caller's own question followed by the waiting question again.
+  - **The line's ask** is its last question (a sentence that ends in a question mark, with whatever follows it). For a workflow step that waits for an answer without a question mark, it is the closing sentence ("Please confirm with yes or no.").
+  - **Inside the answer window** the acknowledgement is the answer. The window is the second half of the question, at least 1 s and at most 2 s of it, and whatever follows the question. For a closing request it opens half a second before the request, at most 2.5 s before the end: what the request is about has been said by then.
+  - **Earlier inside the question** it is not accepted on its own. The caller has 1.5 s after the line to answer the finished question. What they say then is the answer, and the question is not put again; the same holds for words begun inside the answer window whose transcript arrives after the bot fell quiet. When nothing comes, a workflow step's question is put again, once, through the unheard-reply repeat that exists. When the line is only a question the caller has heard in full before, the answer counts from its first word.
+  - **Before the ask, in the first second of the ask, or over a line that asks nothing,** it is a listening signal: it is dropped, the silence timer is armed, and nothing is answered. Nothing of a question can be answered in its first second; a word begun there acknowledges the sentence before it.
+- **Seconds are playback seconds.** The time the bot's audio was held back while the caller made a sound does not count.
+- **A line in parts.** When a line has more than one text, the bot can fall quiet between them. An acknowledgement that would be kept then waits 0.8 s; if the bot speaks again, the word was said under an earlier part and is dropped.
+- **A cut before any transcript** (the duration fallback) cannot be prevented by this rule. The cut reply is therefore put on record for every tenant, and an acknowledgement as the caller's next turn gets the reply again instead of answering it. For any other text the tenant's `unheard_reply_guard` decides, as today.
+- **Unchanged:** the opening greeting (L5 and L6 own it), identifier dictation, the hearing check, the closing of a completed flow, a line whose text is not on record, every held text that is not an acknowledgement, and both tenant toggles for everything else.
+
+**Facts checked** (Claude ran a prototype of exactly this change outside the repository, and tested it with audio calls on LOCAL):
+- **Ratchet.** `voice_runtime/brain.py` is 11,725 of 11,772 lines; the prototype is 11,741. 267 methods is the ceiling: no new method. `_handle_turn` is at its ceiling and is not touched. `indic_literals` must not grow in any core file: take sentence marks from `shared.orchestration.lang.sentence_terminators()`, as `workflow_engine._SENTENCE_SPLIT` does, and write examples in docstrings and comments only.
+- **Goldens.** `tests/golden/assembly` names `_drop_stale_held_short_text` in `corridor_methods.txt`, `mutation_map.tsv` and `assembly.jsonl`: that method stays where it is and as it is. The assembly log records every brain method that is entered. In the prototype the new rule reads the bot's line before it calls any brain method, and returns at once when no line is on record. The golden cases put no bot text on record, so all four goldens are byte-identical under both selectors.
+- **Reply tracking is per caller turn, not per line.** `_begin_reply_tracking` runs when a turn is dispatched; `_reply_text` is set for a workflow step's reply only; `_last_bot_reply` is the last text queued. An answer to the caller's own question and the waiting question (`pending_question_resumed`) are two texts and, on LOCAL, two stretches of audio with a `BotStoppedSpeakingFrame` between them. Neither `_reply_text` nor `_last_bot_reply` describes such a line. The recorder does: `_record_bot_text` and the generation path both add a bot `TurnRecord` with the wall-clock time, and a rewind deletes the record of a reply that never played.
+- **A provisional barge-in holds the playback** for 0.3 to 0.5 s around each acknowledgement (`barge_in_provisional`, `barge_in_resumed`); the brain is told through `_note_reply_playback_pause`.
+- **`pending.kind` is not reliable while the reply plays** (a hub ask was logged as `free_text`). The rule does not read it, except to log it.
+- **`_take_unheard_reply`** already returns the record only for a bare yes or no or an attention reaction, on the caller's very next turn, once per reply.
+- **Prototype results.**
+  - 90 prototype tests through real frames pass. They stay outside the repository and are run in the review.
+  - On the prototype tree the full unit and golden run has two failures, both expected and named under Tests. The eight `--check` runs are byte-identical and the core ratchet passes.
+  - LOCAL audio, 20 cases on two tenant settings (table in the record at the end of §11): every listening signal left the bot talking and answered nothing, every valid answer was taken, and a question and a wait request still stopped the bot.
+  - The prototype is saved as `/tmp/claude-1000/s/121308348443/scratchpad/proto_bc/final_code.patch` (runtime files only).
+
+**Do.**
+1. **`shared/orchestration/deterministic_answers.py`.** A new public function `acknowledgement_only(text: str) -> bool`, after `attention_only`. Import `is_bare_hmm` from `shared.orchestration.router`.
+   - Split the text at sentence marks. One to four sentences, and every one of them must be a single acknowledgement:
+     - `_reaction_tokens(part)` gives 1 to `_REACTION_MAX_WORDS` tokens;
+     - it is not `directed_stop_only(part)`, and it is not `attention_only(part)` unless `is_bare_hmm(part)`;
+     - `yes_no_polarity(part)` is not None, or `is_bare_hmm(part)`, or it has at most three tokens and `classify_user_signal(part)` is `SIGNAL_YES` or `SIGNAL_NO`.
+   - No new word list. The docstring says what counts and what does not.
+2. **`voice_runtime/barge_in.py`, `WordConfirmedBargeInStrategy.process_frame`.** One new branch, after the contact-check branch (`attention_only`) and before the general `InterimTranscriptionFrame` branch. It applies while `self._bot_speaking`, to an interim or a final whose text is `acknowledgement_only` and not `_non_substantive_transcript`:
+   - a final: `why = self._short_final_reason(text)`; when it is not None and `self._background_suspect("short_transcript")` is false, `return await self._confirm(why)`;
+   - otherwise set `self._non_substantive = True`, clear `self._interim_words`, and return `ProcessFrameResult.CONTINUE`.
+   - A comment states the rule. Nothing else in the strategy changes: content after the acknowledgement in the same breath still confirms by its words, and speech with no transcript still confirms by duration.
+3. **`voice_runtime/overlap_speech.py`** (new; nothing of it goes into the brain). The module docstring states the rule above. Claude's prototype of this module is at `/tmp/claude-1000/s/121308348443/scratchpad/proto_bc/wt/voice_runtime/overlap_speech.py`. You may start from it; you own the result, so read it, question it and test it.
+   - **Constants:** `ANSWER_WINDOW_MIN_S = 1.0`, `ANSWER_WINDOW_MAX_S = 2.0`, `REQUEST_LEAD_S = 0.5`, `REQUEST_WINDOW_MAX_S = 2.5`, `ASK_HEAD_S = 1.0`, `LINE_BREAK_S = 1.5`, `NEXT_PART_WAIT_S = 0.8`, `EARLY_WORD_WAIT_S = 1.5`.
+   - **`opens_with_its_ask(text, *, request=False) -> bool`**: the text's first sentence is its ask (its last question; with `request`, its only sentence).
+   - **`ask_span(text, total_s, *, request=False) -> tuple[float, float] | None`**: `(answer window opens, ask begins)` in seconds before the end; None when the text asks nothing or `total_s` is not positive. A sentence's seconds are its share of the characters.
+     - a question: `window = clamp(0.5 * question, 1.0, 2.0)`; with `tail` the seconds after the question, the result is `(tail + window, tail + max(question, window))`;
+     - a closing request (only with `request`, and only when no sentence ends in a question mark): `(min(2.5, closing + 0.5), closing)`.
+   - **`BotLine`**: what the bot is saying until it falls quiet.
+     - `texts(recorder)`: the bot texts on record whose time is not before the line's own start mark, oldest first.
+     - `async audible(brain)`: the bot's audio starts. A new line begins on the first audio of the call, after more than `LINE_BREAK_S` of quiet, or when `brain._turn_counter` has changed; texts recorded before the bot last fell quiet then belong to the previous line. When the line continues and a held acknowledgement is waiting for the next part (pending segments and a pending finalize), cancel the finalize, drop the word (`reason="acknowledgement_before_ask"`, `next_part=True`) and clear an unheard record that an early word left (reason `held_answer_before_question_end`).
+     - `quiet()`: the bot fell quiet; closes an open hold and resets `grace` and the early-word mark.
+     - `hold(active)`: a provisional hold of the playback begins or ends.
+     - `played(since)`: playback seconds from `since` (monotonic) to now, the holds taken out.
+     - `grace`: seconds the brain adds to the finalize delay: `NEXT_PART_WAIT_S` while a kept word waits for the next part, `EARLY_WORD_WAIT_S` while an early word waits for the caller's answer, else 0.
+   - **`settle_held_acknowledgement(brain) -> str | None`**: `"dropped"`, `"kept"`, or None when the older rules decide.
+     - None, **before any brain method is called**, when nothing is held, no speech time is on record (`_pending_newest_spoken_at`), the line has no text or no start, the call is closing, the flow is completed, an identifier is being captured, or the opening greeting is pending. None also when the held text is not an acknowledgement, or it is a presence answer to a pending hearing check.
+     - The held text is an acknowledgement when `acknowledgement_only(without_stray_fragments(held))` and `brain._bare_yes_no_turn(held, "affirm")` (no digits, none of the ask's own options).
+     - `request` is true when a workflow is active, an ask is pending and the reply has nodes. `span = ask_span(line text, playback seconds of the line, request=request)`; `before_end` is the playback seconds since the word began.
+     - **Answer:** `before_end <= span[0]`, or `before_end <= span[1]` on a line that `opens_with_its_ask` and repeats an ask heard before (`_reply_reasked` once the reply is marked heard, else all reply nodes in `_heard_nodes`). Return `"kept"`.
+     - **Early inside the ask** (`before_end <= span[1] - ASK_HEAD_S`, not an answer):
+       - with `request`: `_note_unheard_reply(brain._reply_nodes, 0.0, "held_answer_before_question_end", pending.question)`, event `stale_held_short_recovered` with `action="repeat_pending_question"`, remember the moment the answer window opened (now minus `span[0]`), set `grace` to `EARLY_WORD_WAIT_S`, return `"kept"`;
+       - no workflow ask pending: return `"kept"` (the model answers, as today);
+       - a workflow ask pending and a reply without nodes (the waiting question said again after an answer): drop, `reason="acknowledgement_early_in_ask"`.
+     - **Otherwise** drop: `reason="acknowledgement_before_ask"` when the line has an ask (this includes the first `ASK_HEAD_S` of the ask), `"acknowledgement_without_ask"` when it has none.
+     - **Kept on a line of more than one text:** the word waits for the next part (`grace`).
+   - **`caller_went_on(brain)`**: more of the caller's words reached the buffer. When an early word's record is pending (`brain._unheard_reply` with reason `held_answer_before_question_end`) and the new words began at or after the moment the answer window opened (`brain._pending_newest_spoken_at`), clear the record and the mark and add the event `stale_held_short_recovered` with `action="answered_after_question"`. The merged turn is then the caller's answer. Words that began earlier leave the record in place. It calls no brain method.
+   - **Drop** means: event `stale_held_short_dropped` (`words`, `reason`, `text` cut to 120 characters, `age_ms`, `max_age_ms`, `ask_ms`, `pending_kind`), `brain._latency.count("stale_held_short_dropped")`, clear the pending segments with their level samples, turn audio, language and `_last_buffered_final`, and arm the silence timer. No new event kind.
+4. **`voice_runtime/brain.py`** (at most 11,746 lines; no new method; `_handle_turn` and `_drop_stale_held_short_text` untouched).
+   - Imports: `overlap_speech` beside `turn_recovery`; `acknowledgement_only` from `deterministic_answers`.
+   - `__init__`: `self._reply_heard = self._reply_reasked = False` and `self._bot_line = overlap_speech.BotLine()`. `_begin_reply_tracking` resets `_reply_reasked` with `_reply_heard`.
+   - `_mark_reply_heard`: before the loop that appends, `self._reply_reasked = all(node in self._heard_nodes for node in self._reply_nodes)`.
+   - `_on_bot_started_speaking`: `await self._bot_line.audible(self)` after `_reply_audio_started_at` is set. Not on the backchannel early return.
+   - `_on_bot_stopped_speaking`: `self._bot_line.quiet()` under the existing `if not self._backchannel_active:`. In the held-text block, after `_drop_filler_only_held_text()`:
+     - `settled = overlap_speech.settle_held_acknowledgement(self)`;
+     - return when `settled == "dropped"`;
+     - the existing guard-or-attention condition with `_drop_stale_held_short_text()` runs only when `settled is None`;
+     - the finalize delay becomes `self._settled_grace() + self._bot_line.grace`.
+   - `_note_reply_playback_pause`: `self._bot_line.hold(active)`.
+   - `_append_segment`: `overlap_speech.caller_went_on(self)` right after `_pending_newest_spoken_at` is set.
+   - `_should_hold_multiword`: an acknowledgement is never held as multi-word speech (`and not acknowledgement_only(text)`).
+   - `_short_barge_in_context`: the "all reply nodes heard" condition also needs `overlap_speech.opens_with_its_ask(self._reply_text, request=True)`. Under an explanation spoken before the repeated question, the word waits for the end of the line.
+   - `_note_unheard_reply`: remove the tenant gate (the record is kept for every bot); correct the docstring.
+   - `_take_unheard_reply`: one more reason to return None: the tenant's guard is off, the record's reason is neither `tts_failed` nor `held_answer_before_question_end`, and the text is not `acknowledgement_only`. Put the two reasons in a module constant.
+5. **The audio test tool is already in the repository** (Claude's handover commit): the turn options `min_line_s`, `over_line` and `quiet_s` in `haier/qa/run_voice_cases.py`, and the cases in `haier/qa/haier_voice_cases_backchannel.json` (synthetic caller sentences only). Do not change either file.
+6. **Nothing else.** No new setting, no new event kind, no change to the shadow policy, to `_held_answer_window`, or to any tenant configuration.
+
+**Tests.**
+- **New file `tests/unit/test_acknowledgement_overlap.py`** (write your own; Claude's prototype tests stay outside the repository and are run in the review). Through real frames, on the fixtures of `tests/unit/test_held_segment_guard.py` (`make_brain`, `say`, `kinds`) and `tests/unit/test_brain_turn_taking.py` (`settle_turn`, `stub_turn_handler`). Put the bot's line on record with a bot `TurnRecord`, then `BotStartedSpeakingFrame`. Cover, with the tenant guards off and on where it applies:
+  - `acknowledgement_only`: yes, no, okay, "achha", a hum, with a form of address, repeated, several sentences, in Hindi, English, Tamil and Malayalam; and what it must refuse: a contact check, a stop request, a question mark, content after the word, five sentences, an empty text;
+  - before the ask: dropped, nothing dispatched, no unheard record;
+  - in the answer window: dispatched as the answer;
+  - early inside a workflow question: not dispatched at once (`grace` is 1.5 s), the unheard record and `stale_held_short_recovered` are there; after the wait it is dispatched with the record;
+  - the caller answers after the question ended (a yes, and a content answer): the record is gone, `action="answered_after_question"`, one merged turn is dispatched;
+  - a transcript that arrives after the bot fell quiet counts by when its words began: inside the answer window the record goes, earlier it stays;
+  - the first second of the ask: dropped as before the ask, no record;
+  - a line that asks nothing: dropped;
+  - a question heard before, alone on its line: the answer from its first word; the same question after an explanation: dropped before the ask;
+  - a closing request without a question mark: in and out of its window;
+  - several acknowledgements in a row;
+  - a line in two texts: before the ask and early in the ask are dropped; kept at the end of the first part and dropped when the bot speaks again (an early word's record goes with it); in the window it is dispatched after the wait;
+  - playback seconds: a hold between the word and the end is taken out;
+  - a new line after a caller turn does not carry the previous line's texts;
+  - a line that is not on record: the older rules decide, for guard off and on;
+  - `ask_span` and `opens_with_its_ask` on their own.
+- **New file `tests/unit/test_barge_in_acknowledgements.py`**: an acknowledgement interim and final do not stop the bot by word count or by duration, in four languages; with the answer context they stop it; under `require_transcript` nothing changes; content alone, and content after an acknowledgement in the same breath, still stop it; speech with no transcript still stops it by duration; a new speech episode is judged afresh.
+- **`tests/unit/test_midday_call_review_runtime.py`**: add a test that, with the tenant guard off, an acknowledgement after a cut reply repeats the reply once, and a content turn after the same cut is answered as today.
+- **Existing tests that may change** (name each one in the report):
+  - `tests/unit/test_midday_call_review_runtime.py::test_without_the_tenant_flag_nothing_changes`: remove `assert brain._unheard_reply is None`. The record is now kept; the rest of the test stands.
+  - `tests/fixtures/background_replay_baseline.json`, row `overlap_no`: `"interrupted": true` becomes `false`. The clip is a doubled "no" said 1.5 s into a question (DEMO call `cv_434cd7562fba`, see the record). It is an acknowledgement for this rule, and two words no longer stop the bot by their count. `tests/unit/test_background_opt_in.py::test_all_new_flags_off_reproduce_the_frozen_pre_fix_baseline` reads this file. No other row changes.
+  - If any other existing test fails, set the row to BLOCKED and name it.
+- **Goldens.** The eight `--check` runs must be byte-identical. If one differs, set the row to BLOCKED and say which case.
+
+**Run and report.**
+- The new files, and every file from `grep -rlE "stale_held_short|_pending_segments|unheard_reply|_short_barge_in_context|WordConfirmedBargeInStrategy|attention_only|yes_no_polarity|_bot_stopped|held_segment" tests/unit`, with `tests/unit/test_core_ratchet.py` and `pytest tests/golden`.
+- The eight `--check` runs, `git diff --stat HEAD` (you do not commit, so HEAD is the handover commit), and the brain's line count.
+- You cannot place calls. Claude runs the audio cases on LOCAL in the review.
+
+**Out of scope** (reported to the owner as open points).
+- An acknowledgement taken as the value of a free-text or date ask after the ask was delivered (understanding).
+- A tenant that confirms an interruption by duration alone (no required transcript, no provisional hold): the bot is still cut before any text exists. This step makes that cut harmless (the reply is said again, nothing is answered); it does not prevent it.
+- "samajh gaya", "I see", "got it", "uh huh" and the polite Tamil forms of yes and okay are in no word category today, and languages without a language pack have no lexicon at all. A listening-words category in the language packs is a follow-up step.
+- Held text that speech-to-text turned into content stays with the tenant's `held_segment_guard`.
+- A reply cut inside its closing question by the duration fallback is still counted as heard.
+- The delivery evidence of Step 6a (which sentence reached the caller) would replace the character-share estimate used here.
 
 ### Step 0: report (Codex)
 
@@ -3620,3 +3761,94 @@ Deploy as before: pull on DEMO, then restart `'echosphere-gateway@*'` when no ca
 - The earlier checks after L2 to L5 are unchanged.
 
 Claude then reads the calls read-only, as before.
+
+### Acknowledgements while the bot speaks: traces, design and LOCAL audio (owner request of 2026-12-09; record by Claude)
+
+**The request.** While the bot talks, a caller says "haan", "hmm", "yes", "no", "okay", "achha" or "theek hai" the way a listener does. The bot takes the word as the next workflow input and moves on. The owner asks the shared runtime to tell three things apart, for the whole call and for every language and bot:
+- **a listening signal:** the bot goes on and the workflow does not advance;
+- **a real interruption:** the bot stops and responds;
+- **a valid answer:** accepted once the question has been communicated, even while some audio is still playing.
+
+The owner rules out a keyword filter and ignoring speech during TTS, asks for the code and traces to be read independently and the assumptions challenged, and asks for audio calls on LOCAL before any deployment. Step L8 is the result. Nothing was changed on DEMO or production.
+
+**How the word is consumed today** (code as of `ed624771`).
+1. **The arbiter cuts the bot.** `WordConfirmedBargeInStrategy` confirms an interruption on a transcript of `min_words` words; "theek hai" and "haan ji" are two. Without a transcript, sustained speech confirms it after the tenant's fallback time, unless the tenant requires a transcript.
+2. **A held word is dispatched.** A word below the word gate is held while the bot speaks. When the bot falls quiet it is dispatched as the caller's turn, and it answers the question that reply ended with, however early it was said.
+3. **Understanding accepts it.** After a question was delivered, an acknowledgement can be taken as a free-text or date value. This is a separate finding and is not part of L8.
+
+The protections that exist are tenant settings. Of the three bots checked on DEMO (Haier, Wordline, Zepto MDND) only Haier has them on: `held_segment_guard` drops a held short word by its age, `unheard_reply_guard` repeats a reply that was cut early. Both act after the fact. The second repeats the whole reply.
+
+**DEMO, read-only** (977 calls and 5,367 caller turns since 2026-11-20; counts only). About 1,110 caller turns are nothing but acknowledgement words. 229 of them began while a reply was playing. Placed by the rule of Step L8:
+
+| Where the word began | Turns | The bot was cut | The bot's next line was a new step |
+| --- | --- | --- | --- |
+| Before the ask of the reply | 65 | 43 | 50 |
+| In the first second of the ask | 26 | 11 | 20 |
+| Over a reply that asks nothing | 28 | 19 | 6 |
+| Early inside the ask | 22 | 9 | 20 |
+| Inside the answer window | 72 | 23 | 60 |
+| Over the opening greeting (L5 and L6 own it) | 16 | 11 | 15 |
+
+- **119 were listening signals** by this rule (the first three rows). 73 of them cut the bot, and after 76 the bot went on to a new step.
+- **72 were answers.** A rule that ignores these words under bot audio would have broken them.
+- **22 cannot be told** from the word and its time: said inside the question, before its second half.
+- **The numbers are estimates.** A reply's audio start comes from `turn_timing`, the speaking rate from that call's own uncut replies, and a sentence's position from its share of the text.
+
+**One call shows the whole chain** (`cv_434cd7562fba`, Haier, 2026-11-06; its second moment is the replay clip `overlap_no`).
+- The caller said three one-word acknowledgements during the 16 s purpose line, the last one ten seconds before its end. They were held and dispatched at the end as one turn, taken as "yes" to the question the line ended with. The bot moved on.
+- 1.5 s into the next question the caller objected with a doubled "no". Two words cut the bot, and "no" was applied to a question of which 1.5 s had played.
+- With L8 the three words are listening signals, the bot waits for an answer to its first question, and there is nothing to object to.
+
+**The owner's assumptions, checked.**
+- **"These words are backchannels."** About half are. A third are answers (72 of 213 outside the greeting), and for 22 nobody can tell. The word does not decide; the time it was said does.
+- **"The bot consumes them as the next input."** Yes. In addition the bot stops talking: 73 of the 119 listening signals cut it. The interruption is half of the damage.
+- **"It happens beyond the introduction."** Yes: 213 of the 229 are after the greeting, at every step, on 17 bots.
+- **Not in the request:** the word is not always lost when it is ignored. In the answer window an acknowledgement must stay an answer, or every caller who answers as the question ends is asked twice.
+
+**Design options.**
+- **A word list, or no listening while the bot speaks.** Ruled out by the owner, and by the 72 answers.
+- **A model call per overlapping word.** The word carries no signal to classify, and what decides (how much of the ask had played) is not in the text. It would add latency to every acknowledgement.
+- **The turn-ownership port (Step 6a).** It would own the decision with delivery evidence per sentence. It is paused by the owner; the 6a3 note shows why it does not fit the brain today.
+- **Chosen: one timing rule in the legacy path**, for every tenant, in a module of its own (`voice_runtime/overlap_speech.py`), with two small hooks: the arbiter no longer confirms an acknowledgement by its word count or duration, and the brain judges a held acknowledgement when the bot falls quiet, against the ask of the bot's line. Delivery evidence can later replace the character-share estimate without changing the rule.
+
+**The rule** is in the Step L8 text. In short, by when the caller began the word:
+- before the ask, in its first second, or over a line that asks nothing: a listening signal, dropped, the bot has gone on;
+- inside the answer window (the second half of the question, 1 to 2 s; from half a second before a closing request): the answer;
+- earlier inside the question: the caller has 1.5 s to answer the finished question; if nothing comes, the question is put again once;
+- a question, a stop or wait request, a contact check and anything with content: handled as before.
+
+**LOCAL audio** (2026-12-09). Haier bot `bot_450a4f7b4832`, a synthetic caller voice through the real pipeline (Sarvam STT, the arbiter, the brain, TTS), `haier/qa/run_voice_cases.py` against side workers on spare ports. "Haier" is the tenant's own setting (both guards on, a transcript required); "default" is what every other tenant has (both guards off). "Before" is `ed624771`. "After" is Claude's prototype of Step L8; the reviewed tree is run again in the review.
+
+| Case | The caller | Before, Haier | Before, default | After, both settings |
+| --- | --- | --- | --- | --- |
+| BC-01 | "haan" 4 s into the purpose line | not cut; the whole line is said again | taken as yes; next question | not cut; dropped; the question is asked once |
+| BC-02 | "theek hai", same place | cut; the line is said again | cut; taken as yes; next question | not cut; dropped |
+| BC-03 | "haan ji" 6 s into the line | cut; the line is said again | cut; taken as yes; next question | not cut; dropped |
+| BC-04 | three acknowledgements over the line | cut; the line is said again | cut; one taken as an answer; the question again | not cut; dropped (Haier). Default: two of the words were transcribed as content, the older rule asked the first question again; not advanced |
+| BC-05 | "Okay." 4 s into the line | not cut; nothing answered | taken as yes in 1 of 2 calls | not cut; nothing answered |
+| BC-06 | "achha achha" 7 s into the line | cut; the line is said again | not cut; nothing answered | not cut; dropped |
+| BC-07 | "nahin nahin" 4 s into the line | cut; the line is said again | "no" applied to the question not yet asked | not cut; dropped |
+| BC-08 | "haan sahi hai" 5 s into the line | cut; the line is said again | cut; taken as yes; next question | not cut; dropped |
+| BC-09 | "ji haan" 1.3 s before the question ends | the answer; the last second is cut | the same | the answer; not cut |
+| BC-10 | a question 4 s into the line | the bot stops and answers | the same | the same |
+| BC-11 | "ek minute rukiye" 4 s into the line | the bot stops and waits | the same | the same |
+| BC-12 | "haan ji" after the question | the answer | the answer | the answer |
+| BC-13 | a content answer over the last second | the answer | the answer | the answer |
+| BC-14 | "haan ji" while the bot answers the caller's own question | cut; taken as yes to the waiting question | the same | not cut; dropped; the waiting question is asked and not answered |
+| BC-15 | "theek hai", same place | the same as BC-14 | the same | the same as BC-14 |
+| BC-16 | "theek hai" under a longer answer | the same as BC-14 | the same | the same as BC-14 |
+| BC-17 | "Yes." 4 s into the line | not cut; the whole line is said again | taken as yes; next question | not cut; dropped |
+| BC-18 | "ji" early inside the second question, the answer right after it | the whole reply is said again at once, while the caller is answering (1 of 2 calls) | "ji" taken as yes; the caller's answer goes to the next question | the caller's answer is taken; the question is said once (4 of 4 on the final prototype) |
+| BC-19 | "ji" early inside the second question, then silence | the question is said again at once | "ji" taken as yes; next question | after 1.5 s the question is said again, once; the answer is then taken |
+| BC-20 | a whole call: three acknowledgements over two lines, a real answer after each question | completes, two questions said twice (2 of 2) | completes, the first question said twice (2 of 2) | completes with every question said once (2 of 2 on each setting) |
+
+- **Calls that do not count** were rerun: the synthetic voice is sometimes misheard (the identity answer as a denial, an answer as a question), and LOCAL alone has a workflow timeout after a rewound identity turn (0 in DEMO's logs since 2026-12-06).
+- **A duration fallback without a transcript** (a tenant with `barge_in_require_transcript` off and no provisional hold; tested at 0.4 s): the bot is still cut before any text exists. Before: the bot is cut and the acknowledgement is taken as "yes" (3 of 3 calls; 2 cut by duration, 1 by its two words). After: 1 of the 3 is not cut and is dropped as a listening signal; 2 are cut by duration, the cut reply is said again once and nothing is answered. On DEMO the effective fallbacks are 0.8 to 1.0 s, or a transcript is required.
+
+**Limits and open points** (for the owner).
+- **Words the vocabulary does not have:** "samajh gaya", "I see", "got it", "uh huh", the polite Tamil forms of yes and okay. They are handled as content, as today. A listening-words category in the language packs is a follow-up step.
+- **Languages without a language pack.** The shared yes, no and okay lexicon exists for English, Hindi, Tamil and Malayalam. Acknowledgements in any other language are not recognised, and those calls behave as today.
+- **A doubled "no" during an explanation no longer stops the bot by itself.** With content after it ("no no, I did not refuse") it stops the bot as before. The frozen replay baseline changes in one row for this (`overlap_no`).
+- **Speech-to-text can turn an acknowledgement into content** ("achha" as a fragment or a number). Such text is not an acknowledgement for the rule; the tenant's `held_segment_guard` still decides. Turning that guard on for every tenant is a settings decision.
+- **The ask's position is estimated** from the text. A latency filler before the reply lengthens the line by up to about 2 s.
+- **An acknowledgement taken as a free-text value** after the ask was delivered is a matter for understanding, not for this step.
