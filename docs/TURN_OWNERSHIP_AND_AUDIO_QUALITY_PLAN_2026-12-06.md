@@ -365,6 +365,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L6 | APPROVED | `4170aba5` | Claude, 2026-12-09 |
 | L7 | APPROVED | `7ee862d9` | Claude, 2026-12-09 |
 | L8 | APPROVED | `3a8a879b` | Claude, 2026-12-09 |
+| L9 | TODO | — | — |
+| L10 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1873,6 +1875,98 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - Held text that speech-to-text turned into content stays with the tenant's `held_segment_guard`.
 - A reply cut inside its closing question by the duration fallback is still counted as heard.
 - The delivery evidence of Step 6a (which sentence reached the caller) would replace the character-share estimate used here.
+
+### Step L9: text
+
+**Purpose.** In the DEMO call `cv_bb1873f32d19` (2026-12-10, record at the end of §11) the bot never spoke its purpose line. It went from the identity question straight to the short form of the first business question.
+- **Trace.** The caller's yes to the identity question is dispatched at 21.15 s (`identity_rule`). At 21.25 s new speech cancels that turn: `unheard_reply_superseded` with a gap of 4.72 s, `generation_cancelled` with `superseded_by_new_turn`. There is no `workflow_identity_accepted` and no `workflow_timing` for the turn, so the brain never received the engine's result. The caller's next word is dispatched at 21.73 s. At 22.95 s the bot speaks the clarify wording of the first question (`n_intro_unit_ok_clarify`).
+- **Cause.** `_on_user_started_speaking` merges a workflow turn that has not committed, whatever the gap, only when `self._active_workflow is not None`. A turn that ENTERS a workflow has `_active_workflow` None until the engine returns. Such a turn is superseded ("the previous turn stands"). But its engine call was in flight, and a checkpointer on the network had already written some or all of its steps. The flow then waits at its first question, the brain knows neither the reply nor the active workflow, and the caller's next words answer a question nobody spoke.
+- **L9.** A turn whose engine call has started and not returned is merged, with or without an active workflow.
+
+**Facts checked in the code** (prototype outside the repository):
+- `_handle_workflow` sets `_open_turn.workflow = (workflow_name, self._active_workflow, text)` just before `handle_turn_detailed`, and `_open_turn.workflow_committed = True` on the line after it returns, with no await between the two.
+- `_rollback_open_turn` already rewinds the engine for the claimed workflow turn (`rollback_last_turn`) and restores `_active_workflow` to the value before the turn, which is None for an entry turn.
+- **LOCAL reproduction** with the real engine and the Haier flow, checkpoint writes delayed by 15 ms: a cancel 60 to 80 ms into the entry turn leaves the thread at the first question, and the next word gets that question's short form. `rollback_last_turn` followed by one merged turn gives the full purpose line for every cancel point from 0 to 400 ms.
+- **One golden case records today's behaviour for exactly this state:** `long_pause_workflow_uncommitted` in the assembly recording (the open turn has a workflow, it has not committed, no workflow is active, the gap is 5 s). It changes from `unheard_reply_superseded` to the merge. No other case of the four recordings changes.
+- **One test helper models a state the code never produces.** `dispatch_and_finish` in `tests/unit/test_brain_unheard_reply.py` plays a workflow turn whose generation has finished, and leaves `workflow_committed` False. With that corrected, `test_long_gap_before_queued_unheard_reply_is_a_new_turn` passes unchanged.
+- **Prototype results.** 4 new tests through real frames and the real engine: 2 fail on the current code, and all pass with the change. With L10 applied as well: 6,196 tests of the related selection passed, and the 8 golden checks passed after the one case was recorded again. The brain's line count does not change.
+
+**Do.**
+1. **`voice_runtime/brain.py`, `_on_user_started_speaking`.** Two lines change. No new method, and `_handle_turn` is untouched.
+   - In `uncommitted_workflow_turn`, replace `and self._active_workflow is not None` by `and (self._active_workflow is not None or self._open_turn.workflow is not None)`.
+   - In the `unheard_turn_merged_uncommitted` event, replace `workflow=self._active_workflow` by `workflow=self._active_workflow or self._open_turn.workflow[0]`.
+   - Extend the comment above the condition by two sentences: the entry turn, and this DEMO call.
+2. **`tests/unit/test_brain_unheard_reply.py`, `dispatch_and_finish`.** This step allows one added line in this existing helper: after `brain._open_turn.workflow = ("wf_x", "wf_x", text)` set `brain._open_turn.workflow_committed = True`, with a comment that the engine has returned. No other existing test changes. If one does, set the row to BLOCKED and name it.
+3. **Tests.** Add `tests/unit/test_workflow_entry_turn_cancelled.py`. Use the real engine with a `MemorySaver`, the way `_sms_call` in `tests/unit/test_midday_call_review_runtime.py` builds it, and `make_brain` and `transcript` from `tests/unit/test_brain_workflow_routing.py`.
+   - **The flow:** a start node, a message node (the purpose), an ask whose entity is a number (so a yes cannot answer it), and an end node. One intent with yes samples routes to the flow. `_active_workflow` stays None.
+   - **A deterministic cancel.** Do not cancel by a sleep: the test is then flaky. Wrap the saver's `aput`: on its N-th call set an event, then sleep 0.2 s before the real write. The test waits for the event, sets `_last_vad_stopped_at` 4.7 s back, and sends the next utterance through `UserStartedSpeakingFrame`, a final and `UserStoppedSpeakingFrame`.
+   - **Cancelled in flight** (N = 1 and N = 2): `unheard_turn_merged_uncommitted` names the flow, there is no `unheard_reply_superseded`, the bot's only reply is the purpose and the question in one turn, one caller turn holds both utterances, and the flow is active.
+   - **The uncancelled entry turn** writes at least two checkpoints and speaks the same single reply.
+   - **A chat turn in flight** is still superseded after a long gap (`test_long_gap_while_generation_in_flight_cancels_it_as_a_new_turn` covers it; do not copy it).
+
+   Claude's prototype of these tests lives outside the repository. Write your own.
+4. **Goldens.** Record the assembly recording again with `env/bin/python -m tests.golden.assembly.record`. Only the case `long_pause_workflow_uncommitted` may differ. Show its diff in the report. The other three recordings stay byte-identical. If another case differs, set the row to BLOCKED.
+
+**Run and report.**
+- The new file, eight times in a row.
+- Every file from `grep -rlE --include="test_*.py" "_unheard_reply|unheard_reply|turn_merged_late_final|late_transcript_merge|_rollback_open_turn|unheard_turn_merged|superseded|workflow_committed" tests/unit`, with `tests/unit/test_core_ratchet.py` and `tests/golden`.
+- The eight `--check` runs, `git diff --stat <handover commit>` and the brain's line count.
+
+**Out of scope.**
+- A caller turn that is cancelled before its engine call starts (still being understood) is superseded as today: the flow has not moved, and the question is asked again.
+- An entry turn that has committed and whose reply produced no sound stands, as today. The unheard-reply rules of L1, L3 and L7 apply to the caller's next turn.
+- The gap is measured from the last voice-activity stop. In this call the caller's yes arrived as a final without a speech segment, so the gap read 4.72 s although the two words were less than a second apart. That measurement is not changed here.
+
+### Step L10: text
+
+**Purpose.** In the DEMO call `cv_ae9b8f1ddedf` (2026-12-10) the identity question was asked five times. In `cv_9f5adce91192` it was asked once more after a clear answer.
+- **What the callers said.** Each time, a yes followed by the bot's own words: the pattern "yes, [we are] speaking" in reply to "am I speaking with …?", or "yes, [I] am" in reply to "are you …?".
+- **Cause.** `classify_identity_reply` reads only replies built from its known words. One other word leaves the reply to "semantic judgment", which is the decision engine. These bots run without a decision engine. Their classifier labelled the replies with the opening confirmation intent at 0.98 to 0.99, but a workflow identity gate accepts only a decision or the rule (`identity_resolution`).
+- **DEMO since 2026-11-20:** the classifier labelled 13 turns in 8 calls with the confirmation intent at 0.85 or more while the gate asked again. All are from the one bot that has an identity gate and no decision engine. Of the 8 replies that clearly came from the person, the echo reads 5. Speech-to-text garbled the other 3.
+- **L10.** After a leading yes, the words of the identity question the bot asked may be said back. Such a reply adds no word of its own. It is an affirmation in every language, because the words come from the bot's own question.
+
+**A design that was prototyped and rejected:** letting the classifier's label confirm the identity when no decision engine runs. The label is the tenant's opening intent, and on three other DEMO bots that intent means "any reply to the opening" (`…_opening_any`). The classifier also gave the signal `affirm` to a bare contact check at 0.99. Both would confirm an identity that nobody confirmed.
+
+**Facts checked in the code** (prototype outside the repository):
+- `IdentityConfirmation.observe_bot` already receives every identity question the bot speaks, sentence by sentence (`_ask_sentences`). `normalize_words` gives script-independent words that keep "rahi" and "raha", "hai" and "hain" apart. The name skeleton of `_name_key` does not: it must not be used for the echo.
+- A question mark, a negation, a question word, a relative, someone speaking for the person and a reply of more than ten words are refused before the echo is looked at. The echo cannot override any of them.
+- Another name after the yes still fails: its words are not in the question, and `_name_key` does not match the subject.
+- The collections policy calls `classify_identity_reply` without a question. It is unchanged.
+- The core ratchet counts Indic literals per core file, and the language packs are outside it. The new words therefore belong in the packs.
+- **Prototype results.** 29 new tests: 17 fail on the current code, and all pass with the change. Related selection and goldens: see L9 (both changes were run together).
+
+**Do.**
+1. **`shared/orchestration/lang/base.py`.** A new field `filler_words: frozenset[str] = frozenset()` beside `attention_words`, with the comment: demonstratives and emphasis particles, nothing beside an answer.
+2. **`shared/orchestration/lang/hi.py` and `en.py`.** Fill it as a category, every script and common spelling.
+   - Hindi: the demonstratives "ye / yeh / yah / yahi / yehi / wahi / vahi / wohi" and the particles "to / toh / hi / bhi", in Latin and in Devanagari.
+   - English: "it", "that", "thats", "so", "well", "indeed".
+   - No Tamil or Malayalam words in this step: the echo itself needs no word list.
+3. **`voice_runtime/identity_confirmation.py`.**
+   - `_FILLER_WORDS = _lang.union("filler_words")`, with the import `from shared.orchestration import lang as _lang`.
+   - `classify_identity_reply(text, subject_name="", echo=frozenset())`. In the final loop a token also passes when it is in `_FILLER_WORDS`, when `normalize_word(token)` is in `echo`, or when `_name_key(token)` is in the subject's keys. The docstring says what `echo` is and why such a reply is an affirmation.
+   - `IdentityConfirmation`: a set `_echo`, filled in `observe_bot` with `normalize_words(sentence)` of every identity question sentence, and passed by `rule` as a frozenset.
+   - No new Indic literal in this file.
+4. **Tests.** Add `tests/unit/test_identity_echo_answers.py`. Write your own phrases. Do not use caller transcripts.
+   - **Confirmed in both modes**, after an opening that ends on "…क्या मेरी बात <name> जी से हो रही है?": yes plus the verb phrase, yes plus "ye" plus the verb phrase, yes plus the name plus the rest of the question, yes plus "meri baat ho rahi hai", and one with a filler in the middle.
+   - **Left open:** the verb phrase with no yes in front, a negation, a question mark, a relative, another name, a word of the caller's own after the yes, and a contact check.
+   - **Only this call's questions count:** "yes, [I] am" is open after the opening alone and confirmed once the re-ask "…क्या आप <name> जी हैं?" was observed. With no question observed, nothing is an echo.
+   - **English:** after "Hello, am I speaking with <name>?", "yes, speaking with <first name>" confirms and the same with another name does not.
+   - **A filler beside a go-ahead:** confirmed in standard mode, `explicit_reask` in strict mode before the explicit question.
+   - **The bare function** `classify_identity_reply(text, name)` without `echo` returns None for the echo phrases.
+   - **Brain and graph**, with `brain_with_engine` and the fixtures of `tests/unit/test_workflow_identity_coherence.py`: an echo reply to the opening passes the gate once (`workflow_identity_accepted` once, `identity_rule` with `identity_confirmed`), the first business question follows, and no decision call is made.
+5. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+6. **Goldens.** The eight `--check` runs pass as they are after L9.
+
+**Run and report.**
+- The new file.
+- Every file from `grep -rlE --include="test_*.py" "identity|classify_identity_reply|IdentityConfirmation|attention_words|lang\." tests/unit`, except `tests/unit/test_security_management.py`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and `tests/golden`.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- A reply that speech-to-text garbled, and a surname it spelled differently, stay open and are asked again, as today.
+- A romanized reply to a Devanagari question (or the reverse) is matched only where `normalize_word` gives the same word.
+- The verb phrase alone, without a yes, stays open.
+- A yes together with a contact check stays open: the caller may not be hearing the bot.
 
 ### Step 0: report (Codex)
 
@@ -4026,3 +4120,41 @@ Deploy as before: pull on DEMO, then restart `'echosphere-gateway@*'` when no ca
 - A bot that stops on sound alone (no transcript required, no provisional hold) can still be cut by a long acknowledgement; it then says its line again and does not move on.
 
 Claude then reads the calls read-only, as before.
+
+### Real-line test calls of 2026-12-10 (owner; record by Claude)
+
+**Deployment.** On the owner's word ("push on demo and pull and restart demo") the branch was pushed at `f38cb4af`, DEMO was fast-forwarded from `f361d3e` to `f38cb4a`, and the API, the voice runtime and the four gateway instances were restarted at 10:25:00 IST with no call active. `TURN_POLICY=shadow` is unchanged. Production was not touched.
+
+**The calls.** One campaign at 11:01 IST: 13 calls of the Haier bot at the same time. 4 ended within 4 s, during the greeting. 9 held a conversation. Read-only from the call records and the gateway journal.
+
+**L6 to L8 on these calls.**
+
+| Step | What happened | Calls |
+| --- | --- | --- |
+| L8 | An acknowledgement during the purpose explanation was dropped (`acknowledgement_before_ask`). The bot was not cut and asked its question once. | `cv_53d7f4d6a98c` |
+| L8 | A yes as the question began was dropped, not taken as the answer. The caller then declined, and the bot took the declining branch. | `cv_914b026188aa` |
+| L6 | A yes, or a contact check with a yes, said during the greeting did not confirm the identity. The answer after the question did. | `cv_53d7f4d6a98c`, `cv_ae9b8f1ddedf` |
+| L1 | The purpose line was cut after 2.26 s and spoken again in full (`unheard_reply_not_answered`, `question_not_started`). | `cv_9f5adce91192` |
+
+No call shows a regression from L6, L7 or L8.
+
+**Problems found. All of them predate L6 to L8.**
+
+| # | What happened | Calls | Where |
+| --- | --- | --- | --- |
+| 1 | After a question the bot added the workflow error line ("something went wrong, connecting you to an agent"). No transfer followed. The caller's "okay" to that line was then taken as a yes to the question. | `cv_53d7f4d6a98c`, `cv_2c9306fb6a43` | Haier flow v85 on DEMO exceeds the step budget of 30. The journal has `exceeded step budget` at 11:02:03 and 11:02:10. The repaired flow (LOCAL v97, `max_node_steps` 120) is not published on DEMO. |
+| 2 | The identity question was asked five times although the caller confirmed in the question's own words. | `cv_ae9b8f1ddedf`; once in `cv_9f5adce91192` | Shared runtime. Step L10. |
+| 3 | The purpose line was never spoken. | `cv_bb1873f32d19` | Shared runtime. Step L9. |
+| 4 | Speech-to-text heard the word "police" in a garbled identity answer. The emergency rule announced a transfer. No transfer happened, the bot went on, and the call is recorded as `transferred`. | `cv_ae9b8f1ddedf` | Shared runtime: one keyword decides. Not changed here: an owner decision. |
+| 5 | The caller agreed twice and asked when the technician would come. The bot closed the call as "not confirmed". | `cv_9f5adce91192` | Haier flow and understanding of an answer with a question. To be tested on the repaired flow. |
+| 6 | "Who fixed it" was asked five times in one call. In another the bot repeated the caller's answer and still asked again. | `cv_3315ddc07b0f`, `cv_2952290936df` | Haier flow and understanding. To be tested on the repaired flow. |
+| 7 | The repeat of the purpose line was cut after 0.9 s as well, and a sentence that began with yes was taken as the answer to the question nobody heard. | `cv_9f5adce91192` | Shared runtime, by design: one repeat per reply. Open. |
+
+**Speech-to-text on this campaign.**
+- The lone word "abhi" came 9 times in 16 calls. On ordinary days it comes 1 to 8 times in 110 to 137 calls.
+- Several finals were 3 to 12 s late (`stt_final_late`), and several turns took 2.5 to 5 s to answer.
+- The 13 calls ran at the same time. Claude's reading is that the people sat in one room and the phones picked up each other's speech. That is not verified.
+
+**Identity without a decision engine.** The Haier bot runs without the decision engine (`decision_engine: unavailable` on all 51 of its understood turns today, and on every Haier turn since 2026-12-07). Its identity gate therefore accepts the deterministic rule only. Since 2026-11-20 the classifier labelled 13 turns in 8 Haier calls with the confirmation intent at 0.85 or more while the gate asked again.
+
+**What follows.** Steps L9 and L10 above. Problem 1 needs the owner's word for a DEMO database change (publishing the repaired Haier flow). Problems 4 and 7 are owner decisions. Problems 5 and 6 are checked on LOCAL with the repaired flow before anything is proposed.
