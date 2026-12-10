@@ -367,6 +367,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L8 | APPROVED | `3a8a879b` | Claude, 2026-12-09 |
 | L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
+| L11 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1968,6 +1969,54 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - The verb phrase alone, without a yes, stays open.
 - A yes together with a contact check stays open: the caller may not be hearing the bot.
 - A word in a script other than Latin and Devanagari has no comparison key and is never an echo. A Tamil or Malayalam reply is read as today: by the decision engine, or asked again. The rule's leading yes is Hindi or English as well. In those two languages the verb of the answer also differs from the verb of the question (person ending), so an exact echo is rare.
+
+### Step L11: text
+
+**Purpose.** In the DEMO call `cv_ae9b8f1ddedf` (2026-12-10) speech-to-text put the word "police" into a garbled identity answer. The emergency rule announced a transfer to an agent. The owner asked for a study and a fix.
+- **The rule today.** `detect_emergency` (`shared/orchestration/router.py`) fires on any one pattern of the language packs' `emergency` lists, anywhere in the utterance, ahead of an active workflow and of every model. The route is a handoff with reason `emergency`.
+- **DEMO since 2026-09-01** (4,173 calls, 20,771 caller turns, read-only): the rule fired 8 times, in 5 bots. None was an emergency.
+  - 7 on the word "police": twice the caller named a locality that the bot itself had just offered as an option and that has the word in its name; once it was the tenant's brand name as speech-to-text wrote it; four times it stood in a garbled short answer.
+  - 1 on "mar raha hai", said about a line or a voice that keeps failing, in a 45-word utterance.
+  - No turn held "emergency", "ambulance", "accident ho", "heart attack" or a word for suicide.
+- **Production since 2026-09-01** (268 calls, 1,109 caller turns): the rule never fired.
+- **What a wrong reading costs.** The bot says the handoff line and asks the switch for a transfer. From then on it never closes the call itself (`close_skipped_transfer_pending`, `_close_workflow_completed` returns), and the call is recorded as `transferred`.
+- **L11.** Words that also name places and brands, and that speech-to-text produces from other words, no longer decide alone. They count only beside a call for help in the same utterance. The other emergency words decide alone, as today. This is the shape `dnc_patterns_weak` and `dnc_weak_support` already have.
+
+**Facts checked in the code and on real turns** (prototype outside the repository):
+- Only the English and the Hindi pack have an `emergency` list.
+- The Hindi pattern for "mar raha" has no word boundary today: it also matches inside a name that ends in "mar".
+- A turn that the rule no longer takes goes on to the normal route: an active workflow reads it as an answer, and a bot with a decision engine can still escalate it (`emergency` is an escalation category of the goal policy).
+- **Differential on the 21,880 real caller turns** (DEMO and production): the current rule fires on 8, the prototype on 0, and no other turn changes.
+- **Prototype results.** `tests/unit/test_platform_commands.py` and `tests/golden` pass unchanged (2,695 passed); the language, router and ratchet selection passes (668 passed).
+
+**Do.**
+1. **`shared/orchestration/lang/base.py`.** Two fields after `emergency`: `emergency_weak: tuple[str, ...] = ()` and `emergency_weak_support: tuple[str, ...] = ()`. Comments in the style of the two `dnc_*weak*` fields: words that also name places, brands and faults count only beside a call for help. Give `emergency` the comment "words that are an emergency on their own".
+2. **`shared/orchestration/lang/en.py`.**
+   - Move the "police" pattern from `emergency` to `emergency_weak`.
+   - `emergency_weak_support`: the words that make the utterance a call for help, as one word-bounded pattern: call, send, get, need, want, help, urgent(ly), quick(ly), hurry, "right now", immediately.
+3. **`shared/orchestration/lang/hi.py`.**
+   - Move the "police" pattern and the "mar raha" pattern from `emergency` to `emergency_weak`. Bound both with the file's `_W` class on each side. Cover the Latin spelling of the Devanagari word as well, and "rahe" beside "raha / rahi".
+   - `emergency_weak_support`, in Latin and in Devanagari, every common form: the verbs for "call here" and "send" (bulao, bulaiye, bula do, bhejo, bhejiye, bhej do, …), "chahiye", "madad", "bachao", "jaldi", "turant", "help" in Devanagari, and "phone / call" followed by a form of "kar" or "laga". Not a bare "call" or "phone": callers say those words about the call they are on.
+   - Follow the file's pattern for long alternations: module constants such as `_EMERGENCY_WEAK` and `_EMERGENCY_WEAK_SUPPORT` near the `_DNC_*` ones.
+4. **`shared/orchestration/router.py`.** Compile the two new lists with `_lang.compile_alternation`. `detect_emergency` returns True for a match of the strong list, or for a match of the weak list together with a match of the support list. A comment says why, in one or two sentences. Nothing else in the router changes: the same position in `decide`, the same route and reason.
+5. **Tests.** Add `tests/unit/test_emergency_weak_words.py`. Write your own phrases. Do not use caller transcripts.
+   - **Still an emergency:** the four phrases of `TestEmergency.test_emergency_forms`; a request to call the police in English, in romanized Hindi and in Devanagari; "send the police quickly"; "I need the police"; someone is dying together with a call for help, in both scripts.
+   - **Not an emergency:** the weak word alone, in both scripts; a locality, a road and a station with the word in the name; a statement that a phone or a line "is dying"; a first name that ends in "mar" followed by "raha"; a sentence about a police verification or a police case with no call for help; a brand-like name with the word inside.
+   - **Router:** inside an active workflow the weak word alone is routed to the workflow, and with a call for help it is a handoff with reason `emergency`.
+   - **Each pack's lists compile**, and no pattern of `emergency_weak` is also in `emergency`.
+6. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+7. **Goldens.** The eight `--check` runs pass unchanged. Do not add probes to the router corpus.
+
+**Run and report.**
+- The new file and `tests/unit/test_platform_commands.py`.
+- Every file from `grep -rlE --include="test_*.py" "detect_emergency|emergency|compile_alternation|lang\." tests/unit`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and `tests/golden`.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- The strong words stay as they are. No real turn has matched one, so there is nothing to judge them by.
+- Tamil, Malayalam and the other packs have no emergency list today and get none here.
+- A caller who says the weak word alone in a real emergency is no longer handed off by this rule. The decision engine can still escalate the turn where a bot runs one.
+- A transfer request that the switch does not take up is Step L12.
 
 ### Step 0: report (Codex)
 
@@ -4353,3 +4402,24 @@ Deploy as before: push, pull on DEMO, restart the API, the voice runtime and `'e
 6. **Several people calling from one room** (as on 2026-12-10): expect more late and misheard words than on a single call. That is speech-to-text, not these steps.
 
 Not fixed by L9 and L10, until the Haier flow v97 is published on DEMO and the decision engine is on: the "something went wrong, connecting you to an agent" line, "yes, but what time will he come?", and "he did it" as an answer.
+
+### Deployment of 2026-12-10 evening and the emergency-rule study (Claude)
+
+**On the owner's word** ("push, then pull and restart on DEMO; yes to all"):
+- The branch was pushed at `eb6961eb`. DEMO was fast-forwarded to it and the API, the voice runtime and the four gateway instances were restarted at 19:13:48 IST with no call active. `TURN_POLICY=shadow` is unchanged. Production was not touched.
+- **Haier bot on DEMO, three writes through DEMO's own API at 19:26 IST**, after the owner chose "flow v86 + engine on" from the three options shown with the exact writes:
+  1. workflow revision v86: the reviewed answer-options repair on v85. By logic digest it is the LOCAL v97 (no node differs).
+  2. release v0.1.28, which pins v86.
+  3. `llmSettings.goal_engine_enabled` false to true; no other key changed.
+- **Verified by export afterwards:** the runtime loads v86, the engine is on, and only those three configuration keys differ from before.
+- **Roll back:** publish a release with the v85 content and set the flag back. Not the Studio's Rollback button.
+
+**Read-only findings behind that choice:**
+- The decision engine had been switched off in the Studio on 2026-12-04 at 12:24 IST with the Haier tenant-admin login. That update changed only this key.
+- Median reply time of the Haier bot on DEMO: 1.75 s with the engine on (404 turns, 11-24 to 12-04) and 1.56 s with it off (327 turns since). The code also changed in between.
+- **Text harness on DEMO's own configuration, code `eb6961eb`:** as it ran, 139 of 223 conversations (56 of 89 cases); with v86 and the engine on, 201 of 223 (79 of 89). One case reads worse, CB-07 ("busy, call later" right after the identity): before, the bot only asked the identity again and again; now it goes on to the purpose. Neither is the polite close the case expects. It needs the opening line the owner has not chosen yet.
+
+**Emergency rule (owner: study and fix):** the numbers are in `### Step L11: text`. The second half of the problem is separate: in that call the switch never took up the transfer.
+- DEMO since 2026-09-01: 59 transfer requests. In 58 the media socket closed within 0.3 s of the request. In this one it stayed open for 128 s, the caller went on talking to the bot, the bot could not close the call, and the record says `transferred`.
+- The gateway log shows the transfer message leaving for the switch. Why the switch did not act is not visible from this repository.
+- **Owner's other answer:** a second cut of a replayed reply stays as it is for now.
