@@ -366,7 +366,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L7 | APPROVED | `7ee862d9` | Claude, 2026-12-09 |
 | L8 | APPROVED | `3a8a879b` | Claude, 2026-12-09 |
 | L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
-| L10 | TODO | — | — |
+| L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -1923,7 +1923,7 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - **What the callers said.** Each time, a yes followed by the bot's own words: the pattern "yes, [we are] speaking" in reply to "am I speaking with …?", or "yes, [I] am" in reply to "are you …?".
 - **Cause.** `classify_identity_reply` reads only replies built from its known words. One other word leaves the reply to "semantic judgment", which is the decision engine. These bots run without a decision engine. Their classifier labelled the replies with the opening confirmation intent at 0.98 to 0.99, but a workflow identity gate accepts only a decision or the rule (`identity_resolution`).
 - **DEMO since 2026-11-20:** the classifier labelled 13 turns in 8 calls with the confirmation intent at 0.85 or more while the gate asked again. All are from the one bot that has an identity gate and no decision engine. Of the 8 replies that clearly came from the person, the echo reads 5. Speech-to-text garbled the other 3.
-- **L10.** After a leading yes, the words of the identity question the bot asked may be said back. Such a reply adds no word of its own. It is an affirmation in every language, because the words come from the bot's own question.
+- **L10.** After a leading yes, the words of the identity question the bot asked may be said back. Such a reply adds no word of its own, so it is an affirmation. No list of phrases is needed: the words come from the bot's own question. The comparison covers the scripts `normalize_word` gives a key for, Latin and Devanagari (amended in the round 1 review).
 
 **A design that was prototyped and rejected:** letting the classifier's label confirm the identity when no decision engine runs. The label is the tenant's opening intent, and on three other DEMO bots that intent means "any reply to the opening" (`…_opening_any`). The classifier also gave the signal `affirm` to a bare contact check at 0.99. Both would confirm an identity that nobody confirmed.
 
@@ -1938,7 +1938,7 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 **Do.**
 1. **`shared/orchestration/lang/base.py`.** A new field `filler_words: frozenset[str] = frozenset()` beside `attention_words`, with the comment: demonstratives and emphasis particles, nothing beside an answer.
 2. **`shared/orchestration/lang/hi.py` and `en.py`.** Fill it as a category, every script and common spelling.
-   - Hindi: the demonstratives "ye / yeh / yah / yahi / yehi / wahi / vahi / wohi" and the particles "to / toh / hi / bhi", in Latin and in Devanagari.
+   - Hindi: the demonstratives "ye / yeh / yah / yahi / yehi / wahi / vahi / wohi" and the particles "to / toh / hi", in Latin and in Devanagari. Not "bhi" (removed in the round 1 review: "also" speaks of one more person).
    - English: "it", "that", "thats", "so", "well", "indeed".
    - No Tamil or Malayalam words in this step: the echo itself needs no word list.
 3. **`voice_runtime/identity_confirmation.py`.**
@@ -1967,6 +1967,7 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - A romanized reply to a Devanagari question (or the reverse) is matched only where `normalize_word` gives the same word.
 - The verb phrase alone, without a yes, stays open.
 - A yes together with a contact check stays open: the caller may not be hearing the bot.
+- A word in a script other than Latin and Devanagari has no comparison key and is never an echo. A Tamil or Malayalam reply is read as today: by the decision engine, or asked again. The rule's leading yes is Hindi or English as well. In those two languages the verb of the answer also differs from the verb of the question (person ending), so an exact echo is rare.
 
 ### Step 0: report (Codex)
 
@@ -4157,7 +4158,7 @@ No call shows a regression from L6, L7 or L8.
 
 **Identity without a decision engine.** The Haier bot runs without the decision engine (`decision_engine: unavailable` on all 51 of its understood turns today, and on every Haier turn since 2026-12-07). Its identity gate therefore accepts the deterministic rule only. Since 2026-11-20 the classifier labelled 13 turns in 8 Haier calls with the confirmation intent at 0.85 or more while the gate asked again.
 
-**What follows.** Steps L9 and L10 above. Problem 1 needs the owner's word for a DEMO database change (publishing the repaired Haier flow). Problems 4 and 7 are owner decisions. Problems 5 and 6 are checked on LOCAL with the repaired flow before anything is proposed.
+**What follows.** Steps L9 and L10 above. Problem 1 needs the owner's word for a DEMO database change (publishing the repaired Haier flow). Problems 4 and 7 are owner decisions. Problems 5 and 6 are checked on LOCAL with the repaired flow before anything is proposed. Their result is in "Problems 5 and 6 of the 2026-12-10 calls on the text harness" below.
 
 ### Step L9: report (Codex)
 
@@ -4213,3 +4214,142 @@ The assembly harness restores its saved previous workflow, `booking`. The new en
 - **Ordinary phase:** 11,602 passed, 4 skipped, 0 failed.
 - **Timing phase:** 192 passed, 2 failed: both transports of `test_room_fills_the_silence_and_sits_under_the_reply` in `tests/unit/test_background_ambience.py` (one late audio chunk, one 0.2 s gap in the room sound). L9 does not touch that code. Run alone, the file's 28 timing cases passed 3 times of 3. I read the two failures as machine load, not as a result of this step.
 - **Integration:** 11 failed, all on the known list of the base tree. No new failure.
+
+### Step L10: report (Codex)
+
+**BLOCKED under §11 rule 3.** The requested rule works for the Hindi and English fixtures. Its specified comparison cannot deliver the stated every-language behavior on the repository's own Tamil and Malayalam identity questions. Both questions are recognized. Even with the recognized English leading word `yes`, repeating the last word of either question leaves identity open.
+
+**Reproducer.** This uses the authored re-ask and a synthetic reply. No recording or caller transcript is needed.
+
+```python
+from voice_runtime.identity_confirmation import IdentityConfirmation, identity_reask
+from voice_runtime.spoken_text import normalize_word
+
+for locale in ("ta", "ml"):
+    question = identity_reask(0, locale, "Mira")
+    word = question.split()[-1].rstrip("?")
+    tracker = IdentityConfirmation(mode="standard", subject_name="Mira")
+    tracker.observe_bot(question)
+    print(locale, tracker.is_identity_ask(question), repr(normalize_word(word)), tracker.rule("yes " + word))
+```
+
+Output was `ta True '' None` and `ml True '' None`. In `voice_runtime/spoken_text.py`, `transliterate` maps Devanagari and `normalize_word` removes characters outside ASCII letters and digits. `normalize_words` then drops empty keys. L10 specifies these functions for recording and matching question words. **Reviewer disposition needed:** bound this step to words for which the helper produces keys, or amend the comparison for native-script words. An unrelated native-script word must remain distinguishable from a repeated question word.
+
+**Changes by logical group**
+
+- **Language categories.** `shared/orchestration/lang/base.py` defines `filler_words` with an empty default. `hi.py` and `en.py` supply the specified demonstratives and emphasis particles.
+- **Identity rule.** `voice_runtime/identity_confirmation.py` keeps the normalized words of observed identity-question sentences on the call's tracker. The final check after a leading affirmation admits those words, fillers, and subject-name keys. The new allowance requires question vocabulary so collections callers of the bare function retain their existing reading. A pure contact check stays open: the Latin token `hi` is both a Hindi particle and an English greeting. Applying the allowance unconditionally made the in-memory workflow accept `yes, hi`; the final implementation uses the existing contact-check predicate and preserves the strict go-ahead re-ask.
+- **Tests.** New `tests/unit/test_identity_echo_answers.py` covers standard and strict answers, a different person's name, negation, questions, own words, contact checks, per-call isolation and vocabulary accumulated at a re-ask. The brain and in-memory graph test verifies one `workflow_identity_accepted`, the `identity_confirmed` rule outcome, the first business question and zero decision calls.
+
+**Verification**
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_identity_echo_answers.py` | 51 passed. On the handover runtime, 15 of the initial 46 cases failed, including the graph acceptance case. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l10_units[@]}" tests/golden` | 5,940 passed, 4 skipped, 152 dependency warnings. The array held all 77 matching L10 unit files after the specified exclusion, plus the fast checks, source reader, ratchet and purity (82 unique unit files). |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight byte-identical to the L9 handover recordings. |
+| `git diff --stat 50e17dea`, `git diff --check`, `git diff --cached --exit-code` | Five tracked paths differ, including this plan. The new test file is untracked. Whitespace and index checks passed. |
+
+### Step L10: review (Claude), round 1
+
+**Verdict: CHANGES REQUESTED.** The block is resolved by bounding the step. Two small changes follow from it and from one error in my step text.
+
+**Disposition of the block.** Codex is right: `normalize_word` gives no key for Tamil and Malayalam script, so a word of such a question is never matched. The reply stays open, which is the safe side. I bound the step to Latin and Devanagari and amended the step text (purpose and out of scope).
+- The identity rule has no Tamil or Malayalam yes today. A native-script comparison alone would read almost nothing.
+- Extending the rule to those languages is a separate step. It needs real examples first.
+
+**Code as delivered.** It matches the step text, with two additions of Codex's that I accept.
+- A softener that does not follow a go-ahead still leaves the reply open, also when the question contains it.
+- A yes with nothing but a contact check stays open (`contact_check_only`). The romanized "hi" is a Hindi particle and an English greeting.
+- My 29 prototype tests pass on this code unchanged.
+
+**Change 1: remove "bhi" and "भी" from `filler_words` in `shared/orchestration/lang/hi.py`.** This is my error in the step text. After the re-ask "…क्या आप <name> जी हैं?" the reply "हाँ, <name> भी हैं।" confirms the identity on this code. It says that the person is there as well, which means somebody else is speaking. Add tests:
+- that reply stays open after the opening and after the re-ask;
+- "हाँ, भी।" stays open;
+- "हाँ जी, बात तो हो रही है।" and a reply with "ही" still confirm.
+
+**Change 2: tests for the script bound.** For the authored Tamil and Malayalam re-asks (`identity_reask(0, locale, name)`), a yes followed by the last word of the question stays open, and so does a yes followed by an unrelated word in that script. This is your reproducer as a test.
+
+**Known and left as it is.**
+- The words of a whole identity question sentence count, including a lead-in such as "माफ़ कीजिए," in the same sentence. After a leading yes they add nothing a bare yes does not already mean.
+- A name is compared by its consonant skeleton, as `_self_identified` already does. A different name with the same skeleton after a yes passes ("Rohan" and "Rehana").
+
+**Run and report.** As in the step text. Write `### Step L10: report (Codex), round 2`.
+
+### Step L10: report (Codex), round 2
+
+**READY FOR REVIEW.** On the round 1 implementation, six new cases reproduced false identity confirmation in standard and strict mode.
+
+- **Hindi identity replies.** In `shared/orchestration/lang/hi.py`, removed `bhi` and `भी` from `filler_words`. The new L10 test file, `tests/unit/test_identity_echo_answers.py`, checks that a yes saying the named person is also there leaves identity open after both the opening and the re-ask. A bare yes with either spelling of the particle also stays open. Affirmative echoes with the emphasis particles `तो` and `ही` still confirm. The workflow test now uses `तो` in its synthetic affirmative reply and retains all its gate assertions.
+- **Script coverage.** The same test file exercises the authored Tamil and Malayalam questions from `identity_reask(0, locale, "Mira")`. Each question is recognized. A leading English yes followed by its last word, or by an unrelated word in that script, leaves identity open.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=line --disable-warnings --show-capture=no tests/unit/test_identity_echo_answers.py -k 'also or emphasizing or native_script'` before the vocabulary edit | 6 failed, 6 passed, 51 deselected. All six failures were false confirmations. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_identity_echo_answers.py` after the edit | 63 passed. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l10_units[@]}" tests/golden` | 5,952 passed, 4 skipped, 152 warnings. The 82 unique unit files cover the step's search and exclusion, fast checks, source reader, purity and ratchet. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight passed against the existing recordings. |
+| `git diff --stat 50e17dea`, `git diff --check`, `git diff --cached --exit-code` | Five tracked paths differ from handover, including this plan. The L10 test file is untracked. Whitespace and index checks passed. |
+
+### Step L10: review (Claude), round 2
+
+**Verdict: APPROVED** (`66727700`; audio cases `aad0878c`).
+
+**Round 2 changes.** Both are done as asked.
+- "bhi" and "भी" are out of the Hindi filler words. "Yes, <name> is there too" stays open after the opening and after the re-ask, in both modes.
+- The authored Tamil and Malayalam re-asks: a yes followed by the question's last word, or by an unrelated word in that script, stays open.
+
+**Tests.** `tests/unit/test_identity_echo_answers.py` has 63 cases. My 29 prototype cases also pass on this code. I probed 30 more replies by hand. A negation, a question word, a relative, a softener, another name and a word of the caller's own each leave the reply open.
+
+**Full check on `66727700`'s tree.**
+- **Goldens:** 8 of 8 (legacy and `TURN_POLICY=shadow`), byte-identical to L9.
+- **Ordinary phase:** 11,665 passed, 4 skipped, 0 failed. That is L9's 11,602 plus the 63 new cases.
+- **Timing phase:** 194 passed. The two ambience cases that failed under load in the L9 run passed.
+- **Integration:** 11 failed, all on the known list of the base tree.
+
+### LOCAL audio after L9 and L10 (Claude, 2026-12-10)
+
+Cases: `haier/qa/haier_voice_cases_identity_echo.json`, synthetic caller sentences, two calls each, on a LOCAL worker started from the final tree.
+
+| Case | Caller's answer to the identity question | Result |
+| --- | --- | --- |
+| IE-01 | yes + the question's verb phrase | 2 of 2: confirmed by the identity rule, the question asked once, the purpose line follows |
+| IE-02 | yes + the name + the rest of the question | 2 of 2: the same |
+| IE-03 | yes + a demonstrative + the verb phrase + a go-ahead | 2 of 2: the same |
+| IE-04 | yes + another name + the verb phrase | 2 of 2: the rule leaves it open. The decision engine then judged it: once "is <name> there?", once it accepted the caller. That is the engine's judgement, as before L10 |
+
+- No decision call was made on the six confirmed calls.
+- In one IE-01 call speech-to-text delivered the answer as two finals, the second 8.5 s late. The bot waited 18.9 s. DEMO has no such silent wait after a merge: in 485 merges since 2026-12-05 every wait of 3 s or more had caller speech in it. I read it as LOCAL speech-to-text and did not pursue it.
+
+### Problems 5 and 6 of the 2026-12-10 calls on the text harness (Claude, 2026-12-10)
+
+**A configuration difference found on the way.** The Haier bot on DEMO has `goal_engine_enabled: false` in its LLM settings. LOCAL does not have that key. This is why no decision is made on DEMO (`decision_llm_requests` is 0 on every Haier call since 2026-12-09). All LOCAL Haier QA of November ran with the decision engine. I do not know who set it or why.
+
+**Method.** `haier/qa/run_text_cases.py` on the committed tree, with the effective configuration exported read-only from each environment. Synthetic caller sentences, three conversations per case. Nothing is written to a database.
+
+| Case | DEMO as it runs (flow v85, engine off) | Flow v85, engine on | Flow v97, engine off | LOCAL as it runs (flow v97, engine on) |
+| --- | --- | --- | --- | --- |
+| Problem 5: yes + "what time will he come?" at the forward question and again at its confirmation | 1 of 3 (2 closed as "not confirmed") | 0 of 3 | 3 of 3 | 3 of 3 |
+| Problem 6: "he did it" to "technician or on its own?" | 0 of 3 (question asked 3 times) | 0 of 3 | 0 of 3 | 3 of 3 |
+| Problem 6: "the technician fixed it" in plain words | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |
+| Problem 6: "it got fixed" four times, never saying who | closes as "not confirmed" after 2 asks | the same | the same | the same after 3 asks |
+
+**Reading.**
+- Problem 5 is in the old flow. The repaired flow v97 handles it with or without the decision engine.
+- Problem 6 needs both: the repaired flow and the decision engine. Without the engine an answer that points at the technician without naming him is not understood.
+- A caller who only repeats "it got fixed" never answers the question. The flow closes as "not confirmed" after two or three asks. In the DEMO call the question came five times because a contact check and a restated answer each put it again.
+
+**What DEMO needs for the Haier bot**, each a DEMO database change that needs the owner's word: publish the repaired flow (v97), and switch the decision engine on again. L9 and L10 make the bot correct without the engine on the two points they cover. They do not replace it.
+
+### What the owner can test after L9 and L10 (Claude, 2026-12-10)
+
+Deploy as before: push, pull on DEMO, restart the API, the voice runtime and `'echosphere-gateway@*'` when no call is active. Keep `TURN_POLICY=shadow`. Call DEMO, not production. Use the Haier bot.
+
+1. **Identity in the question's own words.** After "kya meri baat <name> ji se ho rahi hai?" answer "haan ji, baat ho rahi hai". The bot explains why it calls. It does not ask who you are again.
+2. **With the name.** Answer "haan, <your name> se baat ho rahi hai". The same.
+3. **Another name.** Answer "haan, <another name> se baat ho rahi hai". The bot does not go on to the explanation.
+4. **Without a yes.** Answer "baat ho rahi hai" alone. The bot may ask once more. This is not covered.
+5. **Yes, then one more word at once.** Answer "haan", and half a second later say "hello" or "boliye". The bot still speaks the full explanation before its first question. Before L9 it could skip the explanation.
+6. **Several people calling from one room** (as on 2026-12-10): expect more late and misheard words than on a single call. That is speech-to-text, not these steps.
+
+Not fixed by L9 and L10, until the Haier flow v97 is published on DEMO and the decision engine is on: the "something went wrong, connecting you to an agent" line, "yes, but what time will he come?", and "he did it" as an answer.
