@@ -24,6 +24,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from shared.orchestration import lang as _lang
+from shared.orchestration.deterministic_answers import contact_check_only
 from shared.orchestration.identity_confirmation import STANDARD, STRICT
 from shared.orchestration.phrases import resolve_phrase
 from shared.orchestration.router import is_bare_hmm
@@ -105,6 +107,7 @@ _COURTESY_WORDS = frozenset({
     "ji", "jee", "sir", "madam", "maam", "mam", "please", "aap",
     "जी", "सर", "मैडम", "मैम", "मेम", "प्लीज़", "प्लीज", "आप",
 })
+_FILLER_WORDS = _lang.union("filler_words")
 _GO_AHEAD_WORDS = frozenset({
     "boliye", "bolie", "boliyega", "bolo", "bolen", "bolein", "bataiye",
     "bataie", "batayiye", "bataiyega", "batao", "bataen", "kahiye", "kahie",
@@ -210,12 +213,15 @@ def _self_identified(
     return None
 
 
-def classify_identity_reply(text: str, subject_name: str = "") -> str | None:
+def classify_identity_reply(
+    text: str, subject_name: str = "", echo: frozenset[str] = frozenset(),
+) -> str | None:
     """``affirm`` / ``go_ahead`` / ``self_identified`` or None (see module doc).
 
-    Only short, single-thought replies built entirely from known words are
-    read; one unknown word, a question mark, a negation, a relative or a
-    different name returns None and the turn is judged semantically.
+    ``echo`` contains normalized words from identity questions spoken on this
+    call. After a leading yes, repeating those words affirms what was asked.
+    Unknown words, questions, negations and answers on someone else's behalf
+    leave the reply open for semantic judgment.
     """
     raw = (text or "").strip()
     if not raw or "?" in raw or "？" in raw or OTHER_PERSON.search(raw):
@@ -256,7 +262,15 @@ def classify_identity_reply(text: str, subject_name: str = "") -> str | None:
         elif token in _SOFTENERS and index and rest[index - 1] in _GO_AHEAD_WORDS:
             continue
         elif token not in _COURTESY_WORDS and token not in _AFFIRM_WORDS:
-            return None
+            # Collections calls supply no question vocabulary and retain the original rule.
+            if not echo or token in _SOFTENERS:
+                return None
+            if (token not in _FILLER_WORDS and normalize_word(token) not in echo
+                    and _name_key(token) not in subject_keys):
+                return None
+    # A Romanized emphasis particle can also be a greeting in a pure contact check.
+    if not go_ahead and echo and contact_check_only(raw):
+        return None
     return GO_AHEAD if go_ahead else AFFIRM
 
 
@@ -382,6 +396,7 @@ class IdentityConfirmation:
         self.explicit_asked = False
         self.reasks = 0
         self._asked: Counter[tuple[str, ...]] = Counter()
+        self._echo: set[str] = set()
         self._ladder: set[str] = set()
         self._subject_keys = subject_name_keys(self.subject_name)
 
@@ -430,9 +445,10 @@ class IdentityConfirmation:
         ]
 
     def observe_bot(self, text: str) -> None:
-        """Count every identity question the bot just spoke, by wording."""
+        """Record the wording and the words of each spoken identity question."""
         for sentence in self._ask_sentences(text):
             self._asked[self._wording(sentence)] += 1
+            self._echo.update(normalize_words(sentence))
 
     def asked_before(self, text: str) -> bool:
         """Whether ``text`` asks the identity question again: an identity
@@ -457,7 +473,7 @@ class IdentityConfirmation:
         if (self.mode == STANDARD and "?" not in (text or "")
                 and "？" not in (text or "") and is_bare_hmm(text)):
             return CONFIRM
-        kind = classify_identity_reply(text, self.subject_name)
+        kind = classify_identity_reply(text, self.subject_name, frozenset(self._echo))
         return identity_reply_outcome(
             kind, mode=self.mode, explicit_asked=self.explicit_asked,
         )

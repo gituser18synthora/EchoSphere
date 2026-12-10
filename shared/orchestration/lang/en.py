@@ -13,6 +13,7 @@ PACK = LanguagePack(
                         "done", "fine", "agreed"}),
     bare_no=frozenset({"na", "nhi", "no", "nope", "nah", "naah"}),
     courtesy_words=frozenset({"sir", "madam", "mam", "maam", "ma'am", "miss", "mister", "please", "plz", "pls", "dear"}),
+    filler_words=frozenset({"it", "that", "thats", "so", "well", "indeed"}),
     attention_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey", "hmm", "hm", "hmmm", "mm", "mhm"}),
     contact_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey"}),
     directed_stop_words=frozenset({"stop", "wait"}),

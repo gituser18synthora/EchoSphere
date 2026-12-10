@@ -41,6 +41,7 @@ class LanguagePack:
     # CATEGORY (every script, spelling and common speech-to-text rendering of
     # it), not a list of the forms one call happened to contain.
     courtesy_words: frozenset[str] = frozenset()    # forms of address: sir, ma'am, please
+    filler_words: frozenset[str] = frozenset()      # demonstratives and emphasis particles, nothing beside an answer
     attention_words: frozenset[str] = frozenset()   # contact checks: hello, hmm, "boliye"
     # The part of attention_words that asks "are you there?" / "listen": a
     # caller may cut the bot's speech with one such word. "boliye", a hum or
