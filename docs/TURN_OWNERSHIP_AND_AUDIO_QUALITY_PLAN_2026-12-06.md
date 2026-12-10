@@ -365,7 +365,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L6 | APPROVED | `4170aba5` | Claude, 2026-12-09 |
 | L7 | APPROVED | `7ee862d9` | Claude, 2026-12-09 |
 | L8 | APPROVED | `3a8a879b` | Claude, 2026-12-09 |
-| L9 | TODO | — | — |
+| L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
 | L10 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -4158,3 +4158,58 @@ No call shows a regression from L6, L7 or L8.
 **Identity without a decision engine.** The Haier bot runs without the decision engine (`decision_engine: unavailable` on all 51 of its understood turns today, and on every Haier turn since 2026-12-07). Its identity gate therefore accepts the deterministic rule only. Since 2026-11-20 the classifier labelled 13 turns in 8 Haier calls with the confirmation intent at 0.85 or more while the gate asked again.
 
 **What follows.** Steps L9 and L10 above. Problem 1 needs the owner's word for a DEMO database change (publishing the repaired Haier flow). Problems 4 and 7 are owner decisions. Problems 5 and 6 are checked on LOCAL with the repaired flow before anything is proposed.
+
+### Step L9: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality` at handover `61ee4492`. New speech during an in-flight workflow entry now takes the existing cancel, rollback and merge path even after a long measured pause. The merge event gets the workflow name from the open turn while the active workflow is still unset.
+
+**Changes by logical group**
+
+- **Workflow entry and regression tests.** `voice_runtime/brain.py::_on_user_started_speaking` checks the workflow claimed by the open turn as well as the active workflow. New `tests/unit/test_workflow_entry_turn_cancelled.py` drives real speaking and transcript frames into a four-node workflow with an in-memory checkpointer. A saver event signals the selected write before its 0.2 s delay. After a 4.7 s simulated speech gap, cancellation at either write 1 or write 2 yields one merged caller turn, one bot reply containing the purpose and numeric question, and an active flow. The uninterrupted control writes at least two checkpoints and delivers that same reply.
+- **Completed-turn fixture.** The single added line in `tests/unit/test_brain_unheard_reply.py::dispatch_and_finish` marks the engine result committed. The existing long-gap tests for a completed workflow turn and an in-flight chat turn both passed.
+- **Assembly recording.** `env/bin/python -m tests.golden.assembly.record` produced 200 cases and 996,797 bytes. A raw-byte comparison grouped by case header against `61ee4492` found exactly one changed case, `long_pause_workflow_uncommitted`. The other 199 cases and the three other recording suites match the handover byte for byte.
+
+**Assembly case diff** (virtual milliseconds, with caller text elided and unchanged snapshot fields omitted). The full JSONL diff is available with `git diff -U0 61ee4492 -- tests/golden/assembly/assembly.jsonl`.
+
+```diff
++5000  event unheard_turn_merged_uncommitted (gap_s=5.0, workflow=booking)
+-5000  _supersede_unheard_reply → _on_reply_interrupted → event unheard_reply_superseded (reply_dropped=false)
+-5000  push UserStartedSpeakingFrame → _flush_pending_controls → _start_backchannel_monitor → task.finish(1, done)
++5000  _rollback_open_turn → workflow.request (session=s-test, workflow=booking, user_text=<first utterance>)
++5010  workflow.result(true) → event workflow_turn_rolled_back (workflow=booking)
++5010  event turn_merged_late_final → notify turn_rewound (first utterance)
++5010  push UserStartedSpeakingFrame → _flush_pending_controls → _start_backchannel_monitor → task.finish(1, done)
+-5110  end: segments=[], workflow=null; after.cleanup: workflow=null
++5110  end: segments=[<first utterance>], workflow=booking; after.cleanup: workflow=booking
+```
+
+The assembly harness restores its saved previous workflow, `booking`. The new engine tests start with no active workflow and verify re-entry through the configured intent.
+
+**Local checks**
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_workflow_entry_turn_cancelled.py` | On the handover runtime both cancellation cases failed at the missing merge event and the uninterrupted control passed. With L9, all 3 passed in each of 8 consecutive runs. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l9_units[@]}" tests/golden` | 3,963 passed, 3 dependency deprecation warnings. The array contained the 28 unit files matching the L9 search plus 8 fast-check, ratchet and source-reader files. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each under `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All 8 passed. |
+| `wc -l voice_runtime/brain.py` and method-body comparison to `61ee4492` | 11,743 lines and 267 methods. Only `_on_user_started_speaking` differs. `_handle_turn` matches byte for byte. |
+| `git diff --stat 61ee4492`, `git diff --check` and `git diff --cached --exit-code` | Four tracked paths differ: the plan, assembly recording, completed-turn helper and brain. The new regression file is untracked. Whitespace and index checks passed. |
+
+### Step L9: review (Claude)
+
+**Verdict: APPROVED** (`0aeea9e6`).
+
+**Code.** It matches the step text: two lines in `_on_user_started_speaking`, and the comment above them. Codex also re-wrapped the six existing comment lines, with no change of wording.
+- The open turn's workflow claim is cleared at every dispatch and set only just before the engine call. "Claimed and not committed" therefore means one thing: this turn's engine call started and has not returned.
+- That also covers an entry turn whose engine call failed or timed out and whose error line has not been heard yet. New speech then rewinds and merges it, as it already did inside an active workflow.
+- The brain has 11,743 lines and 267 methods. `_handle_turn` is untouched.
+
+**Tests.** `tests/unit/test_workflow_entry_turn_cancelled.py` has 3 cases through real frames and the real engine. I ran it on the runtime without L9: the two cancellation cases fail and the control passes. With L9 it passed in 3 of 3 runs of mine and in 8 of 8 of Codex's.
+
+**Golden.** The assembly recording is byte-identical to the one my prototype produced. One case differs from the handover, `long_pause_workflow_uncommitted`, as the step text allows.
+
+**Full check on `0aeea9e6`'s tree.**
+- **Goldens:** 8 of 8 (legacy and `TURN_POLICY=shadow`).
+- **Ordinary phase:** 11,602 passed, 4 skipped, 0 failed.
+- **Timing phase:** 192 passed, 2 failed: both transports of `test_room_fills_the_silence_and_sits_under_the_reply` in `tests/unit/test_background_ambience.py` (one late audio chunk, one 0.2 s gap in the room sound). L9 does not touch that code. Run alone, the file's 28 timing cases passed 3 times of 3. I read the two failures as machine load, not as a result of this step.
+- **Integration:** 11 failed, all on the known list of the base tree. No new failure.
