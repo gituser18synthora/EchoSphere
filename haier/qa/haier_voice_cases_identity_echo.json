@@ -1,0 +1,170 @@
+{
+ "version": 1,
+ "bot_id": "bot_450a4f7b4832",
+ "notes": "A yes that says the identity question back (plan Step L10, 2026-12-10). Synthetic caller sentences only.",
+ "payloads": {
+  "customer_refused_visit": {
+   "customer_name": "Rohan",
+   "product_name": "Split AC",
+   "rejection_reason": "customer_refused_visit",
+   "l3_tagging": "installation",
+   "rejection_reason_label": "the visit was declined when our technician called"
+  }
+ },
+ "global_say_none": [],
+ "cases": [
+  {
+   "id": "IE-01",
+   "reason": "customer_refused_visit",
+   "category": "identity_echo",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "yes + the question's verb phrase -> identity confirmed once, purpose line",
+   "patterns": [
+    "IE"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, बात हो रही है।"
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "के regarding है"
+    ],
+    "say_count_max": {
+     "Rohan जी": 1
+    },
+    "events_all": [
+     "identity_rule",
+     "workflow_identity_accepted"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "IE-02",
+   "reason": "customer_refused_visit",
+   "category": "identity_echo",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "yes + the name + the rest of the question -> confirmed once",
+   "patterns": [
+    "IE"
+   ],
+   "turns": [
+    {
+     "say": "हाँ, Rohan से बात हो रही है।"
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "के regarding है"
+    ],
+    "say_count_max": {
+     "Rohan जी": 1
+    },
+    "events_all": [
+     "identity_rule",
+     "workflow_identity_accepted"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "IE-03",
+   "reason": "customer_refused_visit",
+   "category": "identity_echo",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "yes + a demonstrative + the verb phrase + go-ahead -> confirmed once",
+   "patterns": [
+    "IE"
+   ],
+   "turns": [
+    {
+     "say": "हाँ जी, ये बात हो रही है, बोलिए।"
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "के regarding है"
+    ],
+    "say_count_max": {
+     "Rohan जी": 1
+    },
+    "events_all": [
+     "identity_rule",
+     "workflow_identity_accepted"
+    ],
+    "open_ok": true
+   }
+  },
+  {
+   "id": "IE-04",
+   "reason": "customer_refused_visit",
+   "category": "identity_echo",
+   "priority": "P0",
+   "repeat": 1,
+   "modes": [
+    "voice"
+   ],
+   "title": "yes + ANOTHER name + the verb phrase -> not confirmed by the echo",
+   "patterns": [
+    "IE"
+   ],
+   "turns": [
+    {
+     "say": "हाँ, Mohan से बात हो रही है।"
+    },
+    {
+     "silence": 9
+    },
+    {
+     "hangup": true,
+     "after": "immediate",
+     "delay": 0.2
+    }
+   ],
+   "expect": {
+    "events_none": [
+     "identity_rule"
+    ],
+    "open_ok": true
+   }
+  }
+ ]
+}
