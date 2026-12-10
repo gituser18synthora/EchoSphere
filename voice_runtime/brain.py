@@ -2009,22 +2009,22 @@ class ConversationBrain(FrameProcessor):
         # bot's first audio kept merging into the previous one.
         gap = self._gap_since_last_speech()
         continuation = gap is None or gap <= self._continuation_gap_s
-        # A workflow turn whose engine step has not committed yet holds
-        # the caller's answer nowhere but in its text: superseding it
-        # would drop the answer and leave the flow at the same ask (live
-        # cv_0f224432545d 2026-10-23: "haan, main customer ke location
-        # par pahuncha tha" superseded 70 ms after its decision, the ask
-        # repeated eight times). Such a turn is merged whatever the gap.
+        # A workflow turn whose engine step has not committed yet holds the caller's answer nowhere but
+        # in its text: superseding it would drop the answer and leave the flow at the same ask (live
+        # cv_0f224432545d 2026-10-23: "haan, main customer ke location par pahuncha tha" superseded
+        # 70 ms after its decision, the ask repeated eight times). Such a turn is merged whatever the gap.
+        # An entry turn can already be writing checkpoints before _active_workflow is set. In DEMO
+        # cv_bb1873f32d19 (2026-12-10), superseding that entry skipped the purpose and its first ask.
         uncommitted_workflow_turn = (
             unheard_reply_pending
-            and self._active_workflow is not None
+            and (self._active_workflow is not None or self._open_turn.workflow is not None)
             and not self._open_turn.workflow_committed
         )
         if uncommitted_workflow_turn and not continuation:
             self._recorder.add_event(
                 "unheard_turn_merged_uncommitted",
                 gap_s=None if gap is None else round(gap, 2),
-                workflow=self._active_workflow,
+                workflow=self._active_workflow or self._open_turn.workflow[0],
             )
         # A workflow turn that DID commit, in a flow that declares answer
         # options: its reply asked the next question, and not a sound of

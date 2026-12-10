@@ -62,6 +62,7 @@ async def dispatch_and_finish(brain, text=USER, *, with_workflow=True):
         brain._open_turn.record = record
         if with_workflow:
             brain._open_turn.workflow = ("wf_x", "wf_x", text)
+            brain._open_turn.workflow_committed = True  # The engine has returned.
         await brain._say(REPLY)
         # The real _handle_turn completion cleanup (kept in sync with brain.py).
         if brain._open_turn.record is record or (
