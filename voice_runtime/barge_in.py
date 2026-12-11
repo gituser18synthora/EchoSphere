@@ -14,7 +14,8 @@ This strategy makes the *transcript* the arbiter while the bot is speaking,
 with a sustained-speech fallback for providers that cannot produce one
 mid-utterance:
 
-- bot quiet → VAD starts the turn, exactly as before (latency unchanged);
+- bot quiet → VAD starts the turn immediately except while a caller's reply
+  is still in preparation, when a short speech start waits for confirmation;
 - bot speaking → VAD activity is noted but does NOT start a turn; the turn
   (and the interruption it implies) fires when EITHER
   (a) the STT transcribes at least ``min_words`` words — ambient noise rarely
@@ -95,6 +96,13 @@ logger = logging.getLogger(__name__)
 # while the same VAD episode continues (the caller may start talking OVER the
 # background, raising the live level), bounding the evidence events per second.
 _SUPPRESSION_RECHECK_S = 0.5
+# Phone restarts, 2026-11-01 to 2026-12-11. Count (% of speech under 0.6 s):
+# First final        none     background    one word    two words    3+ words
+# DEMO            336 (50%)    37 (46%)    746 (48%)   322 (48%)   1322 (8%)
+# Production       48 (57%)    17 (31%)    105 (60%)    58 (41%)    233 (4%)
+_QUIET_START_S = 0.6
+_QUIET_START_SHORT_WORDS = 2
+_QUIET_START_FINAL_WAIT_S = 1.5
 # Interim-transcript confirmation (realtime STT partials while the bot speaks):
 # the VAD must have shown the caller speaking for at least this long, and the
 # interim's leading words must be unchanged since the previous interim of the
@@ -136,6 +144,14 @@ async def _call_hook(hook, *args) -> None:
         logger.debug("barge-in hook failed", exc_info=True)
 
 
+def _preparing_reply(predicate) -> bool:
+    try:
+        return predicate is not None and bool(predicate())
+    except Exception:
+        logger.debug("reply preparation state unavailable", exc_info=True)
+        return False
+
+
 class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
     """VAD-started turns while the bot is quiet; word- or duration-confirmed
     while it speaks.
@@ -167,6 +183,10 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         enforce_background: When False the classifier's verdict is recorded
             via ``on_suppressed`` but the interruption proceeds (shadow mode).
         on_confirmed: Evidence hook ``(reason, sustained_seconds)``.
+        reply_in_preparation: Optional synchronous ``() -> bool`` that asks whether
+            a quiet speech start should wait for evidence before opening a turn.
+        on_quiet_start: Evidence hook ``(outcome, reason, held_seconds)`` called
+            when a held speech start is confirmed, not confirmed, or released.
         on_contact_check: Zero-argument evidence hook for each contact check or
             go-ahead held on an interim or final while the bot is speaking.
         on_provisional_change: Evidence hook ``(state, sustained_seconds)``
@@ -187,7 +207,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         on_confirmed=None, speech_classifier=None, enforce_background: bool = True,
         on_suppressed=None, require_transcript: bool = False,
         meaningful_words: int = 2, start_protection: bool = False,
-        caller_reference_ready=None, short_final_context=None, on_contact_check=None, **kwargs
+        caller_reference_ready=None, short_final_context=None, on_contact_check=None,
+        reply_in_preparation=None, on_quiet_start=None, **kwargs
     ):
         self._require_transcript = bool(require_transcript)
         self._meaningful_words = max(1, int(meaningful_words))
@@ -202,6 +223,12 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         self._on_provisional = on_provisional
         self._on_provisional_change = on_provisional_change
         self._bot_speaking = False
+        self._reply_in_preparation = reply_in_preparation
+        self._on_quiet_start = on_quiet_start
+        self._quiet_started_at: float | None = None
+        self._quiet_stopped_at: float | None = None
+        self._quiet_background = False
+        self._user_turn_open = False
         self._vad_speech_since: float | None = None
         self._last_vad_stopped_at: float | None = None
         self._non_substantive = False
@@ -235,6 +262,9 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         ``_bot_speaking`` deliberately survives: it mirrors frame-derived
         transport state, not per-turn state — a barge-in turn starts
         precisely while the bot is still speaking."""
+        self._user_turn_open = True
+        self._quiet_started_at = self._quiet_stopped_at = None
+        self._quiet_background = False
         self._vad_speech_since = None
         self._last_vad_stopped_at = None
         self._non_substantive = False
@@ -242,6 +272,10 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         self._provisional = False
         self._interim_words = []
         await super().handle_user_turn_started()
+
+    async def handle_user_turn_stopped(self):
+        self._user_turn_open = False
+        await super().handle_user_turn_stopped()
 
     def _interim_confirms(self, text: str) -> str | None:
         """Why an interim transcript confirms the interruption, or None.
@@ -317,10 +351,10 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
             await _call_hook(self._on_provisional_change, "resumed", sustained)
             await _call_hook(self._on_provisional, False)
 
-    def _background_suspect(self, arbiter: str) -> bool:
+    def _background_suspect(self, arbiter: str, *, startup_hold: bool = True) -> bool:
         """Whether the live gated speech reads as background and, when
         enforcing, must NOT confirm this interruption."""
-        if self._startup_hold():
+        if startup_hold and self._startup_hold():
             return True
         if self._speech_classifier is None:
             return False
@@ -373,6 +407,71 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         await self.trigger_user_turn_started()
         return ProcessFrameResult.STOP
 
+    async def _quiet_start(self, frame: Frame) -> ProcessFrameResult | None:
+        """Keep a brief VAD episode from discarding an in-flight, unheard reply."""
+        started = self._quiet_started_at
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            if started is None and (
+                self._bot_speaking
+                or self._user_turn_open
+                or not _preparing_reply(self._reply_in_preparation)
+            ):
+                return None
+            self._quiet_started_at = time.monotonic()
+            self._quiet_stopped_at = None
+            self._quiet_background = False
+            self._last_suppressed_at = None
+            return ProcessFrameResult.CONTINUE
+        if started is None:
+            return None
+
+        now = time.monotonic()
+        stopped = self._quiet_stopped_at
+        if isinstance(frame, BotStartedSpeakingFrame):
+            self._vad_speech_since = started if stopped is None else None
+            outcome, reason = "released", "bot_started_speaking"
+        elif isinstance(frame, VADUserStoppedSpeakingFrame):
+            self._quiet_stopped_at = now
+            return ProcessFrameResult.CONTINUE
+        elif isinstance(frame, TranscriptionFrame):
+            words = len(meaningful_speech_words(frame.text or ""))
+            if words > _QUIET_START_SHORT_WORDS and not self._quiet_background:
+                outcome, reason = "confirmed", f"transcript ({words} words)"
+            elif stopped is not None:
+                outcome = "not_confirmed"
+                reason = "background" if self._quiet_background else "short_final"
+            else:
+                return ProcessFrameResult.CONTINUE
+        elif stopped is not None:
+            if now - stopped <= _QUIET_START_FINAL_WAIT_S:
+                return ProcessFrameResult.CONTINUE
+            outcome, reason = "not_confirmed", "no_final"
+        else:
+            if now - started >= _QUIET_START_S:
+                reason = "sustained speech"
+            elif not _preparing_reply(self._reply_in_preparation):
+                reason = "preparation moved on"
+            else:
+                return ProcessFrameResult.CONTINUE
+            if self._last_suppressed_at is not None and (
+                now - self._last_suppressed_at < _SUPPRESSION_RECHECK_S
+            ):
+                return ProcessFrameResult.CONTINUE
+            if self._background_suspect("reply_in_preparation", startup_hold=False):
+                self._quiet_background = True
+                return ProcessFrameResult.CONTINUE
+            outcome = "confirmed"
+
+        self._quiet_started_at = self._quiet_stopped_at = None
+        self._quiet_background = False
+        await _call_hook(self._on_quiet_start, outcome, reason, now - started)
+        if outcome == "confirmed":
+            await self.trigger_user_turn_started()
+            return ProcessFrameResult.STOP
+        if outcome == "released":
+            return None  # Also let the normal bot playback tracking see the frame.
+        return ProcessFrameResult.CONTINUE
+
     async def process_frame(self, frame: Frame) -> ProcessFrameResult:
         """Start the user turn per the policy above.
 
@@ -382,6 +481,9 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         Returns:
             STOP when the user turn started, CONTINUE otherwise.
         """
+        result = await self._quiet_start(frame)
+        if result is not None:
+            return result
         if isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
             self._last_vad_stopped_at = None

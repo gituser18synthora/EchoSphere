@@ -12,6 +12,19 @@ REPLY_AUDIO_DUE_S = 1.0
 SHORT_FINAL_WORDS = 2
 
 
+def reply_in_preparation(brain) -> bool:
+    """Whether a quiet caller turn is still generating a reply, before a workflow or speech."""
+    return (
+        brain._open_turn.text is not None
+        and brain._open_turn.workflow is None
+        and brain._generation_in_flight()
+        and not brain._turn_reply_queued
+        and not brain._reply_audio_started
+        and not brain._bot_speaking
+        and brain._identifier_capture is None
+    )
+
+
 def short_final_after_reply_queued(brain) -> str | None:
     """Handle an orphan final like the one in DEMO call cv_fb5dd83617fe.
 

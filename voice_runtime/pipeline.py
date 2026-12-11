@@ -77,6 +77,7 @@ from shared.providers.stt_language_policy import (
     resolve_auto_detect_language,
     stt_language_mode,
 )
+from voice_runtime import turn_recovery
 from voice_runtime.audio_gate import CallerAudioGate
 from voice_runtime.barge_in import WordConfirmedBargeInStrategy
 from voice_runtime.caller_level import CallerLevelBaseline
@@ -1397,14 +1398,18 @@ def build_voice_pipeline(
                 # consumes its timing; the next reply resets the markers.
                 brain._note_reply_playback_pause(active)
 
-        # Barge-in policy: while the bot is quiet VAD starts the user turn
-        # (fast path, unchanged); while it is SPEAKING an interruption must be
+        # VAD starts a quiet turn immediately except while a reply is in
+        # preparation; while the bot is SPEAKING an interruption must be
         # confirmed by a transcript of >= barge_in_min_words words — VAD alone
         # let ambient speech reaching the mic cancel replies mid-word (see
         # voice_runtime.barge_in). 0 restores pure-VAD interruption.
         start_strategy = (
             WordConfirmedBargeInStrategy(
                 min_words=barge_in_min_words,
+                reply_in_preparation=lambda: turn_recovery.reply_in_preparation(brain),
+                on_quiet_start=lambda outcome, reason, held: recorder.add_event(
+                    "speech_start_" + outcome, reason=reason, held_s=round(held, 2),
+                ),
                 # Sustained-speech fallback: Sarvam produces no interim
                 # transcripts, so without this a caller who keeps talking
                 # could never interrupt (the word gate's arbiter only exists
