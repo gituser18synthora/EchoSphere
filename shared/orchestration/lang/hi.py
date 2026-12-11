@@ -105,6 +105,28 @@ _DNC_PERMANENT = (
     rf"दोबारा|दुबारा|कभी|आगे\s*से|आज\s+के\s+बाद|हमेशा|(?:अभी|आज|कल|अब)\s*से)(?!{_W})",
 )
 
+_EMERGENCY_WEAK = (
+    rf"(?<!{_W})(?:pulis|pulees|पुलिस)(?!{_W})",
+    rf"(?<!{_W})(?:mar|मर)\s+(?:raha|rahi|rahe|रहा|रही|रहे)(?!{_W})",
+)
+# Shared request endings in "bula do", "bhej dijiye", "phone laga dein".
+_EMERGENCY_REQUEST_END = (
+    r"(?:do|de|den|dein|dena|dijiye|dijie|deejiye|lo|lein|lijiye|"
+    r"दो|दे|दें|देना|दीजिए|दीजिये|लो|लें|लीजिए|लीजिये)"
+)
+_EMERGENCY_WEAK_SUPPORT = (
+    rf"(?<!{_W})(?:bulaao|bulao|bulaiye|bulaaiye|bulaie|bulaein|bulaen|bulayen|bulayein|"
+    r"bhejo|bhejiye|bhejie|bhejein|bhejen|बुलाओ|बुलाइए|बुलाइये|बुलाएँ|बुलाएं|बुलायें|"
+    r"भेजो|भेजिए|भेजिये|भेजें|"
+    rf"(?:bula|bulaa|bhej|बुला|भेज)\s*{_EMERGENCY_REQUEST_END})(?!{_W})",
+    rf"(?<!{_W})(?:chahiye|chahie|chaiye|madad|madat|bachao|bachaao|jaldi|turant|"
+    rf"चाहिए|चाहिये|मदद|बचाओ|जल्दी|तुरंत|तुरन्त|हेल्प)(?!{_W})",
+    rf"(?<!{_W}){_DNC_OBJ}\s+(?:karo|karna|karen|karein|kariye|karie|kijiye|kijie|keejiye|"
+    r"lagao|lagaao|lagana|lagaiye|lagaie|lagaein|lagaen|lagayen|lagayein|"
+    r"करो|करना|करें|करिए|करिये|कीजिए|कीजिये|लगाओ|लगाना|लगाइए|लगाइये|लगाएं|लगाएँ|लगायें|"
+    rf"(?:kar|laga|कर|लगा)(?:\s*{_EMERGENCY_REQUEST_END})?)(?!{_W})",
+)
+
 PACK = LanguagePack(
     code='hi',
     label='Hindi / Hinglish (Devanagari + Roman, with the English glue words callers mix in)',
@@ -385,14 +407,14 @@ PACK = LanguagePack(
     dnc_permanent=_DNC_PERMANENT,
     emergency=(
         r"""accident (?:ho|हो)""",
-        r"""(?:mar|मर) (?:raha|rahi|रहा|रही)""",
         r"""khudkushi""",
         r"""आत्महत्या""",
         r"""एम्बुलेंस""",
         r"""इमरजेंसी""",
-        r"""पुलिस""",
         r"""एक्सीडेंट""",
     ),
+    emergency_weak=_EMERGENCY_WEAK,
+    emergency_weak_support=_EMERGENCY_WEAK_SUPPORT,
     consent_refusal=(
         r"""record(?:ing)?\s*(?:mat|मत|band|बंद)\s*(?:kar|कर)?""",
         r"""रिकॉर्ड(?:िंग)?\s*(?:मत|बंद)""",

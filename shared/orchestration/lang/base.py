@@ -82,7 +82,9 @@ class LanguagePack:
     dnc_not_now: tuple[str, ...] = ()               # "don't call me NOW": another time, no revocation ...
     dnc_permanent: tuple[str, ...] = ()             # ... unless "again / ever / never" is also said
     hangup_report: tuple[str, ...] = ()             # "he hung up" / "the call dropped": not a request
-    emergency: tuple[str, ...] = ()
+    emergency: tuple[str, ...] = ()                 # words that are an emergency on their own
+    emergency_weak: tuple[str, ...] = ()            # words that also name places, brands or faults count only ...
+    emergency_weak_support: tuple[str, ...] = ()    # ... beside a call for help in the same utterance
     consent_refusal: tuple[str, ...] = ()           # "don't record"
     smalltalk: str = ""                             # whole-utterance smalltalk regex
     call_control_patterns: tuple[tuple[str, str], ...] = ()  # (regex, action)

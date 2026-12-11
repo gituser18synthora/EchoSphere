@@ -185,12 +185,21 @@ def detect_do_not_call(text: str) -> bool:
 
 
 _EMERGENCY = _lang.compile_alternation("emergency")
+_EMERGENCY_WEAK = _lang.compile_alternation("emergency_weak")
+_EMERGENCY_WEAK_SUPPORT = _lang.compile_alternation("emergency_weak_support")
 
 
 def detect_emergency(text: str) -> bool:
     """Emergency / safety language — escalate to a human, never a pitch."""
     stripped = (text or "").strip()
-    return bool(stripped) and _EMERGENCY is not None and bool(_EMERGENCY.search(stripped))
+    if _EMERGENCY is not None and _EMERGENCY.search(stripped):
+        return True
+    # Ambiguous words also occur in names and fault reports. Require a call
+    # for help in the same utterance before they can trigger a transfer.
+    return bool(
+        _EMERGENCY_WEAK and _EMERGENCY_WEAK.search(stripped)
+        and _EMERGENCY_WEAK_SUPPORT and _EMERGENCY_WEAK_SUPPORT.search(stripped)
+    )
 
 
 # "don't record", "recording band karo" — consent refusal for recording.

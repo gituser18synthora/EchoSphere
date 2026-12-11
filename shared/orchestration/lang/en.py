@@ -149,9 +149,12 @@ PACK = LanguagePack(
     emergency=(
         r"""\bemergency\b""",
         r"""\bambulance\b""",
-        r"""\bpolice\b""",
         r"""heart attack""",
         r"""suicide""",
+    ),
+    emergency_weak=(r"\bpolice\b",),
+    emergency_weak_support=(
+        r"\b(?:call|send|get|need|want|help|urgent(?:ly)?|quick(?:ly)?|hurry|right\s+now|immediately)\b",
     ),
     consent_refusal=(
         r"""(?:do ?n[o']t|stop|no)\s+record(?:ing)?""",
