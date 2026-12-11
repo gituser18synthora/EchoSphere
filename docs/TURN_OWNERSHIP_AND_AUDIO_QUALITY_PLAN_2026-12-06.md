@@ -368,6 +368,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
+| L12 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2017,6 +2018,50 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - Tamil, Malayalam and the other packs have no emergency list today and get none here.
 - A caller who says the weak word alone in a real emergency is no longer handed off by this rule. The decision engine can still escalate the turn where a bot runs one.
 - A transfer request that the switch does not take up is Step L12.
+
+### Step L12: text
+
+**Purpose.** In the DEMO call `cv_ae9b8f1ddedf` (2026-12-10) the bot asked the switch for a transfer and the switch did nothing. The call stayed with the bot for 128 s more. The bot could not close it, and the record says `transferred`.
+- **What a transfer request sets today.** `recorder.transferred = True` at the moment the message reaches the wire (`_on_freeswitch_control` in `voice_runtime/app.py`): the end reason becomes `transferred`, teardown does not hang the channel up, and the hangup monitor stands down within a second. In the brain `_transfer_requested` stays True for the rest of the call: no close by policy, workflow or decision (`close_skipped_transfer_pending`), and no silence timer.
+- **DEMO since 2026-09-01** (read-only): 59 transfer requests. In 58 the media socket closed within 0.3 s of the request. In this one it stayed open; the transfer monitor recorded `transfer_unconfirmed` after 150 s and `transfer_monitor_timeout` after two hours, with the state still `requested`.
+- **The gateway log** shows the transfer message leaving for the switch. Why the switch did not act is outside this repository.
+- **L12.** A transfer the switch takes up closes the media socket at once. When the socket is still open a few seconds after the request and the switch has reported nothing, the transfer was not taken up: the call is the bot's again, and its record must not say `transferred`.
+
+**Facts checked in the code** (prototype outside the repository):
+- The transfer monitor already holds what is needed: `machine.state` stays `requested` until the switch reports the transfer, a bridge or a hangup, and `recorder.end_reason` is None while the session is live.
+- `start_hangup_monitor` starts a new monitor once the earlier one has ended (it removes itself from `_active_hangup_monitors`).
+- `ConversationBrain` is at its method ceiling in `tests/unit/core_ratchet_baseline.json` (267), with 29 lines of room. A module-level function in `voice_runtime/brain.py` keeps the ratchet.
+- **Prototype results.** Five new tests pass; `tests/unit/test_freeswitch_transfer.py`, `test_freeswitch_hangup.py`, `test_transfer_and_speech_guards.py`, `test_opening_flow_prewarm.py`, `test_core_ratchet.py` and `test_core_purity.py` pass unchanged (84 passed).
+
+**Do.**
+1. **`shared/config.py`.** `freeswitch_transfer_take_up_seconds: float = 5.0` after `freeswitch_transfer_ring_seconds`, with a comment: a transfer the switch takes up closes the media socket at once; when the socket is still open this long after the request and the switch has reported nothing, the transfer was not taken up; 0 switches the check off.
+2. **`voice_runtime/freeswitch.py`, `FreeSwitchTransferMonitor`.**
+   - A new optional argument `on_not_taken_up` (an async callable, default None) on the class and on `start_transfer_monitor`.
+   - In `_watch`: once `freeswitch_transfer_take_up_seconds` have passed, if the setting is above 0, `machine.state` is still `requested` and the session is live (`recorder is not None and recorder.end_reason is None`), then set `recorder.transferred = False`, record `transfer_not_taken_up` with `state` and `waited_s`, await `on_not_taken_up` when given, and end the monitor.
+   - While the state is `requested` and the take-up time has not passed, the wait for the next switch event is bounded by the time left, so the check runs on time and not at the next 30 s tick.
+   - Every other path is unchanged: a session that has ended, a state past `requested` and a setting of 0 behave as today.
+3. **`voice_runtime/brain.py`.** A module-level function `withdraw_transfer(brain) -> bool`, not a method: when the brain is not closing and a transfer is requested, it clears `_transfer_requested`, calls `_arm_silence_timer()` and returns True; otherwise it returns False and changes nothing. A docstring says what it is for.
+4. **`voice_runtime/app.py`.** Pass a hook to `start_transfer_monitor`. The hook returns when `recorder.end_reason` is set or `withdraw_transfer(brain)` is False; otherwise it starts the hangup monitor again with the same arguments as at call start (`_end_call_on_hangup`).
+5. **No new spoken line.** The bot says nothing at the withdrawal. It answers when the caller speaks, and the silence prompts run as before the request.
+6. **Tests.** Add `tests/unit/test_transfer_not_taken_up.py`, with a scripted switch client in the style of `_ScriptedESL` in `tests/unit/test_freeswitch_hangup.py` and small take-up times set on the settings object.
+   - **Withdrawn:** a live session and a silent switch give `transfer_not_taken_up` once, `recorder.transferred` False before the hook runs, the hook called once, and no wait longer than the take-up time.
+   - **Left alone:** a session that has ended; a state of `initiated`; a switch event that moves the state before the time is up; a setting of 0 (the monitor then ends by `transfer_monitor_timeout` as today).
+   - **`withdraw_transfer`:** True once, with the flag cleared and the silence timer armed; False when no transfer is requested; False and no change when the brain is closing.
+   - **Brain:** after a handoff and `withdraw_transfer`, a workflow that reaches its end closes the call (no `close_skipped_transfer_pending`), and a second handoff requests a transfer again.
+   - **Wiring:** in `voice_runtime/app.py` the transfer monitor is started with the hook (a source test in the style of `tests/unit/test_opening_flow_prewarm.py` is enough).
+7. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+8. **Goldens.** The eight `--check` runs pass unchanged.
+
+**Run and report.**
+- The new file, `tests/unit/test_freeswitch_transfer.py`, `tests/unit/test_freeswitch_hangup.py`, `tests/unit/test_transfer_and_speech_guards.py`, `tests/unit/test_opening_flow_prewarm.py`.
+- Every file from `grep -rlE --include="test_*.py" "_transfer_requested|transferred|handoff|start_transfer_monitor|start_hangup_monitor" tests/unit`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and `tests/golden`.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- Why the switch did not act on the transfer message for this call. That is the switch's dialplan.
+- The call summary still counts the call as escalated (`handoff` event): a handoff was attempted.
+- A transfer the switch reports and then abandons (`transfer_initiated`, `transfer_abandoned`) is unchanged.
+- Without the event socket the transfer monitor does not run, and nothing is withdrawn.
 
 ### Step 0: report (Codex)
 
@@ -4450,7 +4495,7 @@ On resuming, inspection against item 5 found that the station fixture described 
 **APPROVED**, commit `5d154041`. One round.
 
 - **The code is the step.** The two lists are in the packs, the router asks for both on the same utterance, and nothing else in `decide` moved. The Hindi patterns are bounded on both sides, so a name that ends in "mar" no longer matches.
-- **The tests are Codex's own phrases** (55 cases): strong words alone, the weak words with a call for help in three scripts, 20 ordinary mentions, the route inside an active workflow, and each pack's lists.
+- **The tests are Codex's own phrases** (56 cases): strong words alone, the weak words with a call for help in three scripts, 23 ordinary mentions, the route inside an active workflow, and each pack's lists.
 - **Real turns, read-only, final patterns:** 21,973 caller turns on DEMO and production since 2026-09-01. The old rule fires on 8, the new rule on 0, and no other turn changes. The 8 are the ones in the step text; none was an emergency.
 - **One reading to know about.** "The police were calling" with the Hindi verb "kar" after "call" still counts, because "call" plus a form of "kar" is a support. No real turn has it.
 - **A machine suspend interrupted Codex's turn** on 2026-12-10 during the test run. It resumed on 2026-12-11, added one more test phrase and more spellings, and ran its checks again on the final tree.
