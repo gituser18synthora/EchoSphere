@@ -369,6 +369,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
+| L13 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2062,6 +2063,75 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - The call summary still counts the call as escalated (`handoff` event): a handoff was attempted.
 - A transfer the switch reports and then abandons (`transfer_initiated`, `transfer_abandoned`) is unchanged.
 - Without the event socket the transfer monitor does not run, and nothing is withdrawn.
+
+### Step L13: text
+
+**Purpose.** In the DEMO call `cv_fb5dd83617fe` (2026-12-11) the bot prepared two lines 0.3 s apart: its reply to the identity answer, which ends in a question, and a "sorry, I did not understand" for that same question. The caller hung up.
+- **What happened.**
+  - The caller answered the identity question and made a short sound after the answer. The turn was dispatched on the answer.
+  - The final for the short sound arrived 2.1 s after the sound: 0.1 s after the reply was queued and 0.1 s before its first audio.
+  - No turn was open and the bot was quiet, so the "No open user turn" branch of `_on_transcription` armed the debounce timer. `_final_is_late` did not drop the final, because the audio gate had seen the sound.
+  - The timer fired 0.1 s after the reply's audio began. The generation had ended, so `_consume_pending_turn` dispatched the one word as a new turn.
+  - The workflow took it as the answer to the question the reply was only beginning to ask, and queued its "did not understand" line.
+- **The same final 0.2 s later** would have arrived under the reply's audio. The same branch holds such a final (`stt_segment_held_during_bot_audio`) and the end-of-reply rules judge it.
+- **How often** (read-only, an upper bound taken from turn times): since 2026-11-01 DEMO has 8,621 pairs of a bot reply followed by a caller turn, in 1,579 phone calls. In 35 of them the caller turn was accepted within 1.2 s of the reply being recorded, with no barge-in, merge or hold event in between. 24 are one word and 6 are two words. Production has 1 in 706 pairs.
+- **When a queued reply becomes audible** (DEMO and production, 2026-11-20 to 2026-12-11, 7,045 replies): the median is 0.21 s on both servers, and 90 % are audible within 0.35 s on DEMO and 0.41 s on production.
+- **L13.** One or two words that were finalized with no speech episode of their own, after their turn was answered, do not run as a turn while that reply is queued or has just begun to play. They are held like words heard under the reply, and at the end of the reply they are judged as words that cannot answer it.
+
+**Facts checked in the code** (prototype outside the repository):
+- `_finalize_after_grace` clears `_finalize_task` before it does anything else, so it can arm the timer again from inside itself.
+- `_turn_reply_queued` is True from the moment a turn's reply is queued until the next turn starts. `_open_turn.completed_at` is set while that reply is queued and not yet audible, and cleared at its first audio. `_reply_audio_started_at` is set once per turn at the reply's first audio and cleared by `_begin_reply_tracking` at the next dispatch.
+- **Two wider rules were tried and dropped.**
+  - Every finalize timer, not only the one of the orphan branch: 31 existing tests failed. The rewind and merge paths rely on the timer.
+  - Text of any length: 4 existing tests failed and one dialog golden changed (`client_wait_at_overlapping_dispatch`). A longer text that follows an answered turn is a continuation of the caller's turn, and the merge, the clarified-fragment rewind and the new-turn path own it.
+- **The end of the reply.** The sound in this call was transcribed as a word that no listening-word list knows. On a bot without `held_segment_guard` such a word, held under the reply, runs as a turn when the reply ends, and the workflow would say "did not understand" straight after its question. Words that L13 held were finalized before the reply's first audio: they go to `_drop_stale_held_short_text` on every bot.
+- **Timestamps do not prove it.** `tests/unit/test_stale_held_short_text.py` moves `_pending_newest_final_at` back to age a held word. A rule that compares that time with the reply's start breaks `test_guard_off_keeps_todays_behaviour`. The prototype keeps an explicit mark of the words it held.
+- `ConversationBrain` is at its method ceiling (267) and has 20 lines of room in `tests/unit/core_ratchet_baseline.json`. The prototype adds 6 lines to `voice_runtime/brain.py` and puts the rule in `voice_runtime/turn_recovery.py`.
+- **Prototype results.** 13 new tests through real frames: 6 fail on the current code and all pass with the change. The eight golden `--check` runs are byte-identical. A selection of the turn, reply, workflow and session tests with `tests/golden` passes (6,959 passed, 68 skipped), and no existing test changed.
+
+**Do.**
+1. **`voice_runtime/turn_recovery.py`.**
+   - Two constants: `REPLY_AUDIO_DUE_S = 1.0`, with a comment that gives the measured times above, and `SHORT_FINAL_WORDS = 2`.
+   - `short_final_after_reply_queued(brain) -> str | None`, with a docstring that names the call and the three results.
+     - `None` when there are no buffered segments, `_turn_reply_queued` is False, a generation is in flight, identifier capture is active, or the buffered text has more than `SHORT_FINAL_WORDS` words by `meaningful_language_words`.
+     - When `_reply_audio_started_at` is set: `None` unless the bot is speaking and `_pending_newest_final_at` is not later than `_reply_audio_started_at`. Otherwise set `brain._held_before_reply` to `_pending_newest_final_at`, record `stt_segment_held_during_bot_audio` with `reason="reply_pending"` and the text (200 characters at most), and return `"held"`.
+     - When it is not set: `"wait"` while `_open_turn.completed_at` is set and not older than `REPLY_AUDIO_DUE_S`, else `None`.
+   - `held_before_reply(brain) -> bool`: the mark is set and equals `_pending_newest_final_at`. A newer final makes it False, so words that arrive under the reply bring the buffer back to the existing rules.
+2. **`voice_runtime/brain.py`.**
+   - `__init__`: `self._held_before_reply: float | None = None`, next to `_reply_audio_started_at`.
+   - `_schedule_finalize` and `_finalize_after_grace` take `orphan: bool = False` and pass it on. Only the two `_schedule_finalize` calls at the end of the "No open user turn" branch of `_on_transcription` pass `orphan=True`.
+   - `_finalize_after_grace`, after the `_turn_active` check and before `mark_endpoint_by`: when `orphan` is set, ask `turn_recovery.short_final_after_reply_queued(self)`. On `"wait"` arm the timer again with `orphan=True` and return. On `"held"` return.
+   - `_on_bot_stopped_speaking`: the condition that sends held text to `_drop_stale_held_short_text` gets a third alternative, `turn_recovery.held_before_reply(self)`.
+   - No new method on `ConversationBrain`. Keep the ratchet.
+3. **Tests.** Add `tests/unit/test_final_after_reply_queued.py`. Use real frames through `process_frame`, with the helpers of `tests/unit/test_smart_turn_short_circuit.py` (`make_brain`, `_speech`, `_vad_stop`, `_verdict`, `_dispatched`) and the gate stub of `tests/unit/test_late_final_and_episode_close.py`. Write your own phrases. Do not use caller transcripts.
+   - **Set-up for each test:** one caller turn is dispatched and its stub generation has ended. Then set `_turn_reply_queued = True` and `_open_turn.completed_at = time.monotonic()`, which is what the reply path does when it queues speech.
+   - **Held:** a one-word final arrives while the bot is quiet, and `BotStartedSpeakingFrame` arrives before the debounce fires. Nothing is dispatched, the word stays in `_pending_segments`, and the event has `reason == "reply_pending"`.
+   - **Wait, then held:** the debounce fires before the audio. Nothing is dispatched and a timer is pending. After `BotStartedSpeakingFrame` the word is held and no timer is pending.
+   - **The audio never comes:** with `REPLY_AUDIO_DUE_S` patched to 0.5, the word is not dispatched while the audio is due and is dispatched after that. No hold event is recorded.
+   - **The end of the reply,** with `held_segment_guard` off and on, and `_HELD_SHORT_MAX_AGE_S` patched small: a one-word text that is not a filler, an acknowledgement or an attention phrase is held, and after `BotStoppedSpeakingFrame` it is dropped with `stale_held_short_dropped` and never dispatched.
+   - **Left alone:**
+     - No reply was queued: the word runs as a turn (`test_speech_the_gate_saw_after_the_close_is_never_late` stays as it is).
+     - A text of more than two words runs at once, with the reply queued and with its audio begun.
+     - Identifier capture is active: the function returns `None`.
+     - The reply has played out and the bot speaks again later: a final from just before that later audio runs as a turn.
+     - A barge-in turn with its own speech episode is dispatched as today.
+   - **A second final while the first one waits.**
+     - A second one-word final arrives during the wait, then the audio: both words are held, one hold event is recorded, nothing is dispatched and no timer is pending.
+     - A final that makes the buffer three words long arrives during the wait: the whole buffer runs as one turn and no hold event is recorded.
+4. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+5. **Goldens.** The eight `--check` runs pass unchanged.
+
+**Run and report.**
+- The new file, `tests/unit/test_late_final_and_episode_close.py`, `tests/unit/test_stale_held_short_text.py`, `tests/unit/test_brain_call_session.py`, `tests/unit/test_pickup_greeting_recovery.py`, `tests/unit/test_unheard_reply_across_rewound_turns.py`, `tests/unit/test_held_segment_guard.py`.
+- Every file from `grep -rlE --include="test_*.py" "_schedule_finalize|_finalize_after_grace|_pending_segments|stt_segment_held_during_bot_audio|_drop_stale_held_short_text|turn_recovery" tests/unit`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and `tests/golden`.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- A reply that is discarded and prepared again on every speech start or late final (the 37 s of silence in `cv_57c017b24c39` and the 13 s in `cv_8ecdb6d916d0`). That is the next step.
+- A text of three words or more that arrives after its turn was answered. Today's paths keep it.
+- A queued reply that is not audible within `REPLY_AUDIO_DUE_S`: the short word then runs as a turn, as today.
+- A reply shorter than `_HELD_SHORT_MAX_AGE_S`: the age rule of `_drop_stale_held_short_text` lets the held word run as a turn when the reply ends.
+- The listening-word lists, and every flow and prompt.
 
 ### Step 0: report (Codex)
 
@@ -4637,3 +4707,28 @@ Deploy as before: push, pull on DEMO, restart the API, the voice runtime and `'e
 3. **A call for help.** Say "police ko bulao" or "emergency hai, ambulance chahiye". The bot says it is connecting you to an agent.
 4. **After step 3, stay on the line and say nothing for ten seconds, then answer the bot.** If the switch does not transfer the call (as on 2026-12-10), the bot goes on with the conversation, can end the call itself, and the call is not recorded as transferred. The call record has the event `transfer_not_taken_up`.
 5. **If the switch does transfer the call in step 3,** nothing changes from before: the bot leaves the call at once.
+
+### Owner test calls on DEMO, 2026-12-11: study (Claude)
+
+The owner made 11 test calls on four bots after the deploy of `e05ccc31` (14:50 IST). The study is read-only. Caller words stay out of this file.
+
+**Seen working.**
+- **L11.** In `cv_9e66af436753` the weak emergency word was said alone four times. No transfer was announced.
+- **L8.** In four calls an acknowledgement said before the ask was dropped.
+- **L12.** No transfer was requested after the deploy, so the step has not met a real switch yet.
+
+**Findings.**
+
+| # | Call | What the caller met | Cause | Where it goes |
+| --- | --- | --- | --- | --- |
+| 1 | `cv_57c017b24c39` (Haier) | The bot said nothing for 37 s. The caller asked whether anyone was there and hung up. | Quiet background speech (-35 to -50 dBFS, the caller's own voice is near -25) ran through the call. Every speech start and every late final discarded the reply in preparation (`generation_cancelled late_transcript_merge`, 9 times). The caller-level baseline was never trusted in this call, because the identity answer overlapped the bot's audio, so the enforced guard had nothing to compare with. | The next step (L14) |
+| 2 | `cv_8ecdb6d916d0` (mPokket) | 13 s between the caller's answer and the reply. | The same family: three restarts, two of them on wordless speech episodes of under 3 s, each followed by a 1.3 s wait for a final that never came. | L14 |
+| 3 | `cv_fb5dd83617fe` (Trivitron) | "Sorry, I did not understand" for a question that had not been asked yet. | A one-word final arrived between the reply being queued and its first audio, and ran as a turn. | L13 |
+| 4 | `cv_d9bf3aba5210` (Haier) | The call was closed after the caller agreed, at the question whether the customer is available. | Two attention phrases counted as misses. On the third turn the decision model returned a yes signal with no option, and the give-up rule took the else edge, which ends the call. In 15 text replays the model picked the yes option every time. | Flow and understanding. An owner decision, not changed. |
+| 5 | `cv_9e66af436753` (Haier) | The caller agreed and asked when the technician would come. The bot closed without an answer. | The flow has no answer for that question at that node. 3 of 3 text replays do the same. | Flow content. An owner decision. |
+| 6 | `cv_feb9afa6b39c` (Trivitron) | The caller confirmed the name and was asked again. | The flow is a legacy graph with its own matcher, and its yes pattern lacks one joined spelling of the word. The event `workflow_identity_accepted` with `legacy: true` is recorded although the flow took its fallback. | Tenant flow. An owner decision. |
+| 7 | `cv_ec7fb04ed5f2` (Metropolis) | The bot went on to the reminder after an unclear answer. | The decision said the contact was denied, and the flow's silent gate did not match. The transcript itself is unclear. | Noted only. |
+
+**Smaller notes.**
+- mPokket: an identity answer that names the bot instead of the caller is read as unclear, which costs one more question.
+- Haier `cv_17c2b9c471a6`: a word said during the identity question cut the greeting, and the question was asked again.
