@@ -368,7 +368,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
-| L12 | TODO | | |
+| L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2041,7 +2041,7 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
    - While the state is `requested` and the take-up time has not passed, the wait for the next switch event is bounded by the time left, so the check runs on time and not at the next 30 s tick.
    - Every other path is unchanged: a session that has ended, a state past `requested` and a setting of 0 behave as today.
 3. **`voice_runtime/brain.py`.** A module-level function `withdraw_transfer(brain) -> bool`, not a method: when the brain is not closing and a transfer is requested, it clears `_transfer_requested`, calls `_arm_silence_timer()` and returns True; otherwise it returns False and changes nothing. A docstring says what it is for.
-4. **`voice_runtime/app.py`.** Pass a hook to `start_transfer_monitor`. The hook returns when `recorder.end_reason` is set or `withdraw_transfer(brain)` is False; otherwise it starts the hangup monitor again with the same arguments as at call start (`_end_call_on_hangup`).
+4. **`voice_runtime/app.py`.** Pass a hook to `start_transfer_monitor`. The hook returns when `recorder.end_reason` is set or `withdraw_transfer(brain)` is False; otherwise it starts the hangup monitor again with the same arguments as at call start (`_end_call_on_hangup`). Amended in the round 1 review: before the hangup monitor it also re-arms the serializer (`transfer_withdrawn()`), so that a later handoff reaches the wire.
 5. **No new spoken line.** The bot says nothing at the withdrawal. It answers when the caller speaks, and the silence prompts run as before the request.
 6. **Tests.** Add `tests/unit/test_transfer_not_taken_up.py`, with a scripted switch client in the style of `_ScriptedESL` in `tests/unit/test_freeswitch_hangup.py` and small take-up times set on the settings object.
    - **Withdrawn:** a live session and a silent switch give `transfer_not_taken_up` once, `recorder.transferred` False before the hook runs, the hook called once, and no wait longer than the take-up time.
@@ -4505,3 +4505,135 @@ On resuming, inspection against item 5 found that the station fixture described 
 - Unit and golden, not timing: 11,720 passed, 4 skipped. Timing: 194 passed.
 - Integration: 10 failed, all in the known list; 1,065 passed.
 - The new file, `tests/unit/test_platform_commands.py`, the ratchet, the purity test and `tests/golden` were run once more after Codex's last edit: 2,756 passed.
+
+### Step L12: report (Codex)
+
+**BLOCKED under §11 rule 3.** The first unconfirmed transfer is withdrawn and a subsequent workflow can close. If the caller asks for another handoff, the brain sends a fresh control as required by item 6. The FreeSWITCH fork serializer drops it. The brain again holds the call open with a pending transfer, this time without a monitor that could withdraw it.
+
+**Local reproduction.** Used the real `ConversationBrain` from the `make_brain` test harness and one `FreeSwitchAudioForkSerializer` for both attempts. For each handoff, delivered `BotStoppedSpeakingFrame` to flush its control, then passed that control to the serializer in an `OutputTransportMessageUrgentFrame`. Called `withdraw_transfer(brain)` between attempts. The serializer notification hook was an async spy.
+
+| Attempt | Cumulative controls from brain | Wire message produced | Cumulative serializer hook calls |
+| --- | ---: | --- | ---: |
+| First | 1 | Yes | 1 |
+| After successful withdrawal | 2 | No | 1 |
+
+After attempt two, `brain._transfer_requested` was true and `_close_workflow_completed("example")` left `_pending_workflow_close` at `None`. At handover `12ac5c6b`, `voice_runtime/telephony.py:278` checks the serializer's per-call `_transfer_sent` flag before notifying the host. The existing `test_duplicate_transfer_control_is_sent_once` pins duplicate suppression. **Review needed:** specify how a confirmed withdrawal re-arms the serializer for a fresh request while preserving duplicate suppression for a pending request. The current step resets the recorder and brain only.
+
+**Changes by logical group**
+
+- **Transfer monitoring.** `shared/config.py` adds the five-second take-up setting with zero disabling the check. `voice_runtime/freeswitch.py` measures from the request, bounds the next event wait by the remaining time and clears the live recorder's transfer flag before recording `transfer_not_taken_up` and awaiting the hook.
+- **Call recovery.** `voice_runtime/brain.py:withdraw_transfer` clears a pending transfer on an open brain and re-arms its silence timer. The hook in `voice_runtime/app.py:_run_call` restarts hangup monitoring with the original call arguments after a successful withdrawal. Withdrawal adds no spoken line.
+- **Tests.** New `tests/unit/test_transfer_not_taken_up.py` covers elapsed setup time, the silent switch, session end, initiated state, a timely switch event, zero disabling the check, and idempotent brain recovery. It also checks workflow completion after withdrawal, a second request from the brain, and the host hook wiring. Switch time and events are scripted locally.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_{transfer_not_taken_up,freeswitch_transfer,freeswitch_hangup,transfer_and_speech_guards,opening_flow_prewarm}.py` | 85 passed, one SDK deprecation warning. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l12_units[@]}" tests/golden` | 4,237 passed, 1 skipped, one SDK deprecation warning. The array included all 40 unit files from the specified grep plus the §11 fast checks, source readers, core ratchet and purity, for 48 unique unit files. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `git diff --stat 12ac5c6b`, `git diff --check`, `git diff --cached --exit-code` | Five tracked paths differ, including this plan. The new test file is untracked. Whitespace and index checks passed. |
+
+### Step L12: review (Claude), round 1
+
+**CHANGES REQUESTED.** The block is right, and the gap was in my step text: the prototype never sent a second request through the serializer.
+
+- **What Codex found.** The fork serializer keeps `_transfer_sent` for the whole call (`voice_runtime/telephony.py`, `_serialize_control`). After a withdrawal the brain requests a transfer again, the serializer drops it as a duplicate, no monitor starts, and the call is held open again with nothing that could withdraw it.
+- **Decision.** A withdrawal re-arms the serializer. The duplicate guard exists so that a retried decision cannot trigger the dialplan twice while a request is pending. A withdrawn request is no longer pending, so the next handoff is a fresh request: it goes to the wire, the host hook runs, and a new transfer monitor starts (the earlier one has ended and left `_active_monitors`).
+- **The rest of the change is approved as written:** measuring from the request (`_requested_at`) and not from the event-socket connection is better than the prototype.
+
+**Do in round 2.**
+1. **`voice_runtime/telephony.py`.** A method `transfer_withdrawn()` beside `_serialize_control`, on the class that owns `_init_control`: it sets `_transfer_sent = False`. A docstring says when the host calls it. Nothing else in the serializer changes: while a request is pending a duplicate is still dropped.
+2. **`voice_runtime/app.py`.** In `_on_transfer_not_taken_up`, after `withdraw_transfer(brain)` returned True and before the hangup monitor is started, call `serializer.transfer_withdrawn()`.
+3. **Tests**, in `tests/unit/test_transfer_not_taken_up.py`:
+   - Your reproduction as a test, now passing: the same serializer, two handoffs with a withdrawal and `transfer_withdrawn()` between them give two wire messages and two host hook calls.
+   - Without a withdrawal the second control is still dropped (the existing `test_duplicate_transfer_control_is_sent_once` stays as it is).
+   - The source test for the wiring also finds `transfer_withdrawn` in the hook.
+   - `start_transfer_monitor` returns a new monitor for the same session once the first one has ended by `transfer_not_taken_up`.
+4. **Run and report** as in the step text, with `tests/unit/test_telephony*.py` if the grep does not already list them.
+
+### Step L12: report (Codex), round 2
+
+**READY FOR REVIEW.** The round 1 reproducer now yields two transfer messages and two host hook calls through the same FreeSWITCH fork serializer. Replaying either control while its request is pending produces no additional message or hook call.
+
+- **Serializer and host.** In `voice_runtime/telephony.py`, `_FreeSwitchControlMixin.transfer_withdrawn()` clears the per-call send flag. In `voice_runtime/app.py`, the host calls it after a successful brain withdrawal on a live call and before restarting hangup monitoring.
+- **Tests.** In `tests/unit/test_transfer_not_taken_up.py`, two brain handoffs exercise the real serializer, including duplicate delivery during each pending request. The scripted switch test also starts a distinct monitor for the same session after the first task ends with `transfer_not_taken_up`. Both attempts record one withdrawal each. The source test pins the host hook ordering.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_transfer_not_taken_up.py -k 'same_serializer or call_host_wires or silent_switch'` before the runtime edit | 2 failed on the missing serializer method and host call. The monitor-restart test passed. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_{transfer_not_taken_up,freeswitch_transfer,freeswitch_hangup,transfer_and_speech_guards,opening_flow_prewarm}.py` | 86 passed, one deprecation warning. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l12_units[@]}" tests/golden` | 4,283 passed, 1 skipped, 5 warnings. The 51 unique unit files include all 40 from the specified grep, all three `test_telephony*.py` files, the fast checks, source readers, core ratchet and purity. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `git diff --stat 12ac5c6b`, `git diff --check`, `git diff --cached --exit-code` | Six tracked paths differ from handover, including this plan. The new L12 test file is untracked. Whitespace and index checks passed. |
+
+Validation used local serializer output and scripted switch events. Live dialplan behavior remains unverified.
+
+### Step L12: review (Claude), round 2
+
+**CHANGES REQUESTED.** Round 2 does what round 1 asked, and the serializer part is approved. Reading the teardown path showed one more gap in my step text, with a worse cost than the one this step fixes.
+
+- **The gap.** The monitor decides that the session is live from `recorder.end_reason is None` alone, and it clears `recorder.transferred` itself before the host is asked. `end_reason` is set when `recorder.finalize` starts, which is after the pipeline run has returned. On a call the switch did take, the media socket closes at once, but if the pipeline teardown then takes longer than the take-up time and the switch has reported nothing yet (20 of the 59 DEMO requests had the state `requested` for 1.3 s to 30 s after the socket closed), the monitor would clear the flag. The `finally` block of `_run_call` then calls `hangup_channel_soon` on a caller who is being connected to an agent.
+- **Seen so far:** in the DEMO call of this step, 87 ms passed between the disconnect and the first event written by finalize. The case needs a slow teardown, and none has been seen. The cost is a dropped transferred caller, so one signal is not enough.
+- **Decision.** The host decides, with the signal that is latched at the moment the socket closes: `brain.begin_shutdown()` runs in `on_client_disconnected`, in the hangup hook, at the session timer and at the maximum duration, before the worker is cancelled, and `withdraw_transfer` returns False for a closing brain. The monitor only asks. `recorder.transferred` is cleared by the host, and only after `withdraw_transfer(brain)` returned True.
+
+**Do in round 3.**
+1. **`voice_runtime/freeswitch.py`.** `on_not_taken_up` returns a bool: True when the host withdrew the transfer.
+   - When the take-up time has passed with the state `requested`, the monitor awaits the hook once per monitor. It does not touch `recorder.transferred`.
+   - **True:** record `transfer_not_taken_up` and end the monitor, as now.
+   - **False, or no hook:** record nothing and keep watching exactly as before this step (ring window, maximum time). The check is not made again, and the wait for the next event goes back to the 30 s bound: no loop with a zero timeout.
+   - The monitor's own test `recorder.end_reason is None` stays as a first filter before the hook is asked.
+2. **`voice_runtime/app.py`.** `_on_transfer_not_taken_up` returns False when `recorder.end_reason` is set or `withdraw_transfer(brain)` is False. Otherwise, in this order: `recorder.transferred = False`, `serializer.transfer_withdrawn()`, the hangup monitor, and it returns True. No `await` between the `withdraw_transfer` call and `recorder.transferred = False`.
+3. **Tests.**
+   - **A closing brain keeps the transfer:** the hook built as in the host returns False for a brain after `begin_shutdown()`; `recorder.transferred` stays True, no `transfer_not_taken_up` is recorded, the serializer still drops a second control, and the monitor goes on to its later records (for example `transfer_unconfirmed` or `transfer_monitor_timeout` with small settings).
+   - **No hook:** nothing is withdrawn and the monitor behaves as before the step.
+   - **The hook is asked once:** a hook that returns False is not called again, and no wait is shorter than the scripted take-up remainder after that.
+   - The existing withdrawal tests now assert that the flag is cleared by the hook, not by the monitor.
+   - The source test for the wiring checks the order in the hook: `withdraw_transfer` before `recorder.transferred = False` before `transfer_withdrawn` before `start_hangup_monitor`.
+4. **Run and report** as before, under `### Step L12: report (Codex), round 3`.
+
+### Step L12: report (Codex), round 3
+
+**READY FOR REVIEW.** The disconnect handler calls `brain.begin_shutdown()` before worker cancellation. At that point finalization can still be pending and `recorder.end_reason` can still be empty. The scripted teardown test reproduces this interval. The host declines withdrawal, the transfer flag stays set, the serializer suppresses a duplicate control, and the monitor records `transfer_unconfirmed` and then `transfer_monitor_timeout`. This preserves the flag used by the host's final channel-hangup guard.
+
+- **Withdrawal ownership.** In `voice_runtime/app.py`, the host returns false for an ended session or an unsuccessful brain withdrawal. On success it clears `recorder.transferred` immediately, re-arms the serializer, starts the hangup monitor and returns true. In `voice_runtime/freeswitch.py`, the monitor checks the recorder and request state, asks the host once and records withdrawal only on acceptance. A refusal restores normal event waits. An absent hook uses the original monitoring schedule.
+- **Fresh handoff during a write.** Recording now follows the host's acceptance. With that write deliberately paused, a retry initially returned the old monitor. The accepting monitor now releases its session registration before the write, and its eventual cleanup removes only its own registration. A new attempt can start and keep its own monitor during that interval.
+- **Tests.** In `tests/unit/test_transfer_not_taken_up.py`, the accepting hook observes the flag still set before it clears it. The closing-brain, absent-hook and delayed-write cases pin the three paths above. On refusal the scripted waits were 0.125, 30 and 0.875 seconds, with one hook call. The wiring test checks the host's update order and the absence of an intervening await.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_transfer_not_taken_up.py -k 'disconnected_brain or no_hook or silent_switch or call_host_wires'` before the runtime edit | 3 failed, 1 passed. Both the closing-brain and absent-hook cases reproduced the incorrect flag clear. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_transfer_not_taken_up.py` before the registration fix | 1 failed, 14 passed. The delayed-write case received the first monitor again. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_{transfer_not_taken_up,freeswitch_transfer,freeswitch_hangup,transfer_and_speech_guards,opening_flow_prewarm}.py` | 89 passed, one deprecation warning. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l12_units[@]}" tests/golden` | 4,286 passed, 1 skipped, 5 warnings. The 51 unique unit files include all 40 from the specified grep, all three `test_telephony*.py` files, the fast checks, source readers, ratchet and purity. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `git diff --stat 12ac5c6b`, `git diff --check`, `git diff --cached --exit-code` | Six tracked paths differ from handover, including this plan. The new L12 test file is untracked. Whitespace and index checks passed. |
+
+Validation used local scripted switch events. Live dialplan behavior remains unverified.
+
+### Step L12: review (Claude), round 3
+
+**APPROVED**, commit `6326bab3`. Three rounds; both changes of plan came from gaps in my step text, the first found by Codex.
+
+- **The monitor only asks.** After the take-up time, with the state `requested` and the recorder not ended, it awaits the host's hook once. On True it records `transfer_not_taken_up` and ends. On False, or with no hook, it goes on exactly as before the step, with the 30 s wait.
+- **The host decides.** `_on_transfer_not_taken_up` returns False when the recorder has ended or the brain is closing. Otherwise it clears `recorder.transferred`, re-arms the serializer, starts the hangup monitor and returns True, with no `await` in between.
+- **Codex's own addition is right:** the accepting monitor leaves `_active_monitors` before it writes its event, so a handoff that arrives during that write gets its own monitor, and the task's cleanup removes only its own registration.
+- **Production, read-only, confirms the round 2 decision.** The one bot with transfers there made 10 requests since 2026-09-01. The media socket closed at 0.0 s in all 10, and the switch reported nothing to the monitor in any of them (`transfer_unconfirmed` at 120 s). The state alone would have withdrawn every one of those transfers. The closing latch refuses all of them.
+- **Both servers together:** 68 transfers were taken up, and in all 68 the media socket closed within 0.3 s of the request.
+
+**Known limit.** A switch that takes the transfer more than `freeswitch_transfer_take_up_seconds` after the request would find the transfer withdrawn, and the teardown would hang the channel up. Nothing near that has been seen (0.3 s against 5 s). The setting can be raised, and 0 switches the check off.
+
+**Not verified on a real switch.** The tests script the switch. The first real check is the owner's test below.
+
+**Full check on the final tree** (the six files were unchanged during the run):
+- The eight golden `--check` runs: byte-identical to the recordings.
+- Unit and golden, not timing: 11,736 passed, 4 skipped. Timing: 194 passed.
+- Integration: 10 failed, all in the known list; 1,065 passed.
+
+### What the owner can test after L11 and L12 (Claude, 2026-12-11)
+
+Deploy as before: push, pull on DEMO, restart the API, the voice runtime and `'echosphere-gateway@*'` when no call is active. Call DEMO, not production. Use the Haier bot.
+
+1. **A place name with "police" in it.** At any question say a locality such as "Police Line ke paas". The bot does not announce a transfer. It treats the words as an answer.
+2. **The word alone.** Say only "police". No transfer is announced.
+3. **A call for help.** Say "police ko bulao" or "emergency hai, ambulance chahiye". The bot says it is connecting you to an agent.
+4. **After step 3, stay on the line and say nothing for ten seconds, then answer the bot.** If the switch does not transfer the call (as on 2026-12-10), the bot goes on with the conversation, can end the call itself, and the call is not recorded as transferred. The call record has the event `transfer_not_taken_up`.
+5. **If the switch does transfer the call in step 3,** nothing changes from before: the bot leaves the call at once.
