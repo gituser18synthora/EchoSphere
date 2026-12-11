@@ -125,6 +125,9 @@ class _ConnectDefaultsStreamingClient:
     def connect_defaults(self) -> dict[str, str]:
         return dict(self._defaults)
 
+    def drop_default(self, key: str) -> None:
+        self._defaults.pop(key, None)
+
     def connect(self, **kwargs):
         for key, value in self._defaults.items():
             kwargs.setdefault(key, value)
@@ -343,7 +346,34 @@ class EndpointedSarvamSTTService(SarvamSTTService):
             sample_rate=self.sample_rate,
         )
 
+    def _drop_refused_keyterms(self, exc: ConnectionClosed) -> None:
+        """Go on without key terms when Sarvam closed the socket over them.
+
+        Sarvam validates the list after the handshake and closes with code
+        4000 and a reason that names the key terms (seen on DEMO 2026-12-11:
+        "Keyterms must not contain duplicates"). Every reconnect would send
+        the same list and be closed again, so the call would have no
+        transcription. Key terms only bias recognition; the next connect
+        leaves them out.
+        """
+        if not self._keyterms or "keyterm" not in str(exc).lower():
+            return
+        count = len(self._keyterms)
+        self._keyterms = []
+        streaming_client = getattr(self._sarvam_client, "_speech_to_text_streaming", None)
+        if isinstance(streaming_client, _ConnectDefaultsStreamingClient):
+            streaming_client.drop_default("keyterms")
+        logger.error(
+            "sarvam-stt: Sarvam refused the %d key term(s); continuing without "
+            "key terms (%s)", count, exc,
+        )
+        if self._recorder is not None:
+            self._recorder.add_event(
+                "stt_keyterms_refused", count=count, detail=str(exc)[:200]
+            )
+
     def _note_closed_socket(self, exc: ConnectionClosed) -> None:
+        self._drop_refused_keyterms(exc)
         if self._socket_send_failed:
             return
         self._socket_send_failed = True

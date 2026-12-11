@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping
 
 #: Sarvam STT models that accept ``keyterms``.
@@ -41,10 +42,26 @@ def supports_keyterms(model: str | None) -> bool:
     return (model or "").strip().lower() in KEYTERMS_SUPPORTED_MODELS
 
 
-def normalize_keyterms(raw: object) -> list[str]:
-    """Clean a configured list: trim, drop blanks, drop exact duplicates.
+def _same_term_key(term: str) -> str:
+    """Two terms with this key are one term to Sarvam.
 
-    Order is preserved. Non-list input (``None``, a bare string, a number)
+    Probed on the streaming endpoint 2026-12-11: a list holding one word in
+    two canonically equivalent Unicode spellings (a precomposed nukta letter
+    and the base letter plus U+093C) is closed with code 4000 "Keyterms must
+    not contain duplicates", like an exact repeat. Case, punctuation,
+    compatibility forms and a different spelling of the same word are
+    accepted as distinct terms.
+    """
+    return unicodedata.normalize("NFC", term)
+
+
+def normalize_keyterms(raw: object) -> list[str]:
+    """Clean a configured list: trim, drop blanks, drop duplicates.
+
+    A duplicate is a repeat of the same term, also in another canonically
+    equivalent Unicode spelling (:func:`_same_term_key`): Sarvam refuses the
+    whole list for one, and the call then has no transcription. The first
+    spelling is kept as written. Order is preserved. Non-list input (``None``, a bare string, a number)
     yields an empty list — the strict type check happens in
     :func:`keyterm_problems`, this helper only shapes a usable value. No
     truncation is done here on purpose: silently dropping an operator's
@@ -58,9 +75,10 @@ def normalize_keyterms(raw: object) -> list[str]:
         if not isinstance(item, str):
             continue
         term = " ".join(item.split())
-        if not term or term in seen:
+        key = _same_term_key(term)
+        if not term or key in seen:
             continue
-        seen.add(term)
+        seen.add(key)
         cleaned.append(term)
     return cleaned
 
@@ -207,14 +225,14 @@ def derive_keyterms(
     for pack in packs:
         for attr in ("fillers", "strip_fillers", "stop_tokens", "generic_answer_tokens",
                      "bare_yes", "bare_no", "canonical_yes", "canonical_no", "function_words"):
-            noise.update(word.lower() for word in getattr(pack, attr, ()) or ())
+            noise.update(_same_term_key(word).lower() for word in getattr(pack, attr, ()) or ())
     token = re.compile(r"[\w" + language_packs.letters() + r"]+")
     document_frequency: dict[str, int] = {}
     first_seen: dict[str, int] = {}
     surface: dict[str, str] = {}
     for phrase in dict.fromkeys(_phrases_of(workflows, slot_names, intents)):
         for word in dict.fromkeys(token.findall(phrase)):
-            key = word.lower()
+            key = _same_term_key(word).lower()
             if key in noise or any(ch.isdigit() for ch in key) or "_" in key:
                 continue
             if key.isascii() and len(key) < 3:
