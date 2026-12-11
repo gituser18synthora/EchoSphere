@@ -889,6 +889,15 @@ class _BrainUnderstandingPorts:
         return await self._brain._say(text, guardrail_exempt=guardrail_exempt)
 
 
+def withdraw_transfer(brain: "ConversationBrain") -> bool:
+    """Return a live call to the bot when the switch did not take up its transfer."""
+    if brain._closing or not brain._transfer_requested:
+        return False
+    brain._transfer_requested = False
+    brain._arm_silence_timer()
+    return True
+
+
 class ConversationBrain(FrameProcessor):
     def __init__(
         self,

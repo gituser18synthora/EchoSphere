@@ -36,6 +36,7 @@ import asyncio
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
@@ -457,11 +458,17 @@ class FreeSwitchTransferMonitor:
     EVENTS = ("CHANNEL_BRIDGE CHANNEL_UNBRIDGE CHANNEL_HANGUP_COMPLETE "
               "CUSTOM mod_audio_fork::transfer echosphere::transfer")
 
-    def __init__(self, *, session_id: str, call_uuid: str, recorder) -> None:
+    def __init__(
+        self, *, session_id: str, call_uuid: str, recorder,
+        on_not_taken_up: Callable[[], Awaitable[bool]] | None = None,
+    ) -> None:
         settings = get_settings()
         self.session_id = session_id
         self.machine = TransferStateMachine(call_uuid)
         self._recorder = recorder
+        self._on_not_taken_up = on_not_taken_up
+        self._requested_at = time.monotonic()
+        self._take_up_seconds = settings.freeswitch_transfer_take_up_seconds
         self._ring_seconds = float(settings.freeswitch_transfer_ring_seconds)
         self._max_seconds = float(settings.freeswitch_transfer_monitor_max_seconds)
         self.task: asyncio.Task | None = None
@@ -498,17 +505,32 @@ class FreeSwitchTransferMonitor:
     async def _watch(self, client: ESLClient) -> None:
         started = time.monotonic()
         ring_expired_noted = False
+        on_not_taken_up = self._on_not_taken_up
         while not self.machine.terminal:
-            elapsed = time.monotonic() - started
+            now = time.monotonic()
+            elapsed = now - started
             if elapsed >= self._max_seconds:
                 await self._record(
                     "transfer_monitor_timeout", state=self.machine.state
                 )
                 return
+            timeout = min(30.0, self._max_seconds - elapsed)
+            recorder = self._recorder
+            if (on_not_taken_up is not None and self._take_up_seconds > 0
+                    and self.machine.state == "requested" and recorder is not None and recorder.end_reason is None):
+                waited = now - self._requested_at
+                if waited >= self._take_up_seconds:
+                    if await on_not_taken_up():
+                        # The host can send another transfer while this event is being persisted.
+                        self._release_session()
+                        await self._record("transfer_not_taken_up", state=self.machine.state,
+                                           waited_s=round(waited, 3))
+                        return
+                    on_not_taken_up = None
+                    continue
+                timeout = min(timeout, self._take_up_seconds - waited)
             try:
-                event = await client.next_event(
-                    timeout=min(30.0, self._max_seconds - elapsed)
-                )
+                event = await client.next_event(timeout=timeout)
             except ProviderError as exc:
                 await self._record(
                     "transfer_monitor_disconnected",
@@ -538,6 +560,10 @@ class FreeSwitchTransferMonitor:
             if records:
                 await self._store_summary()
 
+    def _release_session(self) -> None:
+        if _active_monitors.get(self.session_id) is self:
+            del _active_monitors[self.session_id]
+
     async def _record(self, kind: str, **data) -> None:
         """One transfer event onto the call's existing event stream."""
         await _write_session_event(self.session_id, self._recorder, kind, data)
@@ -565,7 +591,8 @@ _active_monitors: dict[str, FreeSwitchTransferMonitor] = {}
 
 
 def start_transfer_monitor(
-    *, session_id: str, call_uuid: str | None, recorder
+    *, session_id: str, call_uuid: str | None, recorder,
+    on_not_taken_up: Callable[[], Awaitable[bool]] | None = None,
 ) -> FreeSwitchTransferMonitor | None:
     """Start (once per session) the ESL transfer monitor. Fail-open:
     a missing uuid or unconfigured event socket records why and returns None —
@@ -588,13 +615,12 @@ def start_transfer_monitor(
         )
         return None
     monitor = FreeSwitchTransferMonitor(
-        session_id=session_id, call_uuid=call_uuid, recorder=recorder
+        session_id=session_id, call_uuid=call_uuid, recorder=recorder,
+        on_not_taken_up=on_not_taken_up,
     )
     _active_monitors[session_id] = monitor
     monitor.task = asyncio.create_task(monitor.run())
-    monitor.task.add_done_callback(
-        lambda _task: _active_monitors.pop(session_id, None)
-    )
+    monitor.task.add_done_callback(lambda _task: monitor._release_session())
     return monitor
 
 

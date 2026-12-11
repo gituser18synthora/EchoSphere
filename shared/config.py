@@ -290,6 +290,9 @@ class Settings(BaseSettings):
     # queue hold can take longer); the max window bounds the monitor's
     # lifetime for calls whose hangup event never arrives.
     freeswitch_transfer_ring_seconds: float = 120.0
+    # A transfer the switch takes up closes the media socket at once. If it
+    # stays open this long with no switch report, withdraw the request. 0 disables the check.
+    freeswitch_transfer_take_up_seconds: float = 5.0
     freeswitch_transfer_monitor_max_seconds: float = 7200.0
     # Hangup lifecycle monitoring over the FreeSWITCH event socket (one
     # monitor per FreeSWITCH call, started at call start). Bounds the

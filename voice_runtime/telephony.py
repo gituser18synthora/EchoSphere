@@ -269,6 +269,10 @@ class _FreeSwitchControlMixin:
         # the moment they reach the wire (transfer bookkeeping + monitoring).
         self.on_telephony_control = None
 
+    def transfer_withdrawn(self) -> None:
+        """Called by the host after it withdraws a transfer the switch did not take up."""
+        self._transfer_sent = False
+
     async def _serialize_control(self, message: dict) -> str | None:
         if (
             message.get("type") != "telephony_control"

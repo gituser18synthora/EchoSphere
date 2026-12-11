@@ -603,7 +603,19 @@ async def _run_call(
     # monitor that follows the dialplan's bridge/hangup events.
     call_uuid = session.get("call_id")
     if telephony_provider == "freeswitch" and serializer is not None:
+        from voice_runtime.brain import withdraw_transfer
         from voice_runtime.freeswitch import start_transfer_monitor
+
+        async def _on_transfer_not_taken_up() -> bool:
+            if recorder.end_reason is not None or not withdraw_transfer(brain):
+                return False
+            recorder.transferred = False
+            serializer.transfer_withdrawn()
+            start_hangup_monitor(
+                session_id=session_id, call_uuid=call_uuid, recorder=recorder,
+                on_hangup=_end_call_on_hangup,
+            )
+            return True
 
         async def _on_freeswitch_control(message: dict) -> None:
             if message.get("event") != "transfer":
@@ -621,7 +633,8 @@ async def _run_call(
                 data_keys=sorted(message.get("transfer_data") or {}) or None,
             )
             start_transfer_monitor(
-                session_id=session_id, call_uuid=call_uuid, recorder=recorder
+                session_id=session_id, call_uuid=call_uuid, recorder=recorder,
+                on_not_taken_up=_on_transfer_not_taken_up,
             )
 
         serializer.on_telephony_control = _on_freeswitch_control
