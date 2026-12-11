@@ -367,7 +367,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L8 | APPROVED | `3a8a879b` | Claude, 2026-12-09 |
 | L9 | APPROVED | `0aeea9e6` | Claude, 2026-12-10 |
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
-| L11 | TODO | | |
+| L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -4423,3 +4423,40 @@ Not fixed by L9 and L10, until the Haier flow v97 is published on DEMO and the d
 - DEMO since 2026-09-01: 59 transfer requests. In 58 the media socket closed within 0.3 s of the request. In this one it stayed open for 128 s, the caller went on talking to the bot, the bot could not close the call, and the record says `transferred`.
 - The gateway log shows the transfer message leaving for the switch. Why the switch did not act is not visible from this repository.
 - **Owner's other answer:** a second cut of a replayed reply stays as it is for now.
+
+### Step L11: report (Codex)
+
+**READY FOR REVIEW** at handover `ef899f4f`. A lone police mention now reaches the active workflow. A police request with a call for help still preempts that workflow with action `transfer` and reason `emergency`.
+
+**Changes by logical group**
+
+- **Emergency vocabulary and routing.** `shared/orchestration/lang/base.py` defines the two optional weak-word and support lists. `en.py` and `hi.py` supply the patterns. The Hindi word boundaries keep names ending in `mar` and brand names containing the police word from matching. `shared/orchestration/router.py:detect_emergency` accepts a strong match immediately and checks both new lists against the same utterance for a weak match.
+- **Regression coverage.** New `tests/unit/test_emergency_weak_words.py` uses synthetic English, Roman Hindi and Devanagari phrases to exercise requests, ordinary place and brand names, line faults, workflow precedence and pack compilation. The existing platform-command test also exercises its four original emergency phrases.
+
+On resuming, inspection against item 5 found that the station fixture described a nearby police post. A second synthetic fixture names the station itself. The focused suite, §11 regression selection and eight recording comparisons below were all rerun on this working tree.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no tests/unit/test_emergency_weak_words.py` on the initial 46 cases against the handover runtime | 28 failed, 18 passed. The failures included an emergency handoff for a lone police mention inside an active workflow. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_emergency_weak_words.py tests/unit/test_platform_commands.py` | 66 passed. |
+| `env/bin/python -m pytest -q --tb=no --show-capture=no "${l11_units[@]}" tests/golden` | 2,990 passed, one SDK deprecation warning. The array contains all three files from the specified grep, the core ratchet and purity, and the four routing, hold/wait, pending-ask and intent fast-check files. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each under `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `git diff --stat ef899f4f`, `git diff --check`, `git diff --cached --exit-code` | Five tracked files differ, including this plan. The new test file is untracked. Whitespace and index checks passed. |
+
+**Scope of the rule.** A genuine emergency expressed only by a weak word also follows normal routing. The support check uses words from all registered packs. The Hindi pack requires a verb with the phone/call noun, while the English word `call` can supply support in a mixed-language utterance. The checks above used local synthetic inputs and frozen fixtures.
+
+### Step L11: review (Claude)
+
+**APPROVED**, commit `5d154041`. One round.
+
+- **The code is the step.** The two lists are in the packs, the router asks for both on the same utterance, and nothing else in `decide` moved. The Hindi patterns are bounded on both sides, so a name that ends in "mar" no longer matches.
+- **The tests are Codex's own phrases** (55 cases): strong words alone, the weak words with a call for help in three scripts, 20 ordinary mentions, the route inside an active workflow, and each pack's lists.
+- **Real turns, read-only, final patterns:** 21,973 caller turns on DEMO and production since 2026-09-01. The old rule fires on 8, the new rule on 0, and no other turn changes. The 8 are the ones in the step text; none was an emergency.
+- **One reading to know about.** "The police were calling" with the Hindi verb "kar" after "call" still counts, because "call" plus a form of "kar" is a support. No real turn has it.
+- **A machine suspend interrupted Codex's turn** on 2026-12-10 during the test run. It resumed on 2026-12-11, added one more test phrase and more spellings, and ran its checks again on the final tree.
+
+**Full check on the final tree:**
+- The eight golden `--check` runs: byte-identical to the recordings (assembly 996,797 bytes, reply 1,168,110, dialog 7,607,579).
+- Unit and golden, not timing: 11,720 passed, 4 skipped. Timing: 194 passed.
+- Integration: 10 failed, all in the known list; 1,065 passed.
+- The new file, `tests/unit/test_platform_commands.py`, the ratchet, the purity test and `tests/golden` were run once more after Codex's last edit: 2,756 passed.
