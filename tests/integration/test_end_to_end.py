@@ -53,6 +53,8 @@ def login(client, email: str, password: str = "Demo@2026!") -> dict:
 
 async def test_full_flow(client, store, mock_embedder, knowledge_service, pg_cleanup,
                          pdf_bytes, control_plane):
+    from voice_runtime import turn_recovery
+
     # 1. Tenant admin logs in (real password auth).
     headers = login(client, "priya.sharma@meridianhealth.com")
 
@@ -129,13 +131,23 @@ async def test_full_flow(client, store, mock_embedder, knowledge_service, pg_cle
     worker = PipelineWorker(pipeline_obj, params=PipelineParams(enable_metrics=False),
                             enable_rtvi=False, idle_timeout_secs=None)
 
+    async def queue_and_wait_for_reply(worker, frame):
+        first_new_turn = len(recorder.turns)
+        await worker.queue_frame(frame)
+        # No audio ever plays in this pipeline. Before a short caller answer,
+        # wait for this reply to be recorded and its first-audio window to expire.
+        async with asyncio.timeout(10):
+            while not any(t.role == "bot" for t in recorder.turns[first_new_turn:]):
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(turn_recovery.REPLY_AUDIO_DUE_S + 0.05)
+
     async def feeder(worker):
         await asyncio.sleep(0.2)
         await brain.speak_greeting()
         # 12-15: document question → KB retrieval → grounded answer
-        await worker.queue_frame(
-            TranscriptionFrame("what is the policy grace period", "caller", "t1"))
-        await asyncio.sleep(0.8)
+        await queue_and_wait_for_reply(
+            worker, TranscriptionFrame("what is the policy grace period", "caller", "t1")
+        )
         # 16-17: greeting → KB skipped
         await worker.queue_frame(TranscriptionFrame("thank you", "caller", "t2"))
         await asyncio.sleep(0.5)
@@ -152,9 +164,9 @@ async def test_full_flow(client, store, mock_embedder, knowledge_service, pg_cle
         await worker.queue_frame(InterruptionFrame())
         await asyncio.sleep(0.3)
         # 21-22: multi-step workflow with persisted state
-        await worker.queue_frame(
-            TranscriptionFrame("I want to book an appointment", "caller", "t4"))
-        await asyncio.sleep(0.5)
+        await queue_and_wait_for_reply(
+            worker, TranscriptionFrame("I want to book an appointment", "caller", "t4")
+        )
         await worker.queue_frame(TranscriptionFrame("Asha Verma", "caller", "t5"))
         await asyncio.sleep(0.5)
         # 23-24: human handoff

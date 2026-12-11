@@ -1,6 +1,51 @@
 """Legacy recovery bodies for ConversationBrain._resume_missing_stt_final and _maybe_resume_interrupted_reply."""
 
+import time
+
 from shared.orchestration.phrases import entry_question
+from shared.orchestration.spoken_numbers import meaningful_language_words
+
+
+# Queue to first audio, 7,045 replies (2026-11-20 to 2026-12-11):
+# median 0.21 s on both systems; p90 0.35 s on DEMO and 0.41 s on production.
+REPLY_AUDIO_DUE_S = 1.0
+SHORT_FINAL_WORDS = 2
+
+
+def short_final_after_reply_queued(brain) -> str | None:
+    """Handle an orphan final like the one in DEMO call cv_fb5dd83617fe.
+
+    Return "wait" while first audio is due, "held" when that audio covers the
+    buffered final, or None to let the existing finalize path handle it.
+    """
+    if (not brain._pending_segments or not brain._turn_reply_queued
+            or brain._generation_in_flight() or brain._identifier_capture is not None):
+        return None
+    text = " ".join(brain._pending_segments).strip()
+    if len(meaningful_language_words(text)) > SHORT_FINAL_WORDS:
+        return None
+    started = brain._reply_audio_started_at
+    if started is not None:
+        newest = brain._pending_newest_final_at
+        if not brain._bot_speaking or newest is None or newest > started:
+            return None
+        brain._held_before_reply = newest
+        brain._recorder.add_event("stt_segment_held_during_bot_audio", reason="reply_pending", text=text[:200])
+        return "held"
+    queued = brain._open_turn.completed_at
+    if queued is not None and time.monotonic() - queued <= REPLY_AUDIO_DUE_S:
+        return "wait"
+    return None
+
+
+def reply_audio_recheck_delay(brain, debounce: float) -> float:
+    """Recheck at the debounce interval or when the first-audio window expires."""
+    remaining = brain._open_turn.completed_at + REPLY_AUDIO_DUE_S - time.monotonic()
+    return min(debounce, max(0.0, remaining))
+
+
+def held_before_reply(brain) -> bool:
+    return brain._held_before_reply is not None and brain._held_before_reply == brain._pending_newest_final_at
 
 
 def retire_opening_greeting(brain, audio_started_at: float | None) -> None:

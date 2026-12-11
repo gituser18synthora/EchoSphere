@@ -1395,6 +1395,7 @@ class ConversationBrain(FrameProcessor):
         # When the reply's audio started (monotonic) and, after a barge-in,
         # the cut reply awaiting the router's per-sentence report.
         self._reply_audio_started_at: float | None = None
+        self._held_before_reply: float | None = None
         # A synthesis report of a cut reply that arrived before the cut itself
         # was handled here (ReplyTTSInterruptedFrame).
         self._reply_cut_report = None
@@ -2286,6 +2287,7 @@ class ConversationBrain(FrameProcessor):
             if settled is None and (
                 self._held_segment_guard
                 or _attention_only_reply(" ".join(self._pending_segments))
+                or turn_recovery.held_before_reply(self)
             ) and self._drop_stale_held_short_text():
                 return
             # Segments held while the bot was audibly speaking (below the
@@ -3614,9 +3616,9 @@ class ConversationBrain(FrameProcessor):
                 if is_short_complete_reply(buffered)
                 else self._complete_endpoint
             )
-            await self._schedule_finalize(min(endpoint, self._finalize_grace))
+            await self._schedule_finalize(min(endpoint, self._finalize_grace), orphan=True)
         else:
-            await self._schedule_finalize()
+            await self._schedule_finalize(orphan=True)
 
     async def _retranscribe_unsupported(self, text: str, quality, verdict):
         """:meth:`_plan_unsupported_reread`, run to its result."""
@@ -4188,7 +4190,7 @@ class ConversationBrain(FrameProcessor):
         return self._finalize_grace
 
     async def _schedule_finalize(
-        self, delay: float | None = None, *, ignore_open_turn: bool = False
+        self, delay: float | None = None, *, ignore_open_turn: bool = False, orphan: bool = False
     ) -> None:
         """(Re)arm the end-of-turn debounce timer.
 
@@ -4201,7 +4203,7 @@ class ConversationBrain(FrameProcessor):
         await self._cancel_finalize()
         wait = self._finalize_grace if delay is None else max(0.0, delay)
         self._finalize_task = self.create_task(
-            self._finalize_after_grace(wait, ignore_open_turn)
+            self._finalize_after_grace(wait, ignore_open_turn, orphan=orphan)
         )
         # Decision prefetch: the endpoint wait is pure dead time — the Goal
         # Engine call for the CURRENT buffered text starts now and overlaps
@@ -4518,7 +4520,7 @@ class ConversationBrain(FrameProcessor):
             await self.cancel_task(task)
 
     async def _finalize_after_grace(
-        self, wait: float, ignore_open_turn: bool = False
+        self, wait: float, ignore_open_turn: bool = False, *, orphan: bool = False
     ) -> None:
         if wait > 0:
             await asyncio.sleep(wait)
@@ -4534,6 +4536,14 @@ class ConversationBrain(FrameProcessor):
             # the endpoint (next final) or closes the turn (pause window).
             self._recorder.add_event("adaptive_endpoint_deferred", reason="speech_active")
             return
+        if orphan:
+            decision = turn_recovery.short_final_after_reply_queued(self)
+            if decision == "wait":
+                delay = turn_recovery.reply_audio_recheck_delay(self, wait or _DEFAULT_FINALIZE_SETTLE)
+                await self._schedule_finalize(delay, orphan=True)
+                return
+            if decision == "held":
+                return
         # How this turn ended, for turn_timing: the complete-thought shortcut
         # fired while the controller still held the turn open, or an orphan
         # final was debounced with no open turn. A controller stop (Smart
