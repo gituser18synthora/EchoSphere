@@ -369,7 +369,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L10 | APPROVED | `66727700` | Claude, 2026-12-10 |
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
-| L13 | TODO | — | — |
+| L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -4732,3 +4732,177 @@ The owner made 11 test calls on four bots after the deploy of `e05ccc31` (14:50 
 **Smaller notes.**
 - mPokket: an identity answer that names the bot instead of the caller is read as unclear, which costs one more question.
 - Haier `cv_17c2b9c471a6`: a word said during the identity question cut the greeting, and the question was asked again.
+
+### Step L13: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, from handover `67181f7b`.
+
+**Queued reply and orphan final.** `voice_runtime/turn_recovery.py` decides whether a buffered final of at most two meaningful words can dispatch, should wait for first audio, or should be held. The timer rechecks within the one-second window measured from queueing. If playback begins, the hold event carries `reason="reply_pending"`. At reply end the existing stale-text rule checks the marked final with either tenant guard setting. A newer final invalidates the mark. In `voice_runtime/brain.py` only the two timer calls for a final with no open caller turn opt in. The brain gained 10 net lines and remains at 267 methods, within the existing ratchet.
+
+**Regression coverage.** The new `tests/unit/test_final_after_reply_queued.py` belongs with this change. Its 15 synthetic cases cover both orders of first audio and timer expiry, missing audio, reply end with the guard off and on, a newer final during playback, two finals during the wait, and the existing dispatch paths for a longer continuation and a confirmed barge-in. They also check the exemptions for active identifier capture and generation. The status row and this report are the documentation change.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_final_after_reply_queued.py` | Before the runtime edit, 10 failed and 5 passed. After the edit, all 15 passed. |
+| `env/bin/python -m pytest -q tests/unit/test_{final_after_reply_queued,late_final_and_episode_close,stale_held_short_text,brain_call_session,pickup_greeting_recovery,unheard_reply_across_rewound_turns,held_segment_guard}.py` | 156 passed. |
+| `env/bin/python -m pytest -q "${l13_units[@]}" tests/golden` | 3,957 passed. The array contained the 35 files matched by the L13 grep and the existing ratchet, purity, source and related turn checks, 41 unique unit files in total. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply`, and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight exited zero and matched the existing recordings byte for byte. |
+| `git diff --stat 67181f7b`, `git diff --check 67181f7b`, `git diff --exit-code 67181f7b -- tests`, `git diff --cached --exit-code`, `git status --short --branch` | The tracked diff covers this plan and the two runtime files. The new test file is untracked. Tracked tests and recordings match the handover, the whitespace check passed, and the index is empty. |
+
+The broad run printed two pending `ConversationBrain._silence_watch` task notices at teardown. Earlier §11 reports also recorded these notices. Neither the standalone L13 run nor the seven-file run printed one. Validation used local synthetic frames and golden replays.
+
+### Step L13: review (Claude), round 1
+
+**CHANGES REQUESTED.** The code is right and stays as it is. Four of its conditions can be broken without a test failing.
+
+**What I checked.**
+- The rule follows the step text. `reply_audio_recheck_delay` is your addition: the timer looks again at the end of the window and not one debounce later. It is correct, because `completed_at` is set whenever the answer is `"wait"`.
+- On the handover code 10 of the 15 tests fail, and with the change all pass.
+- I broke the code in 12 ways, one at a time, and ran the new file. 8 are caught. These 4 pass all 15 tests:
+
+| Breakage | Why no test sees it |
+| --- | --- |
+| `not brain._turn_reply_queued` replaced by `False` | `test_no_queued_reply_leaves_a_gate_seen_final_alone` leaves `completed_at` set, so the word waits one second and is dispatched inside the 2 s of `_dispatched`. |
+| `not brain._bot_speaking or` removed | No test has the reply's audio begin and end before the timer fires. With the breakage the word is held with nothing left to settle it, and it stays in the buffer until the caller speaks again. |
+| `orphan=True` removed from the first of the two calls in `_on_transcription` | Every test word takes the second call. The first one is for a text that `utterance_looks_complete` accepts. |
+| `reply_audio_recheck_delay` returns `debounce` | The debounce in the fixture is 25 ms, so the two delays cannot be told apart. |
+
+**Do.** Tests only, in `tests/unit/test_final_after_reply_queued.py`.
+1. **No reply queued:** after the first timer has run, no timer is pending and the word has been dispatched. Do not rely on the 2 s of `_dispatched`.
+2. **A reply shorter than the debounce:** a one-word final, then `BotStartedSpeakingFrame` and `BotStoppedSpeakingFrame`, both before the timer fires. The word is dispatched by that timer, no hold event is recorded and the buffer is empty.
+3. **The complete-utterance call:** one of the held cases uses a text for which `utterance_looks_complete` is true, and asserts that before it sends the final. It is held like the other.
+4. **`reply_audio_recheck_delay` directly:** with a debounce far above the window it returns no more than the time left in the window and never less than 0. With a debounce below the time left it returns the debounce.
+5. Run the new file against each of the four breakages above and report that each one fails. Restore the code after each.
+
+**Run and report.** The new file, the seven-file selection of the first report, `tests/unit/test_core_ratchet.py`, and `git diff --stat 67181f7b`. The goldens need no new run: the code does not change.
+
+### Step L13: report (Codex), round 2
+
+**READY FOR REVIEW.** The test changes are in `tests/unit/test_final_after_reply_queued.py`. The no-queue case now checks dispatch and pending-timer state immediately after the original timer completes. A new case sends both playback frames before that timer fires and checks that it dispatches the buffered word exactly once, empties the buffer and records no hold. The hold tests check `utterance_looks_complete` before sending each synthetic final and exercise both timer/audio orderings for complete and incomplete text. A direct test fixes the monotonic clock and checks the retry delay with 0.25 s remaining, a shorter 0.125 s debounce, and an expired window.
+
+Each deliberate breakage was applied alone. The command for each was `env/bin/python -B -m pytest -q --tb=short --show-capture=no tests/unit/test_final_after_reply_queued.py`.
+
+| Deliberate breakage | Failure observed | File result |
+| --- | --- | --- |
+| Replace the queued-reply guard with `False` | The no-queue case found a second timer pending after the first one ran. | 1 failed, 18 passed |
+| Remove the bot-speaking guard | The original timer failed to dispatch the word after a short reply had finished playing. | 1 failed, 18 passed |
+| Remove `orphan=True` from the complete-utterance call | The complete final dispatched in both timer/audio orderings. | 2 failed, 17 passed |
+| Return `debounce` from `reply_audio_recheck_delay` | The helper returned 10 s with only 0.25 s remaining. | 1 failed, 18 passed |
+
+After **each** run, the runtime file was restored from its round-start copy. The output of `git diff --binary --no-ext-diff 67181f7b -- voice_runtime/` matched the saved round-start diff byte for byte after each restore and in the final comparison (SHA-256 `d3729fcba20da38a688a73d5c7c19de224b21d5d8a0e4eb255067f19eb9d7174`).
+
+| Command on the restored runtime | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_final_after_reply_queued.py` | 19 passed |
+| `env/bin/python -m pytest -q tests/unit/test_{final_after_reply_queued,late_final_and_episode_close,stale_held_short_text,brain_call_session,pickup_greeting_recovery,unheard_reply_across_rewound_turns,held_segment_guard}.py` | 160 passed |
+| `env/bin/python -m pytest -q tests/unit/test_core_ratchet.py` | 2 passed |
+| `git diff --stat 67181f7b`, `git diff --check 67181f7b`, `git status --short --branch`, `git diff --cached --exit-code` | The tracked diff lists the plan and the two first-round runtime files. The L13 test file is untracked. The whitespace and index checks passed. |
+
+### Step L13: review (Claude), round 2
+
+**CHANGES REQUESTED,** one item. The round 2 tests are accepted.
+
+**Round 2 result.** I ran 14 breakages of the code against the 19 tests. 13 fail at least one test. The one that passes removes `newest is None or`, a guard for a state that cannot be reached with words in the buffer. On the handover code 13 of the 19 tests fail. The two runtime files are byte-identical to round 1.
+
+**Full check on this tree.**
+- The eight golden `--check` runs: byte-identical.
+- Unit and golden, not timing: 11,755 passed, 4 skipped.
+- Timing: 2 failed in `tests/unit/test_background_ambience.py` during the full run. The file passes alone (28 passed). The step does not touch that path, and the two tests measure audio on the wire under load.
+- **Integration: one new failure,** `tests/integration/test_end_to_end.py::test_full_flow`. It passes on the handover code and fails with the step, alone as well.
+
+**Why it fails.** The step text was mine and named only unit tests, so this was not yours to find.
+- The pipeline of that test has no output transport, so the bot's reply never becomes audible.
+- The test sends a two-word final 0.8 s after the first one. The first turn's reply was queued a few hundred milliseconds before that, so the final falls inside `REPLY_AUDIO_DUE_S` and waits for the audio, as the step intends.
+- The window ends about when the test sends its third final. Both run as one turn, and the second route is `knowledge` where the test expects `chat`.
+- A real call does not meet this: 90 % of replies are audible within 0.41 s of being queued. The window stays at 1.0 s.
+
+**Do.** The runtime code and the unit tests stay as they are.
+1. In `test_full_flow`, make the second final independent of the window: after the first final, wait until the first reply is on record (a bot turn in `recorder.turns`), then wait `turn_recovery.REPLY_AUDIO_DUE_S` and a little more before sending "thank you". A comment says why: no audio ever plays in this pipeline.
+2. Check with `grep -rn "TranscriptionFrame" tests/integration` whether another integration test sends a final of one or two words less than a second after an answered turn with no bot audio. Report what you find. Change nothing that passes.
+
+**Run and report.** `tests/integration/test_end_to_end.py` three times in a row, the new unit file, and `git diff --stat 67181f7b`. I run the full integration suite and the timing tests afterwards.
+
+### Step L13: report (Codex), round 3
+
+**READY FOR REVIEW.** The only test edit is in `tests/integration/test_end_to_end.py::test_full_flow`. Its feeder notes the recorder position before queueing a question, waits for a new bot turn, then waits `turn_recovery.REPLY_AUDIO_DUE_S + 0.05` seconds before sending the short answer. An earlier greeting cannot satisfy the wait. The collector never plays audio.
+
+**Two waits in the same test.** Applying the wait before the acknowledgement fixed the expected `chat` route in all three initial runs. All three then failed the existing assertion that the workflow asks for a phone number. The two-word name was sent 0.5 s after the booking request. The route logs showed the booking reply followed by a 48-character handoff turn, the length of the name and handoff request joined. The feeder now uses the same recorded-reply wait before sending the name. All routing, workflow and persistence assertions remain in place.
+
+**Integration search.** `grep -rn "TranscriptionFrame" tests/integration` found frame construction in two Python files. Outside `test_full_flow`, `test_voice_pipeline.py::TestKnowledgeGrounding::test_greeting_skips_kb` and `TestDeliveryInstructions::test_neutral_defaults_still_guard_reply_length` send a two-word hang-up 0.5 s and 0.6 s after their preceding final. Those intervals are measured from input, and the collector has no playback transport. Both take the immediate `detect_hangup` path before the orphan-final debounce. The remaining follow-ups in that file have at least three words. No other integration test needed an edit.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/integration/test_end_to_end.py` | Final code passed three consecutive runs, one test each (11.52 s, 10.94 s, 12.04 s). Before that sequence it passed once, then failed once at the pre-voice upload assertion because the document was still `processing`. The upload failure's cause was not established. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_final_after_reply_queued.py` | 19 passed. |
+| `git diff --stat 67181f7b`, `git diff --check 67181f7b`, `git diff --cached --exit-code` | The tracked handover diff lists the plan, the integration test and the two earlier runtime files. Whitespace and index checks passed. |
+
+The binary Git diff for `voice_runtime/` and `tests/unit/` matched the round-start snapshot byte for byte. The untracked L13 unit file also matched its round-start SHA-256. This round's plan edits are the status row and this report.
+
+### Step L13: review (Claude), round 3
+
+**APPROVED**, commit `f54c84c1`. Three rounds. The second and third came from my side: tests that did not pin four conditions, and a step text that named only unit tests.
+
+- **The rule.** `short_final_after_reply_queued` in `voice_runtime/turn_recovery.py` answers for the timer of a final that had no open caller turn. One or two words wait while their turn's reply is queued and its audio is due, and are held once that audio has begun after them. Anything else runs as before.
+- **The end of the reply.** Words held this way carry a mark, and `_on_bot_stopped_speaking` sends them to `_drop_stale_held_short_text` on every bot. A newer final clears the mark, and the buffer is then judged by the existing rules.
+- **The brain** gained 10 lines and no method. The ratchet passes.
+- **Tests.** 19 unit tests through real frames. 13 fail on the handover code. Of 14 deliberate breakages of the code, 13 fail a test, and the last one removes a guard for a state that cannot be reached.
+- **The integration test.** `test_full_flow` now waits for a reply to be on record and for the audio window to pass before it sends a one- or two-word final. Codex found a second place in the same test (a two-word name sent 0.5 s after the booking request) and fixed it the same way. Its search found no other integration test that needs it: the two short finals in `test_voice_pipeline.py` are hang-up phrases, which are taken before the debounce.
+
+**Known limits.**
+- **A pipeline in which no bot audio is ever reported:** a one- or two-word final that arrives within `REPLY_AUDIO_DUE_S` of a queued reply waits for the end of that second. On a call this window passes unnoticed, because the audio starts within 0.41 s for 90 % of replies.
+- **A reply shorter than 2.5 s:** the age rule lets a held word run as a turn when the reply ends.
+- **Not seen on a live call yet.** The tests script the frames. The first real check is the owner's test below.
+
+**Full check on the final tree** (the two runtime files were unchanged from round 1 on).
+- The eight golden `--check` runs: byte-identical.
+- Unit and golden, not timing: 11,755 passed, 4 skipped (before round 3, which changed one integration test only).
+- Timing: 194 passed. In the first full run two tests of `tests/unit/test_background_ambience.py` failed under load. They pass alone and in this run.
+- Integration: 10 failed, all in the known list; 1,065 passed.
+
+### What the owner can test after L13 (Claude, 2026-12-11)
+
+Deploy as before: push, pull on DEMO, restart the API, the voice runtime and `'echosphere-gateway@*'` when no call is active. Call DEMO, not production. Use the Trivitron bot, where the problem was seen, and the Haier bot.
+
+1. **A short sound right after your answer.** Answer the identity question with a full sentence and add a short "hmm" or "ji" about a second later, before the bot starts to speak. The bot says its next line once. It does not follow it with "sorry, I did not understand".
+2. **The call record** of step 1 has the event `stt_segment_held_during_bot_audio` with `reason: reply_pending`, and at the end of the bot's line `stale_held_short_dropped` or `filler_only_dropped`.
+3. **A real answer still counts.** Let the bot finish its question, then answer with one word. The bot takes the answer as before.
+4. **A longer sentence right after your answer** (three words or more, before the bot speaks) is handled as before this step.
+
+The timing of step 1 is narrow (the sound must reach the bot between its reply being prepared and the first audio), so it may take a few calls to hit it. A call where it is not hit behaves as before.
+
+### Replies discarded and prepared again: study for the next step (Claude, 2026-12-11)
+
+Findings 1 and 2 of the test calls are one family: a reply in preparation is thrown away and the turn is run again. The study is read-only and holds no caller words.
+
+**How the code does it.**
+- **At a speech start** (`_on_user_started_speaking`): when the turn's reply has not been heard, the generation is cancelled and the open turn is rolled back at once, before any word of the new speech is known (`generation_cancelled late_transcript_merge`, `turn_merged_late_final`).
+- **At a late final** (`_consume_pending_turn`): when the generation is still running, it is cancelled and the turn runs again with the longer text.
+- Neither path has a limit. The barge-in arbiter has a guard for an audible reply ("live gated speech far below the caller's own level must not cancel the reply", `voice_runtime/pipeline.py`). A reply in preparation has no such guard.
+
+**How often** (phone calls since 2026-11-01).
+
+| | DEMO | Production |
+| --- | --- | --- |
+| Calls with at least one discarded reply | 813 of 1,588 | 96 of 178 |
+| Discarded replies | 3,013 | 428 |
+| The new speech brought 3 or more caller words | 51.5 % | 60.0 % |
+| It brought 2 caller words | 9.7 % | 9.6 % |
+| It brought 1 caller word | 22.4 % | 17.3 % |
+| It brought no words at all | 9.7 % | 8.6 % |
+| It brought only quiet speech that the level guard then discarded | 6.7 % | 4.4 % |
+| Seconds from such a restart to the reply's audio, median / 90th percentile (no words) | 3.9 / 5.7 | 3.7 / 4.7 |
+| Longest run of restarts before the caller heard a reply | 15 | 24 |
+| Longest wait from the first restart to the reply's audio | 68 s | 151 s |
+
+- **Where the time of a wasted restart goes.** The length of the sound, then the 1.3 s wait for a final that does not come, then the rest of the preparation. By the code the decision is prefetched during that wait (`_start_decision_prefetch`), so keeping the cancelled work would save only the last part. This is read from the code and not measured.
+- **The longest runs are callers who keep talking.** In the production call with 24 restarts every piece is at the caller's level and brings 5 to 26 words. The bot is silent because the caller never stops for long. Whether the bot should cut in there is a product decision.
+- **Finding 1 (`cv_57c017b24c39`)** is background speech that carried words, in a call whose caller-level baseline was never trusted. The level guard had nothing to compare with, so the words counted as the caller's. No rule about speech starts helps while the baseline is untrusted.
+- **Finding 2 (`cv_8ecdb6d916d0`)** is two wordless sounds and one quiet phrase on a bot where the level guard only observes.
+
+**What can be done, in order of risk.**
+1. **The level guard for a reply in preparation,** on bots that enforce it and once the baseline is trusted: a speech start far below the caller's own level does not discard the reply. It is the rule the barge-in arbiter already applies to an audible reply. The live level needs 300 ms of speech and a speech start arrives after about 200 ms, so the decision has to wait about 100 ms. It reaches 6.7 % of the DEMO restarts and 4.4 % of the production ones.
+2. **Trust the baseline earlier.** Today one sample must be vouched for by the call (identity confirmed, identifier validated, workflow advanced) with at least two words and 600 ms of speech, heard while the bot is quiet. A caller who gives one-word answers never qualifies. Loosening this risks learning the level of a background voice.
+3. **Enforce the level guard on every tenant.** Today it only observes outside the bots that switched it on. An owner decision.
+4. **A limit on restarts,** after which the bot speaks although the caller may still be talking. An owner decision.
+
+**Not done here.** Items 2 to 4 change what callers of every tenant meet, and two of them are the owner's to decide. Item 1 is a contained step and can follow L13.
