@@ -45,6 +45,44 @@ IDENTIFIER_CONFIRMATION_INSTRUCTION = (
 
 
 
+WRITTEN_CHAT_INSTRUCTION = (
+    "\n\n# Written chat (this conversation is a text chat, not a phone call)\n"
+    "The person is typing to you in a messaging app and reads your reply. "
+    "Write short, clear chat messages in simple everyday language of the "
+    "selected reply language, with familiar English loanwords when natural. "
+    "Match the script the person types in: when they write the language in "
+    "Latin letters (for example Hindi as Hinglish), reply in Latin letters too. "
+    "Write numbers, amounts, dates, times and identifiers in digits exactly as "
+    "they are, never spelled out in words. Do not use markdown headings, tables "
+    "or code blocks; a short numbered list is fine when you give options. "
+    "Do not say you are on a call, cannot hear, or ask the person to speak; "
+    "ask them to type instead. Preserve facts, names, numbers, the meaning of "
+    "the question being asked, required confirmations and business rules. "
+    "Never paraphrase approved exact wording."
+)
+
+
+def written_reply_instruction(locale: str | None) -> str:
+    """The reply-language binding for a live text channel (WhatsApp).
+
+    Same language rule as :func:`spoken_reply_instruction`; the style part
+    asks for a written chat message instead of speech. A typed identifier is
+    exact, so the spoken read-back rule does not apply.
+    """
+    label = language_label(locale)
+    language = ""
+    if label:
+        language = (
+            "\n\n# Reply language (overrides earlier language instructions)\n"
+            f"Your ENTIRE reply must be in {label} "
+            "(everyday language; familiar English loanwords are allowed). "
+            "Earlier scripts and examples define WHAT to say, not the reply "
+            "language. Preserve their facts, role and business rules. "
+            "Do not output language tags."
+        )
+    return language + WRITTEN_CHAT_INSTRUCTION
+
+
 def spoken_reply_instruction(locale: str | None) -> str:
     """Bind plain speech to the resolved call language, including in previews.
 

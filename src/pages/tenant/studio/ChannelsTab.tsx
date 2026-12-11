@@ -77,16 +77,19 @@ const FIELDS: Record<ChannelType, FieldDef[]> = {
       validate: (v) => (E164.test(normPhone(v)) ? null : "Enter an E.164 number.") },
     { key: "provider", label: "Provider", kind: "select", options: ["meta", "twilio", "pinbot"],
       validate: req("Provider") },
-    { key: "phoneNumberId", label: "Phone number ID", kind: "text", placeholder: "Meta Cloud API phone number id",
-      showIf: (f) => f.provider === "meta",
-      validate: (v, f) => (f.provider === "meta" && !v.trim() ? "Required for the Meta Cloud API." : null) },
+    { key: "phoneNumberId", label: "Phone number ID", kind: "text", placeholder: "WhatsApp phone number id (Meta or Pinbot)",
+      showIf: (f) => f.provider === "meta" || f.provider === "pinbot",
+      validate: (v, f) => ((f.provider === "meta" || f.provider === "pinbot") && !v.trim()
+        ? (f.provider === "meta" ? "Required for the Meta Cloud API." : "Required for Pinbot.")
+        : null) },
     { key: "businessAccountId", label: "Business account ID", kind: "text", placeholder: "optional",
       validate: () => null },
     { key: "apiKeyReference", label: "API key reference", kind: "text", placeholder: "env:WHATSAPP_API_KEY",
       secretRef: true, validate: refField(() => true) },
     { key: "webhookSecretReference", label: "Webhook secret reference", kind: "text", placeholder: "env:WHATSAPP_WEBHOOK_SECRET",
-      hint: "Used to verify inbound webhook signatures and the Meta subscribe handshake.", secretRef: true,
-      validate: refField((f) => f.provider === "meta") },
+      hint: "Meta: verifies webhook signatures and the subscribe handshake. Pinbot: the secret part of the webhook URL.",
+      secretRef: true,
+      validate: refField((f) => f.provider === "meta" || f.provider === "pinbot") },
   ],
   web: [
     { key: "allowedOrigins", label: "Allowed origins", kind: "lines", placeholder: "https://www.example.com\nhttps://app.example.com",
@@ -435,7 +438,11 @@ function ChannelDetailsModal({ channel, onClose }: { channel: ChannelConfig; onC
             {channel.type === "whatsapp" && channel.id && (
               <div className="row-between" style={{ padding: "5px 0" }}>
                 <span className="t-sub">Inbound webhook URL</span>
-                <code style={{ fontSize: 12 }}>{`/api/v1/channels/whatsapp/webhook/${channel.id}`}</code>
+                <code style={{ fontSize: 12 }}>
+                  {channel.config?.provider === "pinbot"
+                    ? `/api/v1/channels/whatsapp/webhook/${channel.id}/<value of ${String(channel.config?.webhookSecretReference ?? "the webhook secret")}>`
+                    : `/api/v1/channels/whatsapp/webhook/${channel.id}`}
+                </code>
               </div>
             )}
           </div>

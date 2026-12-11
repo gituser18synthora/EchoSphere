@@ -1,0 +1,260 @@
+"""Pinbot WhatsApp: webhook parsing, sending, chat outcomes, written style."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from backend.whatsapp import pinbot
+from backend.whatsapp.chat import _outcome
+
+
+def _payload(*messages, statuses=None, number="91 98765 43210", name="Asha"):
+    value = {
+        "messaging_product": "whatsapp",
+        "metadata": {"display_phone_number": number, "phone_number_id": "1234567890"},
+        "contacts": [{"wa_id": "919811122233", "profile": {"name": name}}],
+    }
+    if messages:
+        value["messages"] = list(messages)
+    if statuses:
+        value["statuses"] = statuses
+    return {"object": "whatsapp_business_account",
+            "entry": [{"id": "waba", "changes": [{"field": "messages", "value": value}]}]}
+
+
+def _text(body, mid="wamid.1", sender="919811122233"):
+    return {"from": sender, "id": mid, "timestamp": "1765400000",
+            "type": "text", "text": {"body": body}}
+
+
+# ── parsing ──────────────────────────────────────────────────────────────────
+
+
+def test_text_message_parsed_with_sender_name_and_business_number():
+    [msg] = pinbot.parse_inbound(_payload(_text("  mera order kab aayega  ")))
+    assert msg.message_id == "wamid.1"
+    assert msg.sender == "919811122233"
+    assert msg.business_number == "919876543210"   # digits only
+    assert msg.phone_number_id == "1234567890"
+    assert msg.customer_name == "Asha"
+    assert msg.kind == "text"
+    assert msg.text == "mera order kab aayega"
+    assert msg.timestamp == 1765400000
+    assert pinbot.is_readable(msg)
+
+
+def test_button_and_list_replies_read_as_the_tapped_title():
+    button = {"from": "919811122233", "id": "wamid.b", "type": "interactive",
+              "interactive": {"type": "button_reply",
+                              "button_reply": {"id": "opt_yes", "title": "Haan"}}}
+    listed = {"from": "919811122233", "id": "wamid.l", "type": "interactive",
+              "interactive": {"type": "list_reply",
+                              "list_reply": {"id": "row_2", "title": "Installation"}}}
+    template = {"from": "919811122233", "id": "wamid.t", "type": "button",
+                "button": {"text": "Call me later", "payload": "LATER"}}
+    texts = [m.text for m in pinbot.parse_inbound(_payload(button, listed, template))]
+    assert texts == ["Haan", "Installation", "Call me later"]
+
+
+def test_media_without_caption_is_not_readable_and_caption_is():
+    audio = {"from": "919811122233", "id": "wamid.a", "type": "audio",
+             "audio": {"id": "media1", "mime_type": "audio/ogg; codecs=opus"}}
+    image = {"from": "919811122233", "id": "wamid.i", "type": "image",
+             "image": {"id": "media2", "caption": "bill photo"}}
+    voice, photo = pinbot.parse_inbound(_payload(audio, image))
+    assert voice.kind == "audio" and voice.text == "" and not pinbot.is_readable(voice)
+    # A caption is text, but the bot still reads typed text only.
+    assert photo.text == "bill photo" and not pinbot.is_readable(photo)
+
+
+def test_status_callbacks_and_malformed_payloads_yield_nothing():
+    assert pinbot.parse_inbound(_payload(statuses=[{"id": "wamid.x", "status": "read"}])) == []
+    for bad in (None, [], "x", {"entry": "x"}, {"entry": [{"changes": [None]}]},
+                {"entry": [{"changes": [{"value": {"messages": [{"id": "", "from": ""}]}}]}]}):
+        assert pinbot.parse_inbound(bad) == []
+
+
+def test_several_messages_keep_their_order():
+    parsed = pinbot.parse_inbound(_payload(_text("one", "m1"), _text("two", "m2")))
+    assert [m.text for m in parsed] == ["one", "two"]
+
+
+# ── sending ──────────────────────────────────────────────────────────────────
+
+
+def _client(handler):
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def test_send_text_posts_meta_body_with_apikey_header():
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["apikey"] = request.headers.get("apikey")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"messages": [{"id": "wamid.out"}]})
+
+    async def run():
+        async with _client(handler) as client:
+            return await pinbot.send_text(
+                api_key="k-123", phone_number_id="1234567890", to="+91 98111 22233",
+                text="Namaste", base_url="https://pinbot.example/", client=client,
+            )
+
+    assert asyncio.run(run()) == "wamid.out"
+    assert seen["url"] == "https://pinbot.example/v3/1234567890/messages"
+    assert seen["apikey"] == "k-123"
+    assert seen["body"] == {
+        "messaging_product": "whatsapp", "recipient_type": "individual",
+        "to": "919811122233", "type": "text",
+        "text": {"preview_url": False, "body": "Namaste"},
+    }
+
+
+def test_send_text_cuts_to_whatsapp_limit_and_escapes_the_id():
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.raw_path.decode()
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    async def run():
+        async with _client(handler) as client:
+            return await pinbot.send_text(
+                api_key="k", phone_number_id="12/../x", to="1", text="a" * 5000,
+                base_url="https://pinbot.example", client=client,
+            )
+
+    assert asyncio.run(run()) is None
+    assert seen["path"] == "/v3/12%2F..%2Fx/messages"
+    assert len(seen["body"]["text"]["body"]) == pinbot.MAX_TEXT_LENGTH
+
+
+def test_send_failure_names_the_status_never_the_key():
+    def handler(request):
+        return httpx.Response(401, json={"error": "Api key is invalid"})
+
+    async def run():
+        async with _client(handler) as client:
+            await pinbot.send_text(api_key="secret-key-value", phone_number_id="1",
+                                   to="1", text="x", base_url="https://p", client=client)
+
+    with pytest.raises(pinbot.PinbotError) as caught:
+        asyncio.run(run())
+    assert "401" in str(caught.value)
+    assert "secret-key-value" not in str(caught.value)
+
+
+def test_network_failure_is_a_pinbot_error():
+    def handler(request):
+        raise httpx.ConnectError("down")
+
+    async def run():
+        async with _client(handler) as client:
+            await pinbot.send_text(api_key="k", phone_number_id="1", to="1", text="x",
+                                   base_url="https://p", client=client)
+
+    with pytest.raises(pinbot.PinbotError, match="ConnectError"):
+        asyncio.run(run())
+
+
+# ── what a turn means for the chat ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("result, expected", [
+    ({"route": "chat"}, {"end": False, "handoff": False, "disposition": None}),
+    ({"route": "call_control", "action": "hangup"},
+     {"end": True, "handoff": False, "disposition": None}),
+    ({"route": "call_control", "action": "do_not_call"},
+     {"end": True, "handoff": False, "disposition": "do_not_call"}),
+    ({"route": "handoff"}, {"end": False, "handoff": True, "disposition": None}),
+    ({"route": "call_control", "action": "transfer"},
+     {"end": False, "handoff": True, "disposition": None}),
+    ({}, {"end": False, "handoff": False, "disposition": None}),
+])
+def test_turn_outcome(result, expected):
+    assert _outcome(result) == expected
+
+
+# ── written chat style and wording ───────────────────────────────────────────
+
+
+def test_written_reply_instruction_binds_language_and_asks_for_chat_style():
+    from shared.orchestration.speech_style import (
+        spoken_reply_instruction,
+        written_reply_instruction,
+    )
+
+    written = written_reply_instruction("hi-IN")
+    assert "Hindi" in written
+    assert "text chat, not a phone call" in written
+    assert "in digits" in written
+    assert "Latin letters" in written
+    # The spoken read-back rule is for speech; a typed value is exact.
+    assert "Read digits individually" not in written
+    assert "Read digits individually" in spoken_reply_instruction("hi-IN")
+    assert written_reply_instruction(None).startswith("\n\n# Written chat")
+
+
+def test_call_worded_fallbacks_have_chat_wording():
+    from backend.core.written_phrases import _CHAT_PHRASES, chat_phrase
+    from shared.orchestration.phrases import canned
+
+    for key in ("safety", "error", "handoff", "hangup_ack", "dnc_ack"):
+        assert chat_phrase(key, "en-IN") != canned(key, "en-IN")
+        text = chat_phrase(key, "en-IN").lower()
+        assert "call" not in text and "line" not in text and "hold" not in text
+    # A phrase without a chat row is the shared one.
+    assert chat_phrase("clarify", "hi-IN") == canned("clarify", "hi-IN")
+
+
+def test_chat_phrases_cover_every_language_the_shared_table_does():
+    import re
+
+    from backend.core.written_phrases import _CHAT_PHRASES, chat_phrase
+
+    scripts = {"hi": r"[\u0900-\u097f]", "ml": r"[\u0d00-\u0d7f]", "ta": r"[\u0b80-\u0bff]"}
+    for key, entry in _CHAT_PHRASES.items():
+        assert {"en", "hi", "ml", "ta"} <= set(entry), key
+        for lang, script in scripts.items():
+            assert re.search(script, entry[lang]), (key, lang)
+    assert chat_phrase("text_only", "mr-IN") == _CHAT_PHRASES["text_only"]["en"]
+
+
+# ── the published profile reads published prompt versions ──────────────────
+
+
+def test_profile_prompt_version_picks_draft_or_published():
+    from backend.routers.testing import (
+        STUDIO_CHAT_TEST,
+        ChatTurnProfile,
+        _profile_prompt_version,
+    )
+
+    v1, v2 = SimpleNamespace(version=1), SimpleNamespace(version=2)
+    prompt = SimpleNamespace(versions=[v1, v2], active_version=2, published_version=1)
+    live = ChatTurnProfile(prompt_source="published")
+    assert _profile_prompt_version(prompt, STUDIO_CHAT_TEST) is v2
+    assert _profile_prompt_version(prompt, live) is v1
+    unpublished = SimpleNamespace(versions=[v1], active_version=1, published_version=None)
+    assert _profile_prompt_version(unpublished, live) is None
+
+
+def test_live_profile_context_values_never_read_the_test_payload():
+    from backend.routers.testing import ChatTurnProfile, _chat_context_values
+
+    class NoDb:  # a live profile must not even look the schema up
+        def scalar(self, *_args, **_kwargs):
+            raise AssertionError("test payload lookup on a live channel")
+
+    bot = SimpleNamespace(id="bot_x", tenant_id="tn_x")
+    live = ChatTurnProfile(channel="whatsapp", use_test_payload=False,
+                           context_values={"customer_name": "Asha"})
+    values = _chat_context_values(NoDb(), bot, "hi-IN", live)
+    assert values == {"customer_name": "Asha", "call_channel": "whatsapp",
+                      "bot_language": "hi-IN"}

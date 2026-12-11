@@ -15,9 +15,10 @@ Security model:
 import asyncio
 import re
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
@@ -131,12 +132,16 @@ class WhatsAppChannelConfigModel(BaseModel):
         if not _E164_RE.match(_norm_phone(self.whatsapp_number)):
             raise ApiError("whatsappNumber must be an E.164 number.", 422,
                            errors=[{"field": "whatsappNumber", "message": "Invalid E.164 number."}])
-        if self.provider == "meta" and not self.phone_number_id:
-            raise ApiError("phoneNumberId is required for the Meta WhatsApp Cloud API.", 422,
-                           errors=[{"field": "phoneNumberId", "message": "Required for Meta."}])
+        if self.provider in ("meta", "pinbot") and not self.phone_number_id.strip():
+            label = "the Meta WhatsApp Cloud API" if self.provider == "meta" else "Pinbot"
+            raise ApiError(f"phoneNumberId is required for {label}.", 422,
+                           errors=[{"field": "phoneNumberId",
+                                    "message": f"Required for {label}."}])
         _check_reference(self.api_key_reference, "apiKeyReference", required=True)
+        # Pinbot's webhook URL carries this secret: without it any sender
+        # could post messages as the business's customers.
         _check_reference(self.webhook_secret_reference, "webhookSecretReference",
-                         required=self.provider == "meta")
+                         required=self.provider in ("meta", "pinbot"))
 
 
 class WebChannelConfigModel(BaseModel):
@@ -696,11 +701,35 @@ async def _run_channel_test(db: Session, bot: VoiceBot, row: ChannelConfig) -> d
         resolvable = _check_secret_resolves(config.get("apiKeyReference", ""),
                                             "API key", checks, required=True)
         ok_all &= resolvable
-        if config.get("webhookSecretReference"):
-            ok_all &= _check_secret_resolves(config["webhookSecretReference"],
+        if config.get("webhookSecretReference") or config.get("provider") == "pinbot":
+            ok_all &= _check_secret_resolves(config.get("webhookSecretReference", ""),
                                              "Webhook secret", checks,
-                                             required=config.get("provider") == "meta")
-        if resolvable and config.get("provider") == "meta":
+                                             required=config.get("provider") in ("meta", "pinbot"))
+        if resolvable and config.get("provider") == "pinbot":
+            # Pinbot answers every route without a valid key with 401, so a
+            # read of the phone number id tells a rejected key from a good one
+            # (a good key may still get 404 for a route Pinbot does not serve).
+            token = get_settings().resolve_secret(config["apiKeyReference"])
+            base = get_settings().pinbot_api_base_url.rstrip("/")
+            phone_id = str(config.get("phoneNumberId") or "")
+            try:
+                async with httpx.AsyncClient(timeout=8) as client:
+                    response = await client.get(
+                        f"{base}/v3/{quote(phone_id, safe='')}",
+                        headers={"apikey": token},
+                    )
+                api_ok = response.status_code not in (401, 403)
+                ok_all &= api_ok
+                checks.append({
+                    "name": "Pinbot API", "ok": api_ok,
+                    "message": (f"API key accepted (HTTP {response.status_code})." if api_ok
+                                else f"API key rejected (HTTP {response.status_code})."),
+                })
+            except Exception as exc:  # noqa: BLE001
+                ok_all = False
+                checks.append({"name": "Pinbot API", "ok": False,
+                               "message": f"Request failed ({exc.__class__.__name__})."})
+        elif resolvable and config.get("provider") == "meta":
             token = get_settings().resolve_secret(config["apiKeyReference"])
             try:
                 async with httpx.AsyncClient(timeout=8) as client:
@@ -719,7 +748,7 @@ async def _run_channel_test(db: Session, bot: VoiceBot, row: ChannelConfig) -> d
         elif resolvable:
             checks.append({"name": "Provider API", "ok": True,
                            "message": "Credential reference resolves; live API check is "
-                                      "only implemented for the Meta Cloud API."})
+                                      "only implemented for Meta and Pinbot."})
 
     elif row.type == "sms":
         resolvable = _check_secret_resolves(config.get("apiKeyReference", ""),
@@ -862,6 +891,53 @@ async def whatsapp_webhook(
     # (conversation turns over WhatsApp) is a separate pipeline; events are
     # acknowledged so the provider does not retry forever.
     return ok({"received": True})
+
+
+# ── WhatsApp inbound webhook (Pinbot / Pinnacle partner API) ─────────────────
+
+
+@router.post("/channels/whatsapp/webhook/{channel_id}/{token}")
+async def whatsapp_pinbot_webhook(
+    channel_id: str,
+    token: str,
+    request: Request,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Inbound Pinbot WhatsApp events; the bot answers each message.
+
+    Pinbot does not sign its webhooks, so the URL itself carries the
+    channel's webhook secret (``…/webhook/{channel_id}/{secret}``) and only
+    Pinbot is given it. A wrong secret looks exactly like an unknown channel.
+    The webhook answers at once; the bot's replies are sent after it, in
+    order per person (backend.whatsapp.chat).
+    """
+    import hmac as _hmac
+
+    from backend.whatsapp.chat import handle_messages
+    from backend.whatsapp.pinbot import parse_inbound
+
+    row = _whatsapp_channel_or_404(db, channel_id)
+    if (row.config or {}).get("provider") != "pinbot":
+        raise ApiError("Unknown channel.", 404)
+    secret = _whatsapp_secret(row)
+    if not _hmac.compare_digest(token.encode(), secret.encode()):
+        raise ApiError("Unknown channel.", 404)
+    if not row.enabled:
+        raise ApiError("This channel is not accepting messages.", 403)
+    bot = db.get(VoiceBot, row.bot_id)
+    if bot is None or bot.is_deleted or bot.tenant_id != row.tenant_id:
+        raise ApiError("Unknown channel.", 404)
+    if bot.status != "published":
+        raise ApiError("This channel is not accepting messages.", 403)
+    try:
+        payload = await request.json()
+    except ValueError:
+        raise ApiError("Invalid JSON body.", 400) from None
+    messages = parse_inbound(payload)
+    if messages:
+        background.add_task(handle_messages, row.id, messages)
+    return ok({"received": True, "messages": len(messages)})
 
 
 # ── Platform summary ──────────────────────────────────────────────────────────

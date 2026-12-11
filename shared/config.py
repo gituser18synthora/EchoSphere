@@ -263,6 +263,14 @@ class Settings(BaseSettings):
     # runtime's synthesized breath instead.
     filler_audio_dir: str = "storage/filler_audio"
 
+    # ── WhatsApp (Pinbot / Pinnacle partner API) ─────────────────
+    # A platform setting, not a channel field: the channel's API key is sent
+    # to this host, so a tenant must not be able to point it elsewhere.
+    pinbot_api_base_url: str = "https://partnersv1.pinbot.ai"
+    # A WhatsApp chat with no message for this long ends; the next message
+    # starts a new conversation.
+    whatsapp_chat_idle_seconds: int = 1800
+
     # ── Telephony ────────────────────────────────────────────────
     freeswitch_host: str = "127.0.0.1"
     freeswitch_port: int = 9004

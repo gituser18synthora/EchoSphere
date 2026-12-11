@@ -18,6 +18,7 @@ import json
 import re
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Request
@@ -45,7 +46,10 @@ from backend.serializers import serialize_scenario
 from shared.orchestration.identity_confirmation import (
     resolve_identity_confirmation_mode,
 )
-from shared.orchestration.speech_style import spoken_reply_instruction
+from shared.orchestration.speech_style import (
+    spoken_reply_instruction,
+    written_reply_instruction,
+)
 from shared.orchestration.time_context import (
     TIME_CONTEXT_SETTING,
     asks_current_datetime,
@@ -65,6 +69,35 @@ _UNTRUSTED_VERIFICATION_FIELDS = frozenset({
     "identity_verified",
     "customer_verified",
 })
+
+
+@dataclass(frozen=True)
+class ChatTurnProfile:
+    """Where a text turn takes its configuration from and how it replies.
+
+    The Studio chat tester runs the bot's working draft (active prompt
+    versions, the runtime-context test payload, spoken-style replies). A live
+    text channel such as WhatsApp runs what a live call runs: the published
+    prompt versions and workflow pins, no test payload, written replies.
+    """
+
+    # Runtime-context ``call_channel`` and the guardrail ledger channel.
+    channel: str = "chat_test"
+    # Redis key prefix for the active-workflow and verified-context markers.
+    redis_prefix: str = "wftest"
+    # Workflow-engine session namespace (its LangGraph checkpoints).
+    workflow_prefix: str = "test"
+    # "active": the Studio draft. "published": the published versions only.
+    prompt_source: str = "active"
+    use_test_payload: bool = True
+    written_replies: bool = False
+    workflow_pins: dict = field(default_factory=dict)
+    session_ttl_seconds: int = _CHAT_SESSION_TTL_SECONDS
+    # Context values the channel knows about the person (never test data).
+    context_values: dict = field(default_factory=dict)
+
+
+STUDIO_CHAT_TEST = ChatTurnProfile()
 
 
 def _bot_checked(db: Session, bot_id: str, user: User) -> VoiceBot:
@@ -237,15 +270,30 @@ def _active_prompt_version(prompt: Prompt):
     )
 
 
-def _default_chat_language(db: Session, bot: VoiceBot) -> str:
-    """The testing greeting establishes the initial conversation language."""
+def _profile_prompt_version(prompt: Prompt, profile: ChatTurnProfile):
+    """The prompt version a text turn runs: the draft, or the published one."""
+    if profile.prompt_source != "published":
+        return _active_prompt_version(prompt)
+    if prompt.published_version is None:
+        return None
+    return next(
+        (version for version in prompt.versions
+         if version.version == prompt.published_version),
+        None,
+    )
+
+
+def _default_chat_language(
+    db: Session, bot: VoiceBot, profile: ChatTurnProfile = STUDIO_CHAT_TEST,
+) -> str:
+    """The greeting establishes the initial conversation language."""
     greeting = db.scalar(select(Prompt).where(
         Prompt.bot_id == bot.id,
         Prompt.type == "greeting",
         Prompt.is_deleted.is_(False),
     ).limit(1))
     if greeting is not None:
-        version = _active_prompt_version(greeting)
+        version = _profile_prompt_version(greeting, profile)
         variant = next(
             (item for item in ((version.variants if version else None) or [])
              if item.get("content") and item.get("language")),
@@ -256,14 +304,17 @@ def _default_chat_language(db: Session, bot: VoiceBot) -> str:
     return bot.languages[0].language_code if bot.languages else "en-IN"
 
 
-def _testing_entry_retry(db: Session, bot: VoiceBot, language: str) -> str:
+def _testing_entry_retry(
+    db: Session, bot: VoiceBot, language: str,
+    profile: ChatTurnProfile = STUDIO_CHAT_TEST,
+) -> str:
     from shared.bot_config import select_greeting_variant
     from shared.orchestration.phrases import entry_question_retry
 
     prompt = db.scalar(select(Prompt).where(
         Prompt.bot_id == bot.id, Prompt.type == "greeting", Prompt.is_deleted.is_(False),
     ).limit(1))
-    version = _active_prompt_version(prompt) if prompt is not None else None
+    version = _profile_prompt_version(prompt, profile) if prompt is not None else None
     greeting = select_greeting_variant(version.variants if version else [], language) or ""
     return entry_question_retry(greeting, language)
 
@@ -335,8 +386,10 @@ def _testing_system_prompt(
     bot: VoiceBot,
     language: str,
     verified_context: dict | None = None,
+    profile: ChatTurnProfile = STUDIO_CHAT_TEST,
 ) -> tuple[str, object] | None:
-    """Render the active Studio draft prompt for a real text-test LLM turn."""
+    """Render the system prompt for a real text-turn LLM call: the active
+    Studio draft for the tester, the published version for a live channel."""
     from shared.bot_config import resolve_voice_identity_for_settings
     from shared.config import get_settings
     from shared.models import VoiceBotSetting
@@ -349,14 +402,17 @@ def _testing_system_prompt(
     from shared.providers.base import ProviderConfig
     from shared.providers.factory import get_llm_provider
 
-    prompt = db.scalar(select(Prompt).where(
+    conditions = [
         Prompt.bot_id == bot.id,
         Prompt.type == "system",
         Prompt.is_deleted.is_(False),
-    ).limit(1))
+    ]
+    if profile.prompt_source == "published":
+        conditions.append(Prompt.published_version.isnot(None))
+    prompt = db.scalar(select(Prompt).where(*conditions).limit(1))
     if prompt is None:
         return None
-    version = _active_prompt_version(prompt)
+    version = _profile_prompt_version(prompt, profile)
     base_prompt = (version.compiled_prompt if version else None) or ""
     if not base_prompt:
         return None
@@ -366,7 +422,8 @@ def _testing_system_prompt(
         RuntimeContextSchema.is_deleted.is_(False),
     ))
     context_values, verification_required, is_verified = _testing_customer_context(
-        schema.test_payload if schema else None,
+        (schema.test_payload if schema else None) if profile.use_test_payload
+        else (profile.context_values or None),
         verified_context,
     )
     # Numeric fields are authoritative. A hand-authored "amount in words"
@@ -421,7 +478,8 @@ def _testing_system_prompt(
             if value is not None and str(value).strip()
         )
         rendered += (
-            "\n\n# Current test-customer facts\n"
+            ("\n\n# Current test-customer facts\n" if profile.use_test_payload
+             else "\n\n# Current customer facts\n")
             + facts
             + "\nThese facts override every example elsewhere in the prompt. "
             "Never copy an example's amount, date, or overdue duration. Never "
@@ -441,7 +499,7 @@ def _testing_system_prompt(
     elif verification_required and is_verified:
         rendered += (
             "\n\n# Runtime verification state (authoritative)\n"
-            "This test session was verified by the configured workflow. Only "
+            "This session was verified by the configured workflow. Only "
             "the workflow-returned facts above may be disclosed."
         )
     provider_code = vbs.llm_provider if vbs and vbs.llm_provider else settings.llm_provider
@@ -465,19 +523,27 @@ async def _testing_llm_reply(
     language: str,
     verified_context: dict | None = None,
     extra_system: str = "",
+    profile: ChatTurnProfile = STUDIO_CHAT_TEST,
 ) -> str | None:
     configured = _testing_system_prompt(
-        db, bot, language, verified_context=verified_context,
+        db, bot, language, verified_context=verified_context, profile=profile,
     )
     if configured is None:
         return None
     system, llm = configured
     system += extra_system
     # Final suffix wins over language/register examples in workflow directives.
-    system += spoken_reply_instruction(language)
+    if profile.written_replies:
+        system += written_reply_instruction(language)
+    else:
+        system += spoken_reply_instruction(language)
     history = [message.model_dump() for message in body.messages[-20:]]
     history.append({"role": "user", "content": body.message})
-    result = await llm.generate(history, system=system, max_tokens=120, temperature=0.2)
+    # A written chat message may carry a short list; a spoken turn stays brief.
+    max_tokens = 300 if profile.written_replies else 120
+    result = await llm.generate(
+        history, system=system, max_tokens=max_tokens, temperature=0.2,
+    )
     return _LANGUAGE_TAG_RE.sub("", result.text or "").strip()
 
 
@@ -547,15 +613,27 @@ async def _knowledge_context(bot: VoiceBot, message: str, *, min_score: float | 
     )
 
 
-def _chat_context_values(db: Session, bot: VoiceBot, language: str) -> dict:
-    """Runtime-context values a chat-test workflow turn may read.
+def _chat_context_values(
+    db: Session, bot: VoiceBot, language: str,
+    profile: ChatTurnProfile = STUDIO_CHAT_TEST,
+) -> dict:
+    """Runtime-context values a chat workflow turn may read.
 
     Mirrors the live call and the simulator: the bot's SAVED runtime-context
     schema plus its test payload, validated, source-tagged and masked by
     ``build_runtime_context``. Workflow ``prefillFromContext`` asks and api
     ``contextArgs`` read these; a bot without a schema simply gets ``{}``.
+    A live channel never reads the test payload: it passes the context it
+    loaded for the person, as a live call does.
     """
     from shared.runtime_context import build_runtime_context, validate_payload
+
+    if not profile.use_test_payload:
+        return {
+            **profile.context_values,
+            "call_channel": profile.channel,
+            "bot_language": language or None,
+        }
 
     schema = db.scalar(select(RuntimeContextSchema).where(
         RuntimeContextSchema.bot_id == bot.id,
@@ -594,6 +672,19 @@ async def chat_test(
     slot state persists in the engine's LangGraph checkpoints — exactly the
     state model of a live call.
     """
+    bot = _bot_checked(db, bot_id, user)
+    assert_bot_operational(bot, action="run a chat test")
+    return ok(await run_chat_turn(db, bot, body))
+
+
+async def run_chat_turn(
+    db: Session,
+    bot: VoiceBot,
+    body: ChatTestRequest,
+    profile: ChatTurnProfile = STUDIO_CHAT_TEST,
+) -> dict:
+    """One text turn for ``bot``: the Studio tester's turn, or a live text
+    channel's turn when ``profile`` says so. The caller checks access."""
     from shared.db.redis import get_redis
     from shared.guardrails import (
         GuardrailEngine,
@@ -603,24 +694,31 @@ async def chat_test(
         register_session_engine,
         release_session_engine,
     )
+    from backend.core.written_phrases import chat_phrase
     from shared.orchestration.phrases import canned
     from shared.orchestration.router import RouteDecision, RouteKind
     from shared.orchestration.workflow_engine import get_workflow_engine
 
     started = time.perf_counter()
-    bot = _bot_checked(db, bot_id, user)
-    assert_bot_operational(bot, action="run a chat test")
+
+    def phrase(key: str, locale: str | None) -> str:
+        # A text chat gets the chat wording of a call-worded fallback.
+        if profile.written_replies:
+            return chat_phrase(key, locale)
+        return canned(key, locale)
+
     supported = [item.language_code for item in bot.languages]
-    current_language = body.language or _default_chat_language(db, bot)
+    current_language = body.language or _default_chat_language(db, bot, profile)
     conversation_language = detect_chat_language(
         body.message, current_language, supported,
     )
     session = body.session_id or f"ct_{uuid.uuid4().hex[:12]}"
+    session_ttl = profile.session_ttl_seconds
     redis = get_redis()
-    active_key = f"wftest:{bot.id}:{session}"
+    active_key = f"{profile.redis_prefix}:{bot.id}:{session}"
     started_key = active_key + ":started"
     workflow_ever_routed = False
-    verified_key = f"wftest:verified:{bot.id}:{session}"
+    verified_key = f"{profile.redis_prefix}:verified:{bot.id}:{session}"
     verified_context: dict | None = None
     try:
         active_workflow = await redis.get(active_key)
@@ -705,15 +803,16 @@ async def chat_test(
                 except Exception:  # noqa: BLE001 — still fail closed locally
                     pass
             engine = get_workflow_engine()
-            workflow_session = f"test:{bot.id}:{session}"
+            workflow_session = f"{profile.workflow_prefix}:{bot.id}:{session}"
             try:
-                await redis.set(started_key, "1", ex=_CHAT_SESSION_TTL_SECONDS)
+                await redis.set(started_key, "1", ex=session_ttl)
             except Exception:  # noqa: BLE001 — cache failure must not block a turn
                 pass
             register_session_engine(workflow_session, guardrails)
             try:
                 configured = _testing_system_prompt(db, bot, conversation_language,
-                                                    verified_context=verified_context)
+                                                    verified_context=verified_context,
+                                                    profile=profile)
                 result = await engine.handle_turn_detailed(
                     session_id=workflow_session,
                     tenant_id=bot.tenant_id,
@@ -723,10 +822,12 @@ async def chat_test(
                     language=conversation_language,
                     initial_slots=verified_context,
                     context_values=_chat_context_values(
-                        db, bot, conversation_language),
+                        db, bot, conversation_language, profile),
                     reset_state=reset_subject,
                     llm=configured[1] if configured else None,
                     history=[message.model_dump() for message in body.messages],
+                    # A live channel runs the published workflow versions.
+                    pinned_versions=profile.workflow_pins or None,
                 )
             finally:
                 release_session_engine(workflow_session)
@@ -743,7 +844,7 @@ async def chat_test(
                     await redis.set(
                         verified_key,
                         json.dumps(verified_context, default=str),
-                        ex=_CHAT_SESSION_TTL_SECONDS,
+                        ex=session_ttl,
                     )
                 except Exception:  # noqa: BLE001 — current turn stays scripted
                     pass
@@ -762,6 +863,7 @@ async def chat_test(
                     off_script_reply = await _testing_llm_reply(
                         db, bot, body, conversation_language,
                         verified_context=verified_context,
+                        profile=profile,
                         extra_system=(
                             CONTEXT_RESPONSE_INSTRUCTION
                             if result.get("contextResponse") else ""
@@ -773,6 +875,9 @@ async def chat_test(
                     "(Off-script turn — the workflow stays at its "
                     "current step; in a live call the assistant would "
                     "answer the caller's message via the LLM.)"
+                    if profile.use_test_payload
+                    # A live channel never shows a tester's note to a person.
+                    else phrase("clarify", conversation_language)
                 )
             elif result.get("responseMode") == "llm_grounded" and reply:
                 # Grounded delivery parity with the live brain: the flow
@@ -790,6 +895,7 @@ async def chat_test(
                     grounded_reply = await _testing_llm_reply(
                         db, bot, body, conversation_language,
                         verified_context=verified_context,
+                        profile=profile,
                         extra_system=grounded_delivery_instruction(
                             directives=result.get("responseDirectives") or (),
                             script=reply,
@@ -824,6 +930,7 @@ async def chat_test(
                         adapted_reply = await _testing_llm_reply(
                             db, bot, body, conversation_language,
                             verified_context=verified_context,
+                            profile=profile,
                             extra_system=(
                                 "\n\n# Translate the scripted workflow step\n"
                                 "Return only the scripted step below in the "
@@ -860,11 +967,11 @@ async def chat_test(
                 if done:
                     await redis.delete(active_key)
                 else:
-                    await redis.set(active_key, name, ex=_CHAT_SESSION_TTL_SECONDS)
+                    await redis.set(active_key, name, ex=session_ttl)
             except Exception:  # noqa: BLE001
                 pass
         else:
-            reply = canned("clarify", conversation_language)
+            reply = phrase("clarify", conversation_language)
     elif decision.kind == RouteKind.KNOWLEDGE:
         reply = await _knowledge_reply(bot, body.message)
         if reply is None and (verified_context or time_context_enabled):
@@ -877,31 +984,42 @@ async def chat_test(
                 reply = await _testing_llm_reply(
                     db, bot, body, conversation_language,
                     verified_context=verified_context,
+                    profile=profile,
                 )
             except Exception:  # noqa: BLE001 — degrade to the canned phrase
                 reply = None
         if reply is None:
-            reply = canned("kb_miss", conversation_language)
+            reply = phrase("kb_miss", conversation_language)
     elif decision.kind == RouteKind.HANDOFF:
-        reply = canned("handoff", conversation_language)
+        reply = phrase("handoff", conversation_language)
         try:
             await redis.delete(verified_key)
         except Exception:  # noqa: BLE001
             pass
     elif decision.kind == RouteKind.SAFETY:
-        reply = canned("safety", conversation_language)
+        reply = phrase("safety", conversation_language)
     elif decision.kind == RouteKind.CALL_CONTROL:
-        reply = f"(call control: {decision.action or 'acknowledged'})"
+        if profile.use_test_payload:
+            reply = f"(call control: {decision.action or 'acknowledged'})"
+        else:
+            # A live text channel answers the person, in chat words: there
+            # is no call to end or line to hold.
+            reply = phrase(
+                {"hangup": "hangup_ack", "do_not_call": "dnc_ack",
+                 "transfer": "handoff"}.get(decision.action or "", "ack"),
+                conversation_language,
+            )
     elif decision.reason == "entry_reprompt":
-        reply = _testing_entry_retry(db, bot, conversation_language)
+        reply = _testing_entry_retry(db, bot, conversation_language, profile)
     else:  # CHAT / CLARIFY / INTENT / TOOL — answer through the configured LLM.
         try:
             reply = await _testing_llm_reply(
                 db, bot, body, conversation_language,
                 verified_context=verified_context,
-            ) or canned("clarify", conversation_language)
+                profile=profile,
+            ) or phrase("clarify", conversation_language)
         except Exception:  # noqa: BLE001 — one provider failure must stay readable
-            reply = canned("error", conversation_language)
+            reply = phrase("error", conversation_language)
 
     if not guard_input.blocked and compliance_policies and reply and "{{" in reply:
         # Approved legal wordings substitute verbatim, version recorded.
@@ -922,17 +1040,26 @@ async def chat_test(
             reply = guard_output.text
     if not guard_input.blocked:
         decision_route = decision.kind.value
+    if not profile.use_test_payload and reply:
+        # A live channel's reply reaches a person, as speech does on a call:
+        # fill the placeholders this conversation knows and never show an
+        # unfilled one ("[customer_name]") — the voice brain's rule.
+        from shared.orchestration.placeholders import sanitize_spoken_text
+
+        reply = sanitize_spoken_text(
+            reply, {**profile.context_values, **(verified_context or {})},
+        ) or phrase("clarify", conversation_language)
 
     if guardrails.hits:
         # No call finalize exists here — persist the trigger ledger now.
         persist_triggers_sync(
             guardrails.hits, tenant_id=bot.tenant_id, bot_id=bot.id,
-            session_id=session, channel="chat_test",
+            session_id=session, channel=profile.channel,
             effective=effective_guardrails, session=db,
         )
         db.commit()
 
-    return ok({
+    return {
         "sessionId": session,
         "route": decision_route,
         "action": decision.action,
@@ -951,7 +1078,7 @@ async def chat_test(
         "at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
         "activeWorkflow": (workflow_detail or {}).get("name") if workflow_detail and not done else None,
         "workflow": workflow_detail,
-    })
+    }
 
 
 # ── full runtime simulator: one turn, complete trace ─────────────────────────

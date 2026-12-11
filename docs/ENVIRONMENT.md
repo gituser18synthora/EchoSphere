@@ -240,8 +240,14 @@ MCP password is defined.
 | `TELEPHONY_GATEWAY_HOST` | `0.0.0.0` | Gateway bind host. |
 | `TELEPHONY_GATEWAY_PORT` | `9011` | Gateway webhook/media port. |
 
+| `PINBOT_API_BASE_URL` | `https://partnersv1.pinbot.ai` | Pinbot (Pinnacle) WhatsApp API host. A platform setting, so a channel's API key is only ever sent here. |
+| `WHATSAPP_CHAT_IDLE_SECONDS` | `1800` | A WhatsApp chat with no message for this long ends; the next message starts a new conversation. |
+
 The referenced variables `FREESWITCH_PASSWORD` and
 `TELEPHONY_WEBHOOK_SECRET` contain actual secrets and must not be committed.
+A WhatsApp channel's API key and webhook secret (for example
+`WHATSAPP_API_KEY` and `WHATSAPP_WEBHOOK_SECRET`, named by the channel's
+`apiKeyReference` and `webhookSecretReference`) are secrets too.
 For short-lived FreeSWITCH channel debugging,
 `ECHOSPHERE_FS_AUDIO_DEBUG_DIR` enables raw per-channel captures; never enable
 it on production calls without an approved retention/access policy.

@@ -851,6 +851,44 @@ pipeline — events are acknowledged so the provider stops retrying).
 
 **Response 200:** `{"success": true, "data": {"received": true}}`
 
+### WhatsApp chat webhook (Pinbot)
+`POST /api/v1/channels/whatsapp/webhook/{channel_id}/{secret}`
+
+**Public — no bearer token; the URL carries the secret.** Pinbot (Pinnacle partner API)
+does not sign its webhooks, so the channel's webhook secret (the value of its
+`webhookSecretReference`) is the last path segment and only Pinbot is given the URL.
+
+1. The channel must be a WhatsApp channel with provider `pinbot` and the secret must match
+   (constant-time). A wrong secret answers exactly like an unknown channel:
+   `404 "Unknown channel."`. No resolvable secret → `503`.
+2. Channel `enabled` and bot `published` (else `403 "This channel is not accepting
+   messages."`); invalid JSON → `400`.
+3. The body is Meta's webhook JSON (`entry → changes → value → messages`). Every
+   person-sent message is queued and the request answers at once; delivery/read status
+   callbacks are acknowledged and ignored.
+
+**Response 200:** `{"success": true, "data": {"received": true, "messages": <count>}}`
+
+After the response, each message is answered in order per person
+(`backend/whatsapp/chat.py`):
+
+- a repeated WhatsApp message id is ignored (Redis, 24 h);
+- a message for a different business number than the channel's `whatsappNumber` is dropped;
+- the person's chat continues until `WHATSAPP_CHAT_IDLE_SECONDS` (default 1800) pass
+  without a message, or they end it ("bye", do-not-contact); the next message starts a
+  new conversation;
+- the bot's turn runs the **published** configuration (published prompt versions,
+  workflow pins, the runtime context loaded for the person's number), with written-chat
+  replies; typed text, button and list replies are read, while voice notes, photos and
+  stickers get a "please type" reply;
+- the reply is sent with `POST {PINBOT_API_BASE_URL}/v3/{phoneNumberId}/messages`
+  (header `apikey`, the value of the channel's `apiKeyReference`);
+- the chat is recorded as a conversation with channel `whatsapp` (Conversations page),
+  with its transcript; a failed delivery is noted on the bot turn as `deliveryError`.
+
+Not yet: post-chat summaries and memory, voice-note transcription, usage metering, and
+agent handover (a handoff request marks the conversation escalated).
+
 ---
 
 Continue with [Bot Studio authoring and testing](BACKEND_BOT_STUDIO.md) for
