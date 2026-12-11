@@ -370,7 +370,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
-| L14 | TODO | — | — |
+| L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -4995,3 +4995,98 @@ Findings 1 and 2 of the test calls are one family: a reply in preparation is thr
 4. **A limit on restarts,** after which the bot speaks although the caller may still be talking. An owner decision.
 
 **Not done here.** Items 2 to 4 change what callers of every tenant meet, and two of them are the owner's to decide. Item 1 is a contained step and can follow L13.
+
+### Step L14: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, from handover `b5c97db6`.
+
+**Runtime change.** `voice_runtime/turn_recovery.py::reply_in_preparation` reads the current generation, workflow, playback and identifier state. In `voice_runtime/barge_in.py`, `WordConfirmedBargeInStrategy` holds a quiet VAD start during preparation. Ongoing speech can open the turn at 0.6 s or when preparation moves on, subject to the existing live background check. A final with at least three meaningful words can also open it unless the episode was judged background. A short stopped episode leaves the generation running. Its final continues to the brain's existing merge or queued-reply rules. If playback begins first, the audible-reply strategy inherits the start time only for speech still in progress. `voice_runtime/pipeline.py::build_voice_pipeline` wires the per-call predicate and the three `speech_start_*` events, with reason and held time in seconds rounded to two decimals.
+
+**Regression coverage.** `tests/unit/test_speech_start_during_reply_preparation.py` is new. Synthetic frames and a controlled strategy clock exercise the onset, final wait, classifier recheck, playback transition, open-turn lifecycle and failing hooks. A real brain with a deliberately pending generation pins the preparation stages, preservation of the generation on VAD alone and both late-final merge paths. The assembled pipeline test checks the callbacks against its own brain and recorder. The board row and this report are the documentation change.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_speech_start_during_reply_preparation.py` | 32 passed. The three brain frame cases also passed on the handover runtime. |
+| `env/bin/python -m pytest -q tests/unit/test_{speech_start_during_reply_preparation,barge_in,barge_in_acknowledgements,barge_in_background,barge_in_contact_checks,barge_in_hybrid,barge_in_interims,barge_in_short_finals,bargein_latency_regressions,confirmed_barge_in_trailing_final}.py` | 193 passed. |
+| `env/bin/python -m pytest -q "${selected[@]}" tests/golden` | 4,689 passed. The selection included all 54 files from the Step L14 grep. With the named extras and source readers it covered 56 distinct unit files, including core ratchet, core purity, L13, Pipecat source checks and recovery delegation. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no -m 'not timing' tests/integration` | Run on the handover before applying the runtime changes, then on L14. Each run had 1,064 passed, 26 skipped and 11 failed. The failing node IDs and test traceback locations matched. |
+| `git diff --stat b5c97db6`, `git diff --check b5c97db6`, `git diff --exit-code b5c97db6 -- voice_runtime/brain.py tests`, `git diff --cached --exit-code` | The tracked diff covers this plan and the three named runtime files. The new test file is untracked. The brain, tracked tests and golden recordings match the handover, the whitespace check passed, and the index is empty. |
+
+**Integration failures on both revisions.** These are the 11 failures measured in this workspace. The prototype in the step text reported 10.
+
+| File and class under `tests/integration/` | Failing tests on both runs |
+| --- | --- |
+| `test_admin_features.py::TestPasswordChange` | `test_successful_change_rotates_sessions` |
+| `test_delivery_pause.py::TestRouterSentencePause` | `test_silence_between_sentences_only` |
+| `test_orchestration_model_selection.py::TestOrchestrationSelection` | `test_gpt5_mini_conversation_decides_on_gpt4o_mini`, `test_pinned_fast_engine_when_platform_default_is_reasoning`, `test_disallowed_configured_engine_degrades_to_fast_default`, `test_no_candidate_allowed_degrades_to_conversation_llm`, `test_non_reasoning_conversation_model_needs_no_engine` |
+| `test_production_init.py::TestProductionProfileOnEmptyDatabase` | `test_production_seed_creates_only_master_data_and_one_admin` |
+| `test_tenant_api_token.py::TestTokenReads` | `test_password_login_path_is_unchanged` |
+| `test_tts_router.py::TestStreamingRouter` | `test_turn_streams_audio_in_order_and_stops`, `test_per_language_provider_switch_reuses_connections` |
+
+Validation was local. The two wordless sounds in the owner's 13-second example lasted 0.75 s and 1.57 s, both beyond the 0.6 s window. Any reduction in real-call silence remains unmeasured.
+
+### Step L14: review (Claude), round 1
+
+**CHANGES REQUESTED: tests only.** The three runtime files do what the step text says and are not to change in this round.
+
+- **Read against the step text.** The predicate has the seven conditions. The strategy holds a VAD start only while the bot is quiet, no user turn is open and the predicate is true; every branch of the held state matches the text, including the release to the audible rules and the `startup_hold=False` level check. The pipeline passes both arguments. `voice_runtime/brain.py` is unchanged.
+- **Deliberate breakages.** I copied the code and the new test file to a scratch worktree and broke one condition at a time: 38 breakages, 36 caught by the new file. The eight golden `--check` runs are byte-identical on the working tree.
+- **Two breakages pass all 32 tests.** Each is behaviour the step text asks for.
+
+| Breakage that the tests accept | Test to add |
+| --- | --- |
+| The check `self._bot_speaking` is removed from the condition that decides whether a VAD start is held. A VAD start while the bot is speaking would be held whenever the predicate is true, and the rules for an audible reply would never see it. | The strategy has seen `BotStartedSpeakingFrame` and `reply_in_preparation` returns True. A VAD start is not held: no `on_quiet_start` call, `_vad_speech_since` is set, and the sustained-VAD rule for an audible reply confirms at its own window. |
+| `self._last_suppressed_at = None` is removed from the start of a held episode. A new speech episode that follows one judged background would wait out the recheck cadence before its own level is asked. | An episode is judged background at its window and stops. A new VAD start follows at once, with the classifier now returning a caller verdict. The turn opens at that episode's window, also when the window ends inside `_SUPPRESSION_RECHECK_S` of the earlier suppression. Patch the cadence larger than the window for this test. |
+
+**Do.** Add the two tests to `tests/unit/test_speech_start_during_reply_preparation.py`. Run that file and the nine barge-in files. Report under `### Step L14: report (Codex), round 2`, set the row to READY FOR REVIEW and stop. I run the full check after that.
+
+### Step L14: report (Codex), round 2
+
+**READY FOR REVIEW.** Two frame-driven regression tests were added to `tests/unit/test_speech_start_during_reply_preparation.py`.
+
+- With bot playback already active and the preparation predicate returning true, the strategy records the VAD onset. The turn stays closed at the 40 ms quiet-start window and opens exactly once at the 80 ms audible-reply window. The quiet-start hook receives no event.
+- After the classifier suppresses background speech at 40 ms, that episode stops and a new one starts at 45 ms. At 85 ms the classifier evaluates the new episode, returns a caller verdict and opens the turn. The previous episode's 100 ms suppression interval is still running at that point.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_speech_start_during_reply_preparation.py` | 34 passed. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_{barge_in,barge_in_acknowledgements,barge_in_background,barge_in_contact_checks,barge_in_hybrid,barge_in_interims,barge_in_short_finals,bargein_latency_regressions,confirmed_barge_in_trailing_final}.py` | 161 passed. |
+
+The SHA-256 checksums for `voice_runtime/barge_in.py`, `pipeline.py`, `turn_recovery.py` and `brain.py` matched their round-start values. The plan changes are the board row and this report. The index is empty.
+
+### Step L14: review (Claude), round 2
+
+**APPROVED.** Commit `d3a5bb7a`.
+
+- **The two tests are there.** `test_audible_reply_uses_its_vad_window_even_if_preparation_is_true` and `test_new_episode_rechecks_level_before_previous_suppression_expires`. The three runtime files have the checksums of round 1.
+- **Deliberate breakages.** All 38 are now caught by the new file (34 tests).
+- **Full check on the approved tree.**
+
+| Run | Result |
+| --- | --- |
+| Eight golden `--check` runs | Byte-identical |
+| `tests/unit tests/golden -m "not timing"` | 11,800 passed, 4 skipped |
+| `tests/unit tests/golden -m timing` | 194 passed |
+| `tests/integration -m "not timing"` | 11 failed, 1,064 passed, 26 skipped |
+
+- **The integration failures.** Ten are the known ones. The eleventh was `test_post_call_memory.py::TestApi::test_detail_exposes_summary_and_nba` in my run and `test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions` in Codex's two runs. Both are API tests that do not load `voice_runtime`. Run alone four times on the approved tree, the two files passed twice and the password test failed twice; on the handover code in a clean worktree both passed. They waver on the same code, so they are not counted against this step. The prototype run of the same change had the ten known failures only.
+- **Not seen on a live call.** The rule is tested through frames, a real brain and the assembled pipeline. The first live check is the owner's test below.
+
+**Known limits** (also in the step text):
+- The owner's two calls of 2026-12-11 are mostly not reached: their sounds lasted 0.64 s to 9.4 s, with one exception of 0.4 s.
+- A one- or two-word final during the preparation is still merged and the turn prepared again, now at the final.
+- When the turn reaches its workflow step during a held speech, the cancel arrives about 20 ms after the step began.
+- A turn opened by a final is read as a continuation of the turn in preparation, whatever the silence before that speech.
+- Speech inside an open user turn, identifier dictation, and bots built without `WordConfirmedBargeInStrategy` keep today's behaviour.
+
+### What the owner can test after L14 (Claude, 2026-12-11)
+
+Use any bot on DEMO after this commit is deployed. The checks are easiest on a bot with a slow reply (a workflow question that needs a decision).
+
+1. Answer a question with a full sentence. While the bot is silent and preparing its reply, make one short sound (a cough, or "hmm" once). The reply should come without an extra delay. Before L14 it started again and came about four seconds later.
+2. Answer a question, pause briefly, and then add a second full sentence while the bot is still silent. The bot should answer both sentences together, as before.
+3. Answer a question, and while the bot is silent say three or four quick words. The bot should take them into its answer, as before.
+4. Interrupt the bot while it is speaking, with a full sentence. It should stop and answer, as before.
+
+In the call's event list, step 1 shows `speech_start_not_confirmed` (reason `no_final` or `short_final`) and no `turn_merged_late_final`. Steps 2 and 3 show `speech_start_confirmed` (reason `sustained speech` or `transcript`).
