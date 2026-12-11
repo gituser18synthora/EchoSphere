@@ -370,6 +370,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L11 | APPROVED | `5d154041` | Claude, 2026-12-11 |
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
+| L14 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2132,6 +2133,94 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - A queued reply that is not audible within `REPLY_AUDIO_DUE_S`: the short word then runs as a turn, as today.
 - A reply shorter than `_HELD_SHORT_MAX_AGE_S`: the age rule of `_drop_stale_held_short_text` lets the held word run as a turn when the reply ends.
 - The listening-word lists, and every flow and prompt.
+
+### Step L14: text
+
+**Purpose.** A reply that is being prepared is discarded at every speech start, before one word of the new speech is known (`_on_user_started_speaking`: `generation_cancelled late_transcript_merge` or `superseded_by_new_turn`). The turn is then prepared again. In the owner's DEMO calls of 2026-12-11 this gave 13 s of silence after two wordless sounds (`cv_8ecdb6d916d0`).
+- **How often** (read-only, phone calls 2026-11-01 to 2026-12-11, events `turn_merged_late_final` and `unheard_reply_superseded` that no final triggered): 2,763 on DEMO in 1,863 calls and 461 on production in 225 calls.
+- **What the speech then brought, and how long it was** (`vad_segment.duration_s`, the length of the speech itself):
+
+| The first accepted final after the speech start | DEMO | shorter than 0.6 s | Production | shorter than 0.6 s |
+| --- | --- | --- | --- | --- |
+| None | 336 | 50 % | 48 | 57 % |
+| Held as background by the level guard | 37 | 46 % | 17 | 31 % |
+| One word | 746 | 48 % | 105 | 60 % |
+| Two words | 322 | 48 % | 58 | 41 % |
+| Three words or more | 1,322 | 8 % | 233 | 4 % |
+
+- **The path.** 1,478 of 1,524 such events on DEMO since 2026-11-20 are followed within 0.25 s by `barge_in_duplicate_suppressed`: they come from the turn start that `WordConfirmedBargeInStrategy` triggers at the VAD start when the bot is quiet. The rest come from `_on_physical_speech_resumed` (speech inside an open turn) and are not part of this step.
+- **Where the turn was.** 184 of the 1,524 carry `workflow_turn_rolled_back`: the turn had reached a workflow step. The other 88 % were discarded while the reply was still being decided.
+- **Actions.** All `tool_executed` events of the period are workflow-step actions (342 of 342 on DEMO, 23 of 23 on production). A turn that has reached its workflow step is left to today's rule: the cancel at the speech start must not wait there.
+- **The owner's two calls are mostly not reached.** In `cv_8ecdb6d916d0` the two sounds were 0.75 s and 1.57 s long. In `cv_57c017b24c39` one of nine speech starts was shorter than 0.6 s (0.4 s); the others lasted 0.64 s to 9.4 s and brought zero to five words, in a call whose caller level was never trusted. L14 removes the short sounds, which are about half of the wordless cases across all calls. Long noise and background speech with an untrusted level need the level guard or a limit on restarts, which are not in this step.
+- **L14.** While the reply to a caller turn is being decided and the bot is quiet, a speech start opens the turn only when the speech lasts 0.6 s after the VAD start, when its final brings three words or more, or when the preparation moves on while the caller is still speaking. A shorter sound opens no turn. Its final, if one comes, is a final without an open turn, and the brain's existing rules decide: merge with the turn in preparation (`_consume_pending_turn`), or the L13 rule once the reply is queued. Speech that the level guard judges background does not open the turn on bots that enforce the guard.
+
+**Facts checked** (prototype outside the repository):
+- **Timing.** A VAD start frame arrives `start_secs` after the speech began and a VAD stop frame `stop_secs` after it ended. Both are 0.2 s on telephony, so "no VAD stop within 0.6 s of the VAD start" is "the speech itself was longer than 0.6 s".
+- **The controller.** `UserTurnController.process_frame` gives every frame to the start strategy, also audio frames (about every 20 ms) and also while a user turn is open. `_trigger_user_turn_start` does nothing when a turn is open.
+- **A turn opened by a final after the VAD stop** is today's path of a transcript-confirmed barge-in with Sarvam. `SpeechTimeoutUserTurnStopStrategy.handle_user_turn_started` resets its timers and `_handle_transcription` then starts the pause timer for a transcript without a VAD stop, so the turn closes after `user_speech_timeout`.
+- **The brain needs no change.** Four tests on the unchanged brain pass: the predicate below follows the stages; a VAD start and stop with no turn frame leaves the generation alone; a one-word final with no open turn is merged into the turn in preparation as today; `UserStartedSpeakingFrame` after the VAD stop, then a four-word final and `UserStoppedSpeakingFrame`, give one merged turn.
+- **Markers.** `_open_turn.text` is set from dispatch until the turn completes or is claimed. `_open_turn.workflow` is set at the start of the workflow step (`brain.py`, the assignment before `pending_question`) and cleared at the next dispatch. `_turn_reply_queued` becomes True when the reply's first speech is queued.
+- **The level check** reuses `_background_suspect`, which asks `classify_live` (300 ms of live speech needed, the wider bot-audio margin). Its start-protection branch must not apply here: with the bot quiet a turn opens today whether or not a caller reference exists.
+- **Prototype results.** 14 new strategy tests pass; the nine existing barge-in test files (151 tests), `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and the assembly golden `--check` pass unchanged. With the prototype, 55 unit test files that touch the strategy, `turn_recovery` or the pipeline pass together with `tests/golden` (4,446 passed, 45 skipped), the eight golden `--check` runs are byte-identical, and `tests/integration -m "not timing"` has the same 10 failures as the handover commit (1,065 passed).
+
+**Do.**
+1. **`voice_runtime/turn_recovery.py`.** Add `reply_in_preparation(brain) -> bool`, with a docstring. True when all of these hold: `_open_turn.text` is not None, `_open_turn.workflow` is None, `_generation_in_flight()`, `_turn_reply_queued` is False, `_reply_audio_started` is False, `_bot_speaking` is False, `_identifier_capture` is None.
+2. **`voice_runtime/barge_in.py`.**
+   - Three module constants with a comment that gives the table above: `_QUIET_START_S = 0.6`, `_QUIET_START_SHORT_WORDS = 2`, `_QUIET_START_FINAL_WAIT_S = 1.5`.
+   - `WordConfirmedBargeInStrategy.__init__` takes two optional arguments and documents them in the class docstring: `reply_in_preparation` (zero-argument callable returning bool) and `on_quiet_start` (evidence hook `(outcome, reason, held_seconds)`). A failing callable counts as False and a failing hook is swallowed, like the other hooks of this class.
+   - State: the time of the held VAD start (None when nothing is held), the time of its VAD stop, whether this speech was judged background, and whether a user turn is open. `handle_user_turn_started` clears the held start and marks the turn open; add `handle_user_turn_stopped`, which marks it closed and calls `super()`.
+   - `_background_suspect` gets a keyword `startup_hold: bool = True`; with False it skips the `_startup_hold()` branch. Existing callers do not change.
+   - One new method, called first in `process_frame`; when it returns a result, `process_frame` returns it, and when it returns None the existing code runs.
+     - **Nothing is held.** A `VADUserStartedSpeakingFrame` while the bot is not speaking, no user turn is open and `reply_in_preparation()` is true: remember the start, clear `_last_suppressed_at`, return CONTINUE. Every other frame: return None.
+     - **Something is held, by frame:**
+       - `BotStartedSpeakingFrame`: if the speech has not stopped, set `_vad_speech_since` to the held start. End the hold with outcome `released`, reason `bot_started_speaking`. Return None, so the existing code handles the frame.
+       - `VADUserStartedSpeakingFrame`: the held start becomes now and the stop is cleared. CONTINUE.
+       - `VADUserStoppedSpeakingFrame`: remember the stop. CONTINUE.
+       - `TranscriptionFrame`: count `meaningful_speech_words`. More than `_QUIET_START_SHORT_WORDS` words and the speech was not judged background: end the hold with `confirmed`, reason `transcript (N words)`, call `trigger_user_turn_started()`, return STOP. Otherwise, if the speech has stopped, end the hold with `not_confirmed`, reason `background` or `short_final`. CONTINUE.
+       - Any other frame, speech stopped: when the stop is older than `_QUIET_START_FINAL_WAIT_S`, end the hold with `not_confirmed`, reason `no_final`. CONTINUE.
+       - Any other frame, speech in progress: do nothing until the held start is `_QUIET_START_S` old or `reply_in_preparation()` has become false. Then, unless `_last_suppressed_at` is younger than `_SUPPRESSION_RECHECK_S`, ask `_background_suspect("reply_in_preparation", startup_hold=False)`. True: mark the speech as background, CONTINUE. False: end the hold with `confirmed`, reason `sustained speech` or `preparation moved on`, call `trigger_user_turn_started()`, return STOP.
+3. **`voice_runtime/pipeline.py`.** Where `WordConfirmedBargeInStrategy` is built, pass `reply_in_preparation=lambda: turn_recovery.reply_in_preparation(brain)` and an `on_quiet_start` that records the event `"speech_start_" + outcome` with `reason` and `held_s` (two decimals).
+4. **`voice_runtime/brain.py` does not change.**
+5. **Tests.** Add `tests/unit/test_speech_start_during_reply_preparation.py`. Write your own phrases. Patch the three constants and `_SUPPRESSION_RECHECK_S` small.
+   - **Strategy, driven by frames** (the helper style of `tests/unit/test_barge_in_background.py`, with a `reply_in_preparation` the test can switch):
+     - No reply in preparation: a VAD start opens the turn at once and no hook is called.
+     - Held: a VAD start, then audio frames inside the window: no turn.
+     - A VAD stop inside the window and no final: no turn; after the final wait the hook reports `not_confirmed`, `no_final`. The next VAD start with no reply in preparation opens at once.
+     - A VAD stop and a two-word final: no turn, `not_confirmed`, `short_final`. A one-word final that arrives while the speech is still in progress does not end the hold.
+     - A VAD stop and a three-word final: the turn opens, `confirmed`.
+     - Speech in progress past the window: the turn opens, `sustained speech`; one frame before the window it has not opened.
+     - `reply_in_preparation` turns false during speech inside the window: the turn opens at the next frame, `preparation moved on`. It turns false after the VAD stop: no turn.
+     - A second VAD start after a stop restarts the window.
+     - Background, guard enforced: no turn at the window and none when the preparation moves on; `on_suppressed` is called with the arbiter `reply_in_preparation`; the long final of that speech opens no turn and the hook reports `not_confirmed`, `background`. When the classifier later says caller, the turn opens.
+     - Background, guard observing: `on_suppressed` reports it with `enforced` False and the turn opens.
+     - A classifier that raises, and a classifier that returns None: the turn opens at the window.
+     - Start protection on and no caller reference: the turn still opens at the window (the `startup_hold=False` path).
+     - `BotStartedSpeakingFrame` during held speech: `released`, and the sustained-VAD rule for an audible reply then confirms from the held start. During the final wait: `released` and no `_vad_speech_since`.
+     - A user turn is open: a VAD start is not held. After `handle_user_turn_stopped` it is held again.
+     - A `reply_in_preparation` that raises: the VAD start opens the turn at once.
+   - **Predicate, on a real brain** (the helpers of `tests/unit/test_final_after_reply_queued.py`, with a `_handle_turn` stub that waits on an event): true during the generation; false with `_open_turn.workflow` set, with `_turn_reply_queued`, with `_reply_audio_started`, with `_bot_speaking`, with identifier capture, and after the generation ended; false before any turn was dispatched.
+   - **Brain, on real frames,** to pin what the held start relies on: a VAD start and stop with no turn frame leaves the generation running and records no `generation_cancelled`; a one-word final with no open turn is merged into the turn in preparation; `UserStartedSpeakingFrame` after the VAD stop, a four-word final and `UserStoppedSpeakingFrame` give one merged turn.
+   - **Wiring:** one test that the strategy built by the pipeline has both arguments set (the style of the existing pipeline tests that inspect `start_strategy`), or, if no such test style exists, say so in the report.
+6. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it. This holds for `tests/integration` too.
+7. **Goldens.** The eight `--check` runs pass unchanged.
+
+**Run and report.**
+- The new file and the nine barge-in files: `tests/unit/test_barge_in.py`, `test_barge_in_acknowledgements.py`, `test_barge_in_background.py`, `test_barge_in_contact_checks.py`, `test_barge_in_hybrid.py`, `test_barge_in_interims.py`, `test_barge_in_short_finals.py`, `test_bargein_latency_regressions.py`, `test_confirmed_barge_in_trailing_final.py`.
+- Every file from `grep -rlE --include="test_*.py" "WordConfirmedBargeInStrategy|barge_in|turn_recovery|build_pipeline" tests/unit`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, `tests/unit/test_final_after_reply_queued.py` and `tests/golden`.
+- `tests/integration -m "not timing"`: list the failures and compare them with the handover commit.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- Speech inside an open user turn (`_on_physical_speech_resumed`).
+- A turn that has reached its workflow step, a reply that is queued, and identifier dictation: the speech start opens the turn at once, as today.
+- A one- or two-word final during the preparation: it is still merged and the turn is prepared again, now at the final and not at the speech start.
+- A short sound whose final brings three words or more after the reply became audible: the rules for an audible reply decide, as for any final under the reply.
+- A turn opened by a final measures its gap from the end of that short speech, so the brain reads it as a continuation and merges it. Today a speech start after a long silence supersedes the unheard reply and stands as its own turn.
+- Calls in which the caller's level is not trusted, the level guard on bots that only observe, and a limit on repeated restarts. The first is studied below; the other two are the owner's decisions.
+- Bots built without `WordConfirmedBargeInStrategy` (`barge_in_min_words` 0, no transcript requirement, no start protection).
+- **A known race.** When the turn reaches its workflow step while a held speech is in progress, the turn opens at the next frame, about 20 ms later, and the cancel reaches the step after it has begun. Today the cancel came up to 0.6 s earlier. An action that the step sends in those first milliseconds can run on a first half of an utterance, as it can today when speech starts during the action. Workflow steps ran an action in 3.2 % of the DEMO turns and 2.3 % of the production turns.
+- The window is fixed at 0.6 s. The events `speech_start_confirmed`, `speech_start_not_confirmed` and `speech_start_released` carry `held_s` and the reason, so DEMO calls can show whether another value is better (0.8 s would cover 68 % of the wordless cases on DEMO and 1.0 s 76 %).
+- Every flow and prompt.
 
 ### Step 0: report (Codex)
 
