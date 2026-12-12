@@ -1396,6 +1396,7 @@ class ConversationBrain(FrameProcessor):
         # the cut reply awaiting the router's per-sentence report.
         self._reply_audio_started_at: float | None = None
         self._held_before_reply: float | None = None
+        self._listening_word_wait: float | None = None
         # A synthesis report of a cut reply that arrived before the cut itself
         # was handled here (ReplyTTSInterruptedFrame).
         self._reply_cut_report = None

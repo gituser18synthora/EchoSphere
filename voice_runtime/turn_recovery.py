@@ -2,6 +2,9 @@
 
 import time
 
+from shared.orchestration.deterministic_answers import (
+    acknowledgement_only, attention_only, yes_no_polarity,
+)
 from shared.orchestration.phrases import entry_question
 from shared.orchestration.spoken_numbers import meaningful_language_words
 
@@ -25,17 +28,42 @@ def reply_in_preparation(brain) -> bool:
     )
 
 
-def short_final_after_reply_queued(brain) -> str | None:
-    """Handle an orphan final like the one in DEMO call cv_fb5dd83617fe.
+def adds_nothing_to_turn(turn: str | None, text: str) -> bool:
+    """Whether a short final only checks contact or acknowledges the caller's existing turn."""
+    if not (turn or "").strip() or any(char.isdigit() for char in text):
+        return False
+    if attention_only(text):
+        return True
+    if not acknowledgement_only(text) or yes_no_polarity(text) != "yes":
+        return False
+    return (
+        (acknowledgement_only(turn) and yes_no_polarity(turn) == "yes")
+        or (not attention_only(turn) and len(meaningful_language_words(turn)) > SHORT_FINAL_WORDS)
+    )
 
-    Return "wait" while first audio is due, "held" when that audio covers the
-    buffered final, or None to let the existing finalize path handle it.
+
+def short_final_after_reply_queued(brain) -> str | None:
+    """Handle orphan finals during preparation and before first audio (DEMO cv_fb5dd83617fe).
+
+    Return "wait" for a listening word during generation or a short final while
+    first audio is due, "held" when that audio covers the buffered final, or
+    None to let the existing finalize path merge or dispatch it.
     """
-    if (not brain._pending_segments or not brain._turn_reply_queued
-            or brain._generation_in_flight() or brain._identifier_capture is not None):
+    if not brain._pending_segments:
+        return None
+    if brain._turn_reply_queued:
+        preparing = brain._generation_in_flight()
+    else:
+        generation = brain._generation
+        preparing = generation is not None and not generation.done()
+        if not preparing:
+            return None
+    if brain._identifier_capture is not None:
         return None
     text = " ".join(brain._pending_segments).strip()
     if len(meaningful_language_words(text)) > SHORT_FINAL_WORDS:
+        return None
+    if preparing and not adds_nothing_to_turn(brain._open_turn.text, text):
         return None
     started = brain._reply_audio_started_at
     if started is not None:
@@ -45,6 +73,11 @@ def short_final_after_reply_queued(brain) -> str | None:
         brain._held_before_reply = newest
         brain._recorder.add_event("stt_segment_held_during_bot_audio", reason="reply_pending", text=text[:200])
         return "held"
+    if preparing:
+        if brain._listening_word_wait != brain._pending_newest_final_at:
+            brain._listening_word_wait = brain._pending_newest_final_at
+            brain._recorder.add_event("listening_word_waits_for_reply", text=text[:200])
+        return "wait"
     queued = brain._open_turn.completed_at
     if queued is not None and time.monotonic() - queued <= REPLY_AUDIO_DUE_S:
         return "wait"
@@ -52,8 +85,11 @@ def short_final_after_reply_queued(brain) -> str | None:
 
 
 def reply_audio_recheck_delay(brain, debounce: float) -> float:
-    """Recheck at the debounce interval or when the first-audio window expires."""
-    remaining = brain._open_turn.completed_at + REPLY_AUDIO_DUE_S - time.monotonic()
+    """Recheck at the debounce interval, capped by the first-audio window once queued."""
+    queued = brain._open_turn.completed_at
+    if queued is None:
+        return debounce
+    remaining = queued + REPLY_AUDIO_DUE_S - time.monotonic()
     return min(debounce, max(0.0, remaining))
 
 
