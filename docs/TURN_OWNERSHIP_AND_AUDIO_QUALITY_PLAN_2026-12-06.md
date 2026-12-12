@@ -371,7 +371,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
-| L15 | TODO | — | — |
+| L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -5168,3 +5168,92 @@ Use any bot on DEMO after this commit is deployed. The checks are easiest on a b
 4. Interrupt the bot while it is speaking, with a full sentence. It should stop and answer, as before.
 
 In the call's event list, step 1 shows `speech_start_not_confirmed` (reason `no_final` or `short_final`) and no `turn_merged_late_final`. Steps 2 and 3 show `speech_start_confirmed` (reason `sustained speech` or `transcript`).
+
+### Step L15: report (Codex)
+
+**READY FOR REVIEW** on `turn-ownership-audio-quality`, from handover `e6818c2b`.
+
+**Runtime.** `voice_runtime/turn_recovery.py::adds_nothing_to_turn` checks what a short final contributes to the caller turn already being answered. A contact check can wait. A yes can wait after another yes or after a substantive turn of at least three meaningful words. In `short_final_after_reply_queued`, an eligible final stays buffered while generation continues. Each new final timestamp produces one `listening_word_waits_for_reply` event across debounce rechecks. First audio sends the buffered word through the existing L13 hold, including while generation is still streaming. A correction, a content word or a longer continuation keeps its merge path. If generation ends without a reply, the waiting word gets its own turn. `reply_audio_recheck_delay` uses the debounce until a queue timestamp exists.
+
+**Brain and tests.** The only addition to `voice_runtime/brain.py` is the specified per-call `_listening_word_wait` initialization after `_held_before_reply`. A byte comparison against the handover plus that single insertion passed. The new `tests/unit/test_listening_word_during_reply_preparation.py` covers the Hindi and English decision table and exercises real brain frames with a generation held open by an event. Tests check repeated timers, the 200-character event cap, identifier capture, streaming and queued audio, a second final, the caller resuming, and a VAD episode with no open turn. The documentation change is this report and the status row.
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_listening_word_during_reply_preparation.py -k 'orphan_listening_word_waits or meaningful_final_merges'` on the handover runtime | All three new waiting cases reproduced the unwanted restart. All seven merge cases passed. |
+| `env/bin/python -m pytest -q tests/unit/test_{listening_word_during_reply_preparation,final_after_reply_queued,speech_start_during_reply_preparation}.py` | 114 passed, including all 61 L15 cases. |
+| `env/bin/python -m pytest -q "${selected[@]}" tests/golden` | 5,244 passed. The selection covered all 76 files from the L15 grep, 78 unique unit files with the named checks and source readers. Core ratchet and core purity passed. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply`, and `dialog`, each with `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight matched the existing recordings byte for byte. |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/integration -m 'not timing'` | Both the handover and L15 had 1,064 passed, 26 skipped and 11 failed. The failing node IDs and test traceback locations matched. |
+| `git diff --stat e6818c2b`, `git diff --check e6818c2b`, `git diff --exit-code e6818c2b -- tests`, `git diff --cached --exit-code` | The tracked diff lists the plan and the two runtime files. The L15 test file is untracked. Tracked tests and golden recordings match the handover. Whitespace and index checks passed. |
+
+**Integration failures on both revisions**
+
+| File and class under `tests/integration/` | Failing tests |
+| --- | --- |
+| `test_admin_features.py::TestPasswordChange` | `test_successful_change_rotates_sessions` |
+| `test_delivery_pause.py::TestRouterSentencePause` | `test_silence_between_sentences_only` |
+| `test_orchestration_model_selection.py::TestOrchestrationSelection` | `test_gpt5_mini_conversation_decides_on_gpt4o_mini`, `test_pinned_fast_engine_when_platform_default_is_reasoning`, `test_disallowed_configured_engine_degrades_to_fast_default`, `test_no_candidate_allowed_degrades_to_conversation_llm`, `test_non_reasoning_conversation_model_needs_no_engine` |
+| `test_production_init.py::TestProductionProfileOnEmptyDatabase` | `test_production_seed_creates_only_master_data_and_one_admin` |
+| `test_tenant_api_token.py::TestTokenReads` | `test_password_login_path_is_unchanged` |
+| `test_tts_router.py::TestStreamingRouter` | `test_turn_streams_audio_in_order_and_stops`, `test_per_language_provider_switch_reuses_connections` |
+
+Validation was local. The change in restart frequency on real calls remains unmeasured.
+
+### Step L15: review (Claude), round 1
+
+**CHANGES REQUESTED: tests only.** `voice_runtime/turn_recovery.py` and the one line in `voice_runtime/brain.py` do what the step text says and are not to change in this round.
+
+- **Read against the step text.** `adds_nothing_to_turn` has the rules in the order given. `short_final_after_reply_queued` checks in the order given and calls `_generation_in_flight` only when `_turn_reply_queued` is True. `reply_audio_recheck_delay` returns the debounce with no `completed_at`. The eight golden `--check` runs are byte-identical on the working tree.
+- **Deliberate breakages.** I copied the code and the new test file to a scratch worktree and broke one condition at a time: 28 breakages, 24 caught by the new file (61 tests).
+- **Two survivors need no test.** Removing the early return for "no reply queued and no generation" is caught by `tests/unit/test_final_after_reply_queued.py`. Removing the digit check changes no result: with today's classifiers no text with a digit is a contact check or a yes word. The check stays as a guard, like the one in `voice_runtime/overlap_speech.py`.
+- **Two breakages pass and need a test.**
+
+| Breakage that the tests accept | Test to add |
+| --- | --- |
+| `acknowledgement_only(text)` is removed, so `yes_no_polarity(text) == "yes"` alone lets a final wait. | A final that is a yes word and a separate stop sentence, such as `"ok. बस"`, after a turn of three words or more: `adds_nothing_to_turn` is False and, on the brain, the final is merged as today. |
+| `acknowledgement_only(turn)` is removed, so a turn with yes polarity alone counts as a yes turn. | The turn `"ok. बस"` and then a yes word: `adds_nothing_to_turn` is False. |
+
+**Do.** Add the two tests to `tests/unit/test_listening_word_during_reply_preparation.py`. Run that file with `tests/unit/test_final_after_reply_queued.py`. Report under `### Step L15: report (Codex), round 2`, set the row to READY FOR REVIEW and stop. I run the full check after that.
+
+### Step L15: report (Codex), round 2
+
+**READY FOR REVIEW.** Two regression tests in `tests/unit/test_listening_word_during_reply_preparation.py` use the review phrase `ok. बस`. Both verify that the polarity classifier returns `yes`.
+
+- When the phrase arrives as a final after a longer caller turn, `adds_nothing_to_turn` returns false. The real brain merges the entire final into that turn exactly once and records no listening-word wait.
+- When the phrase is the preceding caller turn and a plain yes follows, `adds_nothing_to_turn` also returns false. The stop sentence keeps the earlier turn from qualifying as a simple acknowledgement.
+
+`env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_listening_word_during_reply_preparation.py tests/unit/test_final_after_reply_queued.py` passed all 82 tests, with one dependency deprecation warning. SHA-256 checksums for `voice_runtime/turn_recovery.py` and `voice_runtime/brain.py` matched their round-start values.
+
+### Step L15: review (Claude), round 2
+
+**APPROVED.** Commit `eabeaf06`.
+
+- **The two tests are there** and the two runtime files have the checksums of round 1.
+- **Deliberate breakages.** 27 of the 28 are now caught by the new file together with `tests/unit/test_final_after_reply_queued.py`. The one left is the digit check, which changes no result with today's classifiers.
+- **Full check on the approved tree.**
+
+| Run | Result |
+| --- | --- |
+| Eight golden `--check` runs | Byte-identical |
+| `tests/unit tests/golden -m "not timing"` | 11,863 passed, 4 skipped |
+| `tests/unit tests/golden -m timing` | 194 passed |
+| `tests/integration -m "not timing"` | 11 failed, 1,064 passed, 26 skipped; all 11 are on the list of earlier runs |
+
+- **Not seen on a live call.** The rule is tested on a real brain with frames. The first live check is the owner's test below.
+
+**Known limits** (also in the step text):
+- The reach is small: 114 of 2,763 discarded replies on DEMO in six weeks. Production is not classified.
+- A no word, a content word, a number and three words or more are merged and the turn is prepared again, as before.
+- A listening word whose speech lasted 0.6 s or more still opens the turn at 0.6 s (L14) and discards the reply there.
+- After the reply the held word follows the L13 and `overlap_speech` rules, unchanged.
+
+### What the owner can test after L15 (Claude, 2026-12-12)
+
+Use any bot on DEMO after this commit is deployed.
+
+1. Answer a question with a full sentence. While the bot is silent, say one quick "haan" or "theek hai". The reply should come without starting again, whether the word lands early or late in the silence.
+2. Answer a question with a full sentence. While the bot is silent, say "hello" once. The reply should come without starting again.
+3. Answer a question with "haan". While the bot is silent, say "nahin". The bot should take both words into account, as before.
+4. Answer a question with a full sentence. While the bot is silent, add a short fact such as "kal" or an amount. The bot should take it into its answer, as before.
+
+In the call's event list, steps 1 and 2 show `listening_word_waits_for_reply` and no `turn_merged_late_final`. Steps 3 and 4 show `turn_merged_late_final`.
