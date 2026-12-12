@@ -371,6 +371,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L12 | APPROVED | `6326bab3` | Claude, 2026-12-11 |
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
+| L15 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2220,6 +2221,83 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - Bots built without `WordConfirmedBargeInStrategy` (`barge_in_min_words` 0, no transcript requirement, no start protection).
 - **A known race.** When the turn reaches its workflow step while a held speech is in progress, the turn opens at the next frame, about 20 ms later, and the cancel reaches the step after it has begun. Today the cancel came up to 0.6 s earlier. An action that the step sends in those first milliseconds can run on a first half of an utterance, as it can today when speech starts during the action. Workflow steps ran an action in 3.2 % of the DEMO turns and 2.3 % of the production turns.
 - The window is fixed at 0.6 s. The events `speech_start_confirmed`, `speech_start_not_confirmed` and `speech_start_released` carry `held_s` and the reason, so DEMO calls can show whether another value is better (0.8 s would cover 68 % of the wordless cases on DEMO and 1.0 s 76 %).
+- Every flow and prompt.
+
+### Step L15: text
+
+**Purpose.** After L14 a short sound during the preparation of a reply opens no turn, but its one- or two-word final still discards the reply when it arrives before the reply is queued (`_consume_pending_turn`: `late_transcript_merge`). Whether a caller's "haan" costs a restart then depends on when its final lands: after the reply is queued the L13 rule holds it, before that the turn is prepared again.
+- **First DEMO calls with L14** (20 phone calls, 2026-12-12 after 11:23 IST; 32 held speech starts): 16 opened the turn as sustained speech and 11 because the preparation moved on (10 of those 11 were speech longer than 0.6 s). Five were short and opened no turn. Two of the five finals came after the reply was queued and were held under the reply (L13). Three came before and discarded the reply. No turn was lost.
+- **Six weeks before L14** (read-only, DEMO phone calls 2026-11-01 to 2026-12-12 05:50 UTC; 2,763 replies discarded at a speech start). The cases L14 leaves to this rule are a first final of one or two words, speech shorter than 0.6 s, and a final that arrived before the reply was queued (earlier than the call's median dispatch-to-audio time):
+
+| The one or two words | Cases | L15 |
+| --- | --- | --- |
+| A contact check ("hello", "boliye", "hmm") | 40 | Waits for the reply |
+| A yes word after a turn of three words or more | 39 | Waits for the reply |
+| A yes word after a turn that is itself a yes | 35 | Waits for the reply |
+| Other words (a time, an amount, a name, a question word) | 99 | Merged as today |
+| A no word | 11 | Merged as today |
+| A yes word after a turn of one or two other words, a contact check or a no | 11 | Merged as today |
+| Text not recoverable from the stored turns | 27 | Not known |
+
+- **Reach.** 114 of the 2,763 discards (4 %). The same finals with speech shorter than 0.6 s that arrived after the reply was queued number 232 and are already held by L13.
+- **Production** is not classified: its code has no `acknowledgement_only`. It had 105 one-word and 58 two-word cases among 461 discards in the same weeks.
+- **L15.** While the reply to a caller turn is being prepared, a final of one or two words with no open user turn does not discard the reply when it adds nothing to that turn: a contact check, or a yes word after a turn that is a yes or has three words or more. It stays in the buffer until the reply is queued, and from there the L13 rule decides, as for a final that arrived after the queue. Every other final is merged as today.
+
+**Facts checked** (prototype outside the repository):
+- **The path.** A final with no open user turn and a quiet bot is scheduled with `_schedule_finalize(orphan=True)`. `_finalize_after_grace` asks `turn_recovery.short_final_after_reply_queued` first: "wait" re-arms the timer with `reply_audio_recheck_delay`, "held" ends it, None goes on to `_consume_pending_turn`. Today the rule returns None while the generation is in flight, and `_consume_pending_turn` cancels and merges.
+- **The classifiers exist.** `shared.orchestration.deterministic_answers` has `attention_only`, `acknowledgement_only` and `yes_no_polarity`; `voice_runtime/overlap_speech.py` already uses them for held words. A bare hum counts as a contact check.
+- **Fillers do not count as reply audio.** Filler and cue clips raise no `BotStartedSpeakingFrame` (`voice_runtime/latency_filler.py`, "Invisible to turn bookkeeping"), so `_reply_audio_started_at` and `_bot_speaking` change only with reply speech.
+- **Reply audio can start while the generation still streams.** `_on_bot_started_speaking` then keeps `_open_turn.text`. A waiting word must be held under that audio and must not reach `_consume_pending_turn`, which would cancel an audible reply.
+- **`reply_audio_recheck_delay` reads `_open_turn.completed_at`,** which is None until the reply is queued. It must return the debounce in that case.
+- **The assembly golden records calls of `_generation_in_flight`.** A first prototype that called it for every buffered final changed nine cases. The rule may call it only when `_turn_reply_queued` is True, as today, and must read `brain._generation` directly otherwise.
+- **The brain needs one line:** the initial value of a marker that keeps the evidence event to one per final. The ratchet allows it (11,762 lines of 11,772).
+- **Prototype results.** 36 prototype tests pass. 76 unit test files that touch these paths pass together with `tests/golden` (4,988 passed, 45 skipped) and the eight golden `--check` runs are byte-identical. `tests/integration -m "not timing"` had 12 failures (1,063 passed): 11 from the list of earlier runs and `test_end_to_end.py::test_full_flow`, a control-plane test that then passed alone three times on the prototype and twice on the handover code.
+
+**Do.**
+1. **`voice_runtime/turn_recovery.py`.**
+   - Import `acknowledgement_only`, `attention_only` and `yes_no_polarity` from `shared.orchestration.deterministic_answers`.
+   - Add `adds_nothing_to_turn(turn: str | None, text: str) -> bool`, with a docstring. False when `turn` is empty or `text` contains a digit. True when `attention_only(text)`. Otherwise True only when `acknowledgement_only(text)` and `yes_no_polarity(text) == "yes"`, and the turn is either `acknowledgement_only(turn)` with `yes_no_polarity(turn) == "yes"`, or not `attention_only(turn)` and longer than `SHORT_FINAL_WORDS` by `meaningful_language_words`.
+   - `short_final_after_reply_queued` checks in this order:
+     - No buffered segment: None.
+     - `_turn_reply_queued` is True: `preparing = brain._generation_in_flight()`. Otherwise `preparing` is "`brain._generation` is not None and not done", read without calling `_generation_in_flight`, and None is returned when it is False.
+     - Identifier capture: None.
+     - More than `SHORT_FINAL_WORDS` meaningful words: None.
+     - `preparing` and not `adds_nothing_to_turn(brain._open_turn.text, text)`: None (merged as today).
+     - `_reply_audio_started_at` is set: today's block, unchanged (None, or "held" with the event `stt_segment_held_during_bot_audio`, reason `reply_pending`).
+     - `preparing`: record the event `listening_word_waits_for_reply` with `text` (200 characters) once per final, using a marker that holds `_pending_newest_final_at`, and return "wait".
+     - Otherwise today's wait for the first audio, unchanged.
+   - Update the docstring of `short_final_after_reply_queued` to cover both stages.
+   - `reply_audio_recheck_delay` returns `debounce` when `_open_turn.completed_at` is None.
+2. **`voice_runtime/brain.py`.** One line in `__init__`, after `self._held_before_reply`: `self._listening_word_wait: float | None = None`. Nothing else in this file changes.
+3. **Tests.** Add `tests/unit/test_listening_word_during_reply_preparation.py`. Write your own phrases. Use a real brain with a `_handle_turn` stub that waits on an event, as the `deciding` fixture of `tests/unit/test_speech_start_during_reply_preparation.py` does, with the first turn's text as a parameter.
+   - **`adds_nothing_to_turn`, as a table:** each row of the table above in Hindi and in English, a digit in the text, an empty turn, a bare hum.
+   - **Waits:** for a contact check after any turn, a yes word after a long turn, and a yes word after a yes turn, the generation object is the same and not done, nothing is dispatched, the buffer holds the word, the timer is pending, `generation_cancelled` is not recorded and `listening_word_waits_for_reply` is recorded once after several rechecks.
+   - **Merges as today:** a content word, a no word, a number word, a digit, a yes word after a no turn, after a contact-check turn and after a turn of two other words. One merged turn is dispatched and the new event is not recorded.
+   - **Three listening words in the buffer** merge as today.
+   - **The reply follows:** the stub sets `_turn_reply_queued` and `_open_turn.completed_at` and ends; the word is still buffered and the timer pending; `BotStartedSpeakingFrame` gives one `stt_segment_held_during_bot_audio` with reason `reply_pending`, no dispatch and no pending timer.
+   - **No reply follows:** the generation ends with nothing queued and the word is dispatched as its own turn.
+   - **Reply audio starts during the generation:** `BotStartedSpeakingFrame` while the stub still waits gives the `reply_pending` hold; the generation is not cancelled.
+   - **A second final while waiting:** a content word merges the turn with both finals in order; a second listening word keeps waiting and records the event a second time.
+   - **The caller speaks on:** `UserStartedSpeakingFrame`, a longer final and `UserStoppedSpeakingFrame` during the wait give one merged turn that contains the waiting word.
+   - **Identifier capture:** with a listening word waiting, `short_final_after_reply_queued` returns "wait"; with `_identifier_capture` set it returns None.
+   - **With L14:** a VAD start and stop with no turn frame, then a listening word, leave the generation running.
+   - **`reply_audio_recheck_delay`** with no `completed_at` returns the debounce.
+4. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it. This holds for `tests/integration` too.
+5. **Goldens.** The eight `--check` runs pass unchanged.
+
+**Run and report.**
+- The new file with `tests/unit/test_final_after_reply_queued.py` and `tests/unit/test_speech_start_during_reply_preparation.py`.
+- Every file from `grep -rlE --include="test_*.py" "turn_recovery|short_final|late_final|_finalize|held_before_reply|stale_held|overlap_speech|barge_in" tests/unit`, with `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py` and `tests/golden`.
+- `tests/integration -m "not timing"`: list the failures and compare them with the handover commit.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- One or two words that are not listening words, and every final of three words or more: merged as today.
+- A listening word whose speech lasted 0.6 s or more: L14 opens the turn at 0.6 s and the reply is discarded there, as today (about 100 such cases on DEMO in the six weeks).
+- What happens to the held word after the reply: the L13 and `overlap_speech` rules, unchanged.
+- The decision prefetch that `_schedule_finalize` starts for the buffered word, as it does today for every final without a turn.
+- A longer L14 window. Speech of three words or more that is shorter than the window opens its turn at the final, and that turn closes on the pause timer, later than a turn the VAD opened. 26 % of the three-word cases on DEMO are shorter than 1.0 s against 8 % shorter than 0.6 s. The delay is not measured.
+- The level guard on bots that only observe and a limit on repeated restarts: the owner's decisions.
 - Every flow and prompt.
 
 ### Step 0: report (Codex)
