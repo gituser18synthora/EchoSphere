@@ -5418,3 +5418,32 @@ The one unit failure is `test_pickup_greeting_pipeline.py::test_opening_hello_th
 **What the owner can test after L16.** Nothing new by voice. The only live flow with `answerOptions` is the Haier flow, and its bot answers a plain yes or no before the decision is asked, so its calls do not change. The step matters for a flow with `answerOptions` on a bot without that setting.
 
 **Stopped by the owner, 2026-12-14.** The Jio candidate flow with `answerOptions` is not applied and is not pursued. The Jio bot stays on flow version 15.
+
+### A limit on restarts: measured, not built (Claude, 2026-12-14)
+
+The owner agreed on 2026-12-14 to a step that limits how often a reply in preparation is discarded, after which the bot speaks although the caller may still be talking. I measured first. The study is read-only and holds no caller words. Phone calls since 2026-11-01; a run is a series of discarded replies before the caller hears a reply.
+
+| | DEMO | Production |
+| --- | --- | --- |
+| Runs | 1,751 | 178 |
+| Runs of one restart | 1,198 | 108 |
+| Runs of two | 285 | 29 |
+| Runs of three or four | 186 | 26 |
+| Runs of five or more | 82 | 15 |
+| Reply after the caller's last sound, turns with no restart, median / 90th percentile | 1.9 / 3.3 s | 1.9 / 3.7 s |
+| The same in runs of three or four | 2.1 / 3.4 s | 2.1 / 3.1 s |
+| The same in runs of five or more | 2.4 / 3.6 s | 2.6 / 3.2 s |
+| First restart to the reply, runs of three or four / five or more, median | 10.2 / 19.7 s | 10.1 / 20.2 s |
+| Share of that time the caller was speaking, runs of three or four / five or more, median | 62 % / 60 % | 63 % / 75 % |
+| Longest silence between two pieces of the caller's speech, runs of five or more, median / 90th percentile | 2.1 / 3.3 s | 1.6 / 2.9 s |
+| Runs with a silence of 3 s or more between two pieces | 39 of 1,589 | 9 of 152 |
+
+**What a limit after three restarts would have met.** On DEMO 143 runs go on past the third restart (8 % of runs), with 467 further restarts. Of those, 275 brought three or more new caller words, 124 one or two, 53 none (15 not known). On production 28 runs go on, with 117 further restarts: 69 brought three or more words, 23 one or two, 19 none.
+
+**Reading.**
+- **The reply is not late once the caller stops.** After the caller's last sound the reply comes as fast in a long run as in a turn with no restart.
+- **The long waits are the caller speaking.** The pauses between the pieces are shorter than the time any reply takes. A reply cannot fall into them.
+- **A limit would talk into real speech.** About six of ten restarts beyond the limit carry three or more new words. The bot would speak over them, the caller's speech would then cut that reply, and the turn would be prepared again.
+- **What a limit could save** is the run in which the caller was silent for 3 s or more and still heard nothing: 2.5 % of the runs on DEMO.
+
+**Decision.** Not built. No step text and nothing handed to Codex. The lever for these runs is the time a reply takes after the caller stops (median 1.9 s), which is the decision call, and that is outside this step.
