@@ -356,7 +356,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
-| 6a | PAUSED by the owner, 2026-12-07 (after the 6a3 note) | — | — |
+| 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
+| 6a4 | TODO | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -2348,6 +2349,58 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - `voice_runtime/brain.py` and the decision prompt.
 - Any flow. The Jio candidate with `answerOptions` is an owner decision and is applied on DEMO only after this step runs there.
 - A no word inside a longer reply, and a reply the decision placed wrongly without a plain yes or no in it.
+
+### Step 6a: split, revised (Claude, 2026-12-14)
+
+**Owner decision, 2026-12-14: "complete 6a".** The pause of 2026-12-07 is lifted. Two earlier owner decisions stay in force: enforcement is admitted for no real call (decision after Step 5e), and rule S is the amended one. Production is not touched; work is on LOCAL, and DEMO only on the owner's word.
+
+**Why the old split cannot go on as written.**
+- The 6a3 note showed that checks placed inside the brain cost 86 lines against 72, and that a refusal after an await in the dispatch path can lose a caller's words.
+- Since then Steps L1 to L16 used the room. `voice_runtime/brain.py` has 11,763 lines against a ceiling of 11,772: nine lines are free.
+- The ceiling stays. A larger ceiling was the owner's option (b) and was not chosen.
+
+**The route.** Option (a) of the 6a3 review, in the smallest form: the enforce path lives outside the brain file, and nothing can refuse where a refusal loses input. Step 6a4 turns this into a checked design. The old items 6a4 to 6a8 are replaced by:
+
+- **6a4:** the enforce design note (documentation only, text below).
+- **6a5 onward:** code, in the order the reviewed note fixes. Each sub-step is reachable only from a test-only builder, and its text is written after the review of the one before it.
+
+### Step 6a4: text
+
+**Purpose.** A design for enforcement in the mode `local_legacy_sarvam` that fits the code as it is today. It replaces the direct-hook layout of `docs/TURN_OWNERSHIP_PORT_6A.md`, which stays as a record. Documentation only.
+
+**Base.** The handover commit. `voice_runtime/brain.py`: 11,763 lines, 267 methods, `_handle_turn` 776, `process_frame` 79.
+
+**Do.** Write `docs/TURN_OWNERSHIP_ENFORCE_6A.md` and link it from row 6a4 of the §6 board. Its first line names the commit it was written against. The six decisions below are the reviewer's. Check each against the code. Where one does not hold, say so at that place and give the nearest design that does.
+
+1. **The brain file is not edited.** The enforce brain is a subclass of `ConversationBrain` in a new module. Only the enforce builder constructs it. Legacy and shadow construct `ConversationBrain` as today, so they are unchanged by construction and need no null-port branch.
+2. **A refusal sits only at the entry of a method,** before its first await and its first change of state. In the subclass that is an override which returns, or calls `super()`. No body of a brain method is copied. For a site of the 6a3 table that an entry check cannot cover, choose one of these and give the reason:
+   - a fence at an output primitive (decision 4);
+   - no check, because the legacy handling already gives the right result;
+   - a named extraction in the brain file, with its exact line cost, inside the nine free lines.
+3. **Dispatch has one check, at the entry of `_consume_pending_turn`.** After it the legacy body runs whole. The segments in the buffer at the join belong to this dispatch, as they do in legacy, which merges them. No refusal after an await. Take the counterexample of the 6a3 note (finalizer A blocked in the monitor cancellation, the caller resumes, a final for B arrives, A is released) and show what happens under this rule: which words are dispatched, how often, and in which order.
+4. **Stale work is stopped where it leaves the brain.** Every output of the brain goes through `self.push_frame` (43 call sites at the base; confirm). The subclass overrides it. A task carries the ticket it was created under (a context variable set where the task is created; say exactly where). For a revoked ticket, list the frame types the fence drops and the ones that always pass (lifecycle, control and terminal frames, input forwarded downstream). Say the same for the writes that are not frames: the history record, the client text notification, the reply marker. Name the method each goes through, or say that none exists.
+5. **The decision owner sits before the brain.** Plan §3.1 puts it at the seam after STT, in place of the effectful `UserTurnProcessor`. For this mode, name:
+   - the object the enforce builder constructs, and the legacy object it replaces in `build_voice_pipeline`;
+   - what it reuses from `voice_runtime/turn_decisions.py` and `turn_shadow.py`, and how the legacy outcome L is computed at the original event time without the queue the shadow observer uses;
+   - how a ticket reaches the brain across the SDK queue between the seam and the brain.
+6. **Reach.** A test-only builder. `resolve_admission_settings` keeps refusing `enforce` with `policy_not_available`. No setting, environment variable or tenant field opens it. Say how the Step 5d harness (`replay` → `play` → `build_voice_pipeline`) reaches the enforce builder.
+
+**Sections of the note.**
+1. **Ticket and port.** The fields, who issues a ticket, who revokes it, and the few calls the subclass makes. Keep it as small as the six decisions need.
+2. **Site table.** One row for each of the 52 anchors of the 6a3 table, at its line in the base: entry override, output fence, no check, or extraction; the path on refusal; the test that pins the legacy behavior; the new test.
+3. **What a caller would meet.** Every difference between enforce and legacy on a call with no veto evidence, which is every real call today: rule S, the §3.5 deadline, the recovery choice of §3.4, and anything else. One line each, with the code that decides it. "None" is an acceptable entry when it is true.
+4. **Media side.** Which fences exist today for the FreeSWITCH fork path and the browser path (single clear, stale audio after serialization, filler and duck tails), which are missing, and which sub-step would add each.
+5. **Tests.** The race tests by name and what each asserts, with the dispatch counterexample first. The parity checks for legacy and shadow.
+6. **Sub-steps.** A proposed order for 6a5 onward. For each: the files, the size, and what the test-only builder can show when it is done.
+7. **What does not hold.** Every place where a decision above fails against the code, and every open point of 6a3 §5 with its fate under this design: solved, no longer arises, or still open.
+
+**Rules.**
+- Check every quoted anchor against the base, with a verifier in the note as in 6a3.
+- A scratch prototype outside the repository is allowed, to check a claim (the subclass, the output fence, the counterexample). Report what it showed. Nothing of it is committed.
+- No change to code, tests, or other documents, apart from the link in row 6a4.
+- No caller words.
+- Keep the note short: plain sentences, short table cells.
+- If decisions 1 to 4 cannot hold for a site and none of the three alternatives of decision 2 works, report BLOCKED with that site.
 
 ### Step 0: report (Codex)
 
