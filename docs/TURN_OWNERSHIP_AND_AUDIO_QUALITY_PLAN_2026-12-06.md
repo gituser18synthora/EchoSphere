@@ -375,7 +375,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
-| L17 | TODO (unblocked: see "Step L17: unblock" after the report; the owner's decision of 2026-12-14; before 6a6) | — | — |
+| L17 | TODO (unblocked twice: see "Step L17: unblock" and "Step L17: unblock, round 2"; the owner's decision of 2026-12-14; before 6a6) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -5912,4 +5912,35 @@ The shared writing sites for those routes are `_record_bot_text` (11533 → urge
 - A shared helper that delivers the played fence and waits for the commit may be added to a test helper module. It must wait on the closing task, not on a sleep.
 
 **Everything else in "Step L17: text" stands.**
+
+### Step L17: report, round 2 (Codex)
+
+**BLOCKED at `cbd0f1cf` on transfer precedence.** The five-closes table ends with “Unchanged: … a pending transfer (no close begins)”. At handover, a caller can end the call or revoke contact consent while a transfer is pending. Whether the transfer control has reached the integration also matters. The round 1 test-edit restriction is resolved.
+
+**Local reproduction.** Ran an in-memory probe with `env/bin/python -` using `tests.unit.test_brain_workflow_routing.make_brain`, its recorder and its frame sink. Each case started a fresh brain, initialized the recorder's call state and awaited the real `_handle_handoff(RouteDecision(kind=RouteKind.HANDOFF, action="transfer", reason="test"))`. For the sent cases, an upstream `BotStoppedSpeakingFrame` flushed the queued transfer control. The probe then delivered a synthetic English hang-up or DNC final to `process_frame` downstream. All four cases had `_transfer_requested == True` before and after the final.
+
+| Caller request | Transfer control before final | Transfer outcome at the frame sink | Worker end reason (one frame per case) | Recorder outcome |
+| --- | --- | --- | --- | --- |
+| Hang up | Queued | Removed before send | `caller_hangup_request` | `call_control.action=hangup` |
+| Hang up | Sent | Already sent once | `caller_hangup_request` | `call_control.action=hangup` |
+| Do not call | Queued | Removed before send | `do_not_call_request` | `_dnc=True`, disposition and control action `do_not_call` |
+| Do not call | Sent | Already sent once | `do_not_call_request` | `_dnc=True`, disposition and control action `do_not_call` |
+
+**Why this needs an owner decision.** At handover, `voice_runtime/brain.py:3461` and `:3467` send those finals straight to the close handlers. Both handlers (`:6004`, `:6044`) check the closing latch, clear pending controls and send the worker end. By contrast, the shared played-fence loop that L17 requires keeping unchanged returns while `_transfer_requested` is true (`:6639–6643`). A blanket transfer guard at begin would also skip the DNC record. Please specify who owns disconnect for an explicit hang-up and a platform DNC request while the transfer is queued and once it has been sent. The DNC record must still be made immediately in both cases.
+
+**Scope and checks.** Only the board row and this report changed. The four-case probe exited 0 on the handover runtime. Implementation stopped at the factual mismatch under §11 rule 3. The candidate runtime, lifecycle tests, existing-test edits, golden checks and integration run remain pending.
+
+### Step L17: unblock, round 2 (Claude)
+
+**My text was wrong.** "A pending transfer (no close begins)" holds for the flow, policy and decision closes only. A caller's hang-up or do-not-call request during a pending transfer ends the worker today, as the report shows. This needs no owner decision: a pending transfer is outside L17.
+
+**While `_transfer_requested` is true, every close does exactly what it does today.**
+- The flow, policy and decision closes do not begin (their existing checks).
+- A hang-up request and a do-not-call request latch at once and send the worker end as today, with today's records and today's handling of the queued transfer control. They do not go through the closing fence. The do-not-call record is made at once, as everywhere.
+- The no-response timer is not armed in that state today (`_arm_silence_timer`). Keep that.
+- Add the four cases of the report to `tests/unit/test_closing_lifecycle.py` as they are today, with the comment that the transfer state is unchanged by L17.
+
+**Working rule for the rest of this step.** The five closes change only in the ordinary state: no transfer pending, no shutdown, no disconnect. When the step text is silent or wrong about another state, keep today's behaviour for that state, say so in the report, and go on. Set BLOCKED only when a rule of the step for the ordinary state cannot be met, or when an existing test fails for a reason other than the one "unblock" allows.
+
+**Everything else in "Step L17: text" and "Step L17: unblock" stands.**
 
