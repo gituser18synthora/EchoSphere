@@ -375,7 +375,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
-| L17 | CHANGES REQUESTED (see "Step L17: review, round 1": records when the caller leaves during the goodbye, 19 golden cases, comments, tests) | — | Claude, 2026-12-14 |
+| L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6075,4 +6075,102 @@ One mutation (no audio clear at a hang-up) made a test wait for ever instead of 
 **Accepted as built.** The reply is cancelled before the filler clear when a close begins (needed now that no latch stops the old reply). An out-of-scope turn after a decision close gets the end-call reply and a new close. The do-not-call answer uses the bot's own prompt plus the rule.
 
 **Everything else stands.** Append "Step L17: report, round 4 (Codex)" and set the row to READY FOR REVIEW.
+
+### Step L17: report, round 4 (Codex)
+
+**Review changes against `65277061`.** When the caller disconnects with a goodbye still intended, `ConversationBrain.begin_shutdown` settles that intent synchronously. The teardown records the same outcome as the played commit and sends no worker end. The ordinary commit still awaits the policy flush. Shutdown queues it through `flush_event_soon` for finalization. An interrupted goodbye with no subsequent turn is still intended. A genuine reopening clears the intent. DNC was recorded at request time and is never recorded twice. The policy disposition is again visible from the planning turn, including while its goodbye is pending. Policy completion and `mark_closed` happen once at the played commit or at disconnect.
+
+| Logical change | Files | Evidence |
+| --- | --- | --- |
+| Shutdown settlement, policy disposition and no-response guard | `voice_runtime/closing_lifecycle.py`, `voice_runtime/brain.py` | All five reasons are exercised during speech, after an interruption without a final, and after commit, with another cleanup in each case. Reopened calls have no terminal record from the abandoned goodbye. A direct no-response close cannot displace either a caller-requested goodbye or a completed-flow farewell. |
+| Restore the maintenance comments | Same two runtime files | Restored the original hearing-probe, opening, follow-up, policy and completion-gate comments. Documented self-cancellation, asynchronous recording, transport audio clear, transfer ownership and end-frame ordering at their execution sites. The existing understanding adapter constructs its collaborators from the same brain fields in the same order. This makes room for the restored comments within the method ratchet. |
+| Golden scripts and clock | `tests/golden/assembly/{cases.py,harness.py,assembly.jsonl}`, `tests/golden/dialog/{cases.py,dialog.jsonl}` | Receipt times are explicit on the virtual clock. Assembly also supplies the bot-stop frame because the case begins with the bot speaking. The shared replay harness supplies its existing virtual timestamp to the moved `TurnRecord` constructor. Two independent assembly runs initially exposed wall time in the caller-turn timestamp. The comparison still covers that field. |
+| Mutation and teardown tests | `tests/unit/test_closing_lifecycle.py` | 92 cases passed. They include the new record assertions, old-question bypasses, stale work, timer and transfer guards, and a bounded wait for the audio clear. |
+
+**Recording differences.** Compared the original raw JSONL blocks by case ID and order with `git show 65277061:<path>`. Exactly 1 of 200 assembly cases and 18 of 232 dialog cases changed. The other 413 blocks are byte-identical. In every changed case exactly one `EndWorkerFrame` now follows the receipt and the existing 750 ms grace. Times below are virtual milliseconds from case start. A dash means no previously recorded event or frame kind disappeared.
+
+| Case | Receipt → worker end (ms) | What moved after the receipt | What disappeared |
+| --- | --- | --- | --- |
+| Assembly · `hangup_during_bot_audio` | 1,010 → 1,760 | Hang-up control record and worker end | The old `post_hangup_transcript_dropped` row. The second final still arrives at 30 ms, during the open goodbye, and is held as overlapping speech. |
+| Dialog · `do_not_call` | 1,600 → 2,350 | Worker end. DNC is recorded at 0. | — |
+| `goal_goodbye` | 1,600 → 2,350 | Decision completion and worker end | — |
+| `collections_tool_verified` | 1,600 → 2,350 | Policy completion and worker end | — |
+| `collections_reference` | 5,800 → 6,550 | Policy completion and worker end | — |
+| `policy_wrong_party` | 4,800 → 5,550 | Policy completion and worker end | — |
+| `workflow_dnc_default` | 5,800 → 6,550 | Worker end. DNC is recorded at 4,200. | — |
+| `speculation_goal_close` | 1,600 → 2,350 | Decision completion and worker end | — |
+| `policy_action_rejected` | 1,600 → 2,350 | Policy completion and worker end | — |
+| `classified_hangup` | 1,600 → 2,350 | Hang-up control record and worker end | — |
+| `goal_close_with_tool` | 1,600 → 2,350 | Decision completion and worker end | — |
+| `goal_close_instead_of_retrieval` | 1,600 → 2,350 | Decision completion and worker end | — |
+| `hangup_during_generic_lookup` | 1,775 → 2,525 | Hang-up control record and worker end | The superseded `ticket_status` turn lost its `orchestration_decision`, `intent_classified`, `turn_understanding`, `route_decision` and `orchestration_turn(action=answer)`. |
+| `hangup_during_account_refresh` | 9,475 → 10,225 | Hang-up control record and worker end | The superseded amount turn lost its `orchestration_decision`, `intent_classified`, `turn_understanding`, `route_decision`, `policy_override` and `orchestration_turn(action=answer_amount_question)`. The earlier completed turn remains. |
+| `hangup_during_payment_reference` | 1,775 → 2,525 | Hang-up control record and worker end | The superseded `already_paid` turn lost its `orchestration_decision`, `intent_classified`, `turn_understanding`, `route_decision`, `policy_override` and `orchestration_turn(action=verify_payment)`. |
+| `policy_identity_plan_closes_off_goal` | 18,400 → 19,150 | Policy completion and worker end | — |
+| `held_by_declared_control` | 4,800 → 5,550 | Hang-up control record and worker end | — |
+| `closing_policy_with_unresolved_followup` | 10,000 → 10,750 | Policy completion and worker end | — |
+| `name_mismatch_on_off_goal_turn` | 1,600 → 2,350 | Policy completion and worker end | — |
+
+In each of the three lookup races, the explicit hang-up cancels the old producer before waiting for the 800 ms filler clear. Its simulated provider completion and token inputs, one reply-generation request/end, one notification and the LLM start/text/end frames therefore also disappear. The new trace records the cancellation. No tool action is newly dispatched.
+
+**Mutation evidence.** Applied 29 single-source substitutions, one per isolated Python process, to the source loaded by the runtime module. Ran the relevant node in `tests/unit/test_closing_lifecycle.py` with `pytest -q -x -k <test>`. All 29 produced an assertion failure or the expected test deadline. Every run named the failing node; none needed the outer process timeout. The table groups substitutions that exercise the same decision. Test names omit the `test_` prefix.
+
+| Deliberate breakage | Failing test or tests |
+| --- | --- |
+| Treat a reaction as retaining no-response; omit the caller's silence-count reset | `reaction_reopens_no_response_and_restarts_the_silence_count` |
+| Suppress an explicit hang-up or DNC inside an assembled turn; send a farewell reaction through segment hang-up detection | `explicit_control_in_an_assembled_turn_replaces_the_close` (both controls); `farewell_segment_is_a_reaction_before_hangup_detection` |
+| Downgrade a previously recorded DNC to hang-up | `dnc_outlives_a_subsequent_explicit_hangup` |
+| Act on a decision after a newer speech start | `new_start_during_decision_invalidates_old_turn` blocks the model at a barrier and delivers the new start before releasing it. |
+| Bypass the input guard; run speculative decisions during a close | `guarded_followup_reaches_neither_model`; `pending_close_suppresses_speculative_decision_until_reopened` |
+| Run old clarify merge or identifier recovery | `dispatched_post_goodbye_turn_bypasses_old_question_shortcuts` |
+| Consult old identifier payload, identifier confirmation, deterministic fast path or deterministic answer | `reopened_turn_uses_closing_decision_before_identifier_or_deterministic_answer` |
+| Use the normal reply prompt for DNC | `restricted_dnc_answer_omits_normal_turn_instructions` |
+| Skip policy `mark_closed`; skip shutdown settlement; defer the policy disposition | `disconnect_settles_only_the_intended_close_once`; `policy_disposition_visible_before_the_goodbye_is_played` |
+| Let a policy or decision close take over a pending transfer | `transfer_owns_disconnect_over_bot_initiated_closes` (both reasons) |
+| Leave the silence timer armed; flush a pending control during a goodbye | `pending_close_disarms_timer_and_holds_queued_controls` |
+| Keep the intent after commit | `disconnect_settles_only_the_intended_close_once` checks the committed state before shutdown. |
+| Let a flow close inherit the old intent; send an obsolete fence after replacement | `replaced_goodbye_cannot_emit_a_stale_fence_or_settle_its_outcome` |
+| Detach the goodbye producer from the generation slot | `confirmed_start_cancels_the_goodbye_producer_before_its_next_output` |
+| Omit the audio clear | `start_while_reply_is_clearing_audio_before_goodbye` fails at its two-second barrier deadline. |
+| Allow a direct no-response close to pre-empt another goodbye | `no_response_cannot_replace_a_pending_goodbye` |
+
+**Checks on the local candidate.**
+
+- Ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog. All eight matched. `env/bin/python -m pytest -q tests/golden` passed 2,685 cases.
+- `env/bin/python -m pytest -q tests/unit/test_closing_lifecycle.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py` passed 97 cases. The brain has 11,653 lines and 267 direct methods. Its `_handle_turn` is 775 lines against the cap of 776.
+- Ran `env/bin/python -m pytest -q --tb=line --show-capture=no` on the four database-independent integration files from the previous round, with database endpoints set to a closed loopback port. Of 36 cases, 33 passed and the same three baseline nodes failed: `test_delivery_pause.py::TestRouterSentencePause::test_silence_between_sentences_only`, `test_tts_router.py::TestStreamingRouter::test_turn_streams_audio_in_order_and_stops` and `test_tts_router.py::TestStreamingRouter::test_per_language_provider_switch_reuses_connections`. The reviewer's full-suite result of 1,079 passed and 10 known failures predates these revisions. The full database-backed suite was not rerun under the §11 database-write restriction.
+- During the first combined run, the assembly clock mismatch and the method line limit were reproduced and corrected. The same run had one base/enforce wire mismatch in `test_start_during_inline_dispatch_matches_legacy[language_notice]`. All four parameters passed on a focused rerun. Two repeat runs (24 and 300) matched on both the handover brain and the candidate. The cause of that one mismatch is unconfirmed.
+- The final combined run of the 59 selected existing unit files, the new lifecycle file and `tests/golden` passed **5,131 tests** in 535.77 seconds, including the language-notice comparison. Selection used the step’s close-pattern search and the §11 source-reader search. `git diff --check 65277061` passed. The index is empty, and the brain and reply golden directories, enforce runtime and ratchet baseline match handover.
+
+### Step L17: review, round 2 (Claude)
+
+**APPROVED.** Code commit `4e059fdf`. All five items of round 1 are done.
+
+| Check | Result |
+| --- | --- |
+| Records when the caller leaves during the goodbye (my probe, each close) | Present once for every close, no `EndWorkerFrame`. A reopened call has none |
+| Golden recordings, compared with `65277061` case by case (my script) | 1 of 200 assembly and 18 of 232 dialog cases changed, the 19 of round 1 and no other. In each, the outcome record and the one `EndWorkerFrame` come 750 ms after the receipt |
+| The three `hangup_during_*` cases | The old trace let the replaced turn go on for 800 ms during the filler clear: its decision, and reply text pushed after the hang-up request. The new trace cancels it at the request. That is a fix |
+| My scenario files against the real brain | 44 of 44 pass |
+| 63 mutations (the 57 of round 1, re-anchored, and 6 for the new code) | 62 caught. The one left (settle also after a commit) is an equivalent mutant: the commit clears the intent first |
+| The eight golden `--check` runs | All match |
+| Unit, not timing | 12,093 passed, 0 failed |
+| Unit, timing | 194 passed |
+| `tests/integration` | 1,078 passed, 11 failed: 10 in the known list and `test_post_call_memory.py::TestProcessing::test_llm_failure_retries_then_fails_with_fallback` |
+| Ratchet | `brain.py` 11,653 lines, 267 methods, `_handle_turn` 775 of 776, baseline untouched |
+
+**The integration failure outside the list is not from this step.** The test asserts the state of a queue row in the local database (`processing` where it expects `queued`). It does not load the brain or the closing code. Alone it passed 3 of 3, and its file passed 17 of 17. Something else on the machine took the row during the long run. It is a flaky test of the local setup.
+
+**Two notes for later steps, not for this one.**
+- `test_turn_enforce.py::test_start_during_inline_dispatch_matches_legacy` failed once for Codex and several times for me, on the handover tree too, when the machine was loaded. It is a test of Step 6a5. Step 6a6 must make it independent of load before it adds to that file.
+- The move of `UnderstandingCollaborators` into the ports class left one free line in `_handle_turn`. The next step that touches `_handle_turn` has no room.
+
+**What is not shown by tests.** How the decision model reads words after a goodbye on real calls. My measurement with the real model on synthetic phrases is in round 1. The owner's test calls on DEMO are the next evidence.
+
+**Test steps for the owner (DEMO).**
+1. Stay silent until the bot says it will call later. While it says so, say a full sentence. The bot must stop, stay on the line and go on with the call.
+2. Say "please cut the call". While the bot says goodbye, say "wait, one more thing" and ask a question. The bot must stay and answer. Then say "ok thank you": the call must end.
+3. Say "please cut the call" and then only "ok bye". The call must end after one goodbye, with no second goodbye and no new question.
+4. Say "do not call me again". While the bot confirms, ask "who gave you my number?". The bot must give one short answer, make no offer, and end the call. The conversation must show the do-not-call disposition.
+5. Let a call reach its normal goodbye and hang up yourself in the middle of it. The conversation must still show its outcome.
 
