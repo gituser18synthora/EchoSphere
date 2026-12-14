@@ -5257,3 +5257,46 @@ Use any bot on DEMO after this commit is deployed.
 4. Answer a question with a full sentence. While the bot is silent, add a short fact such as "kal" or an amount. The bot should take it into its answer, as before.
 
 In the call's event list, steps 1 and 2 show `listening_word_waits_for_reply` and no `turn_merged_late_final`. Steps 3 and 4 show `turn_merged_late_final`.
+
+### Owner test calls on DEMO, 2026-12-12 evening, and the Jio flow change of 2026-12-14: record (Claude)
+
+`5bd87eac` (L1 to L15) was pushed, pulled on DEMO and restarted on 2026-12-12 at 16:39 IST, on the owner's one-time word. The owner then made five test calls on the Jio bot `bot_e0f3fa505ed9` (18:05 to 18:18 IST) and reported that the bot did not work properly. The study is read-only. Caller words stay out of this file.
+
+**L15 has still not been seen on a live call.** No short word fell into the preparation of a reply in the calls after the deploy, so `listening_word_waits_for_reply` was not recorded. No turn was lost by L13, L14 or L15.
+
+**Four separate causes.**
+
+| # | What the caller met | Cause | What was done |
+| --- | --- | --- | --- |
+| 1 | From the third call on, the bot understood less and answered at once. | At 18:13:59 IST a Studio settings save on the Jio tenant wrote `goal_engine_enabled: false` (the audit log shows this one field). Calls 3 to 5 ran on the fallback classifier (`understood_by: fallback_classifier`, no `decision_warmup`). | The owner switched the decision engine back on (saved 19:05 IST, checked in the database). |
+| 2 | The question about the reason for the delay was asked four times (`cv_fb47d19ba36d`). | The flow `wf_4d598554b337` (version 12) had no path for an answer that says nothing is wrong. An answer without a path is answered freely and the same question is asked again. | Flow change, see below. |
+| 3 | A "no" said right after the caller's own "yes" was lost, or was applied to the next question (`cv_65484cb7ccba`, `cv_548c4df67690`). | With the decision engine off the reply starts 0.3 s after the turn is dispatched. The second word then lands on the first second of the next question. Without an open turn it is held and dropped at the end of the reply (`acknowledgement_before_ask`). In a turn that the turn controller had not closed yet, it ran as a turn of its own against the question that had just begun. | Not changed, see the measurement below. |
+| 4 | Words at -47 to -52 dBFS (the caller is near -26) cut the greeting, moved the flow and flipped an answer. | The caller-level guard is in shadow mode on this tenant. Two of the three words carry `background_suspect_shadow`. | The owner decided on 2026-12-14 that the guard stays off. |
+
+**Cause 3, measured.** DEMO, 1,921 calls since 2026-11-01:
+- A final that runs as a turn of its own while the bot is audible, inside a caller turn that was still open: 12 times. Ten are digits during identifier capture, which is the intended path. Two are the owner's two calls above, both with the decision engine off.
+- A bare "no" during the bot's audio after the caller's own bare "yes": 18 times, 8 of them dropped without a trace in the conversation.
+- Production, 201 calls since 2026-11-20: the open-turn case did not occur.
+
+With the decision engine on, a reply needs 1.5 s or more (83% of 9,970 replies), and a "no" inside that time is merged into the turn (`turn_merged_late_final`, test step 3 of L15). The gap is real, but two calls do not justify a step that cuts a reply on one word. **No L16 was built.** The gap in one sentence, for a later step if the numbers grow: speech that resumes inside an open caller turn after the reply has been queued or has begun to play gets neither the merge of the unheard reply nor the early-cut rule, because both live in the handler of a new turn start (`_on_user_started_speaking`), and `_on_physical_speech_resumed` covers only a reply that is still being generated. 31 of 81 bots on DEMO have the decision engine off, so the gap is open on those bots.
+
+**Jio flow change (owner's request of 2026-12-14).** Applied on DEMO through the API. No code was changed.
+- Version 13 of the flow (saved 2026-12-13 from the tenant's own login, release v0.1.10) already sends the literal nothing-is-wrong answers of cause 2 to a new question about the payment date.
+- Version 14 (release v0.1.11, `rel_87b4335c1b8c`) closes what version 13 left open at the two delay-reason questions. Nodes are unchanged. Four edge labels grew and two edges are new.
+  - A bare "no", "nothing", "all fine", "I forgot" and "I had no time", in Hindi, Roman Hindi and English, now go to the payment-date question. The no-issue edges carry the sentinel token `no-no-no-no`, which gives them the `refusal` label and never occurs in speech.
+  - A past-tense money answer goes to the hardship path without a label.
+  - An explicit refusal to pay goes to `n_mark_refused` and the support closing. Before, it was answered freely and the question was asked again.
+- Checked: the edge choice for 50 synthetic answers under five labels, version 13 against version 14; the real graph; the backend validator; the DEMO runtime loader (it pins version 14). On recorded Jio calls the decision engine labelled a bare "no" as `refusal` in 19 of 19 turns, which is the label the new edge needs.
+- Not checked yet: a live call on version 14.
+- Known side effect: an answer that says nothing is wrong and also promises to pay goes to the no-issue path when the label is `refusal`. Both paths ask for the payment date.
+- To go back: save the version 13 content again as a new version and publish a new release. Studio Rollback must not be used, it unpublishes the bot.
+
+**What the owner can test on the Jio bot (DEMO).**
+
+1. At the question about the reason for the delay, say "nahin". The bot should ask when the payment will be made.
+2. Call again. At the same question say "kuch nahin, sab theek hai". The same result.
+3. Call again. At the same question say "bhool gaya tha". The same result.
+4. Call again. Say "haan" at that question, and at the next one ("which issue?") say "nahin, koi issue nahin hai". The bot should ask when the payment will be made.
+5. Call again. At the same question say "bill nahin mila". The bot should explain the bill, as before.
+
+**Still open with the owner.** The restart limit, the production deploy of L1 to L15, and the flow and understanding findings of 2026-12-11. Step 6a and its dependents stay paused.
