@@ -357,7 +357,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
-| 6a4 | TODO | — | — |
+| [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | READY FOR REVIEW | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -5500,3 +5500,19 @@ The owner agreed on 2026-12-14 to a step that limits how often a reply in prepar
 - **What a limit could save** is the run in which the caller was silent for 3 s or more and still heard nothing: 2.5 % of the runs on DEMO.
 
 **Decision.** Not built. The owner confirmed on 2026-12-14: no restart limit for now. No step text and nothing handed to Codex. The lever for these runs is the time a reply takes after the caller stops (median 1.9 s), which is the decision call, and that is outside this step.
+
+### Step 6a4: report (Codex)
+
+**READY FOR REVIEW** against handover `e8705ea9` on `turn-ownership-audio-quality`.
+
+- **Design.** [TURN_OWNERSHIP_ENFORCE_6A.md](TURN_OWNERSHIP_ENFORCE_6A.md) maps all 52 prior sites to the current brain, defines the single dispatch admission, and describes the test-only owner, queue and task identity, recovery, and the fork/browser wire fences.
+- **Finding for review.** A frame fence cannot protect the two direct streamed-history writes or other state mutations after awaits. The design uses decision 2's extraction alternative at eight boundaries. The priced layout reduces the brain by 57 physical lines to 11,706 against 11,772 and preserves the golden mutation check's literal class delimiter. This is a projection for 6a7. Legacy and shadow parity after extraction still need implementation tests.
+- **Tracking.** This plan links the note from the §6 board and records the evidence here.
+
+| Check | Result |
+| --- | --- |
+| Source verifier in the note, run from the repository root with `awk` and `env/bin/python -` | All 52 exact anchors occur once at the stated targets. All 27 legacy pin symbols exist. AST counts are 43 explicit frame pushes, 11,763 brain lines, 267 declared methods and protected spans of 776 and 79 lines. The eight proposed extraction ranges are whole statement blocks. |
+| In-memory `env/bin/python -` dispatch probe using the real superclass, VAD resumption and a late STT final during monitor cancellation | One child received both synthetic segments in original order. The buffer was empty and the next close caused no duplicate. The probe used a recording child, with no provider, socket or audio replay. |
+| `git diff --check e8705ea9`, document link and whitespace check, `git diff --exit-code e8705ea9 -- . ':(exclude)docs'`, `git diff --cached --exit-code`, `git status --short --branch` | Only this plan and the new untracked design note changed. The index is clean. |
+
+No runtime or test suite was changed or run. Media races, far-end timing and the future subclass's parity remain unverified. Admission remains closed for every real call.
