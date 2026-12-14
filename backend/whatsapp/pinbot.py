@@ -161,4 +161,14 @@ async def send_text(
     messages = data.get("messages") if isinstance(data, dict) else None
     if isinstance(messages, list) and messages and isinstance(messages[0], dict):
         return str(messages[0].get("id") or "") or None
+    # Pinbot answers some refusals with HTTP 200 and a failure body, e.g.
+    # {"code": 100, "status": "failed", "message": "WABA number is Inactive"}.
+    if isinstance(data, dict) and (
+        str(data.get("status") or "").lower() in ("failed", "error") or data.get("error")
+    ):
+        reason = data.get("message")
+        if not isinstance(reason, str) and isinstance(data.get("error"), dict):
+            reason = data["error"].get("message")
+        reason = " ".join(str(reason or "no reason given").split())[:200]
+        raise PinbotError(f"Pinbot refused the message: {reason}")
     return None

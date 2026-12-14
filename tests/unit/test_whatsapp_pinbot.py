@@ -150,6 +150,39 @@ def test_send_failure_names_the_status_never_the_key():
     assert "secret-key-value" not in str(caught.value)
 
 
+def _send_with_reply(payload):
+    def handler(request):
+        return httpx.Response(200, json=payload)
+
+    async def run():
+        async with _client(handler) as client:
+            return await pinbot.send_text(api_key="secret-key-value", phone_number_id="1",
+                                          to="1", text="x", base_url="https://p", client=client)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("payload, reason", [
+    # Seen on DEMO 2026-12-14 while the business number was inactive.
+    ({"code": 100, "status": "failed", "message": "WABA number is Inactive"},
+     "WABA number is Inactive"),
+    ({"status": "ERROR", "message": "Rate limit\n reached"}, "Rate limit reached"),
+    ({"error": {"code": 131030, "message": "Recipient not in allowed list"}},
+     "Recipient not in allowed list"),
+    ({"status": "failed"}, "no reason given"),
+])
+def test_http_200_with_a_failure_body_is_a_pinbot_error(payload, reason):
+    with pytest.raises(pinbot.PinbotError) as caught:
+        _send_with_reply(payload)
+    assert str(caught.value) == f"Pinbot refused the message: {reason}"
+    assert "secret-key-value" not in str(caught.value)
+
+
+def test_http_200_with_a_message_id_wins_over_a_status_field():
+    assert _send_with_reply(
+        {"status": "failed", "messages": [{"id": "wamid.ok"}]}) == "wamid.ok"
+
+
 def test_network_failure_is_a_pinbot_error():
     def handler(request):
         raise httpx.ConnectError("down")
