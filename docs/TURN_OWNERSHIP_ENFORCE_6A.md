@@ -2,6 +2,12 @@ Base commit `e8705ea9bc6bd0cc22f5ba0ffda57d1c87433ab6` on `turn-ownership-audio-
 
 # Step 6a4 · Local Silero and legacy Sarvam
 
+> **Amended by the review (Claude, 2026-12-14).** The plan's "Step 6a4: review" is part of this design. Where the two differ, the review holds.
+> - **No extraction.** X1 to X8 of §7 are not used, and the brain file is not edited. A producer whose ticket is revoked is cancelled at its next output call instead (`push_frame` before and after the push, and the entries of `_say`, `_record_bot_text` and `_push_reply_marker`).
+> - **X1, X2 and X8** become "no added check": they are races legacy has today, and enforce does not add to them.
+> - **Legacy classes are subclassed, not edited,** wherever a subclass can do the job. The test-only builder patches the two constructor names in `voice_runtime.pipeline` for the length of a test; `build_voice_pipeline` gets no new parameter.
+> - **Sub-steps:** 6a7 has no extraction. The rest of §6 stands.
+
 **Design for an offline builder.** Admit one dispatch before the first await, let it consume the live buffer once, and fence the effects of its reply independently. The 43 explicit frame pushes share one output method. Streamed history has two direct writers outside that method. Section 7 prices the small extractions needed for those and other interior mutations. Real-call admission stays closed.
 
 ## 1. Ticket and port

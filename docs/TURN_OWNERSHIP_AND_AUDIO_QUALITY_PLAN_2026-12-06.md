@@ -357,7 +357,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
-| [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | READY FOR REVIEW | — | — |
+| [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | APPROVED (design note, with the review's amendments) | `d89d12c4` | Claude, 2026-12-14 |
+| 6a5 | TODO | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -2401,6 +2402,42 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - No caller words.
 - Keep the note short: plain sentences, short table cells.
 - If decisions 1 to 4 cannot hold for a site and none of the three alternatives of decision 2 works, report BLOCKED with that site.
+
+### Step 6a5: text
+
+**Purpose.** The enforce shell: the ticket and the port, the enforce brain with its output fence, the enforce turn processor, and a test-only builder. No decision changes in this step: the shell decides what legacy decides. What is new is ownership: a reply that was retired cannot write or speak any more.
+
+**Base.** The handover commit. The design is `docs/TURN_OWNERSHIP_ENFORCE_6A.md` as amended by "Step 6a4: review".
+
+**Do.**
+1. **One new runtime file, `voice_runtime/turn_enforce.py`.** No other file under `voice_runtime/`, `shared/` or `backend/` changes.
+   - **Ticket and port** as note §1, as small as this step needs. One port per call.
+   - **`EnforceConversationBrain(ConversationBrain)`.**
+     - It takes the port and keeps the current ticket in a context variable.
+     - `_consume_pending_turn`: one check at entry, before anything else. On allow, bind a new reply ticket around the whole call of the base method, so the reply task and its callbacks inherit it. No other check in the dispatch path.
+     - `push_frame`: when the producer's ticket is revoked and the frame is one of the reply-output types of note §1 "Egress", raise `asyncio.CancelledError` before the push. After the push returns, check again and raise if the ticket was revoked meanwhile. A frame pushed with no ticket, and every always-pass type, goes through untouched.
+     - `_say`, `_record_bot_text` and `_push_reply_marker`: the same rule at entry.
+     - A reply retired by the fence leaves the record legacy leaves for a reply it cancels: one `generation_cancelled` event with the original reason, once the brain handles the start.
+   - **`EnforceUserTurnProcessor(UserTurnProcessor)`.** The SDK behavior is unchanged. When a user turn start is accepted it revokes the ticket of the reply in flight, synchronously and before the SDK broadcasts. It issues what the brain needs to accept the next dispatch.
+2. **A test-only builder under `tests/`.** For the length of a test it replaces the names `ConversationBrain` and `UserTurnProcessor` in `voice_runtime.pipeline` with the two enforce classes, gives each construction a fresh port, calls the real `build_voice_pipeline`, and restores the names. `build_voice_pipeline` and `resolve_admission_settings` do not change.
+3. **Tests, in `tests/unit/test_turn_enforce.py`,** all with made-up content:
+   - **Parity with a port that never revokes.** Every clip of the Step 5d harness, enforce shell against legacy at the same admitted policy: the same ordered frames, recorder events and tool calls.
+   - **With the real port, on the same clips:** list every difference from legacy. Each one must be an output of a retired reply that no longer leaves the brain. Anything else is a defect.
+   - **The fence.** Generated reply, provider failure with the authored fallback, fixed reply, grounded rewrite, and a reply blocked by an output guardrail; revoked at the stream start, the first text, the end frame and the client text. After the revocation: no frame of that reply leaves, the task ends cancelled, and a generated reply writes no history, last reply or bot turn. A fixed reply keeps the record it made before delivery, as in legacy. The next dispatch works.
+   - **Dispatch.** Test 1 of note §5, both interleavings.
+   - **Frames with no ticket** (forwarded input, lifecycle, terminal) pass while a reply ticket is revoked.
+   - **Two calls.** Revoking in one never touches the other, also with equal local numbers.
+   - **After the fence.** A reply retired by the fence, then the start handled by the brain: the silence timer, the open-turn markers and the recorder events equal legacy's for the same input.
+   - **Reach.** Without the builder, `build_voice_pipeline` constructs the base classes. No module under `voice_runtime/`, `shared/` or `backend/` imports `turn_enforce`. `resolve_admission_settings` still answers `policy_not_available` for `enforce`.
+4. **Checks.** The core ratchet and import-boundary tests, the eight golden `--check` runs, and the existing tests of the files the new classes extend.
+
+**Rules.**
+- Do not edit an existing runtime file or an existing test. If the Step 5d harness needs a parameter to accept the builder, name that one change in the report.
+- Do not copy the body of a base method into a subclass.
+- If the SDK processor cannot revoke before its broadcast from a subclass, or a clip differs under the never-revoking port, report BLOCKED with the evidence.
+- Name `tests/integration` in the report if any timing of a turn could change. It should not: no runtime path constructs the new classes.
+
+**What the owner can test after 6a5.** Nothing by voice. No call can reach the new classes.
 
 ### Step 0: report (Codex)
 
@@ -5516,3 +5553,25 @@ The owner agreed on 2026-12-14 to a step that limits how often a reply in prepar
 | `git diff --check e8705ea9`, document link and whitespace check, `git diff --exit-code e8705ea9 -- . ':(exclude)docs'`, `git diff --cached --exit-code`, `git status --short --branch` | Only this plan and the new untracked design note changed. The index is clean. |
 
 No runtime or test suite was changed or run. Media races, far-end timing and the future subclass's parity remain unverified. Admission remains closed for every real call.
+
+### Step 6a4: review (Claude)
+
+**APPROVED as the design for 6a, with the amendments below.** Note commit `d89d12c4`.
+
+**Checked independently.**
+- **The verifier.** I ran it: 52 anchors, each once at its stated line; 27 legacy pins exist; 43 frame pushes; 11,763 lines; nine free.
+- **The dispatch rule (decision 3).** I read `_consume_pending_turn` at the base. Between the entry and the join there are only awaits; the join, the onset take and the clear run without a pause. Segments that arrive during the awaits are joined in order and dispatched once. A segment after the join stays for the next close. The single entry check loses nothing.
+- **The note's finding is right.** A fence that only drops frames lets a retired reply still write its history after an await: the caller would not hear a sentence that the history says was spoken.
+
+**Amendment 1: no extraction.** The note answers the finding with eight extractions from the brain file (X1 to X8). They are not needed, and they would move 80 lines of the live path.
+- **The rule instead:** a producer whose ticket is revoked is cancelled at its next output call. The subclass raises `CancelledError` in `push_frame`, before the push and again after it returns, and at the entries of `_say`, `_record_bot_text` and `_push_reply_marker`.
+- **Why it covers the writes.** `_notify_client` goes through `push_frame`, and every write group the note names follows one of these calls in the same task. The task unwinds the way it does when legacy cancels it at that await, so the existing `finally` blocks apply.
+- **Prototype** (scratch, not committed): a subclass with only these overrides, on the fixtures of `test_brain_response_modes.py`. Generated reply, provider failure with fallback and fixed reply, each revoked at the stream start, the first text, the end frame and the client text: 15 cases. In every revoked case the task ended cancelled. A generated reply wrote no history, no last reply and no bot turn. A fixed reply kept the record it writes before delivery, which is what legacy does when it is cancelled there.
+- **X1 (paired starts), X2 (markers cleared after the filler await) and X8 (quiet re-ask after its wait)** become "no added check". Each is a race legacy has today between the turn processor and the brain. Enforce does not widen it, and at X8 the entry check of `_say` stops the speech.
+- **One thing to keep equal to legacy:** when the fence has already ended the task, the base `_cancel_generation` returns before it records `generation_cancelled`. The subclass records it. Step 6a5 tests this.
+
+**Amendment 2: subclass before edit, everywhere.** The note plans a parameter on `build_voice_pipeline` and an adapter in `barge_in.py`. The rule of decision 1 applies to them as well: a legacy class is subclassed where a subclass can do the job, and an edit of a legacy file needs its exact diff in the step text. The test-only builder replaces the two constructor names in `voice_runtime.pipeline` for the length of a test, as the 6a3 note proposed, so production code has no way in at all.
+
+**What stands.** The ticket and the port (§1), the site table with the dispositions E, F and N, the list of what a caller would meet (§3), the media side (§4), the tests (§5) and the order 6a5 to 6a9 (§6), with 6a7 carrying no extraction.
+
+**For the owner, from §3 of the note.** With enforcement on, a caller would meet these differences from today: a short directed word ("stop", "wait", a plain answer to the question being asked) can stop the bot a little sooner; the wait before the bot answers grows by up to 0.5 s after a pause inside a number, a date or a free answer; after a lost final on a cut reply the bot asks its question again instead of replaying the whole reply. Everything else is the same. None of it is on for any call.
