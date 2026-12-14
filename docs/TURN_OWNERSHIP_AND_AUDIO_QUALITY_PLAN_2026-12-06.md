@@ -358,7 +358,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
 | [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | APPROVED (design note, with the review's amendments) | `d89d12c4` | Claude, 2026-12-14 |
-| 6a5 | CHANGES REQUESTED (round 3: tests only, see "Step 6a5: review, round 2") | — | — |
+| 6a5 | APPROVED | `1d410698` | Claude, 2026-12-14 |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -375,6 +375,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
+| L17 | TODO (one closing lifecycle; the owner's decision of 2026-12-14; before 6a6) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2350,6 +2351,118 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - `voice_runtime/brain.py` and the decision prompt.
 - Any flow. The Jio candidate with `answerOptions` is an owner decision and is applied on DEMO only after this step runs there.
 - A no word inside a longer reply, and a reply the decision placed wrongly without a plain yes or no in it.
+
+### Step L17: text
+
+**Purpose.** One closing lifecycle. Every goodbye the bot speaks stays open to the caller until the goodbye has played and a short grace has passed. Only then is the call latched and the hang-up sent. Today that holds for a completed flow only. Five other closes latch the call before the goodbye is spoken, and from that moment every caller sound and word is dropped.
+
+**Owner's decision, 2026-12-14.**
+- "For no-response closing, any genuine caller speech should resume the conversation."
+- "For normal and caller-requested closing, meaningful questions, corrections, unresolved concerns, or requests to continue should cancel the goodbye and pending hangup."
+- "Policy-based closing must preserve mandatory restrictions."
+- "For DNC, preserve the recorded request and allow relevant clarification without restarting solicitation."
+- "Do not impose a fixed reopen limit. Handle repetitive conversations using context and intent."
+- "Ensure goodbye cancellation, hangup cancellation, context preservation, and interruption handling work consistently without race conditions."
+- "Do not assume that existing behavior is correct simply because it is existing behavior. Regression testing should preserve correct behavior, not existing defects."
+
+**Evidence** (phone calls since 2026-11-22; counts only).
+
+| | DEMO | Production |
+| --- | --- | --- |
+| Calls the bot closed | 467 | 74 |
+| Closed by the completed-flow close (already open to the caller) | 434 | 62 |
+| Closed by a latched close | 33 | 12 |
+| Completed-flow goodbyes started | 714 | 95 |
+| Of those, interrupted by the caller and handled | 196 | 24 |
+| Latched closes after which caller words were dropped | 6 | 2 |
+
+- One production no-response call: the caller spoke seven times in the 33 seconds after the goodbye. Every final was dropped.
+- `tests/unit/test_brain_goal_end_call.py::test_speech_after_the_goodbye_gets_no_new_reply` records why the decision close was latched: on 2026-09-25 an "Aa okay" after the goodbye restarted the survey. L17 must not bring that back.
+
+**Facts checked** (prototype and model study outside the repository, not committed).
+- **The existing mechanism carries every close.** A prototype subclass sent the no-response, hang-up-request, do-not-call, policy and decision closes through the closing fence (`WorkflowClosingFrame`, `WorkflowClosingPlayedFrame`, the wait loop of `_finish_workflow_close`). With a silent caller each committed once, with the same `EndWorkerFrame` reason and records as today. A final after the commit was dropped as today.
+- **No-response needs nothing new for the caller's words.** `_hearing_probe_pending` is still set when the ladder is spent. After the goodbye, "haan theek hai" and "hello" were answered by `_answer_hearing_probe` (the bot repeated its pending question, the flow was not called). A real answer reached the flow. When the caller went quiet again the ladder ran again and the call closed.
+- **Without a rule, words after a goodbye are taken as answers.** With the real decision model on the exported DEMO Haier configuration, after a hang-up goodbye in the middle of a flow: "ok bye bye" and "haan theek" were consumed by the flow as a yes to the pending question, and "Aa okay" got `signal=affirm, next_action=continue_workflow`. Sentences not meant for the bot (eight made-up ones, such as asking someone to switch off the television) got the pending question asked again.
+- **A note in the decision's state separates them.** The same study with `call_connected`, `closing_interrupted` and a note at the start of `pending_question` (three runs per phrase):
+
+| Made-up phrases said after the goodbye | `next_action=end_call` |
+| --- | --- |
+| 12 that speak to the bot to go on (wait, do not disconnect, a question, a correction, new information) | 0 of 36 |
+| 8 not meant for the bot | 18 of 24 (two phrases were never `end_call`: a question, and "yes, I am coming") |
+| "Aa okay" and "hmm theek hai bye" | 6 of 6 |
+
+  The note used: "The caller asked to end the call and the bot has said goodbye; the line is still open. Choose end_call when the caller's words are an acknowledgement, thanks, a goodbye, or are not addressed to the bot. Choose another action only when the caller clearly speaks to the bot to go on: asks to wait or not to disconnect, asks a question, corrects something or gives information for this call. The question that was pending before the goodbye: …". The three state keys are already rendered by `GoalEngine._live_state_block`; the engine and its prompt do not change.
+- **The off-goal redirect comes before the follow-up answer** in the reply chain of `_handle_turn`. In the prototype a decision close that reused the completed-flow follow-up state sent the caller's question to `_redirect_off_goal`, which pulls the caller back to the survey. A decision close must not go through that branch after a goodbye.
+
+**The lifecycle.**
+- **Begun.** The bot has decided to end the call and speaks the goodbye. Nothing is latched. A closing fence is queued behind the goodbye audio.
+- **Pending.** From the begin until the commit. The caller can be heard. A confirmed start cancels the pending close, as it does for a flow today.
+- **Committed.** The fence has played, the grace (`_WORKFLOW_CLOSE_GRACE_S`, unchanged) has passed, and no caller speech, open turn, buffered segment, finalize, reply or bot audio is in flight (the wait loop of `_finish_workflow_close`, unchanged). In one step before the first await: `_closing = True`, the records of that close, `EndWorkerFrame` with today's reason. After the commit everything is as today (`_on_frame_while_closing`).
+- For the five closes below, the commit is the only place that sets `_closing`.
+
+**The five closes.**
+
+| Close | At the begin | Moved to the commit | The caller's turn while it is pending |
+| --- | --- | --- | --- |
+| No response (`_end_call_no_response`) | Stop what could speak over the goodbye (finalize, generation, backchannel, prefetch). Speak the goodbye. `_hearing_probe_pending` is kept | `_closing`, the disposition, the `call_control` record, ending the identifier capture, clearing pending controls | Every caller turn reopens. Nothing new decides it: the presence check and normal routing handle the turn as after a silence prompt. The silence count starts again |
+| Caller asked to end (`_begin_hangup`) | As today: stop the reply, `InterruptionFrame`, the caller's turn record, the goodbye | `_closing`, the `call_control` record, `_active_workflow = None`, ending the identifier capture, `_clarify_rollback`, pending controls | Rule A below. Reopened: the conversation goes on where it was, the flow included |
+| Do not call (`_begin_do_not_call`) | As today, and at once: `_dnc`, the disposition, the call state, the `call_control` record, `_active_workflow = None`. None of these is ever undone | `_closing` | Rule A, but a turn that would reopen gets one short answer instead and the close begins again. The flow is never called again. The answer is generated under a rule that says: the request is recorded and stays; answer only what the caller asks about it or about this call; do not offer, persuade or continue the earlier conversation |
+| Policy (`_close_call_completed`) | The goodbye is already spoken | `_closing`, `mark_closed`, the disposition, `call_completed_by_policy` (awaited flush, as today) | A reaction retains the close. Any other turn is planned by the same policy object, with nothing in it reset. It closes again when its plan says so |
+| Decision (`_close_call_by_decision`) | The goodbye is already spoken | `_closing`, `call_completed_by_decision` | Rule A. `end_call` again takes the existing end-call reply and begins the close again. The off-goal redirect is never used for this turn: an off-goal turn is answered as an end-call reply |
+
+Unchanged: the completed-flow close with its follow-up and `closingFollowups`, the answering machine close, `begin_shutdown`, a pending transfer (no close begins), a disconnect.
+
+**Rule A: the caller's turn after a goodbye.** Applied in this order, each time, with no counter.
+1. **A reaction** (`is_filler_only` or `closing_reaction`) retains the close. No model is asked. The goodbye is said again only when the interruption cut it early (the rule `_retain_completed_close` has for a farewell, once).
+2. **A hang-up or do-not-call request** begins that close, as today. A request that arrives while its own goodbye is still playing uncut does not speak a second goodbye.
+3. **Any other turn** is read by the decision model with the closing note in its state: `call_connected`, `closing_interrupted`, and the note of "Facts checked" at the start of `pending_question`, worded for the close ("the caller asked to end the call" or "the bot ended the conversation"). `next_action == "end_call"` retains the close. Anything else reopens it: the same turn then continues through normal handling with that decision. No second decision is taken.
+4. **No decision** (engine off, failed or timed out): the turn reopens. A caller who speaks is not disconnected on a guess.
+
+**Words after a goodbye are not answers to the question before it.**
+- While one of these closes is pending, or was cancelled by the caller and the turn is not yet handled, the turn is not resolved by `_deterministic_answer` against the question that was pending before the goodbye. Steps 1 to 4 read it first.
+- At the begin of a hang-up-request close, when a question is pending, `_hearing_probe_pending` is set as a silence prompt sets it. A content-free word that reopens the call ("nahi", "hello") then gets the pending question again through `_answer_hearing_probe`, and never reaches the flow as a yes or a no.
+
+**After an interruption that brings no turn** (a confirmed start with no final, or a final dropped as noise or filler): the base asks to repeat or arms the silence timer, as today. For these five closes the first silence timeout after that begins the same close again instead of a silence prompt. A call is never left with no pending close, no armed silence timer, no open caller turn and no reply in flight.
+
+**Records.** `closing_started`, `closing_cancelled` (with the reason), `closing_retained` (with `by`: reaction, decision or silence) and `closing_reopened`, each with a field `close` naming the close (not `kind`: the recorder takes that name). The flow close keeps its `workflow_closing_*` records. `call_control` for a hang-up request and for no response, and `call_completed_by_*`, are written at the commit, so a call that went on does not carry a record that it ended. `shared/post_call/analyzer.py` reads `call_control`.
+
+**Do.**
+1. **Runtime.** Put the lifecycle in a module outside the brain: extend `voice_runtime/closing.py` or add one module next to it. `voice_runtime/brain.py` has nine free lines and a fixed method count: the close methods become delegates, the file does not grow, and `core_ratchet_baseline.json` does not change. Do not add a second mechanism beside the closing fence, and do not copy the wait loop.
+2. **Tests, new file `tests/unit/test_closing_lifecycle.py`,** made-up content, the helpers of `tests/unit/test_workflow_closing.py`:
+   - **Silent caller,** each close: no `EndWorkerFrame` and `_closing` False until the fence played and the grace passed; then exactly one, with today's reason and records. A final after the commit is dropped and recorded.
+   - **Reaction,** each close but no response, during the goodbye and in the grace: retained, no model call, no flow call, one `EndWorkerFrame`.
+   - **A turn that speaks to the bot,** each close, during the goodbye and in the grace, with a decision stub that is not `end_call`: no `EndWorkerFrame`; hang-up request: the flow receives the turn and `_active_workflow` is the one before the goodbye; policy: the turn is planned with the policy state unchanged (wrong party stays wrong party) and `mark_closed` was not called; decision: no off-goal redirect.
+   - **`end_call` from the decision stub** after a hang-up goodbye: retained. After a decision goodbye: the end-call reply and a new close. The 2026-09-25 case: "Aa okay." after the wrong-person goodbye with a stub that says `end_call`, and with a stub that says `affirm` and `continue_workflow`: state in the report what the caller would meet in the second case.
+   - **No decision** (the stub returns None or raises): reopened.
+   - **A bare no or yes after a hang-up goodbye,** with a bot that has `deterministic_answers` and a yes/no question pending: the flow never receives it as the answer. Reopened by the decision: the bot repeats the pending question.
+   - **No response through the real ladder** (`_on_silence_timeout` until the goodbye): presence words get the pending question again and the flow is not called; an answer reaches the flow; quiet again runs the ladder again and closes with one `EndWorkerFrame`.
+   - **Do not call:** the disposition, `_dnc` and the call state hold on every path; the flow is never called after the request; the answer's system text carries the rule; the close begins again after the answer.
+   - **Five reopenings in a row,** each by a turn that speaks to the bot: all honoured. Then a reaction: closed.
+   - **Second requests through every guard:** the silence timeout fires while a close is pending; a hang-up request while a no-response goodbye plays; a hang-up request repeated while its goodbye plays uncut; do not call while a flow farewell is pending; each close method called after the commit.
+   - **Races,** with barriers, never a sleep that cancels: a start accepted in the same step as the commit (the commit is before the first await: either the close is cancelled or the start is dropped, never both); a played fence with a stale token; a start with no final, then silence; shutdown and disconnect while a close is pending (no `EndWorkerFrame` from the closing task); a close begun inside the reply task with a start accepted before the goodbye is spoken.
+   - **The assembled pipeline** (as `tests/unit/test_workflow_closing_pipeline.py` does for a flow): the hang-up-request and the no-response goodbye pass the real TTS router and transport; `EndWorkerFrame` leaves only after the played fence.
+3. **Existing tests that change by the owner's decision.** List each in the report with the old and the new expectation. I expect: `tests/unit/test_workflow_closing.py::test_explicit_hangup_and_dnc_remain_irreversible`, `tests/unit/test_brain_goal_end_call.py::test_speech_after_the_goodbye_gets_no_new_reply` and the assertions on `_closing` right after the goodbye in that file, and the last assertions of `tests/unit/test_turn_enforce.py::test_start_at_terminal_delivery`. Any other existing test that fails: do not change it, set the row to BLOCKED and name it.
+4. **The enforce classes.** `voice_runtime/turn_enforce.py` should need no change: the base-against-enforce comparisons follow the base. If one differs, report it.
+5. **Goldens.** The eight `--check` runs. No golden case contains one of the five end reasons today, so none should change. If one does, list it with the reason.
+
+**Run and report.**
+- `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_workflow_closing*.py`, `tests/unit/test_brain_goal_end_call.py`, `tests/unit/test_turn_enforce.py`, and every file from `grep -rlE --include="test_*.py" "_closing|EndWorkerFrame|_begin_hangup|_begin_do_not_call|_end_call_no_response|_close_call" tests`.
+- `tests/golden`, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, the eight `--check` runs.
+- `tests/integration`: this step changes when a call ends. Name each new failure against the list of failures the tree had before.
+- `git diff --stat <handover commit>` and the line and method counts of `voice_runtime/brain.py`.
+
+**Out of scope.**
+- The completed-flow close, its follow-up and `closingFollowups`. The length of the grace. The vocabulary of `closing_reaction`. The decision engine and its prompt.
+- A deadline for the hang-up after the commit (the two production calls of 2026-12-03 are a separate finding).
+- The defect of today's dispatch named in "Step 6a5: review, round 2".
+- Any deploy. LOCAL only until the review approves.
+
+**What the owner can test after L17 on DEMO** (after the review, a push and a restart on the owner's word).
+1. Stay silent through the three "can you hear me" prompts. When the bot says it will connect later, say "haan, main sun raha hoon". Expected: the bot does not hang up and asks its last question again.
+2. In the middle of a call say "phone rakh dijiye". While the bot says goodbye, say "ek minute, ek baat aur". Expected: the bot stays on the line and the call goes on from where it was.
+3. Say "phone rakh dijiye", then only "theek hai" or "bye". Expected: the call ends.
+4. Say "mujhe dobara call mat karna". While the bot confirms, ask "aapko mera number kahan se mila?". Expected: one short answer, no offer, and the call ends. The call record shows do not call.
+5. Let a call finish normally and say nothing. Expected: it ends as before, about one second after the goodbye.
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
@@ -5710,4 +5823,52 @@ The shared writing sites for those routes are `_record_bot_text` (11533 → urge
 **Rule from the owner, 2026-12-14, for this and every later step.** "Do not assume that existing behavior is correct simply because it is existing behavior. Regression testing should preserve correct behavior, not existing defects." A test that asserts "equal to legacy" at a place where legacy is known or suspected to be wrong must say so, and must name the step that will change it.
 
 **For the record: a defect of today's dispatch, not fixed in this step.** Required change 2 describes it. It needs a full second turn to close while the first dispatch is still awaiting identifier recovery, a clarify merge or a language switch. How often that happens on real calls is not measured. The enforce path does not have it. It is not part of L17.
+
+
+### Step 6a5: report, round 3 (Codex)
+
+**Handover** `fa460c4a` on `turn-ownership-audio-quality`. The implementation work in this round is confined to `tests/unit/test_turn_enforce.py`.
+
+| Review item | Change and evidence |
+| --- | --- |
+| 1. Capture isolation | Each observed brain has its own linked SDK receivers. The two-call test has independent receivers on both calls. The fence test injects a foreign processor's synthetic `ErrorFrame` during the pending handoff, including in `[start-generated]`. It stays out of the brain's trace. No test in the module patches `FrameProcessor.push_frame` on the class. |
+| 2. Second close after the join | The test holds A inside identifier recovery after the join, delivers a physical start and final B, and awaits the second close while the first is still held. With either child lifetime, enforce hands off exactly one reply for A+B in spoken order and drains the buffer. The same script records legacy's answers, cancellations and pending segments as pytest properties. With an immediate child, legacy answered B then A. With a running child, it cancelled B and answered only A. The test's correctness assertion applies to enforce. The legacy race has no assigned repair step. |
+| 3. Task restoration | After acceptance, clearing and restoring the generation slot preserves the original ticket object and its revoked state. The restored producer ends cancelled and delivers zero frames. |
+| 4. Cancellation during cleanup | A producer catches the fence's `CancelledError` and suspends in `finally`. The frame handler receives the start while that task is still alive. It finishes the cancellation and records exactly one `generation_cancelled` with reason `barge_in`. |
+| 5. Fixed-reply entry check | A revoked fixed reply leaves the guardrail recorder untouched. The identical phrase on a fresh grant records one output-stage `guardrail_blocked_turn` with `fixed_phrase=True`. Bypassing only the `_say` entry check lets `_spoken_form` record that event for the revoked reply before `_record_bot_text` can stop it. The override is needed. |
+| 6. Closing assertions | The comment at the final assertions of `test_start_at_terminal_delivery` identifies the current closing outcomes and the owner's Step L17. The paired execution continues to follow the base. |
+
+**Sensitivity checks.** A process-local pytest plugin applied one mutation per named case using `pytest.MonkeyPatch.context()`. The six controls failed at the intended assertions: class-wide frame capture admitted the foreign error, unconditional dispatch admission reversed A and B, dropping the retry lost B's answer, reissuing the restored ticket let output through, bypassing the discard in `cancel_task` produced two cancellation records, and bypassing the `_say` entry check recorded the guardrail event. The probes made no filesystem changes to the runtime.
+
+**Local verification**
+
+| Command or selection | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_turn_enforce.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py --tb=line` | 98 passed, including all 40 Step 5d replay comparisons. |
+| `env/bin/python -m pytest -q tests/unit/test_turn_enforce.py -k second_close_after_join -o junit_family=xunit1 --junitxml=<temporary-file>` | 2 passed. The recorded properties confirmed the legacy ordering and cancellation above. The buffer was empty in both legacy cases. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | All eight matched byte for byte. |
+| `env/bin/python -m pytest -q -m 'not timing' "${suites[@]}" tests/golden tests/unit/test_pending_ask.py tests/unit/test_core_purity.py tests/unit/test_core_ratchet.py --tb=no` | 5,601 passed, 122 deselected. The unit file selection included the enforce tests and the existing direct and helper-based tests of the brain and turn processor. The fast check and the previously failing start/generated case passed in this run. |
+| Same file selection with `-m timing`, run separately | 122 passed, 5,601 deselected. |
+| `sha256sum voice_runtime/turn_enforce.py tests/turn_enforce_builder.py`, `git diff --check`, `git diff --exit-code fa460c4a -- voice_runtime shared backend tests` and `git diff --cached --exit-code` | Runtime and builder hashes match round entry. The tracked runtime and tests match handover. The index is clean. |
+
+**READY FOR REVIEW.**
+
+### Step 6a5: review, round 3 (Claude)
+
+**APPROVED.** Code commit `1d410698`.
+
+| Check | Result |
+| --- | --- |
+| The six required changes of round 2 | Done. `voice_runtime/turn_enforce.py` and the builder are byte for byte those of round 2 |
+| The five mutations that round 2 did not catch (no entry check at `_say`, no `discard` in `cancel_task`, a new ticket for a restored task, every dispatch admitted, no run after a refused close) | All five caught, each by the new test written for it. Four mutations that were caught before are still caught |
+| No test replaces `FrameProcessor.push_frame` on the class | Confirmed |
+| Eight golden `--check` runs | All match |
+| `tests/unit` and `tests/golden`, not timing | 11,996 passed |
+| `tests/unit` and `tests/golden`, timing | 194 passed |
+| `tests/integration` | 1,078 passed, 11 failed, all in the list of failures the tree had before this step |
+
+**Carried forward.**
+- The defect of today's dispatch (a second close while the first dispatch is held after its join) is recorded by `test_second_close_after_join_preserves_spoken_order` as a property of the base, not as a target. It has no step yet.
+- The last assertions of `test_start_at_terminal_delivery` state today's closing rule. Step L17 changes them.
+- Next for 6a is 6a6, after Step L17 (the owner's order of 2026-12-14).
 
