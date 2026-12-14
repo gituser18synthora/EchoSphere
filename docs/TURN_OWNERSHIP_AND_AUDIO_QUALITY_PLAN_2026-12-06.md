@@ -6174,3 +6174,35 @@ In each of the three lookup races, the explicit hang-up cancels the old producer
 4. Say "do not call me again". While the bot confirms, ask "who gave you my number?". The bot must give one short answer, make no offer, and end the call. The conversation must show the do-not-call disposition.
 5. Let a call reach its normal goodbye and hang up yourself in the middle of it. The conversation must still show its outcome.
 
+### Step 6a6: measurement before the text (Claude, 2026-12-14)
+
+**Not a step text yet.** Before writing Step 6a6 I measured what its decision owner would decide differently from legacy. The result changes what 6a6 should be, and that choice is the owner's.
+
+**Measured on DEMO, read-only, from the shadow summaries stored with each call** (mode `local_legacy_sarvam`, numbers only).
+
+| Since | Calls | Interruption decisions | Candidate differs | Turn-end decisions | Candidate differs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2026-12-07 | 353 | 716 | 6 | 2,558 | 0 with a longer wait, 1 earlier (the hard cap) |
+| 2026-12-08 (amended rule S and L1/L2 live) | 310 | 546 | 0 | 2,111 | 0 |
+
+- All 6 differences are from 2026-12-07, before the amendment. One of them is the lone contact check that led to the amendment.
+- Since 2026-12-08: 241 legacy accepts, every one followed by the candidate; 305 continues, every one agreed; no legacy accept overruled; no candidate-only accept.
+- The extra end-of-turn pause was 0 ms on every turn end. The cadence it needs was unknown on 2,133 of 2,558.
+- Recovery: 33 decisions, 30 agree, 3 unknown. One is a missing final on a cut reply, where the candidate would re-ask instead of replaying the whole reply.
+- Observer errors: 0. Decisions dropped: 0.
+
+**Checked in the code.**
+- In the default profile rule S adds no acceptance to legacy since L2. Legacy's short-final rule accepts on the same class (stop or answer), the same 2 s speech lookback and an audible reply.
+- An overruled legacy accept needs a final that the brain's context calls a contact check while the arbiter's own word list does not. I searched every phrase of up to three words of the contact vocabulary: none exists. Legacy holds these itself.
+- The veto slot has no producer on any real channel (§3.2 says so).
+- So in this mode every branch of a start adapter beyond "follow L" is unreachable on a real call. It could be exercised only by fixtures.
+
+**What this means.** For starts, the decision owner of §3.1 already exists in effect: the legacy strategy decides, and the 6a5 processor revokes the reply at the accepted start. A new adapter would add code that no call can reach.
+
+**My recommendation.**
+1. **6a6 becomes small:** no start adapter. Record the equivalence as tests (the candidate equals L on the clips and on clock fixtures), and build nothing for the veto until a calibrated source exists.
+2. **The end-of-turn deadline** (one deadline, one dispatch) moves into the step that adds the entry checks at the timers (6a7), because that is where its races are. Its extra pause stays as specified and is 0 on today's evidence.
+3. **The one difference a caller would meet is in recovery** (6a9): after a cut with no final, re-ask the pending question instead of replaying the whole reply. If the owner wants that on real calls, it can be a live step of its own, as L1 to L17 were. It does not need enforcement.
+
+**Owner's decision needed:** finish 6a as recommended above, or build 6a6 to 6a9 exactly as the design note lists them. Enforcement stays off for every real call either way.
+
