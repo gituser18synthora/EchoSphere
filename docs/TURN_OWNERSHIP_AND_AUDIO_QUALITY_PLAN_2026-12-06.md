@@ -372,7 +372,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
-| L16 | TODO | — | — |
+| L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -5375,3 +5375,46 @@ Eight calls on `bot_e0f3fa505ed9` between 12:43 and 13:13 IST. The study is read
 - To go back: save the version 14 content again as a new version and publish a new release.
 
 **What the owner can test on the Jio bot (DEMO).** At the question about the reason for the delay say only "nahin". The bot should ask when the payment will be made, on every call.
+
+### Step L16: report (Codex)
+
+**READY FOR REVIEW** against handover `d968a52a` on `turn-ownership-audio-quality`.
+
+- **Routing and regression tests.** In `shared/orchestration/workflow_engine.py`, an intent hub handles a reaction first. For a plain yes or no it then takes the first authored option with the matching signal. If the decision named a different valid option, the audit records the node and both option IDs in `option_overruled_by_plain_answer`. When the hub has no matching signal, the existing named-option rule applies.
+- **Coverage.** Appended 20 synthetic cases to `tests/unit/test_answer_options_engine.py`. They check conflicting, agreeing, absent and invalid option IDs, the first of two matching signals, longer answers, question marks with and without `notOnQuestion`, agreement words with and without `answerAgreementWords`, options without signals, and reactions. The original test file is a byte-identical prefix of the result.
+- **Documentation.** This plan contains the §6 board update and the local verification results below.
+
+| Command | Result |
+| --- | --- |
+| Before the engine change, `env/bin/python -m pytest -q tests/unit/test_answer_options_engine.py -k overrules_a_conflicting_option --tb=line` | All four new conflict cases reproduced the bug. Each took the model's option. |
+| `grep -rlE --include='test_*.py' 'answerOptions\|answer_option\|option_override\|option_signal' tests`, then `env/bin/python -m pytest -q` on all eight returned files, including `test_answer_options_engine.py`, plus `tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py` | 631 passed. One Pipecat deprecation warning. |
+| `env/bin/python -m pytest -q tests/golden --tb=short` | 2,685 passed. One Pipecat deprecation warning. |
+| `env/bin/python -m tests.golden.<suite>.record --check` for `brain`, `assembly`, `reply` and `dialog`, each under `env -u TURN_POLICY` and `env TURN_POLICY=shadow` | All eight checks matched the existing recordings byte for byte. |
+| `git diff --stat d968a52a`, `git diff --check d968a52a`, `git diff --exit-code d968a52a -- tests/golden voice_runtime`, `git diff --cached --exit-code` | The diff covers the engine, its test file and this plan. The whitespace, golden/runtime-directory and index checks passed. |
+
+Validation used the local workflow graph and scripted decisions. Live-call behavior with the candidate Jio flow remains unverified.
+
+### Step L16: review (Claude)
+
+**APPROVED.** Code commit `f2a95d2b`.
+
+**What I checked.**
+- **The diff.** `shared/orchestration/workflow_engine.py` only, in the intent-node block: `plain_option` is looked up once, and the chain is reaction, plain answer, the decision's option. The old `elif polarity` branch is gone. The two comments were rewritten. Nothing else in the file moved.
+- **Mutation of the code against Codex's tests.** I broke the change in 14 ways in a copy of the tree. 13 were caught: the old order, any-signal lookup, yes and no swapped, no audit entry, an entry when the same option was named, an entry for an unknown or missing id, the named option ignored when no option carries the signal, the last matching option instead of the first, agreement words at every question, a question mark that no longer blocks the plain answer, swapped audit fields, a missing node in the entry, and the wrong branch name.
+- **The one that was not caught** puts the plain answer before the reaction. It changes nothing: across 35 replies with and without agreement words, none is both a reaction and a plain yes or no, so no test can tell the two orders apart.
+- **The real path.** 40 replays of a plain yes or no through the real brain and the real decision model, on the scratch candidate flow with Codex's code: 40 took the right branch. The model named the yes option for a "no" three times and was overruled each time.
+
+**Full check on the final tree (Claude, 2026-12-14).**
+
+| Check | Result |
+| --- | --- |
+| Eight golden `--check` runs (four suites, legacy and shadow) | All identical |
+| `tests/unit tests/golden -m "not timing"` | 11,902 passed, 4 skipped, 1 failed |
+| `tests/unit tests/golden -m timing` | 194 passed |
+| `tests/integration -m "not timing"` | 1,078 passed, 26 skipped, 11 failed, all 11 on the list of earlier runs |
+
+The one unit failure is `test_pickup_greeting_pipeline.py::test_opening_hello_through_real_audio_queues[streaming-complete-browser]`, a `CancelledError` in a test that runs real audio queues. It does not touch the workflow engine. The 40 replays ran on the same machine at that moment. The file then passed three times in a row (18 tests).
+
+**What the owner can test after L16.** Nothing new by voice. The only live flow with `answerOptions` is the Haier flow, and its bot answers a plain yes or no before the decision is asked, so its calls do not change. The step matters for a flow with `answerOptions` on a bot without that setting.
+
+**Stopped by the owner, 2026-12-14.** The Jio candidate flow with `answerOptions` is not applied and is not pursued. The Jio bot stays on flow version 15.
