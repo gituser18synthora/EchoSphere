@@ -5446,4 +5446,4 @@ The owner agreed on 2026-12-14 to a step that limits how often a reply in prepar
 - **A limit would talk into real speech.** About six of ten restarts beyond the limit carry three or more new words. The bot would speak over them, the caller's speech would then cut that reply, and the turn would be prepared again.
 - **What a limit could save** is the run in which the caller was silent for 3 s or more and still heard nothing: 2.5 % of the runs on DEMO.
 
-**Decision.** Not built. No step text and nothing handed to Codex. The lever for these runs is the time a reply takes after the caller stops (median 1.9 s), which is the decision call, and that is outside this step.
+**Decision.** Not built. The owner confirmed on 2026-12-14: no restart limit for now. No step text and nothing handed to Codex. The lever for these runs is the time a reply takes after the caller stops (median 1.9 s), which is the decision call, and that is outside this step.
