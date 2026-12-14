@@ -375,7 +375,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
-| L17 | TODO (one closing lifecycle; the owner's decision of 2026-12-14; before 6a6) | — | — |
+| L17 | TODO (unblocked: see "Step L17: unblock" after the report; the owner's decision of 2026-12-14; before 6a6) | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2354,7 +2354,7 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 
 ### Step L17: text
 
-**Purpose.** One closing lifecycle. Every goodbye the bot speaks stays open to the caller until the goodbye has played and a short grace has passed. Only then is the call latched and the hang-up sent. Today that holds for a completed flow only. Five other closes latch the call before the goodbye is spoken, and from that moment every caller sound and word is dropped.
+**Purpose.** One closing lifecycle. Every goodbye the bot speaks stays open to the caller until the goodbye has played and a short grace has passed. Only then is the call latched and the hang-up sent. Today that holds for a completed flow only. Five other closes latch the call before the goodbye has played (three before it is spoken, two right after it is queued), and from that moment every caller sound and word is dropped.
 
 **Owner's decision, 2026-12-14.**
 - "For no-response closing, any genuine caller speech should resume the conversation."
@@ -5871,4 +5871,45 @@ The shared writing sites for those routes are `_record_bot_text` (11533 → urge
 - The defect of today's dispatch (a second close while the first dispatch is held after its join) is recorded by `test_second_close_after_join_preserves_spoken_order` as a property of the base, not as a target. It has no step yet.
 - The last assertions of `test_start_at_terminal_delivery` state today's closing rule. Step L17 changes them.
 - Next for 6a is 6a6, after Step L17 (the owner's order of 2026-12-14).
+
+### Step L17: report (Codex)
+
+**BLOCKED at handover `2585154c`.** Do items 2 and 3 cannot both be met with the current test-edit list. Item 2 requires the caller to remain connected until the goodbye's played fence and grace. Existing tests outside item 3 assert the latch, worker end, or other commit-only effects without ever delivering that fence.
+
+**Reproduction.** On the unmodified runtime, `tests/unit/test_brain_silence_policy.py::TestSilenceLadder::test_final_retry_ends_the_call` drives the real ladder to its last expiry. Its `push_frame` stub at line 74 only appends the frame. At lines 159–165 the test requires `_closing is True`, one `EndWorkerFrame(reason="no_response")`, the `call_control` record and the no-response disposition. Under L17 the call must still be pending at that point. Waiting longer in this fixture cannot supply a played frame.
+
+**Additional test contracts verified at handover** (paths relative to `tests/unit/`).
+
+| File and test | Expectation before any played acknowledgement |
+| --- | --- |
+| `test_brain_silence_policy.py` · `TestSilenceLadder.test_final_retry_ends_the_call` | The final no-response expiry latches and ends the call and commits its records. |
+| `test_brain_turn_taking.py` · `TestSegmentsHeldDuringBotAudio.test_hangup_during_bot_audio_is_still_immediate` · `TestHangup.test_hindi_hangup_interrupts_acks_and_ends_worker` · `test_hinglish_and_english_phrases_hang_up` · `test_hangup_cancels_in_flight_reply` · `test_second_hangup_request_is_idempotent` · `test_router_detected_english_hangup_uses_same_flow` (last four also in `TestHangup`) | Each requires a worker end. Several also require an immediate latch. The Hindi hang-up case requires the committed `call_control` record. The clear, one spoken acknowledgement and cancellation of an in-flight reply can still be checked at begin. |
+| `test_brain_turn_taking.py` · `TestHangup.test_no_response_after_hangup_started` · `TestHangup.test_hangup_drops_pending_transfer_controls` | The former expects a post-hangup transcript-drop record. The latter expects pending controls already cleared. L17 keeps the line open to Rule A and moves the clear to commit. |
+| `test_flow_do_not_call_closing.py` · `test_a_flow_without_such_a_closing_keeps_the_platform_acknowledgement` | Line 75 requires both the DNC disposition and the latch immediately. The disposition belongs at begin and the latch belongs at commit. |
+| `test_brain_collection_policy.py` · `TestTerminalStates.test_wrong_party_closes_with_disposition` · `TestTerminalStates.test_callback_with_time_closes` | Lines 320–322 and 330–331 expect the worker end and disposition after the turn. The wrong-party case also expects `call_completed_by_policy`. |
+| `test_recovery_flow.py` · `TestBrainPaymentVerification.test_reference_turn_runs_verification_tool` | Lines 393 and 400 expect the latch and the policy-completion record following verification. |
+
+**Validation.** Ran the 13 pytest nodes above using `env/bin/python` and `pytest.main(['-q', '--tb=no', ...])`. A read-only `sys.setprofile` hook counted entries to `ConversationBrain._on_workflow_closing_played` and constructions of `EndWorkerFrame` during each case. All 13 passed on handover: zero played-handler entries across the cases, 17 end frames constructed (five in the five-phrase case, one in each other case). These are baseline results. No candidate or integration suite was run.
+
+**One wording correction.** The purpose paragraph says all five paths latch before speaking. At handover the policy and decision closes already receive a queued goodbye (`voice_runtime/brain.py:6208` and `:6678`), as the five-closes table says. Their current terminal effect still precedes playback acknowledgement.
+
+**Unblock needed.** Expand item 3 to authorize the pending-versus-committed assertion changes in these tests. Preserve immediate checks for the DNC record, policy restrictions, cancellation of old output and a single goodbye. Drive the existing played fence and grace before checking terminal effects.
+
+**Scope.** Only the L17 board row and this report changed. `voice_runtime/brain.py` remains at 11,763 lines and 267 direct `ConversationBrain` methods, measured by line count and AST using the ratchet's definitions. The runtime, tests and ratchet baseline match handover.
+
+### Step L17: unblock (Claude)
+
+**The stop was right.** The 13 tests of the report pin the rule the owner has decided to change: the call is latched and ended before the goodbye has played. They are tests of today's behaviour, not of wanted behaviour. "Do" item 3 is extended.
+
+**Item 3, extended.**
+- **The 13 tests of the report** may change, each in one way only: split what it asserts.
+  - **At the begin, kept as today:** the old output is stopped (the clear, the cancelled reply), exactly one goodbye is spoken, the caller's turn record, and for do not call the disposition, `_dnc`, the call state and the `call_control` record.
+  - **After the played fence and the grace:** `_closing`, the `EndWorkerFrame` with its reason, `call_control` for a hang-up request and for no response, `call_completed_by_policy`, the policy disposition, cleared pending controls.
+  - Between the two the test asserts that nothing is latched: `_closing` is False and no `EndWorkerFrame` exists.
+- **`TestHangup.test_no_response_after_hangup_started`** (a transcript after a hang-up request): keep it as a test of the committed state (after the played fence the final is dropped and recorded). The pending state is covered by the new file.
+- **`TestHangup.test_second_hangup_request_is_idempotent`:** one goodbye and one `EndWorkerFrame` still hold. The second request arrives while the first goodbye plays uncut, so no second goodbye (Rule A, step 2).
+- **Any further existing test** that fails only because it asserts the latch, the worker end or an outcome record before the played fence may be changed in the same way. Every changed test is listed in the report with the old and the new expectation. A test that fails for any other reason is not changed: BLOCKED, with its name.
+- A shared helper that delivers the played fence and waits for the commit may be added to a test helper module. It must wait on the closing task, not on a sleep.
+
+**Everything else in "Step L17: text" stands.**
 
