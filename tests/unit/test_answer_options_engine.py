@@ -302,3 +302,103 @@ async def test_what_a_flow_declares_can_be_read_before_its_first_turn(monkeypatc
 
     monkeypatch.setattr(we, "load_workflow_definition", broken)
     assert await engine.flow_declarations(tenant_id="t", bot_id="b", workflow_name="wf") == {}
+
+
+def overruled_options(result):
+    return [entry for entry in result["audit"] if entry.get("action") == "option_overruled_by_plain_answer"]
+
+
+@pytest.mark.parametrize(("text", "requested", "taken"), [
+    ("No, sir.", "yes", "no"),
+    ("हाँ मैडम।", "no", "yes"),
+    ("Yes, sir.", "later", "yes"),
+    ("नहीं सर।", "later", "no"),
+])
+def test_plain_answer_overrules_a_conflicting_option(graph, text, requested, taken):
+    result = turn(graph, text, option=requested, judged=True)
+    assert result["answered_option"] == outcome(result) == taken
+    assert f"m_{taken}" in result["trace"]
+    assert overruled_options(result) == [
+        {"action": "option_overruled_by_plain_answer", "node": "hub", "option": requested, "taken": taken}]
+
+
+@pytest.mark.parametrize(("text", "requested", "taken"), [
+    ("जी हाँ।", "yes", "yes"),
+    ("No, madam.", "no", "no"),
+    ("Yes.", None, "yes"),
+    ("नहीं जी।", None, "no"),
+    ("No.", "missing", "no"),
+])
+def test_plain_answer_without_a_conflict_records_only_the_signal_branch(graph, text, requested, taken):
+    result = turn(graph, text, option=requested, judged=True)
+    assert result["answered_option"] == outcome(result) == taken
+    branch, = [entry for entry in result["audit"] if entry.get("action") == "intent_branch"]
+    assert branch["matched"] == "option_signal"
+    assert not overruled_options(result)
+
+
+@pytest.mark.parametrize("text", ["Yes to a visit next Thursday.", "नहीं, आज समय कम है, कल आइए।"])
+def test_polarity_word_in_a_sentence_keeps_the_named_option(graph, text):
+    result = turn(graph, text, option="later", judged=True)
+    assert result["answered_option"] == outcome(result) == "later"
+    assert not overruled_options(result)
+
+
+def graph_with_options(options):
+    spec = definition()
+    hub = next(node for node in spec["nodes"] if node["id"] == "hub")
+    hub["config"]["answerOptions"] = options
+    return build_definition_graph(spec, MemorySaver())
+
+
+def test_plain_answer_uses_the_first_authored_option_with_the_signal():
+    first = {"id": "book", "meaning": "Book the appointment", "to": "m_later", "signal": "affirm"}
+    graph = graph_with_options([first, *OPTIONS])
+    result = turn(graph, "Yes, madam.", option="yes", judged=True)
+    assert result["answered_option"] == "book" and outcome(result) == "later"
+    assert overruled_options(result) == [
+        {"action": "option_overruled_by_plain_answer", "node": "hub", "option": "yes", "taken": "book"}]
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+def test_question_mark_preserves_the_named_options_question_guard(guarded):
+    later = dict(OPTIONS[2], notOnQuestion=guarded)
+    graph = graph_with_options([*OPTIONS[:2], later])
+    result = turn(graph, "No, sir?", signal="question", option="later", judged=True)
+    if guarded:
+        assert result["answered_option"] is None and outcome(result) is None
+        assert result["awaiting"] == "hub" and result["off_script"]
+    else:
+        assert result["answered_option"] == outcome(result) == "later"
+    assert not overruled_options(result)
+
+
+@pytest.mark.parametrize("proposal", [False, True])
+def test_agreement_word_competes_with_a_named_option_only_on_a_proposal(proposal):
+    graph = build_definition_graph(definition(proposal=proposal), MemorySaver())
+    result = turn(graph, "ठीक है सर।", option="later", judged=True)
+    if proposal:
+        assert result["answered_option"] == outcome(result) == "yes"
+        assert overruled_options(result) == [
+            {"action": "option_overruled_by_plain_answer", "node": "hub", "option": "later", "taken": "yes"}]
+    else:
+        assert result["answered_option"] == outcome(result) == "later"
+        assert not overruled_options(result)
+
+
+@pytest.mark.parametrize("text", ["हाँ सर।", "No, sir."])
+def test_plain_answer_keeps_the_named_option_without_authored_signals(text):
+    graph = graph_with_options([{k: v for k, v in option.items() if k != "signal"} for option in OPTIONS])
+    result = turn(graph, text, option="later", judged=True)
+    assert result["answered_option"] == outcome(result) == "later"
+    assert not overruled_options(result)
+
+
+@pytest.mark.parametrize(("text", "reaction"), [("Hello, sir.", "attention"), ("Thank you, madam.", "thanks")])
+def test_a_named_option_cannot_route_a_reaction(graph, text, reaction):
+    result = turn(graph, text, option="yes", judged=True)
+    assert result["answered_option"] is None and outcome(result) is None
+    assert result["awaiting"] == "hub" and result["reply"] == QUESTION
+    assert any(entry.get("action") == "reaction_not_answer" and entry["reaction"] == reaction
+               for entry in result["audit"])
+    assert not overruled_options(result)

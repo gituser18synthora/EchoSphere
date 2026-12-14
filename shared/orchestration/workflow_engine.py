@@ -347,12 +347,10 @@ def _awaiting_edge_signals(definition: dict | None, node: dict | None) -> list[s
 #         {"id": "later", "meaning": "wants it at a later date", "to": "n_when"}
 #     ]
 #
-# The decision model reads the whole reply against those meanings and returns
-# one id (``option_override``); the hub then goes to that option's ``to``
-# node. A plain yes / no — every word a yes/no, courtesy or filler word — is
-# resolved without the model through the option's ``signal``. The authored
-# labels and captures stay as the fallback for a turn the model did not judge;
-# a bare yes/no word buried in a longer sentence never decides on such a hub.
+# The engine routes a plain yes or no to the first option with the matching
+# ``signal``, with or without a decision. For other answers the decision model
+# can name the option by meaning (``option_override``). Authored labels and
+# captures stay as the fallback for a turn the model did not judge.
 _OPTION_SIGNALS = {"affirm": "yes", "refusal": "no"}
 _MAX_OPTION_MEANING_CHARS = 200
 # Reactions ("hello", "thank you") a hub with ``answerOptions`` answers by
@@ -1693,12 +1691,9 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 if _node_config(node).get("alsoCapture"):
                     _apply_also_capture(node, text, slots, audit, awaiting)
                     captured_here = True
-                # A hub with answerOptions reads the MEANING of the reply
-                # first: the option the decision chose, else the option a
-                # plain yes / no stands for. Its labels and captures only
-                # decide a turn neither of those could place — and never on a
-                # bare yes/no word inside a longer sentence ("ये सही करके
-                # नहीं दे रहे" is not a no to "do you need service?").
+                # At an answerOptions hub, check for a reaction, then a plain
+                # answer with an authored signal, then the decision's option.
+                # A yes/no word inside a longer sentence cannot decide it alone.
                 options = options_from.get(awaiting) or {}
                 option_pick = None
                 reaction_reply = ""
@@ -1717,6 +1712,11 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     )
                     reaction = ("attention" if attention_only(text)
                                 else "thanks" if thanks_only(text) else "")
+                    plain_option = None
+                    if polarity is not None:
+                        plain_option = next(
+                            (option for option in options.values()
+                             if _OPTION_SIGNALS.get(option["signal"]) == polarity), None)
                     if reaction:
                         # "hello", "hmm", "haan boliye", "thank you": the
                         # caller reacted, they did not answer. The question is
@@ -1732,17 +1732,16 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         else:
                             chosen, why = None, "reaction"
                             reaction_reply = _reask_text(node, lang)
+                    elif plain_option is not None:
+                        option_pick, why = plain_option, "option_signal"
+                        if requested in options and requested != plain_option["id"]:
+                            audit.append({"action": "option_overruled_by_plain_answer", "node": awaiting,
+                                          "option": requested, "taken": plain_option["id"]})
                     elif requested in options and not (
                         options[requested]["not_on_question"]
                         and ("?" in text or looks_like_question(text))
                     ):
                         option_pick, why = options[requested], "option"
-                    elif polarity is not None:
-                        wanted = "affirm" if polarity == "yes" else "refusal"
-                        option_pick = next(
-                            (o for o in options.values() if o["signal"] == wanted), None)
-                        if option_pick is not None:
-                            why = "option_signal"
                     if (not reaction and option_pick is None
                             and state.get("option_judged") is True
                             and (signal in ("question", "clarify", "hold", "complaint")
