@@ -29,6 +29,7 @@ reply) and asserts the refactor's guarantees:
 import asyncio
 import json
 
+from tests.closing_playback import finish_playback
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.goal_engine import _WARMUP_MAX_TOKENS
 from shared.runtime_context import build_runtime_context
@@ -167,6 +168,7 @@ class TestIdentityDecisions:
         # account facts in the closing instruction.
         assert not brain._policy.verified
         assert brain._policy.wrong_party
+        await finish_playback(brain)
         assert brain._closing
         assert brain._policy.evaluate_completion() == (True, "wrong_person_closed")
         assert "4,850" not in brain._policy.turn_instruction()

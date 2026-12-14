@@ -12,6 +12,7 @@ from pipecat.frames.frames import TextFrame
 
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind
+from tests.closing_playback import finish_playback
 from tests.unit.test_brain_workflow_routing import _LLMStub, _WorkflowStub, consumed_result, make_brain
 from tests.unit.test_workflow_closing import cleanup, endings, played, short_close_grace  # noqa: F401
 
@@ -72,6 +73,8 @@ async def test_a_flow_without_such_a_closing_keeps_the_platform_acknowledgement(
         await brain._handle_turn(REQUEST)
         assert len(workflow.calls) == calls           # the flow was not run for it
         assert canned("dnc_ack", "hi-IN") in spoken(brain)
+        assert brain._recorder.disposition == "do_not_call" and brain._dnc
+        await finish_playback(brain)
         assert brain._recorder.disposition == "do_not_call" and brain._closing
     finally:
         await cleanup(brain)

@@ -78,7 +78,8 @@ def turn_pair():
     add("cleanup_provider_tuples", peer(0, "preload_tasks"), peer(10, "cleanup"))
     add("announcement_from_two_finals", START, final(1, "Call is now being"),
         final(15, "recorded"), frame(22, "stop"), state={"_interrupted_reply": "Please confirm."})
-    add("hangup_during_bot_audio", BOT, final(10, "फोन काट दो"), final(30, "फिर से बोलिए"))
+    add("hangup_during_bot_audio", BOT, final(10, "फोन काट दो"), final(30, "फिर से बोलिए"),
+        frame(1000, "bot_stop"), frame(1010, "closing_played", token=1), end=2000)
     add("negated_hangup", final(0, "फोन मत काटो मुझे आपसे बात करनी है"))
 
 

@@ -15,6 +15,7 @@ execution, persistence, structured timing).
 
 import pytest
 
+from tests.closing_playback import finish_playback
 from voice_runtime.call_policy import (
     AWAITING_IDENTITY_CONFIRMATION,
     AWAITING_TRANSACTION_REFERENCE,
@@ -390,6 +391,8 @@ class TestBrainPaymentVerification:
         assert verify_calls[-1]["args"]["transaction_reference"] == "123456789012"
         # …the outcome was spoken scripted, and the call closed approved.
         assert "पुष्टि हो चुकी है" in bot_replies(brain)[-1]
+        assert "call_completed_by_policy" not in brain._recorder.event_kinds()
+        await finish_playback(brain)
         assert brain._closing
         events = dict()
         for kind, data in brain._recorder.events:

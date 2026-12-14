@@ -31,6 +31,7 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.phrases import canned
+from tests.closing_playback import finish_playback
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.pipeline import (
     TURN_DETECTION_DEFAULTS,
@@ -293,6 +294,9 @@ class TestSegmentsHeldDuringBotAudio:
         await brain.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         await brain.process_frame(transcript("फोन काट दो"), FrameDirection.DOWNSTREAM)
         await settle()
+        assert any(isinstance(f, InterruptionFrame) for f in brain._pushed)
+        await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+        await finish_playback(brain)
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
 
 
@@ -311,6 +315,9 @@ class TestHangup:
         await self.hangup_via(brain, "फोन कट करो")
 
         assert handled == []  # never reaches workflow/LLM
+        assert self.spoken(brain) == [canned("hangup_ack", "hi-IN")]
+        assert "call_control" not in brain._recorder.event_kinds()
+        await finish_playback(brain)
         assert brain._closing is True
         pushed = brain._pushed
         interrupt_at = next(i for i, f in enumerate(pushed)
@@ -336,6 +343,8 @@ class TestHangup:
             brain = make_brain()
             handled, _ = stub_turn_handler(brain)
             await self.hangup_via(brain, phrase)
+            assert len(self.spoken(brain)) == 1, phrase
+            await finish_playback(brain)
             assert brain._closing, phrase
             assert handled == [], phrase
             assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed), phrase
@@ -356,12 +365,14 @@ class TestHangup:
         generation = brain._generation
         await self.hangup_via(brain, "अब फोन रख दो")
         assert generation.cancelled()
+        await finish_playback(brain)
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
 
     async def test_no_response_after_hangup_started(self):
         brain = make_brain()
         handled, _ = stub_turn_handler(brain)
         await self.hangup_via(brain, "फोन कट करो")
+        await finish_playback(brain)
         frames_after = len(brain._pushed)
 
         # Later STT events, barge-ins and turn boundaries must all be inert.
@@ -380,6 +391,8 @@ class TestHangup:
         stub_turn_handler(brain)
         await self.hangup_via(brain, "फोन कट करो")
         await self.hangup_via(brain, "call band karo")
+        assert self.spoken(brain) == [canned("hangup_ack", "hi-IN")]
+        await finish_playback(brain)
         assert sum(isinstance(f, EndWorkerFrame) for f in brain._pushed) == 1
 
     async def test_router_detected_english_hangup_uses_same_flow(self):
@@ -389,6 +402,7 @@ class TestHangup:
         await brain.process_frame(transcript("hang up", "en-IN"), FrameDirection.DOWNSTREAM)
         for _ in range(20):
             await asyncio.sleep(0)
+        await finish_playback(brain)
         assert brain._closing is True
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert canned("hangup_ack", "en-IN") in self.spoken(brain)
@@ -398,6 +412,8 @@ class TestHangup:
         stub_turn_handler(brain)
         brain._queue_control({"type": "telephony_control", "event": "transfer"})
         await self.hangup_via(brain, "फोन कट करो")
+        assert len(brain._pending_controls) == 1
+        await finish_playback(brain)
         assert brain._pending_controls == []
         assert not any(n.get("event") == "transfer" for n in brain._notified)
 

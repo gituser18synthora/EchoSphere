@@ -14,6 +14,7 @@ from pipecat.frames.frames import EndWorkerFrame, TranscriptionFrame
 from pipecat.processors.frame_processor import FrameDirection
 
 from shared.orchestration.decision_schema import ConversationDecision
+from tests.closing_playback import finish_playback
 from tests.unit.test_brain_workflow_routing import (
     GRACE,
     _LLMStub,
@@ -74,6 +75,8 @@ async def test_opted_in_wrong_person_says_goodbye_then_ends_the_call():
     decide(brain, **WRONG_PERSON)
     await brain._handle_turn("Nahi, main Gaurav nahi hoon.")
 
+    assert "call_completed_by_decision" not in brain._recorder.event_kinds()
+    await finish_playback(brain)
     assert ended(brain)
     end = next(f for f in brain._pushed if isinstance(f, EndWorkerFrame))
     assert end.reason == "decision_end_call"
@@ -96,6 +99,8 @@ async def test_denied_wrong_person_still_says_goodbye_and_ends_the_call():
            reason="Caller is not the intended person.")
     await brain._handle_turn("मैं गौरव नहीं हूँ। था वो। Okay")
 
+    assert "call_completed_by_decision" not in brain._recorder.event_kinds()
+    await finish_playback(brain)
     assert ended(brain)
     assert ("call_completed_by_decision", {"reason": "end_call:wrong_person"}) in brain._recorder.events
     assert "# Ending the call" in llm.systems[-1]
@@ -171,6 +176,7 @@ async def test_speech_after_the_goodbye_gets_no_new_reply():
     brain, llm = survey_brain(opted_in())
     decide(brain, **WRONG_PERSON)
     await brain._handle_turn("Nahi, main Gaurav nahi hoon.")
+    await finish_playback(brain)
     replies = len(llm.systems)
 
     # 25-Sep live call: "Aa okay" after the goodbye restarted the survey.

@@ -21,6 +21,7 @@ from pipecat.processors.frame_processor import FrameDirection
 
 from shared.bot_config import ResolvedBotConfig
 from shared.customer_context import CustomerContextSnapshot
+from tests.closing_playback import finish_playback
 from voice_runtime.brain import ConversationBrain
 
 GRACE = 0.05
@@ -317,6 +318,8 @@ class TestTerminalStates:
         brain = make_brain(context=snapshot(), llm=llm)
         await brain._say("क्या मेरी बात Ramesh Kumar से हो रही है?")
         await turn(brain, "नहीं, मेरा नाम तो सुरेश है, galat number hai")
+        assert "call_completed_by_policy" not in brain._recorder.event_kinds()
+        await finish_playback(brain)
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert brain._recorder.disposition in ("identity_mismatch", "wrong_number")
         assert "call_completed_by_policy" in brain._recorder.event_kinds()
@@ -327,6 +330,8 @@ class TestTerminalStates:
         llm = _StreamingLLMStub()
         brain = make_brain(context=snapshot(), llm=llm, verified=True)
         await turn(brain, "main busy hoon, shaam ko call back karna")
+        assert "call_completed_by_policy" not in brain._recorder.event_kinds()
+        await finish_playback(brain)
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert brain._recorder.disposition == "callback_requested"
 

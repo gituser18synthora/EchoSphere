@@ -24,6 +24,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection
 
 from shared.bot_config import ResolvedBotConfig
+from tests.closing_playback import finish_playback
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.silence_policy import SilencePolicy
 
@@ -156,6 +157,10 @@ class TestSilenceLadder:
         await wait(0.12)
         await bot_speaks_and_stops(brain)
         await wait(0.12)                            # third expiry → close
+        assert len(spoken(brain)) == 3
+        assert not brain._recorder.disposition
+        assert "call_control" not in brain._recorder.event_kinds()
+        await finish_playback(brain)
         assert brain._closing is True
         assert any("बाद में connect" in t for t in spoken(brain))
         ends = [f for f in brain._pushed if isinstance(f, EndWorkerFrame)]

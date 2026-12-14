@@ -28,6 +28,7 @@ from pipecat.processors.frame_processor import FrameDirection
 
 import voice_runtime.brain as brain_module
 from shared.bot_config import ResolvedBotConfig
+from tests.closing_playback import finish_playback
 from tests.unit.test_background_speech_guard import FakeGate, level_events
 from tests.unit.test_brain_turn_taking import (
     GRACE,
@@ -224,7 +225,9 @@ class TestHeldMultiword:
         stub_turn_handler(brain)
         await brain.process_frame(BotStartedSpeakingFrame(), DOWN)
         await say(brain, gate, "फोन काट दो", during_bot=True)
-        assert brain._closing is True and brain._held_multiword == []
+        assert brain._held_multiword == []
+        await brain.process_frame(BotStoppedSpeakingFrame(), DOWN)
+        await finish_playback(brain)
 
     async def test_late_final_after_bot_stopped_but_captured_during_bot_audio_is_held(self):
         brain, gate, _ = make_brain()

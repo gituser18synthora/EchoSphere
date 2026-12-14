@@ -693,13 +693,12 @@ async def compare_script(script):
 @pytest.mark.parametrize("when", ["during_goodbye", "before_close"])
 async def test_start_at_terminal_delivery(close, when):
     owns_goodbye = close in ("hangup", "do_not_call")
-    control = WorkflowClosingFrame if close == "workflow" else frames.EndWorkerFrame
+    control = WorkflowClosingFrame
 
     async def script(case):
         brain = case.brain
         at_close, start_close = asyncio.Event(), asyncio.Event()
-        # Hangup and DNC speak after setting _closing. Decision and workflow
-        # queue their goodbye first, then send an end or a playback marker.
+        # Pause at the goodbye or at its ordered fence, before commit.
         case.pause_on = lambda frame: type(frame) is (
             frames.TextFrame if when == "during_goodbye" or owns_goodbye else control
         )
@@ -734,13 +733,10 @@ async def test_start_at_terminal_delivery(close, when):
         await case.observe("reply", child)
 
     base = await compare_script(script)
-    # These assertions pin today's closing rule. The owner scheduled its
-    # change in Step L17. The comparison above follows the base through L17.
-    assert base.has_frame(control) == (owns_goodbye or when == "before_close")
-    if owns_goodbye or (close in ("decision", "policy") and when == "before_close"):
-        assert ("reply", "returned", None) in base.trace.calls
-    else:
-        assert ("reply", "cancelled", None) in base.trace.calls
+    assert not base.has_frame(frames.EndWorkerFrame)
+    assert base.brain._pending_workflow_close is None and not base.brain._closing
+    assert base.has_frame(control) == (not owns_goodbye and when == "before_close")
+    assert ("reply", "returned" if owns_goodbye else "cancelled", None) in base.trace.calls
 
 
 @pytest.mark.parametrize("queued", [False, True])

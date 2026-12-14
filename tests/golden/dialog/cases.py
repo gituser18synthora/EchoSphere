@@ -63,7 +63,7 @@ def step(reply=DATE_ASK, done=False, **extra):
 
 
 def conversation(name, texts, *, decisions=None, replies=None, bot="plain", events=None,
-                 end=None, greeting=None, steps=(), **setup):
+                 end=None, greeting=None, steps=(), closing_token=None, **setup):
     """Successive caller finals, with a playout interval between turns."""
     if decisions is None:
         decisions = [ANSWER] * len(texts)
@@ -89,7 +89,11 @@ def conversation(name, texts, *, decisions=None, replies=None, bot="plain", even
         setup.setdefault("call_control_target", [(20, None)])
     setup["responses"] = [item if isinstance(item, tuple) else (120, item) for item in decisions]
     streams = tuple([(40, reply)] if isinstance(reply, str) else reply for reply in replies)
-    return Case(name, events, events[-1][0] + 2600 if end is None else end,
+    if end is None:
+        end = events[-1][0] + 2600
+    if closing_token is not None:
+        events = [*events, (events[-1][0] + 1600, "closing_played", {"token": closing_token})]
+    return Case(name, events, end,
                 bot=bot, streams=streams, setup=setup)
 
 
@@ -109,8 +113,8 @@ CASES.extend([
     conversation("request_transfer", ["अधिकारी से बात करनी है", "दूसरे अधिकारी से बात करनी है"],
                  intents=[{"name": "operator", "route": "handoff"}], decisions=[dict(ANSWER, intent="operator")] * 2),
     conversation("repeat_request", ["कृपया फिर से बोलिए"]),
-    conversation("do_not_call", ["मुझे दोबारा कॉल मत करना"]),
-    conversation("goal_goodbye", ["Nahi, main Gaurav nahi hoon."], decisions=[WRONG], goal_policy=SURVEY),
+    conversation("do_not_call", ["मुझे दोबारा कॉल मत करना"], closing_token=1),
+    conversation("goal_goodbye", ["Nahi, main Gaurav nahi hoon."], decisions=[WRONG], goal_policy=SURVEY, closing_token=1),
     conversation("off_goal_question", ["एक गाना सुनाइए"], decisions=[OFF_GOAL]),
     conversation("direct_answer", ["दुकान कब खुलती है"], decisions=[dict(ANSWER, response_text="दुकान नौ बजे खुलती है।")]),
     conversation("plain_clarify", ["hmm"], decisions=[None, None]),
@@ -123,7 +127,7 @@ CASES.extend([
     conversation("collections_confirmed", ["हाँ, मैं बोल रहा हूँ", CLAIM], bot="collections",
                  greeting=IDENTITY, decisions=[PAID, PAID], replies=[FEES, "कृपया transaction number बताइए।"]),
     conversation("collections_tool_verified", [CLAIM], bot="collections", intents=[PAYMENT],
-                 customer=VERIFIED, decisions=[PAID], execute=[(300, GOOD)]),
+                 customer=VERIFIED, decisions=[PAID], execute=[(300, GOOD)], closing_token=1),
     conversation("collections_tool_failed", [CLAIM], bot="collections", intents=[PAYMENT],
                  customer=VERIFIED, decisions=[PAID], execute=[(300, FAILED)]),
     conversation("collections_ask_amount", ["हाँ, मैं बोल रहा हूँ", "कितना payment करना है?"], greeting=IDENTITY, bot="collections",
@@ -131,7 +135,7 @@ CASES.extend([
                  execute=[(220, {"ok": True, "status": "ok", "mapped": {"overdue_amount": 5370}})] * 2),
     conversation("collections_reference", [CLAIM, "एक दो तीन चार पांच छह सात आठ नौ शून्य एक दो"],
                  bot="collections", customer=VERIFIED, intents=[PAYMENT],
-                 decisions=[PAID, ANSWER], execute=[(80, FAILED), (120, GOOD)]),
+                 decisions=[PAID, ANSWER], execute=[(80, FAILED), (120, GOOD)], closing_token=1),
     conversation("collections_model_down", ["हाँ, मैं बोल रहा हूँ", CLAIM], bot="collections",
                  greeting=IDENTITY, decisions=[None] * 4),
     conversation("policy_off_goal", ["मुझे एक चुटकुला सुनाओ"], decisions=[OFF_GOAL],
@@ -139,7 +143,7 @@ CASES.extend([
     conversation("policy_agent_offer", ["जी हाँ"], greeting="क्या मैं आपको हमारे agent से connect कर दूँ?",
                  decisions=[dict(ANSWER, signal="affirm")], bot="collections", customer=VERIFIED),
     conversation("policy_wrong_party", ["नहीं, मेरा नाम सुरेश है, गलत नंबर है"], greeting=IDENTITY,
-                 bot="collections", decisions=[dict(CONFIRMED, decision="denied", signal="wrong_person")]),
+                 bot="collections", decisions=[dict(CONFIRMED, decision="denied", signal="wrong_person")], closing_token=1),
     workflow("workflow_entered"),
     workflow("workflow_completed", ["कल के लिए"], [step(CLOSED, done=True)]),
     workflow("workflow_closing_ack", ["कल के लिए", "ठीक है धन्यवाद"], [step(CLOSED, done=True)]),
@@ -149,7 +153,7 @@ CASES.extend([
     workflow("workflow_service_raises", ["कल के लिए"], [{"raise": "workflow unavailable"}]),
     workflow("workflow_dnc_declared", ["मुझे दोबारा कॉल मत करना"], [step(CLOSED, done=True)],
              call_control_target=[(10, "declined")]),
-    workflow("workflow_dnc_default", ["मुझे दोबारा कॉल मत करना"]),
+    workflow("workflow_dnc_default", ["मुझे दोबारा कॉल मत करना"], closing_token=1),
     conversation("cut_during_decision", [], decisions=[(300, ANSWER), ANSWER],
                  replies=[REPLY], events=[final(0, "दुकान कब"), (60, "start", {}),
                                          final(400, "खुलती है बताइए"), (420, "stop", {})]),
@@ -171,7 +175,7 @@ for name, text, decision, options in [
     ("hold", "मुझे थोड़ा समय चाहिए", dict(ANSWER, signal="hold"), {}),
     ("route", "मुझे जानकारी चाहिए", dict(ANSWER, intent="booking", next_action="continue_workflow"),
      {"bot": "workflow", "steps": [step()]}),
-    ("goal_close", "मेरी बात सुनिए", WRONG, {"goal_policy": SURVEY}),
+    ("goal_close", "मेरी बात सुनिए", WRONG, {"goal_policy": SURVEY, "closing_token": 1}),
 ]:
     CASES.append(conversation("speculation_" + name, [text], decisions=[decision],
                               config=SPEC, replies=[REPLY, FEES], **options))
@@ -278,11 +282,11 @@ CORRECT = "यह booking मेरी नहीं थी"
 CORRECTION = dict(ANSWER, correction={"evidence": CORRECT, "slots": ["outcome"]})
 CASES.extend([
     conversation("policy_action_rejected", [CLAIM], bot="collections", decisions=[PAID],
-                 pending_without_reference=True),
+                 pending_without_reference=True, closing_token=1),
     conversation("policy_clarify_after_verification", ["हाँ, मैं बोल रहा हूँ", "hm"],
                  bot="collections", greeting=IDENTITY, decisions=[None, None]),
     conversation("classified_hangup", ["आप इस बातचीत को समाप्त कर दीजिए"],
-                 intents=[{"name": "end_survey", "route": "hangup"}], decisions=[dict(ANSWER, intent="end_survey")]),
+                 intents=[{"name": "end_survey", "route": "hangup"}], decisions=[dict(ANSWER, intent="end_survey")], closing_token=1),
     conversation("terminal_correction_after_action", [BOOKING, "कल के लिए", CORRECT], bot="workflow",
                  steps=[step(), {**DONE, "turnSideEffects": True}],
                  decisions=[CONTINUE, CONTINUE, CORRECTION]),
@@ -393,7 +397,7 @@ CASES.extend([
                  intents=[{"name": "operator", "route": "handoff"}], goal_policy=SURVEY,
                  decisions=[dict(ANSWER, intent="operator"), WRONG]),
     conversation("goal_close_with_tool", ["मेरी बात सुनिए"], intents=[CHECK], goal_policy=SURVEY,
-                 decisions=[dict(WRONG, intent="ticket_status", scope="in_scope")], naturalness=SPEECH),
+                 decisions=[dict(WRONG, intent="ticket_status", scope="in_scope")], naturalness=SPEECH, closing_token=1),
     conversation("goal_close_on_hold_is_deferred", ["एक मिनट रुकिए"], goal_policy={"endCall": {
         "enabled": True, "signals": ["wrong_person", "hold"]}},
         decisions=[dict(ANSWER, signal="hold", next_action="end_call")]),
@@ -496,7 +500,7 @@ CASES.extend([
                  steps=[step("आप कब जा रहे हैं?", nodePrompt="")], decisions=[CONTINUE, AMBIGUOUS]),
     conversation("goal_close_instead_of_retrieval", ["What are the office opening hours?"], goal_policy=SURVEY,
                  intents=[{"name": "hours", "samples": ["What are the office opening hours?"], "route": "knowledge"}],
-                 config={"kb_ids": ["hours"]}, search=[(1400, KB)], decisions=[WRONG]),
+                 config={"kb_ids": ["hours"]}, search=[(1400, KB)], decisions=[WRONG], closing_token=1),
     conversation("heard_while_workflow_reply_waits_for_client", [], bot="workflow", decisions=[CONTINUE],
                  steps=[step()], notice_delay={3: 500}, events=[final(0, BOOKING), (280, "bot_start", {})]),
     conversation("closing_fence_then_speech", [], bot="workflow", decisions=[CONTINUE, CONTINUE],
@@ -516,7 +520,7 @@ for name, text, decision, opts in [
     CASES.append(conversation("hangup_during_" + name, [], bot="plain" if name == "generic_lookup" else "collections",
                  greeting=IDENTITY if account else None, decisions=[(320, decision)], replies=[REPLY, FEES],
                  events=events + [final(start, text), final(start + 175, "call kaat do")],
-                 filler_cancel={"hangup": 800}, **opts))
+                 filler_cancel={"hangup": 800}, closing_token=1, **opts))
 
 CASES.extend([
     conversation("discard_unused_workflow_extraction", [BOOKING, OWN_FACT], bot="workflow",
@@ -546,7 +550,7 @@ CASES.extend([
     conversation("policy_identity_plan_closes_off_goal", ["दूसरी बार कॉल करना", "किसकी बात हो रही है",
                  "यह क्या पूछ रहे हैं", "किसको ढूंढ रहे हैं", "फिर बताइए मेरी बात समझिए"],
                  bot="collections", decisions=[dict(ANSWER, signal="callback"), UNCLEAR, UNCLEAR, UNCLEAR,
-                 dict(OFF_GOAL, signal="wrong_person")], replies=[IDENTITY, REPLY]),
+                 dict(OFF_GOAL, signal="wrong_person")], replies=[IDENTITY, REPLY], closing_token=1),
     conversation("real_workflow_checkpoint_before_pickup", [BOOKING, "हेलो", "मेरी बात सुनिए"],
                  bot="workflow", steps=[step(), step(), step()], decisions=[CONTINUE] * 3),
 ])
@@ -603,7 +607,7 @@ CASES.extend([
                  steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, None, None]),
     conversation("held_by_declared_control", [], intents=[OPEN_INTENT, {"name": "finish", "route": "hangup"}],
                  bot="workflow", greeting=DATE_ASK, call_control_target=[(20, "stop-calling")],
-                 events=[final(3200, "कृपया यह बातचीत समाप्त कीजिए")], decisions=[dict(ANSWER, intent="finish")]),
+                 events=[final(3200, "कृपया यह बातचीत समाप्त कीजिए")], decisions=[dict(ANSWER, intent="finish")], closing_token=1),
     conversation("decision_fails_then_fast_identity", ["सही से सुनिए मेरी बात", "हाँ मैं ही बोल रहा हूँ"],
                  greeting=IDENTITY, context=ID_DATA, decisions=[None, ANSWER], replies=[IDENTITY, REPLY]),
     conversation("verified_context_without_classification", [BOOKING, OWN_FACT], bot="workflow",
@@ -647,7 +651,7 @@ CASES.extend([
     conversation("closing_policy_with_unresolved_followup", [BOOKING, "कल के लिए", "दूसरा खाता देखिए"],
                  bot="collections", workflows=True, intents=[BOOK], call_control_target=[(10, None)],
                  steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE,
-                    dict(ANSWER, signal="wrong_person")]),
+                    dict(ANSWER, signal="wrong_person")], closing_token=1),
     conversation("context_question_and_ambiguous_gate", [BOOKING, DETAILS], bot="workflow",
                  steps=[step(), OFF_SCRIPT], decisions=[CONTINUE, dict(QUESTION, needs_clarification=True)],
                  intents=[BOOK, {"name": "purpose", "samples": [DETAILS], "context_question": True}]),
@@ -658,7 +662,7 @@ CASES.extend([
 CASES.extend([
     conversation("hold_wording_with_sensitive_input", ["hold on my OTP is 123456"]),
     conversation("name_mismatch_on_off_goal_turn", ["my name is Suresh"], bot="collections",
-                 decisions=[OFF_GOAL]),
+                 decisions=[OFF_GOAL], closing_token=1),
     conversation("policy_opener_with_successful_lookup", ["अरे भाई मैं ही तो हूँ"], bot="collections",
                  greeting=IDENTITY, customer={"recording_notice_required": False}, intents=[CHECK],
                  decisions=[dict(CONFIRMED, intent="ticket_status")], execute=[(70, STATUS)]),

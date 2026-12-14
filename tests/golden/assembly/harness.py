@@ -24,7 +24,7 @@ with patch.dict(os.environ, {"PYTHON_DOTENV_DISABLED": "1"}):
 
 from tests.unit.test_held_segment_guard import make_brain
 from tests.unit.test_turn_endpointing import transcript
-from voice_runtime import brain as runtime
+from voice_runtime import brain as runtime, closing_lifecycle
 from voice_runtime.recording import TurnRecord
 from .actors import Actors
 from .clock import VirtualLoop
@@ -54,6 +54,7 @@ def isolated(loop):
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(runtime, "TurnRecord", turn_record))
+        stack.enter_context(patch.object(closing_lifecycle, "TurnRecord", turn_record))
         for module, name in ((socket.socket, "connect"), (socket.socket, "connect_ex"),
                              (socket, "getaddrinfo"), (Pool, "connect"), (sqlite3, "connect"), (time, "sleep")):
             stack.enter_context(patch.object(module, name, deny(name)))

@@ -20,6 +20,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.processors.frame_processor import FrameDirection
 
+from tests.closing_playback import finish_playback
 from shared.audio.pcm import pcm_to_wav_bytes
 from shared.bot_config import ResolvedBotConfig
 from shared.providers.base import ProviderConfig, STTResult
@@ -594,6 +595,7 @@ class TestBrainGating:
         )
         for _ in range(20):
             await asyncio.sleep(0)
+        await finish_playback(brain)
         assert brain._closing is True
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
 

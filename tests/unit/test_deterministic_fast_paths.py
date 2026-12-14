@@ -23,6 +23,7 @@ import asyncio
 import json
 import time
 
+from tests.closing_playback import finish_playback
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.phrases import canned as platform_canned
 from voice_runtime.brain import ConversationBrain
@@ -91,6 +92,7 @@ class TestZeroLlmFastPaths:
         await turn(brain, "फोन काट दो")
         assert decision_calls(llm) == []
         assert stream_calls(llm) == []
+        await finish_playback(brain)
         assert brain._closing
         assert bot_replies(brain)[-1] == platform_canned("hangup_ack", "hi-IN")
 

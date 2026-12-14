@@ -193,7 +193,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import overlap_speech, turn_recovery
+from voice_runtime import closing_lifecycle, overlap_speech, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -777,9 +777,15 @@ def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bo
 class _BrainUnderstandingPorts:
     """Keep understanding's state live and resolve brain methods at each call."""
 
-    def __init__(self, brain: "ConversationBrain", collaborators: UnderstandingCollaborators):
+    def __init__(self, brain: "ConversationBrain", close_turn: closing_lifecycle.ClosingTurn | None):
+        self._close_turn = close_turn if close_turn and close_turn.decided else None
         self._brain = brain
-        self._collaborators = collaborators
+        self._collaborators = UnderstandingCollaborators(
+            router=brain._router, runtime_context=brain._runtime_context,
+            guardrails=brain._guardrails, goal_engine=brain._goal_engine,
+            intent_pipeline=brain._intent_pipeline, policy=brain._policy,
+            identity=brain._identity, naturalness=brain._naturalness,
+        )
 
     @property
     def collaborators(self) -> UnderstandingCollaborators:
@@ -836,18 +842,26 @@ class _BrainUnderstandingPorts:
         return self._brain._pending_ask()
 
     def identifier_payload(self, text: str) -> bool:
+        if self._close_turn is not None:
+            return False
         return self._brain._identifier_payload(text)
 
     def identifier_confirmation_answer(self, text: str) -> bool:
+        if self._close_turn is not None:
+            return False
         return self._brain._identifier_confirmation_answer(text)
 
     def discard_decision_prefetch(self, reason: str) -> None:
         self._brain._discard_decision_prefetch(reason)
 
     def deterministic_fast_path(self, text: str, decision: RouteDecision) -> str | None:
+        if self._close_turn is not None:
+            return None
         return self._brain._deterministic_fast_path(text, decision)
 
     def deterministic_answer(self, text: str, decision: RouteDecision) -> DeterministicAnswer | None:
+        if self._close_turn is not None:
+            return None
         return self._brain._deterministic_answer(text, decision)
 
     def deterministic_answer_decision(self, answer: DeterministicAnswer) -> ConversationDecision:
@@ -866,6 +880,8 @@ class _BrainUnderstandingPorts:
         self._brain._start_speculative_reply(text, decision)
 
     async def take_decision(self, text: str) -> ConversationDecision | None:
+        if self._close_turn is not None:
+            return self._close_turn.decision
         return await self._brain._take_decision(text)
 
     async def classify_turn(self, text: str) -> IntentClassification:
@@ -1574,6 +1590,7 @@ class ConversationBrain(FrameProcessor):
             audio_gate.enable_utterance_retention(_LANGUAGE_RESCUE_RETENTION_SECONDS)
         # Hang-up in progress: nothing may produce speech after this is set.
         self._closing = False
+        self._close_intent: closing_lifecycle.CloseIntent | None = None
         self._workflow_farewell_active = False
         self._workflow_close_serial = 0
         self._pending_workflow_close: tuple[int, str] | None = None
@@ -1852,6 +1869,8 @@ class ConversationBrain(FrameProcessor):
         pending = self._pending_workflow_close
         if pending is not None and frame.token == pending[0] and not self._closing:
             if self._workflow_close_task is None:
+                if self._close_intent is not None:
+                    self._close_intent.transport_played = True
                 self._workflow_close_task = self.create_task(
                     self._finish_workflow_close(pending)
                 )
@@ -3456,13 +3475,16 @@ class ConversationBrain(FrameProcessor):
         provenance = self._final_provenance(frame)
         # Hang-up is the highest-priority intent: act on the segment itself —
         # never buffer it behind end-of-turn, a workflow rung or the LLM.
-        if detect_hangup(text):
+        reaction = self._close_intent is not None and self._close_intent.kind != "no_response" and (
+            is_filler_only(text) or closing_reaction(text)
+        )
+        if not reaction and detect_hangup(text):
             self._append_segment(text, provenance)
             await self._begin_hangup(" ".join(self._pending_segments).strip())
             return
         # Consent revocation is equally deterministic and immediate: the
         # caller must never hear another pitch after "don't call me again".
-        if detect_do_not_call(text) and self._known_do_not_call_flow() is None:
+        if not reaction and detect_do_not_call(text) and self._known_do_not_call_flow() is None:
             self._append_segment(text, provenance)
             await self._begin_do_not_call(" ".join(self._pending_segments).strip())
             return
@@ -4231,7 +4253,7 @@ class ConversationBrain(FrameProcessor):
         the likely-final transcript before any final was buffered, and the
         decision overlaps the provider's own confirmation window.
         """
-        if self._closing:
+        if self._closing or self._close_intent is not None:
             return
         if self._smart_turn_active and text_override is None:
             # With Smart Turn a confident verdict dispatches the final within
@@ -4907,13 +4929,15 @@ class ConversationBrain(FrameProcessor):
         # answered, not re-spoken.
         self._interrupted_reply = None
         clarify = self._clarify_rollback
-        merged = await self._merge_clarified_fragment(text)
+        after_goodbye = self._close_intent is not None and self._close_intent.kind not in ("policy", "no_response")
+        merged = text if after_goodbye else await self._merge_clarified_fragment(text)
         if merged != text and clarify is not None:
             fragment_start = getattr(clarify[1], "audio_started_at", None)
             starts = [start for start in (audio_started_at, fragment_start) if start is not None]
             audio_started_at = min(starts) if starts else None
         text = merged
-        text = await self._maybe_recover_identifier(text)
+        if not after_goodbye:
+            text = await self._maybe_recover_identifier(text)
         pending_language, self._pending_language = self._pending_language, None
         await self._cancel_generation("new_turn")
         await self._maybe_switch_language(text, pending_language)
@@ -5243,32 +5267,31 @@ class ConversationBrain(FrameProcessor):
         self._language_candidate_count = 0
 
     async def _cancel_generation(self, reason: str) -> None:
-        self._cancel_workflow_close(reason)
+        beginning_close = self._close_intent is not None and self._close_intent.kind == reason
+        if not beginning_close:
+            self._cancel_workflow_close(reason)
         generation, self._generation = self._generation, None
         self._discard_kb_prefetch()
         self._discard_speculation("cancelled")
         self._discard_extraction_ahead()
-        # No reply will come from the cancelled turn: nothing to cover.
-        await self._cancel_latency_filler(reason)
+        if not beginning_close:
+            await self._cancel_latency_filler(reason)
         if reason != "late_transcript_merge":
             # Only a late-final merge may rewind the cancelled turn; any other
             # cancellation (barge-in, hang-up, cleanup) must not leave markers
             # a later merge could mistake for the current utterance.
             self._open_turn.text = self._open_turn.record = None
             self._open_turn.workflow = None
-        if generation is None or generation.done():
-            return
-        if generation is asyncio.current_task():
-            # Called from inside the generation task itself (router-detected
-            # hang-up): cancelling would kill the goodbye we are about to
-            # speak. The task ends right after anyway.
-            return
-        await self.cancel_task(generation)
-        # Persistence must not sit on the interruption path: a degraded Mongo
-        # (server-selection timeout) here kept the bot talking over the
-        # caller for seconds. The event is recorded in memory immediately and
-        # written in the background.
-        self._recorder.flush_event_soon("generation_cancelled", reason=reason)
+        # A router-detected hang-up can run inside the generation itself.
+        # Cancelling that task here would also kill its goodbye.
+        if generation is not None and not generation.done() and generation is not asyncio.current_task():
+            await self.cancel_task(generation)
+            # Record immediately in memory. Waiting for a slow database here
+            # keeps the bot talking over the caller during an interruption.
+            self._recorder.flush_event_soon("generation_cancelled", reason=reason)
+        if beginning_close:
+            # A slow filler clear must not let the displaced reply start a tool.
+            await self._cancel_latency_filler(reason)
 
     # ── no-response (silence) ladder + hold ───────────────────────────────
 
@@ -5388,6 +5411,9 @@ class ConversationBrain(FrameProcessor):
             or self._generation_in_flight()
         ):
             return  # the call is alive after all; the next quiet re-arms
+        if self._close_intent is not None:
+            await closing_lifecycle.retain(self, self._close_intent, "silence")
+            return
         policy = self._silence_policy
         if self._silence_prompts < policy.max_prompts:
             self._silence_prompts += 1
@@ -5418,31 +5444,7 @@ class ConversationBrain(FrameProcessor):
         await self._end_call_no_response()
 
     async def _end_call_no_response(self) -> None:
-        """Every prompt went unanswered: close politely through call control."""
-        if self._closing:
-            return
-        self._closing = True
-        self._disarm_silence_timer()
-        self._pending_segments.clear()
-        self._last_buffered_final = None
-        self._held_multiword.clear()
-        self._cancel_held_continuation_timer()
-        self._pending_controls.clear()
-        self._end_identifier_capture()
-        self._discard_decision_prefetch(NO_RESPONSE_END_REASON)
-        await self._cancel_finalize()
-        await self._cancel_generation(NO_RESPONSE_END_REASON)
-        await self._stop_backchannel_monitor()
-        self._end_backchannel_window()
-        if hasattr(self._recorder, "disposition") and not self._recorder.disposition:
-            self._recorder.disposition = NO_RESPONSE_END_REASON
-        self._recorder.flush_event_soon(
-            "call_control", action="hangup", reason=NO_RESPONSE_END_REASON,
-            prompts=self._silence_prompts,
-        )
-        self._naturalness.set_turn_criticality(True, "call_control")
-        await self._say(canned(SILENCE_CLOSE_KEY, self._conversation_language))
-        await self.push_frame(EndWorkerFrame(reason=NO_RESPONSE_END_REASON))
+        await closing_lifecycle.begin(self, "no_response")
 
     def _hold_active(self) -> bool:
         """A wait the caller asked for is running: acknowledged, and its
@@ -6002,85 +6004,10 @@ class ConversationBrain(FrameProcessor):
         await turn_recovery.maybe_resume_interrupted_reply(self)
 
     async def _begin_hangup(self, text: str | None) -> None:
-        """Caller asked to end the call — highest-priority, irreversible.
-
-        Stops current audio, drops all queued work, speaks one short
-        acknowledgement in the caller's language and ends the worker. After
-        this, no STT event can produce another response (``_closing``).
-        """
-        if self._closing:
-            return
-        self._closing = True
-        self._disarm_silence_timer()
-        self._pending_segments.clear()
-        self._last_buffered_final = None
-        self._held_multiword.clear()
-        self._cancel_held_continuation_timer()
-        self._pending_controls.clear()
-        self._active_workflow = None
-        self._end_identifier_capture()
-        self._clarify_rollback = None
-        self._open_turn.text = self._open_turn.record = None
-        self._discard_decision_prefetch("hangup")
-        await self._cancel_finalize()
-        await self._cancel_generation("hangup")
-        await self._stop_backchannel_monitor()
-        self._end_backchannel_window()
-        # Kill any reply still rendering/playing (TTS contexts are cancelled,
-        # telephony serializers emit their `clear` event).
-        await self.push_frame(InterruptionFrame())
-        if text is not None:
-            # Fast-path detection: the routed path already recorded the turn.
-            self._recorder.add_turn(TurnRecord(role="user", text=text,
-                                               audio_started_at=self._transcript_timing.take_start(),
-                                               route=RouteKind.CALL_CONTROL.value))
-        self._recorder.flush_event_soon("call_control", action="hangup")
-        self._naturalness.set_turn_criticality(True, "call_control")
-        await self._say(canned("hangup_ack", self._conversation_language))
-        # Queued behind the acknowledgement: the worker drains it, then ends
-        # (telephony serializers translate this into the protocol `stop`).
-        await self.push_frame(EndWorkerFrame(reason="caller_hangup_request"))
+        await closing_lifecycle.begin(self, "hangup", text=text)
 
     async def _begin_do_not_call(self, text: str | None) -> None:
-        """Caller revoked contact consent — platform-critical, irreversible.
-
-        Same immediacy as a hang-up (stop audio, drop queued work, one short
-        acknowledgement, end the worker) plus a durable do-not-call marker:
-        the disposition and the context call-state record the revocation so
-        campaign tooling can suppress the number.
-        """
-        if self._closing:
-            return
-        self._closing = True
-        self._disarm_silence_timer()
-        self._dnc = True
-        self._pending_segments.clear()
-        self._last_buffered_final = None
-        self._pending_controls.clear()
-        self._active_workflow = None
-        self._end_identifier_capture()
-        self._clarify_rollback = None
-        self._open_turn.text = self._open_turn.record = None
-        self._discard_decision_prefetch("do_not_call")
-        await self._cancel_finalize()
-        await self._cancel_generation("do_not_call")
-        await self._stop_backchannel_monitor()
-        self._end_backchannel_window()
-        await self.push_frame(InterruptionFrame())
-        if text is not None:
-            self._recorder.add_turn(TurnRecord(role="user", text=text,
-                                               audio_started_at=self._transcript_timing.take_start(),
-                                               route=RouteKind.CALL_CONTROL.value))
-        self._recorder.disposition = "do_not_call"
-        self._recorder.call_state = {
-            **(self._recorder.call_state or {}),
-            "last_disposition": "do_not_call",
-            "is_final_transcript": True,
-        }
-        self._recorder.flush_event_soon("call_control", action="do_not_call")
-        self._naturalness.set_turn_criticality(True, "compliance_route")
-        await self._say(canned("dnc_ack", self._conversation_language))
-        await self.push_frame(EndWorkerFrame(reason="do_not_call_request"))
+        await closing_lifecycle.begin(self, "do_not_call", text=text)
 
     def _do_not_call_flow_name(self) -> str | None:
         """The workflow this call is in, has finished or would enter on its
@@ -6206,37 +6133,7 @@ class ConversationBrain(FrameProcessor):
         return True
 
     async def _close_call_completed(self, reason: str = "") -> None:
-        """Bot-initiated clean close: the completion evaluator approved it.
-
-        The goodbye the LLM just produced is already queued ahead of the
-        EndWorkerFrame, so the worker drains the audio and then ends — the
-        same ordering the caller-requested hang-up path uses. The captured
-        disposition is flushed immediately so it survives even an unclean
-        teardown.
-        """
-        if self._closing:
-            return
-        if self._transfer_requested:
-            # A transfer is pending: the bot must NOT run its normal end-call
-            # path — FreeSWITCH decides the call's fate (bridge to the agent
-            # or hangup). Ending the worker here closed the media socket
-            # while the dialplan was still executing the transfer.
-            self._recorder.add_event(
-                "close_skipped_transfer_pending", completion_reason=reason,
-            )
-            return
-        self._closing = True
-        self._disarm_silence_timer()
-        disposition = self._policy.disposition() if self._policy else None
-        if self._policy is not None:
-            self._policy.mark_closed()
-        self._recorder.disposition = disposition
-        await self._recorder.flush_event(
-            "call_completed_by_policy",
-            disposition=disposition,
-            completion_reason=reason or None,
-        )
-        await self.push_frame(EndWorkerFrame(reason="policy_completed"))
+        await closing_lifecycle.begin(self, "policy", reason=reason)
 
     async def _close_workflow_completed(self, workflow_name: str) -> None:
         """Keep the farewell interruptible until output and a short grace end."""
@@ -6245,9 +6142,8 @@ class ConversationBrain(FrameProcessor):
         self._cancel_workflow_close("replaced")
         self._completed_workflow = workflow_name
         self._workflow_farewell_active = True
-        self._workflow_close_serial += 1
-        token = self._workflow_close_serial
-        self._pending_workflow_close = (token, workflow_name)
+        self._close_intent = None
+        token, _ = closing_lifecycle.reserve_fence(self, workflow_name)
         self._workflow_farewell_text = self._last_bot_reply
         self._farewell_cut_played = None
         if (self._closing_followup_limit is not None
@@ -6271,9 +6167,7 @@ class ConversationBrain(FrameProcessor):
         if task is not None and not task.done():
             task.cancel()
         if pending is not None:
-            self._recorder.add_event(
-                "workflow_closing_cancelled", workflow=pending[1], reason=reason,
-            )
+            closing_lifecycle.cancelled(self, pending, reason)
 
     async def _answer_workflow_closing_followup(
         self, text: str, decision: RouteDecision, started: float,
@@ -6664,6 +6558,9 @@ class ConversationBrain(FrameProcessor):
         self._workflow_close_task = None
         self._closing = True
         self._disarm_silence_timer()
+        if self._close_intent is not None:
+            await closing_lifecycle.commit(self, self._close_intent)
+            return
         disposition = self._policy.disposition() if self._policy else None
         if self._policy is not None:
             self._policy.mark_closed()
@@ -6676,25 +6573,14 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(EndWorkerFrame(reason="workflow_completed"))
 
     async def _close_call_by_decision(self, reason: str) -> None:
-        """End a generic bot's call after its opted-in end_call goodbye.
-
-        Same ordering as the policy and workflow closes: the goodbye is
-        already queued, so the EndWorkerFrame behind it lets the worker drain
-        the speech before teardown hangs up the leg.
-        """
-        if self._closing or self._transfer_requested:
-            return
-        self._closing = True
-        self._disarm_silence_timer()
-        self._recorder.flush_event_soon("call_completed_by_decision", reason=reason)
-        await self.push_frame(EndWorkerFrame(reason="decision_end_call"))
+        await closing_lifecycle.begin(self, "decision", reason=reason)
 
     def _queue_control(self, payload: dict) -> None:
         """Defer a telephony control event until bot speech completes."""
         self._pending_controls.append(payload)
 
     async def _flush_pending_controls(self) -> None:
-        if not self._pending_controls:
+        if not self._pending_controls or (self._close_intent is not None and not self._closing):
             return
         pending, self._pending_controls = self._pending_controls, []
         for payload in pending:
@@ -7212,6 +7098,8 @@ class ConversationBrain(FrameProcessor):
         was_open = not self._closing
         self._closing = True
         self._cancel_workflow_close("shutdown")
+        if was_open:
+            closing_lifecycle.settle_on_shutdown(self)
         self._pending_missing_stt_generation = None
         return was_open
 
@@ -7581,6 +7469,12 @@ class ConversationBrain(FrameProcessor):
         started = time.perf_counter()
         turn_timestamp = time.time()
         audio_started_at = self._turn_audio_start.get()
+        close_turn = None
+        if self._close_intent is not None:
+            close_turn = await closing_lifecycle.read_turn(
+                self, text, started, audio_started_at, turn_time_iso(turn_timestamp), _END_CALL_INSTRUCTION)
+            if close_turn.handled:
+                return
         if self._hearing_probe_pending is not None:
             if self._presence_check_only(text):
                 await self._answer_hearing_probe(text, audio_started_at)
@@ -7596,9 +7490,7 @@ class ConversationBrain(FrameProcessor):
         # The first substantive reply belongs to normal routing. A later
         # hello in a workflow can never resurrect the initial introduction.
         turn_recovery.retire_opening_greeting(self, audio_started_at)
-        completed_followup = (
-            self._completed_workflow is not None and self._active_workflow is None
-        )
+        completed_followup = self._completed_workflow is not None and self._active_workflow is None
         if completed_followup and self._workflow_farewell_active and self._closing_acknowledgement(text):
             await self._retain_completed_close(text, audio_started_at)
             return
@@ -7637,12 +7529,7 @@ class ConversationBrain(FrameProcessor):
             hold_trust_decision=self._hold_trust_decision,
             time_context_enabled=self._time_context_enabled,
         )
-        understanding_ports = _BrainUnderstandingPorts(self, UnderstandingCollaborators(
-            router=self._router, runtime_context=self._runtime_context,
-            guardrails=self._guardrails, goal_engine=self._goal_engine,
-            intent_pipeline=self._intent_pipeline, policy=self._policy,
-            identity=self._identity, naturalness=self._naturalness,
-        ))
+        understanding_ports = _BrainUnderstandingPorts(self, close_turn)
         understanding_result = await TurnUnderstanding().run(understanding_input, understanding_ports)
         if understanding_result.handled:
             return
@@ -8920,7 +8807,7 @@ class ConversationBrain(FrameProcessor):
                 "A separate clarification may still be needed. This requests "
                 "review, never an external action reversal."
             )
-        return state
+        return closing_lifecycle.decorate_state(self, state)
 
     _DIRECT_SPEAK_PLAN_ACTIONS = frozenset({
         "ask_identity_confirmation", "ask_transaction_reference",
@@ -10707,6 +10594,9 @@ class ConversationBrain(FrameProcessor):
         """(system, turn_instruction, opening_pending, pending_question) of one
         reply generation. No side effects: a speculative reply builds its
         request here before the decision, the turn builds it again after."""
+        if decision.reason == "do_not_call_followup":
+            system = self._static_system + self._verified_runtime_context_block + self._language_instruction()
+            return system + "\n\n" + extra_system, "", False, ""
         # Generic bots carry their guarded goal state (identity gating,
         # missing slots, scope) into every generation — the response stage
         # follows the validated decision state, it never redefines it.

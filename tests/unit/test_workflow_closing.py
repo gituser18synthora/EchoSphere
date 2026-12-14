@@ -243,8 +243,11 @@ async def test_explicit_hangup_and_dnc_remain_irreversible(text, reason):
         old_token = fence(brain).token
         await played(brain)
         await brain.process_frame(transcript(text), DOWN)
-        assert brain._closing
+        assert not brain._closing and not endings(brain)
         await played(brain, old_token)
+        assert brain._workflow_close_task is None
+        await played(brain)
+        await brain._workflow_close_task
         await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
         await asyncio.sleep(0.04)
         assert [end.reason for end in endings(brain)] == [reason]

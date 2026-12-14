@@ -17,6 +17,7 @@ import json
 
 from pipecat.frames.frames import EndWorkerFrame
 
+from tests.closing_playback import finish_playback
 from shared.bot_config import ResolvedBotConfig
 from shared.runtime_context import build_runtime_context
 from voice_runtime.brain import ConversationBrain
@@ -163,6 +164,7 @@ class TestAlreadyPaidToolVerification:
         assert brain._policy.payment_verified_status == "completed"
         assert brain._policy.verification_outcome == "verified"
         # The completion evaluator approved the close.
+        await finish_playback(brain)
         assert brain._closing
         await brain.cleanup()
         assert brain._recorder.call_state.get("payment_status") == "completed"
@@ -232,11 +234,12 @@ class TestDoNotCall:
     async def test_dnc_ends_call_with_disposition(self):
         brain = make_hybrid_brain(context=snapshot())
         await turn(brain, "mujhe dobara call mat karna")
-        assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert brain._recorder.disposition == "do_not_call"
         assert brain._recorder.call_state["last_disposition"] == "do_not_call"
         replies = bot_replies(brain)
         assert replies and ("डू-नॉट-कॉल" in replies[-1] or "do-not-call" in replies[-1])
+        await finish_playback(brain)
+        assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         # Disposition survives policy finalization at teardown.
         await brain.cleanup()
         assert brain._recorder.disposition == "do_not_call"
@@ -244,6 +247,7 @@ class TestDoNotCall:
     async def test_nothing_speaks_after_dnc(self):
         brain = make_hybrid_brain(context=snapshot())
         await turn(brain, "phir se phone mat karo")
+        await finish_playback(brain)
         spoken_before = len(bot_replies(brain))
         await turn(brain, "hello?")
         assert len(bot_replies(brain)) == spoken_before
@@ -308,6 +312,7 @@ class TestDeterministicPathsUntouched:
         brain = make_hybrid_brain(context=snapshot(), llm=llm,
                                   intents=[ALREADY_PAID_INTENT], tool=tool)
         await turn(brain, "call band kar do")
+        await finish_playback(brain)
         assert any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert llm.generate_calls == []
         assert tool.calls == []
