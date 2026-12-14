@@ -358,7 +358,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
 | [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | APPROVED (design note, with the review's amendments) | `d89d12c4` | Claude, 2026-12-14 |
-| 6a5 | TODO | — | — |
+| 6a5 | CHANGES REQUESTED | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -5575,3 +5575,69 @@ No runtime or test suite was changed or run. Media races, far-end timing and the
 **What stands.** The ticket and the port (§1), the site table with the dispositions E, F and N, the list of what a caller would meet (§3), the media side (§4), the tests (§5) and the order 6a5 to 6a9 (§6), with 6a7 carrying no extraction.
 
 **For the owner, from §3 of the note.** With enforcement on, a caller would meet these differences from today: a short directed word ("stop", "wait", a plain answer to the question being asked) can stop the bot a little sooner; the wait before the bot answers grows by up to 0.5 s after a pause inside a number, a date or a free answer; after a lost final on a cut reply the bot asks its question again instead of replaying the whole reply. Everything else is the same. None of it is on for any call.
+
+### Step 6a5: report (Codex)
+
+**READY FOR REVIEW** at handover `b6ee1660` on `turn-ownership-audio-quality`.
+
+**Files by logical change**
+
+- `voice_runtime/turn_enforce.py` adds the call-local reply ticket, port and two subclasses. The SDK subclass retires the active reply before its first broadcast. The brain subclass binds the dispatch ticket across the base method, child task and callback registration. It checks reply output before and after handoff, plus the entry to the three delivery methods. A fenced child retains its logical in-flight status until the brain handles the start and records the original cancellation reason once.
+- `tests/turn_enforce_builder.py` and `tests/unit/test_turn_enforce.py` assemble and exercise the shell offline. The builder scopes both constructor replacements to the real pipeline build and supplies one shared port per call. The replay test replaces the builder at the Step 5d harness's existing import site. The harness itself required no edit.
+
+**Replay and cancellation evidence**
+
+| Port at legacy admission | Step 5d clips compared | Differences in ordered output frames, recorder events or tool calls |
+| --- | ---: | ---: |
+| Never revokes | 20/20 | 0 |
+| Real revocation | 20/20 | 0 |
+
+Each comparison used the harness's existing frame and event projections with no extra exclusions and compared the ordered awaits and arguments at `ToolExecutor.execute`. The synthetic cases supply the cuts that the clip comparisons alone cannot demonstrate. All five delivery paths were cut at the start frame, first text, end frame and client text. For provider failure and output blocking, the cut was exercised during the authored replacement. A handoff already in progress could complete. The task then ended cancelled, sent no further reply frames and made no further reply-history writes. The next dispatch succeeded.
+
+The normal generated reply left no assistant history, last reply or bot turn at any of the four cuts. Fixed delivery retained its pre-delivery record. The grounded rewrite also had a record by the client-text cut: it calls `_record_bot_text` at `voice_runtime/brain.py:10373`, which writes before notifying the client at `voice_runtime/brain.py:11519`. The test pins that existing order. It does not infer audible delivery from the record.
+
+Both dispatch interleavings preserved segment order, onset and level samples. The tests also covered the first SDK broadcast, equal local ticket numbers across calls, forwarded and terminal frames, queued and direct openings, and silence timer, open-turn state and recorder parity after a fenced reply.
+
+**Commands and results**
+
+| Local command or selection | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_turn_enforce.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py --tb=line` | 77 passed, including 40 clip comparisons. After tightening the replacement-stream boundary assertions, the same command with `-k 'not offline_replay'` passed all 37 selected cases. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`, for `brain`, `assembly`, `reply` and `dialog` | 8/8 byte comparisons passed. |
+| `env/bin/python -m pytest -q tests/golden tests/unit/test_{brain_workflow_routing,hold_wait_handling,pending_ask,brain_hybrid_intents,core_purity}.py --tb=no` | 2,902 passed. |
+| `env/bin/python -m pytest -q "${base_tests[@]}" tests/unit/test_core_purity.py --tb=no`, with the 67 existing unit files containing the whole word `ConversationBrain` or `UserTurnProcessor` | 1,649 passed and one timing case failed, `tests/unit/test_latency_filler_readiness.py::test_playable_readiness_across_slow_tts_turns_and_threshold_edges[False]`. Rerunning `env/bin/python -m pytest -q tests/unit/test_latency_filler_readiness.py --tb=line` by itself passed both cases. The first failure's cause was not established. |
+| `env/bin/python -m pytest -q "${indirect[@]}" --tb=no`, with the 37 additional unit files referencing brain helpers or importing the brain without naming either class | 1,295 passed. |
+| `git diff --exit-code b6ee1660 -- voice_runtime shared backend tests`, `git diff --check`, `git diff --cached --exit-code` and `git ls-files --others --exclude-standard` | Tracked runtime and tests match handover. The index is clean. The three new Python files are listed above. |
+
+The ordinary builder still constructs the base classes and admission still returns `policy_not_available` for `enforce`. No product module imports the shell. There is no change to real-call timing to validate in `tests/integration`; no live call or integration run was made.
+
+### Step 6a5: review, round 1 (Claude)
+
+**CHANGES REQUESTED.** The shell ends replies that legacy lets finish. Two cases, both reproduced with scratch probes that run the base brain and the enforce brain on the same script (not committed).
+
+| Case | Legacy | Enforce shell |
+| --- | --- | --- |
+| The caller makes a sound while the goodbye of a hang-up request is going out (the reply task itself runs `_begin_hangup`) | The goodbye finishes and `EndWorkerFrame` is sent | The goodbye task is cancelled at the fence. `EndWorkerFrame` is never sent: the call does not end |
+| The caller speaks while the opening is being set up, on the direct path (`speak_greeting` awaits `_open_session`) | The greeting is spoken | No greeting. `CancelledError` is raised into the caller of `speak_greeting`, which is the transport's handler |
+
+**The cause is in the step text, not only in the code.** I wrote that an accepted start revokes "the ticket of the reply in flight". That is wrong in two ways.
+- **Legacy does not always cancel at a start.** While the call is closing, the brain drops the start (`_on_frame_while_closing`: a barge-in must not cancel the goodbye already queued).
+- **Legacy cancels only `self._generation`.** The direct opening, a delivery made inline inside the dispatch (pickup hello, the retained close, the notice resume) and a task the reply itself started are not cancelled by a start. The shell gives all of them the ticket: through the context variable, through `create_task`, and through `_check_reply`, which activates a ticket at the first output.
+- `test_opening_keeps_its_ticket_across_session_setup[False]` pins the second case as if it were wanted.
+
+**Required changes.**
+1. **A fence may end only a task that legacy cancels at that event.** In this step the only revoking event is an accepted start, and legacy then cancels the task in `self._generation` and nothing else. A ticket therefore belongs to a generation task: a dispatched turn, or the queued opening that `_on_pipeline_start` creates. Key it by the task. Nothing inherits it. Output from any other task or caller passes untouched.
+2. **While the call is closing the fence passes.** Test `_closing` at the moment of the output, not at the moment of the start: the reply itself can begin the close after the start was accepted.
+3. **`CancelledError` never leaves into a caller outside a generation task.**
+4. **Tests by comparison with legacy.** For each case below run the base brain and the enforce brain on the same script and compare the frames, the history, the recorder events and how the call returns. Do not assert what enforce does alone.
+   - A start accepted while the goodbye goes out, for the hang-up request, do-not-call, the close by decision and the completed-flow close. `EndWorkerFrame` or the close marker leaves exactly as in legacy.
+   - The same with the close begun by the reply after the start was accepted.
+   - The direct opening with a start during the session setup; the queued opening with a start handled by the frame task.
+   - Each inline delivery of the dispatch with a start accepted during it.
+   - A task started by the reply that speaks after the start.
+   - Replace the opening test named above.
+5. **In the report, list every place where the base brain pushes a reply-output frame outside a generation task.** Step 6a7 needs the list.
+
+**Not reviewed further in this round.** The mutation of the fence and the full check wait for the corrected code. The replay result (20 clips, both ports, no difference) and the dispatch tests stand as reported.
+
+**Kept from this round.** The port's single admission of a dispatch, the entry checks of `_say`, `_record_bot_text` and `_push_reply_marker`, the check before and after `push_frame`, the builder, and the `generation_cancelled` record for a reply the fence ended.
