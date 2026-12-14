@@ -372,6 +372,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L13 | APPROVED | `f54c84c1` | Claude, 2026-12-11 |
 | L14 | APPROVED | `d3a5bb7a` | Claude, 2026-12-11 |
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
+| L16 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2299,6 +2300,54 @@ No keyword filter and no "ignore speech during TTS": the decision uses what the 
 - A longer L14 window. Speech of three words or more that is shorter than the window opens its turn at the final, and that turn closes on the pause timer, later than a turn the VAD opened. 26 % of the three-word cases on DEMO are shorter than 1.0 s against 8 % shorter than 0.6 s. The delay is not measured.
 - The level guard on bots that only observe and a limit on repeated restarts: the owner's decisions.
 - Every flow and prompt.
+
+### Step L16: text
+
+**Purpose.** A question with `answerOptions` lets the decision model choose the answer by meaning. The engine takes the option the model names before it looks at the words. When the caller says a plain yes or no, the model sometimes names the opposite option, and the flow follows the model.
+- **Owner test calls on DEMO, 2026-12-14** (eight Jio calls on flow version 14). A plain "no" at the question about the reason for the delay was said three times. The decision gave it the `refusal` label once and no label twice, and without a label the same question was asked again. Flow version 15 closes that with a label for a "no" that ends a sentence. The same calls show answers the decision understood (its reason text names the option) while the flow's word lists did not, for example a misheard "wireline".
+- **Text replays** (the real brain and the real decision model on the exported DEMO configuration of the Jio bot, in memory, nothing written). 32 synthetic answers, three runs each:
+
+| Flow | Answers placed | Not placed (question asked again) |
+| --- | --- | --- |
+| Version 15 (word lists) | 23 | 9 |
+| Candidate with `answerOptions` on four questions | 32 | 0 |
+
+- **The fault that blocks the candidate.** In 38 replays of a plain no word on the candidate the model named the yes option six times, with the label `refusal` and a reason that says the caller said no. With today's engine 3 of 14 such replays went to the yes branch. With the prototype of this step 0 of 32 plain yes and no replays did.
+- **Why it is not seen today.** The comment above `_OPTION_SIGNALS` says a plain yes or no is resolved without the model. That holds only in the brain, in `_deterministic_answer`, for a bot with `deterministic_answers`. A collections bot never takes that path. The only live flow with `answerOptions` is the Haier flow on DEMO, whose bot has the setting on (81 option questions). Production has none.
+- **L16.** On a question with `answerOptions`, a reply that is a plain yes or no takes the option that carries that signal, also when the decision named another option. Everything else is read as today.
+
+**Facts checked** (prototype outside the repository):
+- **The place.** `shared/orchestration/workflow_engine.py`, in the turn of an intent node, the block that starts with the comment "A hub with answerOptions reads the MEANING of the reply first". `polarity` is already computed there with the question's `answerAgreementWords` and is None for a text with a question mark. The chain is: reaction, then `requested in options`, then `polarity`.
+- **The change is an order.** The option for the polarity is looked up first. The chain becomes: reaction, plain yes or no with an option that carries the signal, the decision's option, the rest unchanged. When no option carries the signal, the decision's option decides as today.
+- **An agreement word at a question that proposes nothing** ("theek hai" where `answerAgreementWords` is not set) has no polarity there and stays with the decision's option.
+- **Prototype results.** `tests/unit/test_answer_options_engine.py` passes unchanged (60 tests). `tests/golden` passes (2,685).
+
+**Do.**
+1. **`shared/orchestration/workflow_engine.py`.**
+   - In that block, after `reaction` is computed, set `plain_option`: None, or, when `polarity` is not None, the first option whose `signal` is `affirm` for a yes and `refusal` for a no.
+   - Order the chain: `if reaction:` (unchanged), `elif plain_option is not None:` take it with the reason `"option_signal"`, `elif requested in options and not (…)` (unchanged). Remove the old `elif polarity is not None:` branch, which the new one replaces.
+   - In the new branch, when `requested` is a valid option id other than the one taken, append an audit entry `{"action": "option_overruled_by_plain_answer", "node": awaiting, "option": requested, "taken": plain_option["id"]}`.
+   - Correct the comment above `_OPTION_SIGNALS`: the engine itself now gives a plain yes or no to the option with that signal, with or without a decision.
+2. **Tests** in `tests/unit/test_answer_options_engine.py`, with your own phrases, in Hindi and in English:
+   - A plain no with the yes option named goes to the no option's node and records the audit entry. The same for a plain yes with the no option named, and with a third option named.
+   - A plain yes or no with its own option named, or with none, records no such entry.
+   - A yes or no word inside a longer sentence with an option named follows the named option.
+   - A text with a question mark follows the named option, and `notOnQuestion` holds as today.
+   - An agreement word with an option named: the named option at a question without `answerAgreementWords`, the yes option at a question with it.
+   - A question whose options carry no signal: a plain yes or no with an option named follows the named option.
+   - A reaction ("hello", "thank you") with an option named is still a reaction.
+3. **Existing tests.** None should change. If one does, set the row to BLOCKED and name it.
+4. **Goldens.** The eight `--check` runs pass unchanged.
+
+**Run and report.**
+- `tests/unit/test_answer_options_engine.py` and every file from `grep -rlE --include="test_*.py" "answerOptions|answer_option|option_override|option_signal" tests`.
+- `tests/golden`, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
+- The eight `--check` runs and `git diff --stat <handover commit>`.
+
+**Out of scope.**
+- `voice_runtime/brain.py` and the decision prompt.
+- Any flow. The Jio candidate with `answerOptions` is an owner decision and is applied on DEMO only after this step runs there.
+- A no word inside a longer reply, and a reply the decision placed wrongly without a plain yes or no in it.
 
 ### Step 0: report (Codex)
 
@@ -5300,3 +5349,29 @@ With the decision engine on, a reply needs 1.5 s or more (83% of 9,970 replies),
 5. Call again. At the same question say "bill nahin mila". The bot should explain the bill, as before.
 
 **Still open with the owner.** The restart limit, the production deploy of L1 to L15, and the flow and understanding findings of 2026-12-11. Step 6a and its dependents stay paused.
+
+### Owner test calls on DEMO, 2026-12-14, on Jio flow version 14: record (Claude)
+
+Eight calls on `bot_e0f3fa505ed9` between 12:43 and 13:13 IST. The study is read-only. Caller words stay out of this file.
+
+**Seen working.**
+- **Flow version 14.** "Nothing, all fine", "I forgot" (two calls, one of them on a decision timeout), "no, there is no issue" and "the bill did not come" each took their path. Three calls ran to the closing line.
+- **L15, first time on a live call.** `listening_word_waits_for_reply` was recorded twice in `cv_e85ebcaf89ae`. The reply in preparation was not discarded by the word.
+- **Held words.** In `cv_d604610ca4b7` a "yes" said during the question was kept, the question was asked again (`unheard_reply_not_answered`), and the real answer was then placed.
+
+**Findings.**
+
+| # | Call | What the caller met | Cause | What was done |
+| --- | --- | --- | --- | --- |
+| 1 | `cv_e85ebcaf89ae`, `cv_0d0f0c00b5be` | A plain "no" at the delay-reason question: the same question again. In `cv_bf2fdcbcb07a` the same word was placed. | The decision gave the word the `refusal` label once and no label twice. Version 14 placed it only with the label. | Flow version 15, below. |
+| 2 | `cv_87ad3ff1f834`, `cv_a1f2b5ecb768` | The connection type was asked again after a misheard "wireline". | The decision's reason names Wireline, but the question reads word lists and the heard form is not in them. | Step L16 and the candidate with `answerOptions`. An owner decision. |
+| 3 | `cv_e85ebcaf89ae` | 12.7 s from the caller's first words to the reply. | The caller spoke five pieces over ten seconds, two of them at a background level, and each piece restarted the reply. | The restart limit. An owner decision. |
+| 4 | `cv_87ad3ff1f834` | Another person's talk at -47 dBFS (the caller is near -24) became part of a turn and cut two replies. | The level guard is off on this tenant by the owner's decision of 2026-12-14. | Not changed. |
+
+**Flow version 15** (release v0.1.12, `rel_d2a2282dea14`, applied on DEMO through the API). Nodes are unchanged. Six edge labels grew at the two delay-reason questions.
+- A "no" that ends a sentence (the word with its full stop or danda) goes to the payment-date question without a label. A "no" inside a sentence that names a problem does not match.
+- "The bill came not" and "no money" in inverted word order keep their own paths. Under the `refusal` label version 14 had sent them to the no-issue path.
+- Checked: the edge matrix of version 14 against version 15, the real graph, the backend validator, the DEMO runtime loader, and 32 synthetic answers three times each through the real brain and decision model (all forms of a plain no placed).
+- To go back: save the version 14 content again as a new version and publish a new release.
+
+**What the owner can test on the Jio bot (DEMO).** At the question about the reason for the delay say only "nahin". The bot should ask when the payment will be made, on every call.
