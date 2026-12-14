@@ -358,7 +358,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
 | 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
 | [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | APPROVED (design note, with the review's amendments) | `d89d12c4` | Claude, 2026-12-14 |
-| 6a5 | CHANGES REQUESTED | — | — |
+| 6a5 | CHANGES REQUESTED (round 3: tests only, see "Step 6a5: review, round 2") | — | — |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -5641,3 +5641,73 @@ The ordinary builder still constructs the base classes and admission still retur
 **Not reviewed further in this round.** The mutation of the fence and the full check wait for the corrected code. The replay result (20 clips, both ports, no difference) and the dispatch tests stand as reported.
 
 **Kept from this round.** The port's single admission of a dispatch, the entry checks of `_say`, `_record_bot_text` and `_push_reply_marker`, the check before and after `push_frame`, the builder, and the `generation_cancelled` record for a reply the fence ended.
+
+### Step 6a5: report, round 2 (Codex)
+
+**Handover** `a805baa0`, branch `turn-ownership-audio-quality`.
+
+**Files by logical change**
+
+- `voice_runtime/turn_enforce.py` associates the immutable ticket with the actual task when the base brain assigns `_generation`. The per-call port uses that same slot to select the task at SDK start acceptance. Clearing the slot detaches the task. Restoring a task preserves its ticket. No ticket is stored in a context variable. Dispatch admission still happens before the base method. The dispatch task retains the base's caller-onset context when scheduling the reply through an SDK task manager with a preset context.
+- At each of the three delivery entries and on both sides of a reply-frame push, the fence consults the **current task** and the **current** `_closing` flag. A start can retire a reply before the reply commits a close. Closing output can still finish. The original cancellation reason is recorded once if the fence actually ends the task.
+- `tests/unit/test_turn_enforce.py` replaces the opening expectation and runs the same synthetic scripts with the base and enforce classes. The scripts control SDK acceptance, frame-handler delivery and release of the pending output separately. They compare ordered frames including payload and direction, full message history, recorded turns and events, the pending close, and return versus cancellation. Frame IDs and timestamps are set deterministically at their sources. The Step 5d harness and the test-only builder from round 1 needed no change.
+
+**Observed behavior.** Hang-up and do-not-call finished their goodbyes and emitted their terminal frames in both acceptance orders. A decision or policy goodbye could still be interrupted before close commitment. The completed-workflow path emitted its playback marker when it reached that handoff. A direct opening survived a start during session setup and returned normally to the transport. A queued opening belonged to the generation and was cancelled by the frame handler. The pickup, retained-close, recording-notice and unsupported-language branches all returned to their dispatch caller. A child spawned by the reply spoke after its parent had been cancelled, using either the SDK or asyncio task creator.
+
+**Output inventory for 6a7.** Line numbers below are in `voice_runtime/brain.py` at `a805baa0` unless another file is named. The inventory traces the brain's frame pushes, shared delivery methods, task creation sites and the delegates in `voice_runtime/turn_recovery.py`.
+
+| Source outside the generation task | Route to output |
+| --- | --- |
+| Direct transport opening | `voice_runtime/app.py:680` awaits `speak_greeting` (11759). On a started pipeline it awaits `_open_session` (11540) in that handler. The configured greeting (11565) and the memory greeting via `_speak_memory_greeting` (11756) reach `_say_opening_greeting` (7489), fixed speech and the greeting playback marker (7504). The queued variant is assigned to the generation slot by `_on_pipeline_start` at 1818. |
+| Turn finalizer, including early dispatch returns | `_finalize_after_grace` (4523) awaits `_consume_pending_turn` (4555). Before spawning the reply at 4959 it can resume a recording-notice cut at 4869, retain a completed close at 4893 (farewell at 5901 and workflow marker via 5902), or answer a pickup at 4904 (opening recovery at 7572 or fixed answer at 7576, depending on opening state). The inline language switch at 4919 can also speak the unsupported-language notice at 5181 → 4059. |
+| Transcript frame handler and detached final completion | `_on_transcription` (3286) and detached `_finish_interrupted_segment.finish` (3362, scheduled at 3364) reach `_settle_transcription`. Fast-path hang-up (3461) and do-not-call (3467) speak the acknowledgement at 6039 / 6082 and send the end at 6042 / 6083. `_reject_segment` resumes a cut reply at 3986 or requests the spoken language notice at 4017 → 4059. |
+| Missing-final and ordinary stop-frame recovery | The missing-final frame at 1734 → 5314 and the user/bot stop handlers at 2133 / 2303 can enter `_resume_missing_stt_final`. In `voice_runtime/turn_recovery.py`, `resume_missing_stt_final` reasks via `_say` (183) or calls the interrupted-reply path (176). An ordinary user stop can also resume a notice cut directly at brain line 2144. All notice resumes reach `maybe_resume_interrupted_reply` in the delegate: client unlock at 210, transient speech at 212 and optional workflow close at 214. |
+| Quiet-answer reask task | `_reask_after_quiet_answer` schedules `_say_quiet_reask` at 3261. That independent task speaks the question at 3284. |
+| Silence timer | `_arm_silence_timer` creates `_silence_watch` at 5373, including from the reply-done callback at 4965. `_on_silence_timeout` speaks a ladder prompt at 5412 or calls `_end_call_no_response` at 5418, which speaks at 5444 and sends the end at 5445. |
+| Backchannel monitor | `_start_backchannel_monitor` schedules the monitor at 6739. It calls `_play_backchannel` at 6787, which delegates to `_speak_transient` at 6829. |
+| Existing generation task after self-detachment | On the routed hang-up / do-not-call paths (9437 / 9439), the generation can detach itself in `_cancel_generation` (5247) before speaking its goodbye. The same can happen for a retained close called from `_handle_turn` (7603 → 5872 → 5901). A start selects only the task installed at acceptance. The hearing-probe path explicitly restores its task at 6607 before its reply at 6633. |
+| Transparent forwarding and separate terminal control | Generic `process_frame` (1808) and `_on_frame_while_closing` (1872) can forward a received reply-typed frame in the frame handler. For a completed workflow, `_close_workflow_completed` sends the close marker at 6266. The played-marker handler starts `_finish_workflow_close` at 1855, which later sends the terminal frame at 6676. These control frames carry through independently of the reply-output check. |
+
+The shared writing sites for those routes are `_record_bot_text` (11533 → urgent client push at 7318), `_push_reply_marker` (5579), `_say` (11463–11467), `_speak_transient` (7202–7204) and the opening marker at 7504. The recovery unlock also uses 7318. Normal dispatch streaming, grounded rewriting and their flush hints are written by the reply generation itself. Production assembly and admission still use the base classes. There was no real-call timing change to exercise in `tests/integration`.
+
+**Local verification**
+
+| Command or selection | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q tests/unit/test_turn_enforce.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py --tb=line` | 93 passed. The 18 paired scripts above matched. Every one of the 20 Step 5d clips matched legacy with each port on ordered frames, recorder events and tool calls. Zero differences on either pass. The ratchet and import boundaries passed. The final focused run with `-k 'not offline_replay'` on the enforce file passed all 48 selected cases. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog | All eight matched byte for byte. |
+| `env/bin/python -m pytest -q -m 'not timing' "${suites[@]}" tests/golden tests/unit/test_pending_ask.py tests/unit/test_core_purity.py tests/unit/test_core_ratchet.py --tb=no` | 5,507 passed, 122 deselected and one failed. The 104 existing unit files in `suites` reference either brain/turn-processor class, import the brain or use its test helpers. The failure was `tests/unit/test_latency_filler_readiness.py::test_playable_readiness_across_slow_tts_turns_and_threshold_edges[False]`, also observed in round 1. The fast-check files passed. |
+| `env/bin/python -m pytest -q tests/unit/test_latency_filler_readiness.py --tb=line` run alone | Both parameters passed. The cause of the failure in the larger run is unconfirmed. |
+| Same existing-file selection with `-m timing`, after the isolated rerun | 122 passed, 5,508 deselected. |
+| `git diff --exit-code a805baa0 -- voice_runtime shared backend tests`, `git diff --check`, `git diff --cached --exit-code` and `git ls-files --others --exclude-standard` | Tracked runtime and tests match handover. The only untracked files are the three Step 6a5 files. The index is clean. |
+
+**READY FOR REVIEW.**
+
+### Step 6a5: review, round 2 (Claude)
+
+**CHANGES REQUESTED, tests only.** The runtime file is accepted as delivered: do not change `voice_runtime/turn_enforce.py` in round 3 unless a new test shows a defect, and then report it.
+
+**What was checked.**
+
+| Check | Result |
+| --- | --- |
+| The five required changes of round 1 | Done. The ticket belongs to the generation task, nothing inherits it, the fence reads `_closing` at the output, and the 18 comparison cases run the base and the enforce brain on the same script |
+| Eight golden `--check` runs (policy unset and shadow) | All match |
+| `tests/unit` and `tests/golden`, not timing | 11,990 passed, 1 failed: `test_fence_during_delivery[start-generated]` (see required change 1). It passed 3 of 3 runs alone |
+| `tests/unit` and `tests/golden`, timing | 194 passed |
+| `tests/integration` | 1,079 passed, 10 failed, all in the list of failures the tree had before this step |
+| 26 mutations of `turn_enforce.py`, one at a time, against `tests/unit/test_turn_enforce.py` | 19 caught. 2 change nothing a caller or a record could show (a finished task's ticket marked revoked; a mutation of mine that was a no-op). 5 not caught: required changes 2 to 5 |
+
+**Required changes.**
+1. **The fence tests must record only their own brain's frames.** `test_fence_during_delivery` and every other test that replaces `FrameProcessor.push_frame` on the class also receives frames from any processor another test left alive. In the full run a leftover `StreamingTTSRouter` pushed an `ErrorFrame` into the list and the test failed. Record a frame only when the pushing processor is the brain under test (or patch the method on that brain alone).
+2. **A second close while the first dispatch is held after its join.** No test fails when the port admits every dispatch, or when it does not run again after a refused close. Add the interleaving: segment A is pending, the first close is held after the join (for example in `_maybe_recover_identifier`), a start and final B arrive, a second close is called, then the first is released. Run it with a child that finishes at once and with a child that is still running.
+   - **Do not assert equality with the base here.** My scratch probe shows the base dispatches B first and A second, and with a running child it cancels the reply to B and answers A: the caller's later words lose their reply. The enforce brain handled A and B as one turn, in order. Assert that: every segment is answered once, in spoken order, none is left in the buffer, and the second close returned without waiting. Record the base's result in the same test as a known defect of today's code, not as the target.
+3. **A restored task keeps its ticket.** Nothing fails when a task that is put back into the generation slot gets a new ticket. Add: a task is the generation, a start is accepted, the slot is cleared and the same task is restored; it is still revoked.
+4. **One `generation_cancelled` record when the fenced reply is still unwinding.** Nothing fails without the `discard` in `cancel_task`. Add: the fence ends a reply whose `finally` still awaits, the brain then handles the start; exactly one `generation_cancelled` record (without the `discard` my probe got two).
+5. **The entry check of `_say`.** Nothing fails without it, because `_record_bot_text` checks next. Either add a case that shows what the check at `_say` prevents for a revoked fixed reply (anything `_spoken_form` records or changes before the text is recorded), or report that it prevents nothing and remove the override.
+6. **Mark what pins today's closing rule.** The last assertions of `test_start_at_terminal_delivery` state what the base does today for each close. The owner has decided that closing changes (Step L17, after this round). Say so in a comment at those assertions. The base-against-enforce comparison itself stays: it follows the base.
+
+**Rule from the owner, 2026-12-14, for this and every later step.** "Do not assume that existing behavior is correct simply because it is existing behavior. Regression testing should preserve correct behavior, not existing defects." A test that asserts "equal to legacy" at a place where legacy is known or suspected to be wrong must say so, and must name the step that will change it.
+
+**For the record: a defect of today's dispatch, not fixed in this step.** Required change 2 describes it. It needs a full second turn to close while the first dispatch is still awaiting identifier recovery, a clarify merge or a language switch. How often that happens on real calls is not measured. The enforce path does not have it. It is not part of L17.
+
