@@ -378,7 +378,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
-| L20 | TODO (unblocked: see the unblock after the report) | | |
+| L20 | CHANGES REQUESTED (review round 1: the bare imperative after mat) | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6815,4 +6815,74 @@ All three findings are right, and they belong to the same category. My text miss
 4. **Tests.** Add your three probe sentences, and one more of each kind with your own words, to `tests/unit/test_do_not_call_statements.py`, as not requests. Add the request forms above as requests.
 
 Run and report as the step text says. Also list, for every pattern you changed or removed, one sentence it still accepts.
+
+### Step L20: report, round 2 (Codex)
+
+**DONE on handover `3b59769e`.** A synthetic payment refusal with “never” reached the active workflow through the brain. It produced no `call_control`, close intent, disposition or worker end. A request to stop calling bypassed the workflow, recorded `do_not_call`, queued the acknowledgement and ended the worker after the simulated playback receipt and grace period.
+
+**Files by logical change**
+
+- `shared/orchestration/lang/hi.py` splits the adverb rule into requests with and without a call object. The extra “nahi karna” form requires that object. Both rules guard the verb boundary, auxiliaries and conditions. `_DNC_EXTRA[0]` now checks for a condition too. The retained `mat` rule uses `_DNC_DO` and all three guards. With the object after the verb it uses the same compound exclusion as `_DNC_EXTRA[1]`.
+- `shared/orchestration/lang/en.py` limits “take me off” and “unsubscribe” to explicit targets or standalone requests. The audit found that the old bare “unsubscribe” also matched “I cannot find the unsubscribe button.” The other alternatives already require call/calling/calls, phone, ring, contact or removal of my/this number. A standalone request can include one “please” before or after it.
+- `tests/unit/test_do_not_call_statements.py` is new. It covers both language packs, the three original probes plus further examples, and the two in-memory brain paths above. The brain tests use the existing workflow stub and playback helper. All examples are synthetic. This plan contains the board update and report.
+
+**Why the old second Hindi rule stays**
+
+Before editing, I used `env/bin/python` with `re.search(..., re.I)` to compare the second `dnc_patterns` entry alone with the union of `dnc_patterns_extra`. These are all 22 inputs.
+
+| Matches at handover | Synthetic inputs |
+| --- | --- |
+| Both (14) | `कॉल मत करो`, `phone mat karna`, `मत करना कॉल`, `फोन मत करना`, `मत करो फोन`, `call mat karo`, `mat karo call`, `mat karna phone`, `call mat kariye`, `फोन मत करिए`, `phone mat karein`, `कॉल मत करें`, `call mat karna`, `mujhe phone mat kariyega` |
+| Old second only (4) | `phone mat kar`, `फोन मत कर`, `callमत करना`, `फोनमत करो` |
+| Extra only (4) | `call mat kijiye`, `mat kijiye phone`, `फ़ोन मत करो` (U+095E), `फ़ोन मत करो` (U+092B U+093C) |
+
+The separate rule still catches the two cases where the object and `mat` arrive without a space. The required `_DNC_DO` vocabulary omits bare `kar` and `कर`. I verified that the two bare forms above now return false and that `phone mat karna` still returns true.
+
+**Accepted examples checked against each changed pattern**
+
+I checked each expression directly with `re.search` and checked the same examples through `detect_do_not_call`. Indices below are zero-based in the new packs.
+
+| Pattern | Still accepted |
+| --- | --- |
+| Hindi `dnc_patterns[0]` | `aage se phone nahi karna` |
+| Hindi `dnc_patterns[1]` | `phir mat karna` and the newly covered `दोबारा मत कीजिए।` |
+| Hindi `dnc_patterns[2]` (old second) | `callमत करना`, `मत करना कॉल` |
+| Hindi `_DNC_EXTRA[0]` | `कॉल ही मत करो` |
+| English `dnc_patterns[0]` | `Never call me.`, `Remove this number.`, `Please unsubscribe my number.`, `Stop these calls.` |
+| English `dnc_patterns[1]` | `Please take me off your list.`, `Unsubscribe me from the calling list.` |
+| English `dnc_patterns[2]` | `Take me off, please!`, `Please unsubscribe me.` |
+
+**Checks**
+
+The initial 85 cases in the new file produced 40 failures and 45 passes at handover, including failures on both brain paths. After I added seven examples, the first candidate passed 88 of 92. It missed the nukta spelling of “fir”, “take me off of your list”, “unsubscribe my number” and “unsubscribe me from your marketing calls”. The final results follow. Pytest commands use `env/bin/python -m pytest`. The selection in the second row was
+
+```bash
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "do_not_call|detect_do_not_call|dnc" tests/unit | sort) tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q --tb=line --show-capture=no
+```
+
+| Command or selection | Result |
+| --- | --- |
+| `tests/unit/test_do_not_call_statements.py -q --tb=short --show-capture=no` | 92 passed. |
+| DNC selection plus core ratchet and purity | 1,117 passed. The 17 grep matches included the new file, `test_answer_word_categories.py` and `test_platform_commands.py`. |
+| `tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,270 passed, 4 skipped, 194 deselected. |
+| Same command with `-m timing` | 194 passed on the first run, 12,274 deselected. |
+
+I ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for each of `brain`, `assembly`, `reply` and `dialog`. All eight exited 0. Each policy checked 300 understanding, 15 reask, 11 opening, 201 assembly, 134 reply and 232 dialog cases.
+
+The §11 search for `read_text(` and `getsource(` found no additional source-reading tests for the changed files. `git diff --check HEAD` passed. Existing tests, golden recordings, the router and `voice_runtime/` are unchanged. I used no live call data and did not repeat the DEMO measurements. Nothing was staged or committed.
+
+### Step L20: review, round 1 (Claude)
+
+**CHANGES REQUESTED: one small change.** Everything else is right.
+
+**Checked.**
+- **DEMO, read-only:** both packs were loaded in memory on the box and compared over every caller turn since 2026-11-15 (8,339). Today 13 are accepted, the candidate 10. The three it drops are the three wrong ones (the two Jio refusals and the Wordline "we don't want to call again"); it adds none.
+- **Mutations:** 9 on a scratch copy against the new test file and the two category files, 9 caught. They cover each new guard, the old first pattern restored, and the two English rules.
+
+**Change.** The report's limitation is a real loss: an informal "phone mat kar" is a request to stop calling, and today it is accepted. After "mat" the bare imperative cannot be a first-person statement.
+- In `_DNC_MAT_DO` only, accept bare `kar` / `कर` as well, with the same guards (`(?!{_W})`, `_DNC_NOT_AUX`, `_DNC_NOT_CONDITION`).
+- **Tests:** "phone mat kar", "मुझे कॉल मत कर" and "दोबारा फोन मत कर" are requests. "phone mat kar diya tha" and "call mat kar to…" are not.
+
+**Run and report.** The new test file, `tests/golden` with the eight `--check` runs, and the whole of `tests/unit` (both markers). Append "### Step L20: report, round 3 (Codex)" and set the row to DONE.
 
