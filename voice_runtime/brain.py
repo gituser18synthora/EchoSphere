@@ -6561,7 +6561,7 @@ class ConversationBrain(FrameProcessor):
         if self._close_intent is not None:
             await closing_lifecycle.commit(self, self._close_intent)
             return
-        disposition = self._policy.disposition() if self._policy else None
+        disposition = "do_not_call" if self._dnc else (self._policy.disposition() if self._policy else None)
         if self._policy is not None:
             self._policy.mark_closed()
         self._recorder.disposition = disposition

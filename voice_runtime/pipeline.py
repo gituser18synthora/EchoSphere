@@ -55,6 +55,7 @@ from pipecat.turns.user_turn_strategies import (
 )
 
 from shared.config import get_settings
+from shared.transcript_text import caller_text
 from shared.providers.base import ProviderConfig, ProviderError
 from shared.providers.factory import get_llm_provider, get_stt_provider, get_tts_provider
 from shared.turn_detection import (
@@ -84,6 +85,7 @@ from voice_runtime.caller_level import CallerLevelBaseline
 from voice_runtime.channel_profiles import resolve_admission_settings
 from voice_runtime.playback_duck import PlaybackDuck
 from voice_runtime.silence_policy import SilencePolicy
+from voice_runtime.transcript_text import normalize_transcript_output
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.latency_filler import LatencyFillerProcessor, get_filler_library
 from voice_runtime.voiced_cues import get_voiced_cue_library
@@ -862,7 +864,7 @@ def build_batch_transcriber(config: ResolvedBotConfig):
             pcm, sample_rate=sample_rate,
             language=stt_conf.get("language") or language or config.language,
         )
-        return result.text or ""
+        return caller_text(result.text or "")
 
     return _transcribe
 
@@ -1383,6 +1385,7 @@ def build_voice_pipeline(
     # frame to flush its streaming socket; placing UserTurnProcessor first
     # consumed the control frame and left telephony transcripts waiting for
     # the provider's roughly 60-second server-side endpoint.
+    normalize_transcript_output(stt)
     processors.append(stt)
     if provider_owns_turns:
         # Turn boundaries, interruption and the word-confirmed barge-in gate

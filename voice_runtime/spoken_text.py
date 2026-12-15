@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from collections import deque
 
+from shared.transcript_text import caller_text
+
 #: Share of a transcript's words that must be recently spoken bot words for
 #: the transcript to count as echo.
 ECHO_TEXT_OVERLAP = 0.6
@@ -78,7 +80,7 @@ def normalize_word(word: str) -> str:
 
 def normalize_words(text: str) -> list[str]:
     """Comparison keys of the words of ``text`` (empty keys dropped)."""
-    return [key for key in (normalize_word(w) for w in (text or "").split()) if key]
+    return [key for key in (normalize_word(w) for w in caller_text(text or "").split()) if key]
 
 
 class SpokenTextReference:

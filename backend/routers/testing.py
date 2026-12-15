@@ -56,6 +56,7 @@ from shared.orchestration.time_context import (
     time_context_section,
 )
 from shared.readiness import refresh_readiness
+from shared.transcript_text import caller_text
 from shared.runtime_context import (
     asks_about_context_fact,
     CONTEXT_RESPONSE_INSTRUCTION,
@@ -699,6 +700,7 @@ async def run_chat_turn(
     from shared.orchestration.router import RouteDecision, RouteKind
     from shared.orchestration.workflow_engine import get_workflow_engine
 
+    body.message = caller_text(body.message)
     started = time.perf_counter()
 
     def phrase(key: str, locale: str | None) -> str:

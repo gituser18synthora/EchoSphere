@@ -25,6 +25,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
 from shared.config import get_settings
+from shared.transcript_text import normalize_config_text
 from shared.orchestration.async_tools import to_thread_abandonable
 from shared.orchestration.phrases import canned
 from shared.orchestration.response_modes import (
@@ -259,6 +260,7 @@ def load_workflow_definition(
                     )
                     definition["pinMissing"] = pinned
             break
+        definition = normalize_config_text(definition)
         with _definition_cache_lock:
             _definition_cache[cache_key] = (time.monotonic(), definition)
         return definition
