@@ -377,7 +377,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
-| L19 | TODO | | |
+| L19 | CHANGES REQUESTED (review round 1: three tests) | | |
 | L20 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -6575,4 +6575,74 @@ No tracked test or golden recording changed. The three mutation checks modified 
 1. Call the Haier bot and say "phone rakh dijiye". The bot must say one short goodbye and end the call, every time.
 2. Say "phone rakh dijiye", and during the goodbye say "wait, one more thing" and ask a question. The bot must stay and answer.
 3. Call the Haier bot and say "do not call me again". After the call the conversation must show the do-not-call disposition.
+
+### Step L19: report (Codex)
+
+**DONE on handover `0d487c7e`.** Local branch `turn-ownership-audio-quality`, unstaged and uncommitted.
+
+**Runtime and unit tests**
+
+- In `voice_runtime/closing_lifecycle.py` and its call sites in `voice_runtime/brain.py`, the hang-up and do-not-call fast paths check for an outstanding start while a reply is audible or in preparation. At the final, `begin` reserves the close, records the request and cancels the displaced generation. Only the reply clear and goodbye wait for the caller's interruption to be forwarded or for 300 ms from the final. Only `caller_interruption` and `barge_in` are ignored during that wait. A superseding do-not-call keeps the outstanding deadline and uses its own final for elapsed time. Cancellation drops the continuation, which also checks the reservation before delivery. Shutdown keeps L17's records.
+- Pipecat's `FrameProcessor._start_interruption` can cancel the data-frame handler during filler clear. While `begin` handles that accepted final, its frame temporarily has `interruptible=False`. A `finally` restores the original flag. In the test using Pipecat's processor queues, both start frames arrive during the blocked clear. The goodbye follows immediately when the clear returns. `closing_goodbye_waited` records elapsed ms and `start` or `bound` only when a continuation actually waited.
+- `closing_lifecycle.cancelled` distinguishes a stopped goodbye (`None`), one still playing (played seconds) and one without audio (zero). `retain` is unchanged. On handover the synthetic final-first sequence lost its close, and a reaction after audio stop got a second goodbye. Both reproductions now get one goodbye.
+- `tests/unit/test_closing_lifecycle.py` adds 17 cases covering both requests while audible and preparing, cancellation at the final, the slow clear, start first, no start with a 0 or 120 ms clear on the virtual clock, a later reopening, supersession, shutdown and the four playback/reaction outcomes. The four existing cases given the missing start frames were `test_duplicate_and_superseding_requests` there, `TestSegmentsHeldDuringBotAudio::test_hangup_during_bot_audio_is_still_immediate` and `TestHangup::test_hangup_cancels_in_flight_reply` in `tests/unit/test_brain_turn_taking.py`, and `TestHeldMultiword::test_hangup_phrase_during_bot_audio_is_still_immediate` in `tests/unit/test_held_segment_guard.py`.
+
+**Assembly cases and recording**
+
+`tests/golden/assembly/cases.py` and `tests/golden/assembly/assembly.jsonl` contain the updated `hangup_during_bot_audio` and the new `hangup_during_bot_audio_without_start`. I generated a temporary recording with `env/bin/python -m tests.golden.assembly.record --output <temporary-file>`, compared it by case with the handover bytes and replaced only these traces. All 199 other cases are byte-identical.
+
+| Replay | Order in virtual ms |
+| --- | --- |
+| With start | Final and reservation at 10, user start at 11, caller interruption pushed at 12, then reply clear, `closing_goodbye_waited` (2 ms, `start`), one goodbye and its fence at 12. User stop at 13. |
+| Without start | Final and reservation at 10, bound fires at 310, then reply clear, `closing_goodbye_waited` (300 ms, `bound`), one goodbye and its fence at 310. |
+
+Both retain the held segment at 30, bot stop at 1,000, played receipt at 1,010, call control and single worker end at 1,760, and cleanup at 2,000. The added start supplies speech serial 1 and the held segment's onset at 11 ms. I excluded the inserted start sequence and wait, normalized the delivery time (including the notification and bot turn) and accounted for task and timer numbering. All 113 remaining input, call, event, timer and output rows matched in each comparison. The three dialog `hangup_during_*` recordings still match with their 800 ms filler clear.
+
+**Checks**
+
+Each file ran alone with `env/bin/python -m pytest <file> -q --tb=line --show-capture=no` on handover and on the candidate. The last column counts `Task was destroyed but it is pending` in combined stdout and stderr. All three messages in both turn-taking runs identify `ConversationBrain._silence_watch`. Unit paths are relative to `tests/unit/`.
+
+| File | Passed before / after | Pending before / after |
+| --- | ---: | ---: |
+| `test_closing_lifecycle.py` | 92 / 109 | 0 / 0 |
+| `test_brain_turn_taking.py` | 32 / 32 | 3 / 3 |
+| `test_held_segment_guard.py` | 19 / 19 | 0 / 0 |
+| `tests/golden/assembly/test_replay.py` | 200 / 201 | 0 / 0 |
+| `test_brain_telephony_control.py` | 6 / 6 | 0 / 0 |
+| `test_transcript_text.py` | 61 / 61 | 0 / 0 |
+| `test_workflow_closing.py` | 19 / 19 | 0 / 0 |
+| `test_workflow_closing_bounded.py` | 32 / 32 | 0 / 0 |
+| `test_workflow_closing_pipeline.py` | 24 / 24 | 0 / 0 |
+
+The ratchet counts `brain.py` at 11,659 of 11,772 lines, **113 free**. `process_frame` remains at 79 of 79 lines and the class at 267 of 267 methods. The ratchet baseline did not change.
+
+| Local command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no` on the lifecycle file plus the other three amended nodes | 112 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,174 passed, 4 skipped, 194 deselected. This includes the two core ratchet tests. |
+| Same command with `-m timing` | 194 passed on the first run, 12,178 deselected. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | All eight exited 0. Brain, assembly, reply and dialog matched byte-for-byte under legacy and shadow. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | 1,078 passed, 26 skipped, 11 failed. Ten failed node IDs match the saved L18 round 4 set. The baseline password-change test passed. The additional failure was `test_post_call_memory.py::TestProcessing::test_analysis_persists_structured_memory` at line 259, with `queued` instead of `completed`, the exact case and assertion recorded in L18 review round 1. |
+| `env/bin/python -m pytest tests/integration/test_post_call_memory.py -q --tb=line --show-capture=no` | All 17 passed on the unchanged candidate, including that node. No previously unreported integration failure. |
+| `git diff --check 0d487c7e` and `git diff --cached --exit-code` | Both clean. |
+
+The non-timing total reconciles with the approved L18 run (12,154), the two tests added by `5f34347f` before handover, the 17 lifecycle cases and one assembly case. The prototype's unit-only figure describes a separate run. No other existing test, recording or runtime file changed. These are local frame and replay results. No live call was placed.
+
+### Step L19: review, round 1 (Claude)
+
+**CHANGES REQUESTED: tests only.** The runtime is right as it is, and the design matches the text. Keep `frame.interruptible = False` while `begin` handles the final: it is a good find, and its test catches its removal.
+
+**Checked.**
+- Full check on the candidate: the eight golden checks match. `tests/unit` and `tests/golden`: 12,174 passed. Timing: 194 passed. `tests/integration`: 1,078 passed and 11 failed, every one in the known list.
+- My five scratch reproductions of the prototype pass on the candidate.
+- 27 mutations on a scratch copy, run against `test_closing_lifecycle.py`, `test_brain_turn_taking.py`, `test_held_segment_guard.py`, `test_workflow_closing.py` and the assembly goldens: 22 caught, 5 survived.
+  - One survivor is close to equivalent: the reservation check in `_wait_for_start`. `_finish_begin` checks again, and `cancelled` cancels the continuation. Leave it.
+  - The other four need a test each, below.
+
+**Add.**
+1. **The superseding request keeps the first deadline.** Today the mutation "a superseding request gets a fresh deadline" passes. Test: a hang-up final at t, a do-not-call final at t+200 ms, no start. The goodbye comes at t+300 ms, not t+500 ms.
+2. **A new caller start after the own start has passed and before the goodbye, then a reaction.** The goodbye was never heard, so it is said once. Today the mutation that drops `wait` from the `cut_seconds = 0.0` branch passes. Without that branch, the old reply's audio time decides, and the caller hears no goodbye at all.
+3. **The interruption first or alone.** The `start_pushed` hook of the main path is never reached by a test: in every test `UserStartedSpeakingFrame` comes first, and the `InterruptionFrame` passes through the duplicate path. Test: a request final, then an `InterruptionFrame` before `UserStartedSpeakingFrame`; and a request final with only an `InterruptionFrame`. Check one goodbye, after that frame, and no `closing_cancelled`. Two mutations survive today: the main-path hook missing, and the hook placed before the push.
+
+**Run and report.** `tests/unit/test_closing_lifecycle.py`, then the whole of `tests/unit` (both markers) and `tests/golden`. The runtime should not change; if it has to, say why.
 
