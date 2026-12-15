@@ -378,7 +378,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
-| L20 | CHANGES REQUESTED (review round 1: the bare imperative after mat) | | |
+| L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6885,4 +6885,38 @@ The §11 search for `read_text(` and `getsource(` found no additional source-rea
 - **Tests:** "phone mat kar", "मुझे कॉल मत कर" and "दोबारा फोन मत कर" are requests. "phone mat kar diya tha" and "call mat kar to…" are not.
 
 **Run and report.** The new test file, `tests/golden` with the eight `--check` runs, and the whole of `tests/unit` (both markers). Append "### Step L20: report, round 3 (Codex)" and set the row to DONE.
+
+### Step L20: report, round 3 (Codex)
+
+**DONE on handover `a56640ef`.** The informal request `phone mat kar` and both requested Devanagari examples now trigger do-not-call. The past statement `phone mat kar diya tha` and the conditional `call mat kar to…` do not.
+
+**One logical change**
+
+- `shared/orchestration/lang/hi.py` accepts bare `kar` / `कर` after `mat` only in `_DNC_MAT_DO`. The word boundary, `_DNC_NOT_AUX` and `_DNC_NOT_CONDITION` apply to every alternative. The bare alternative excludes a following `diya` / `दिया` because the auxiliary guard sees only the next word and cannot see `tha` through `diya`.
+- `tests/unit/test_do_not_call_statements.py` adds the five specified cases. On the round 2 candidate all three new requests failed (94 passed). Adding the bare forms with just the three existing guards left one failure (96 passed), the past statement above. The local exclusion fixed that failure.
+- This plan records the result and board status. A comparison with the working tree at handover confirmed that the English pack and the rest of the Hindi pack stayed unchanged this round.
+
+**Checks**
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_do_not_call_statements.py -q --tb=short --show-capture=no` | 97 passed. |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,275 passed, 4 skipped, 194 deselected. |
+| Same command with `-m timing` | 194 passed on the first run, 12,279 deselected. |
+
+For each of `brain`, `assembly`, `reply` and `dialog`, I ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`. All eight passed. The §11 source-reader search found no additional tests. `git diff --check HEAD` passed. No existing test or golden recording changed. Nothing was staged or committed.
+
+### Step L20: review, round 2 (Claude)
+
+**APPROVED.** Commit `0e043421`.
+
+**Checked:**
+- The eight golden checks match. `tests/unit` and `tests/golden`: 12,275 passed. Timing: 194 passed.
+- `tests/integration`: 1,077 passed and 12 failed. The one outside the known list is in `test_post_call_memory.py`, the file that already failed alone in the L18 and L19 reviews; the whole file passes when run alone.
+- **DEMO history, read-only, with the round 3 packs loaded in memory:** today 13 accepted, now 10. The same three wrong ones are dropped, and none is added.
+- The bare imperative after "mat" is a request again. A statement with "diya tha" and a condition with "to" are not.
+- 9 of 9 mutations of the round 2 patterns were caught. Round 3 only adds the bare imperative after "mat", and its tests.
+
+**For the owner, on DEMO after a deploy** (none is ordered): on the Jio bot, refuse to pay with "kabhi nahi karunga". The bot must not say the number goes on the do-not-call list, and the conversation must not show the do-not-call disposition. "Mujhe dobara call mat karna" must still end the call as do-not-call.
 
