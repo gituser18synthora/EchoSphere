@@ -376,7 +376,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
-| L18 | CHANGES REQUESTED (review round 1) | | |
+| L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6376,3 +6376,53 @@ The failure comparison used the pytest node IDs in the saved L15 branch-base int
 **3. Do not call on a bot with a policy.** The mutation "the policy's disposition wins when a policy exists" passes every test. Add the flow's do-not-call closing on a bot with a collection policy: the stored disposition and the completion record are `do_not_call`, and `mark_closed` ran.
 
 **Unchanged, and right as they are:** the wrap at the service's own push, the frame tuple and its inventory test, the batch callable, the echo keys, the typed entry, the one line in `_finish_workflow_close`.
+
+### Step L18: report, round 4 (Codex)
+
+**DONE on handover `04d8021d`.**
+
+| Review item | Changes and evidence |
+| --- | --- |
+| 0. STT wrap placement | In `voice_runtime/pipeline.py::build_voice_pipeline`, the wrap now runs immediately before `processors.append(stt)`. Both browser and telephony cases of `test_pipeline_passes_transport_identity_toggle_to_brain` reproduced the reported exception before the move and passed afterward with the original test. The adapter still normalizes at its own push. |
+| 1. Configured workflow words | `shared/transcript_text.py::normalize_config_text` normalizes strings in dict keys, dict values and lists. Clean branches retain their original objects. The source data is never mutated. `shared/orchestration/workflow_engine.py::load_workflow_definition` applies it after resolving the latest save or pinned revision and before the cache write. The SQLite loader tests in `tests/unit/test_transcript_text.py` check distinct stored revisions, edge labels, node-config synonyms and a second load with database access disabled. The real engine followed the configured edge for all four combinations of stored and heard spelling. As with ordinary dict insertion, if two keys normalize to the same key, the later value wins. |
+| 2. Exact Unicode form | The new test file checks Tamil and Latin composition, a string containing both a dotted Devanagari letter and a composed Latin letter, and preservation of a full-width digit and a ligature, including in a string that requires normalization. In process-local mutation checks, substituting NFD failed three cases and substituting NFKC failed two. |
+| 3. Flow do-not-call with a collection policy | The new test sends a synthetic removal request through a declared workflow closing with a real `CollectionCallPolicy`. After playback, its state is `CALL_COMPLETED`, and the recorder disposition, stored `last_disposition` and `call_completed_by_workflow` all carry `do_not_call`. Giving the policy disposition precedence in an isolated process failed this test. This round made no change to the brain. |
+
+**Bot configuration load point.** Fresh settings come from `shared/bot_config.py::_load_config_sync`. Redis hits return early from `resolve_bot_config` through `ResolvedBotConfig.from_json`, and the natural-conversation router also calls the synchronous loader directly. Both sources construct the same `ResolvedBotConfig` dataclass. Its construction is one place where selected configured fields could be normalized for both sources. A change confined to the database loader would miss cached snapshots. This round changes only workflow-definition loading.
+
+| Local command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short --show-capture=no tests/unit/test_transcript_text.py tests/unit/test_identity_reask_before_entry.py::test_pipeline_passes_transport_identity_toggle_to_brain` | 63 passed, including both formerly failing parameters. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | Final full run: 12,154 passed, 4 skipped, 194 deselected. First run: 12,153 passed and one failure at `test_speculative_reply.py::TestTheBrain::test_the_tracker_measures_the_speculative_request` line 220. The first token was recorded approximately 41 ms after classification. The same node passed alone and in the complete rerun, on identical code. The cause of the first result is unconfirmed. |
+| Same full command with `-m timing` | 194 passed, 12,158 deselected. Also 194 passed when run again immediately after the green ordinary phase. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | Brain, assembly, reply and dialog matched byte-for-byte under both selectors. All eight exited 0. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | 1,079 passed, 26 skipped, 10 failed. All ten node IDs match the saved branch-base list used in round 3. Its intermittent password/session test passed. No additional failure. |
+
+No tracked test or golden recording changed. The three mutation checks modified functions only in their respective Python processes. The brain is still 11,653 lines against the 11,772-line ratchet. The work is unstaged and uncommitted.
+
+### Step L18: review, round 2 (Claude)
+
+**APPROVED.** Commit `a8aba4db`.
+
+**Checked on the round 4 candidate.**
+- The eight golden checks match.
+- `tests/unit` and `tests/golden`: 12,154 passed, 4 skipped. Timing: 194 passed.
+- `tests/integration`: 1,078 passed, 11 failed, every one in the known list.
+- 27 mutations on a scratch copy, the 17 of round 1 and 10 on the new parts (the place of the wrap, the loader, the structure walk): 27 caught. The three that survived in round 1 (NFD, NFKC, the policy's disposition before do-not-call) are caught.
+- The four items of round 1 are done as written. The existing test passes unchanged.
+
+**What the step leaves, for later steps.**
+- **Bot-level configuration.** The report names the place: the construction of `ResolvedBotConfig`, which both the database load and the cached snapshot pass through. No value in the other spelling exists there on DEMO today. If one appears (a synonym or keyword list typed in Studio), the same function fits there.
+- **A decision that asks for `end_call` on a bot without the `endCall` opt-in** says goodbye and leaves the call open. The owner's decision, asked on 2026-12-15.
+- **Two tests that fail once under load and pass on a rerun:** `tests/unit/test_speculative_reply.py::TestTheBrain::test_the_tracker_measures_the_speculative_request` (Codex's first run) and the files `tests/integration/test_post_call_memory.py` and `test_knowledge_service.py` (a row still `queued` or `processing`). None loads this step's code.
+
+**Lessons for step texts** (mine):
+- Before a step that changes the form of a text, list every source of that text and every stored list it is compared with. This step needed two unblocks and one review item for sources I had not listed (the eager frame, the batch transcriber, workflow labels).
+- A rewrite in a processor after the source is too late for an observer of the source's push.
+- Ask for the whole of `tests/unit` in "Run and report". A selection missed a test that patches the factory.
+
+**For the owner, on DEMO after the next deploy** (none is ordered yet):
+1. Call the Haier bot and say "phone rakh dijiye". The bot must say one short goodbye and end the call, every time.
+2. Say "phone rakh dijiye", and during the goodbye say "wait, one more thing" and ask a question. The bot must stay and answer.
+3. Call the Haier bot and say "do not call me again". After the call the conversation must show the do-not-call disposition.
+
