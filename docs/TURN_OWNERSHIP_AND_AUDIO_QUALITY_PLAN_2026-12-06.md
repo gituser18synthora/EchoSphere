@@ -377,6 +377,8 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
+| L19 | TODO | | |
+| L20 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2520,6 +2522,154 @@ Two defects showed in the other calls. Both are older than L17.
 - `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
 - `tests/integration`, against the known list.
 - Report: the places of item 3, the free lines of `brain.py` after the change, and anything that was not as this text says.
+
+### Step L19: text
+
+**Purpose.** Two defects of L17 showed in the owner's DEMO test calls of 2026-12-15 (DEMO at `b280885`, L17 and L18 live). The recordings confirm both: each channel was cut into speech segments and transcribed again.
+
+**A. The caller's own start cancels the close it asked for.**
+- **What the caller heard.** In four Haier calls the caller asked to hang up while the bot was speaking. The bot stopped, then stayed silent for 6.8 to 7.2 s, and only then said the goodbye.
+- **The events,** in stored order (one of the four calls, seconds from the call start):
+
+| Time | Event |
+| --- | --- |
+| 20.260 | `barge_in_confirmed` (reason: transcript) |
+| 20.262 | `closing_started` (hangup) |
+| 20.274 | `closing_cancelled` (caller_interruption) |
+| 20.274 | `barge_in` |
+| 20.287 | `barge_in_duplicate_suppressed` (InterruptionFrame) |
+| 20.303 | `tts_generation_interrupted` |
+| 26.829 | `closing_retained` (silence), then the goodbye |
+
+- **Cause.** `UserTurnProcessor.process_frame` in pipecat pushes every frame before its controller runs (`user_turn_processor.py`: `await self.push_frame(frame, direction)`, then `await self._user_turn_controller.process_frame(frame)`). When a final confirms a start, the brain receives the final first, then `UserStartedSpeakingFrame`, then `InterruptionFrame`.
+  - The hang-up fast path in `_settle_transcription` begins the close on the final.
+  - The two start frames then cancel it: the first line of `_on_user_started_speaking` calls `_cancel_workflow_close("caller_interruption")`. The barge-in's `_cancel_generation("barge_in")` would cancel it a second time.
+  - The interruption clears the goodbye that was already queued.
+- **When the start came first,** the close began after it and worked: a barge-in confirmed by sustained speech, and a call where the brain was busy so the start overtook the final.
+- **Not seen on DEMO yet, same cause:** a request during a reply in preparation. The start strategy holds starts then too, and `begin` awaits the filler clear. A start that arrives during that await cancels the close, and `begin` returns without a goodbye.
+- **On DEMO since L17 went live:** 35 closes, 4 cancelled within 100 ms of their start, all four of this kind.
+
+**B. A goodbye heard in full is said again.**
+- **What the caller heard.** In one Jio call the goodbye played in full (15.90 to 18.38 s in the recording). The caller's "ok bye" began at that moment, and the bot said the whole goodbye again (19.86 to 22.76 s).
+- **The events:** `bot_audio_end` 18.501, `barge_in_confirmed` 18.502, `closing_cancelled` 18.503, `closing_retained` (reaction) 19.370.
+- **Cause.** `closing_lifecycle.cancelled` sets `cut_seconds = 0.0` whenever the bot is not speaking, which `retain` reads as "nothing played".
+- **On DEMO since L17 went live:** 4 of the 35 closes were cancelled within 250 ms after the bot audio ended.
+
+**Facts checked** (three prototypes outside the repository; scratch tests with made-up phrases).
+- **Reproduced.** A scratch test reproduces A: a request final during bot audio, then `UserStartedSpeakingFrame` and `InterruptionFrame`. It records `closing_started` then `closing_cancelled`, and the goodbye text is pushed before the two start frames. A second scratch test reproduces B: the goodbye is spoken twice.
+- **Rejected design 1: hold the whole begin until the start has passed.** It fixes the calls, but while the request waits the replaced turn keeps working. In the dialog goldens `hangup_during_*` its decision, tool call and reply ran again; L17 had removed exactly that.
+- **Kept design** (prototype 3, the rule of "Do"): the close begins at the final as today. While its own start has not passed, no caller start can cancel it. Only the reply clear and the goodbye wait.
+  - With it all six scratch tests pass:
+    - the two reproductions;
+    - a goodbye whose audio never started is said once more;
+    - a request with no start gets its goodbye at the bound;
+    - the start arriving during a slow filler clear neither cancels nor delays the goodbye beyond the clear;
+    - the start already in before the final, as today.
+  - Of the existing suites only cases that send a request final during bot audio without its start frames change:
+    - `tests/unit/test_closing_lifecycle.py::test_duplicate_and_superseding_requests`;
+    - `tests/unit/test_brain_turn_taking.py::TestSegmentsHeldDuringBotAudio::test_hangup_during_bot_audio_is_still_immediate`;
+    - `tests/unit/test_brain_turn_taking.py::TestHangup::test_hangup_cancels_in_flight_reply`;
+    - `tests/unit/test_held_segment_guard.py::TestHeldMultiword::test_hangup_phrase_during_bot_audio_is_still_immediate`;
+    - the golden `hangup_during_bot_audio` (assembly).
+  - The three dialog goldens `hangup_during_*` do not change: their 800 ms filler clear ends after the bound. With the whole suites prototype 3 changes exactly these: `tests/golden` 2,684 passed and the one case above; `tests/unit` 9,364 passed and 5 failed (the four tests above, and the ratchet, from the prototype's hook in `process_frame`); timing 194 passed.
+- **Size limits.** `brain.py` has 119 free lines. Its method count is at its limit (267), and so is `process_frame` (79 lines). The prototype's hook in `process_frame` broke the ratchet, so put it elsewhere.
+
+**Do.**
+1. **The close waits for the request's own start** (`voice_runtime/closing_lifecycle.py`; in `brain.py` only calls into the module).
+   - **When.** The hang-up or do-not-call fast path in `_settle_transcription` reads a request in a final, no start has reached the brain for this speech (`_speech_start_open` is False), and the start strategy is holding starts: the bot's reply is audible, or a reply is in preparation (`turn_recovery.reply_in_preparation`). Compute this before `begin` cancels anything. No other caller of `begin` waits.
+   - **From the first line of `begin`** until that start has passed, `_cancel_workflow_close` ignores the reasons `caller_interruption` and `barge_in`. Every other reason works as today.
+   - **`begin` runs as today** up to the reply clear: the reservation, the records, the do-not-call disposition, every cancellation and the filler clear. There it continues at once if the start has already passed. Otherwise it leaves a continuation and returns; it does not block the frame path.
+   - **The start has passed** at the first of:
+     - the `InterruptionFrame` of that start, after `_on_user_started_speaking` has handled it and pushed it on;
+     - 300 ms after the final.
+   - **The continuation** checks that the reservation is still the same. Then it does what `begin` does today from the reply clear on: the `InterruptionFrame`, the criticality, the reply tracking and the goodbye with its fence.
+   - **A caller start after that point** cancels the close as today (L17's reading of the turn).
+   - **A second request while one waits** (a hang-up waiting, then do not call) follows `begin`'s rule for a superseding request. The wait goes on for the new close.
+   - **Teardown.** The bound is cancelled, the continuation dropped and the close settled as L17 does. No test file may log more "Task was destroyed but it is pending" than it does on the unchanged tree (today, run alone, `tests/unit/test_brain_turn_taking.py` logs 3 and the closing files none).
+2. **What the caller's start leaves of a goodbye** (`closing_lifecycle.cancelled`):
+   - audio of the goodbye started and stopped before this start: `cut_seconds = None`;
+   - audio still playing: `_reply_played_seconds()`, as today;
+   - no audio of the goodbye yet: 0.
+   - `retain` stays as it is.
+3. **Record.** When a goodbye waited, one event `closing_goodbye_waited`, with `ms` (from the final to the goodbye) and `by` (`start` or `bound`).
+4. **Tests** in `tests/unit/test_closing_lifecycle.py` (made-up phrases, the helpers there):
+   - **Pipecat's order** while the reply is audible, for hang-up and for do not call: final, `UserStartedSpeakingFrame`, `InterruptionFrame`. Check:
+     - no `closing_cancelled`;
+     - the goodbye text comes after the caller's `InterruptionFrame` in `brain._pushed`;
+     - one goodbye;
+     - after the fence and the grace, one `EndWorkerFrame` with today's reason;
+     - the do-not-call disposition and call state kept.
+   - **The same while a reply is in preparation:** the replaced turn's generation is cancelled at the final.
+   - **The start during a slow filler clear** (patch the clear to take longer than the start): no cancel; the goodbye right after the clear, not at the bound.
+   - **The start already in** (start frames before the final): the goodbye at once, as today; no `closing_goodbye_waited`.
+   - **No start:** the goodbye at the bound. Use a patched bound or a fake clock; do not sleep in a race test.
+   - **A new caller start after the own start passed and before the goodbye:** the close is cancelled and the turn is read as L17 reads it.
+   - **A hang-up waiting, then a do-not-call final:** the do-not-call close wins, with one goodbye after the start.
+   - **Teardown during the wait:** no `EndWorkerFrame`, the request's records kept, no pending task.
+   - **B:**
+     - the goodbye played and stopped, then a start and a reaction: one goodbye, retained;
+     - cut early while playing: said once more;
+     - no audio before the start, then a reaction: said once more;
+     - played, then a turn that reopens: no replay, reopened.
+5. **Existing tests and goldens.**
+   - **The four unit tests named above:** give each pipecat's order (the start frames right after the final) so it keeps its meaning. Where a test is about the bound itself, use the bound.
+   - **The golden `hangup_during_bot_audio`:** add the caller's start right after the request final, in pipecat's order. Add a second case without a start for the bound. Re-record both, and show in the report that the goodbye follows the start (or the bound) and nothing else in the trace moved.
+   - **Any other change:** set the row to BLOCKED and name it.
+
+**Run and report.**
+- `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_workflow_closing*.py`, `tests/unit/test_brain_telephony_control.py`, `tests/unit/test_brain_turn_taking.py`, `tests/unit/test_held_segment_guard.py`, `tests/unit/test_transcript_text.py`.
+- The whole of `tests/unit` (both markers), `tests/golden` with pytest and the eight `--check` runs, `tests/integration` against the known list.
+- Report: the changed tests, the "Task was destroyed but it is pending" counts of the files you touched, before and after, the free lines of `brain.py` and the size of `process_frame` after the change, and anything that was not as this text says.
+
+### Step L20: text
+
+**Purpose.** On 2026-12-15 two Jio test calls ended as do-not-call when the caller had only refused to pay. The bot said the number would go on the do-not-call list, and the conversation was stored with the do-not-call disposition. The recordings confirm the words: a refusal to pay, with "never" in it, and no request to stop calling.
+
+**Cause.** The first Hindi pattern of `dnc_patterns` in `shared/orchestration/lang/hi.py` reads an adverb (dobara, phir, aage, kabhi), an optional call word, a negation and any form of "kar". It accepts:
+- first-person statements and apologies ("I will never do it", "I won't do it again, my mistake");
+- statements with an auxiliary ("…call na karna pade").
+
+The careful family below it (`_DNC_EXTRA`) was built for the same category: it needs the object, reads "mat" as a prohibition, accepts after "nahi" only an unmistakable imperative, and guards against an auxiliary or a condition. The old pattern was never brought in line with it. It also misses a polite prohibition with no object ("दोबारा मत कीजिए").
+
+**Measured.**
+
+| Set | Today | Candidate below |
+| --- | ---: | ---: |
+| 21 made-up statements, refusals and apologies (none is a request) | 15 accepted | 0 |
+| 20 made-up requests to stop calling | 1 missed | 0 |
+| DEMO caller turns since 2026-11-15, read-only (8,328) | 13 accepted | 10 accepted |
+
+The three DEMO turns the candidate drops are all wrong today:
+- the two Jio refusals of 2026-12-15;
+- a Wordline turn of 2026-11-30 where the caller said they themselves did not want to call again, also stored as do-not-call.
+
+The candidate adds no turn.
+
+**Facts checked** (prototype outside the repository):
+- The candidate placed in the language pack passes `tests/unit/test_answer_word_categories.py`, `tests/unit/test_platform_commands.py` and `tests/golden` unchanged (3,045). The golden router corpus does not change.
+- The English pack's patterns all need a contact word: no defect of this shape. Tamil and Malayalam declare no do-not-call patterns.
+- After L18 the caller's text is NFC. `_DNC_OBJ` already covers both spellings of "फ़ोन".
+
+**Do.**
+1. **`shared/orchestration/lang/hi.py`.**
+   - Add `_DNC_AGAIN`, next to the other `_DNC_*` pieces. It covers dobara, dubara, doobara, phir (se), fir (se), firse, aage (se) and kabhi (bhi), and the same words in Devanagari.
+   - Replace the first pattern of `dnc_patterns` with two patterns built only from the existing pieces:
+     - `_DNC_AGAIN`, an optional "se", `_DNC_OBJ`, then one of `_DNC_FORBID`, `_DNC_FORBID_WEAK`, or `_DNC_NAHI` followed by the infinitive (karna, करना). Guard it with `(?!{_W})`, `_DNC_NOT_AUX` and `_DNC_NOT_CONDITION`.
+     - `_DNC_AGAIN`, then `_DNC_FORBID` or `_DNC_FORBID_WEAK` with no object, with the same guards.
+   - Keep the second pattern of `dnc_patterns` and everything else as it is.
+   - Comment each pattern with one example it accepts.
+2. **Tests,** in a new file `tests/unit/test_do_not_call_statements.py`, with made-up phrases of your own in Hindi, Hinglish and Devanagari:
+   - First-person refusals and apologies with dobara, phir se, aage se and kabhi are not requests.
+   - An auxiliary ("pade", "hai", "tha") or a condition ("to") after the verb is not a request.
+   - Third-person "करे" is not a request.
+   - Requests are recognised: with an object and mat, nahi or na; with no object and mat; the polite forms (kijiye, karein, kariye).
+   - **Through the brain:** a refusal of the "never" kind during a call reaches normal handling: no close, no `call_control`, no disposition. A request ends the call as today.
+3. **Existing tests and goldens.** None should change. If one does, set the row to BLOCKED and name it.
+
+**Run and report.**
+- The new file, `tests/unit/test_answer_word_categories.py`, `tests/unit/test_platform_commands.py`, and every file from `grep -rlE --include="test_*.py" "do_not_call|detect_do_not_call|dnc" tests/unit`.
+- `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
+- The whole of `tests/unit` (both markers).
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
