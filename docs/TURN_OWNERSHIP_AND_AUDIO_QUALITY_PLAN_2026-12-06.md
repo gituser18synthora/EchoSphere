@@ -376,7 +376,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
-| L18 | TODO (unblocked, round 2: see the unblock after the round 2 report) | | |
+| L18 | CHANGES REQUESTED (review round 1) | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6323,3 +6323,56 @@ Both points of the report are right, and the second one changes the place. I che
 
 If you find one more source of caller text that is not in the list above, add `caller_text` at its entry, name it in the report and go on. Stop with BLOCKED only when a correction here cannot be done as written.
 
+### Step L18: report, round 3 (Codex)
+
+**DONE on handover `11d79bd4`.** A synthetic hang-up request in either Unicode spelling now begins the same hang-up close, including when the unsupported-language recovery obtains the request from batch STT. The workflow's played goodbye preserves a do-not-call disposition, including after a caller question.
+
+| Logical change | Files and evidence |
+| --- | --- |
+| Caller text at voice and typed entry | `shared/transcript_text.py` supplies the pure NFC function. In `voice_runtime/pipeline.py`, `build_voice_pipeline` wraps the assembled STT instance with `voice_runtime.transcript_text.normalize_transcript_output`. The service's own push receives the normalized interim, final or Flux eager frame. The service object and processor order are preserved. `build_batch_transcriber` returns NFC to the brain's unsupported-language reread, short-segment reread and identifier recovery. `voice_runtime/spoken_text.py::normalize_words` uses the same spelling on both sides of the echo comparison. Studio's `backend/routers/testing.py::chat_test` and WhatsApp's `backend/whatsapp/chat.py::_bot_turn` enter `backend/routers/testing.py::run_chat_turn`. That shared entry normalizes the current message before language detection. |
+| Workflow consent at completion | `voice_runtime/brain.py::_finish_workflow_close` selects `do_not_call` when the call's DNC flag is set. Ordinary completion still takes the policy disposition. Recorder disposition, workflow completion event and call state were checked after playback. The brain remains at 11,653 lines against the 11,772-line ratchet, with 119 lines free. |
+| Regression coverage | New `tests/unit/test_transcript_text.py` uses synthetic phrases. All four real STT classes delivered NFC at the SDK first-push observer and the next processor. Shadow context and transcript hashes agreed for interim and final frames. The Flux eager frame reached prefetch in NFC. Realtime Sarvam recorded an echo drop inside its adapter. Fourteen browser/telephony assembly cases pinned the original processor order. In the paired batch reread, each spelling produced one provider call, one hang-up close and zero ordinary turns. |
+
+**Commands and results**
+
+| Command | Result |
+| --- | --- |
+| `env/bin/python -m pytest -q --tb=short tests/unit/test_transcript_text.py` | 48 passed. |
+| `env/bin/python -m pytest -q --tb=line --show-capture=no $(cat /tmp/l18r3-units) tests/golden` | 4,107 passed. The 37 unit files were the deduplicated union of the step's pipeline, workflow-closing, closing-lifecycle and detector file selections, ratchet and purity, the new test, source readers, and the echo, chat, admission and turn-control regressions. The detector selection included every unit test file matching either `do_not_call` or `detect_hangup`. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | Brain, assembly, reply and dialog matched their recordings under both selectors. All eight commands exited 0. |
+| `env/bin/python -m pytest -q --tb=line --show-capture=no tests/integration` | First full run: 1,077 passed, 26 skipped, 12 failed. Eleven failures matched the saved branch baseline by node ID. The extra was `test_knowledge_service.py::TestUploadLifecycle::test_upload_ingest_search_delete` at line 103, which observed `processing` when it expected `ready`. |
+| Same pytest flags on `tests/integration/test_knowledge_service.py`, then another full integration run alone | All 12 knowledge tests passed on the candidate and all 12 passed in a temporary export of handover. The second full run had 1,079 passed, 26 skipped and 10 failed. Every failure matched the saved baseline. The knowledge node and the baseline's intermittent password/session node both passed. The cause of the first knowledge failure is unconfirmed. |
+
+The failure comparison used the pytest node IDs in the saved L15 branch-base integration log and the §11 reviews. The corrected STT placement and batch return cover all three caller-text entries listed in the unblock. Flux's pre-emission checks count whitespace-separated words and remain unchanged. `git diff --check 11d79bd4`, the tracked-test and golden diff against handover, and the index check all passed. The candidate is unstaged and uncommitted.
+
+### Step L18: review, round 1 (Claude)
+
+**CHANGES REQUESTED.** The candidate does what the text and the two unblocks say, and the code is small and in the right places. The review found one existing test that fails, one gap that is mine (the step text never looked at configured words) and tests that do not pin what they should.
+
+**Checked.**
+- Full check on the candidate: the eight golden checks match; unit 12,139 passed and **2 failed** (item 0); timing 194 passed; integration 1,078 passed, 11 failed: the 10 known and `test_post_call_memory.py::TestProcessing::test_analysis_persists_structured_memory` (`queued` in place of `completed`), which passes alone with its file (17 of 17) and does not load this step's code. It is the same local post-call queue flake as in the L17 review.
+- 17 mutations on a scratch copy against `tests/unit/test_transcript_text.py`, `test_flow_do_not_call_closing.py` and `test_workflow_closing.py`: 14 caught, 3 survived (items 2 and 3).
+- The eight golden checks match.
+
+**0. An existing test fails.** `tests/unit/test_identity_reask_before_entry.py::test_pipeline_passes_transport_identity_toggle_to_brain` (both parameters): it patches `build_stt_service` to return None, and `normalize_transcript_output(None)` raises `AttributeError` before the brain is constructed. The report's unit selection did not include this file; the full unit run does.
+- **Do.** Do not change that test. Wrap the service where it is placed in the processor list (directly before `processors.append(stt)`), not where it is built. The step said "the `stt` it places in the pipeline"; that is the place.
+- Run the whole of `tests/unit` (both `-m "not timing"` and `-m timing`) before the next report, not a selection.
+
+**1. Configured words in the other spelling (my gap).** After this step the caller's text is always NFC. A word in a stored workflow that is written with a one-code-point letter then never matches. Today it matches only when the speech-to-text service happens to return that spelling.
+- Measured on DEMO, read-only, every text column of every configuration table (6,257 rows): the one-code-point letters are in `workflows.edges` (8 workflows, 31 edge labels) and `workflow_revisions.edges` (6 revisions), and in one prompt. Nowhere else.
+- The engine compares edge tokens as written: `_edge_tokens` lower-cases the label and `_token_in` looks for the token in the utterance. Entity synonyms, allowed values and aliases in node configs are compared the same way at many places.
+- **Do.** One place, at the load, not at each comparison:
+  - `shared/transcript_text.py`: a function that returns a structure (dict, list, string, anything else as it is) with every string in NFC, keys included. A part that needs no change comes back as the same object.
+  - `load_workflow_definition`: apply it to the definition before it is put in `_definition_cache` and returned, for the latest save and for a pinned revision.
+  - Prototype: a label token in the one-code-point spelling did not match the NFC utterance before and matches after; a clean definition comes back as the same object; 1,059 edges with 50 tokens each take 5 ms; `tests/golden` and `test_answer_options_engine.py` pass.
+- **Tests.** Through `load_workflow_definition` with a stored workflow (the helpers the loader's existing tests use): an edge label and a node-config synonym in the one-code-point spelling come out in the two-code-point spelling, for the latest save and for a pinned revision; the second call returns the cached definition. Through the engine: an utterance in either spelling takes the edge whose label is written in either spelling (four combinations).
+- Bot-level configuration is not in this step: no such value exists in it on DEMO. Say in the report whether the resolved bot configuration has one load point where the same function would fit.
+
+**2. The normal form is not pinned.** `caller_text` with NFD or with NFKC in place of NFC passes every test. For the Devanagari letters the three forms agree, so the tests cannot tell them apart. Add:
+- A decomposed sequence that NFC composes comes back composed: a Tamil two-part vowel sign (U+0BC6 U+0BBE to U+0BCA) and a Latin letter with a combining accent. This fails for NFD.
+- A text that holds both a one-code-point Devanagari letter and an already composed letter: the first is split, the second stays composed. This fails for NFD.
+- A compatibility character (a full-width digit, a ligature) stays as it is. This fails for NFKC.
+
+**3. Do not call on a bot with a policy.** The mutation "the policy's disposition wins when a policy exists" passes every test. Add the flow's do-not-call closing on a bot with a collection policy: the stored disposition and the completion record are `do_not_call`, and `mark_closed` ran.
+
+**Unchanged, and right as they are:** the wrap at the service's own push, the frame tuple and its inventory test, the batch callable, the echo keys, the typed entry, the one line in `_finish_workflow_close`.
