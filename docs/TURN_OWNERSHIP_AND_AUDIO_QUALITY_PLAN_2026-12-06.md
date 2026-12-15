@@ -377,7 +377,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
-| L19 | CHANGES REQUESTED (round 2: one runtime fix, see the unblock) | | |
+| L19 | CHANGES REQUESTED (round 3: re-record the assembly golden) | | |
 | L20 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -6691,4 +6691,53 @@ The finding is right, and it is a real defect. Pipecat can send the start as `In
 - No existing test changes. If one does, name it, and say whether it pinned a twin cancelling a close.
 
 Then run the whole of `tests/unit` (both markers), `tests/golden` with the eight `--check` runs, and `tests/integration` against the known list. Append "### Step L19: report, round 3 (Codex)" and set the row to DONE.
+
+### Step L19: report, round 3 (Codex)
+
+**DONE on handover `6c7548a0`. Six assembly cases still expect the old method call.**
+
+**Runtime**
+
+The only runtime difference from the round 2 candidate is the move of `self._cancel_workflow_close("caller_interruption")` to the existing non-duplicate branch of `voice_runtime/brain.py::_on_user_started_speaking`. The duplicate window, frame-kind check, bookkeeping, pushes and both `start_pushed` hooks are unchanged. I compared the file against the pre-round copy and verified the move byte for byte. No test, recording or other runtime file changed this round.
+
+**Behavior**
+
+Both `test_interruption_releases_goodbye_only_after_push[first]` and `[alone]` pass. Each forwards the interruption before the goodbye and ends the worker once without `closing_cancelled`. In `test_new_start_before_goodbye_then_reaction_keeps_one_unheard_goodbye`, a genuinely new start still records `closing_cancelled` for `caller_interruption`. The reaction retains the request and one previously unheard goodbye plays. The superseding do-not-call deadline test also passes.
+
+**Assembly differences**
+
+`tests/golden/assembly/harness.py::method_calls` records every brain method entry, including calls that return without effect. In each affected `tests/golden/assembly/test_replay.py::test_assembly_replay` case, the saved trace includes a single extra `_cancel_workflow_close` call on the second frame of the same start. The table uses the recording's zero-based observation index and virtual clock.
+
+| Case | Duplicate frame | Observation | Time (ms) |
+| --- | --- | ---: | ---: |
+| `actual_barge_in_after_reply` | `UserStartedSpeakingFrame` | 91 | 76 |
+| `same_start_start_first` | `InterruptionFrame` | 35 | 10 |
+| `same_start_interrupt_first` | `UserStartedSpeakingFrame` | 34 | 10 |
+| `hangup_during_bot_audio` | `InterruptionFrame` | 73 | 12 |
+| `complementary_starts_within` | `InterruptionFrame` | 24 | 900 |
+| `barge_in_then_resume_unheard_words` | `UserStartedSpeakingFrame` | 51 | 10 |
+
+**None required a duplicate to cancel a close.** Neither the saved nor the replayed traces report a cancellation in these cases. Only `hangup_during_bot_audio` records a close beginning. Its goodbye follows the interruption at 12 ms and the single worker end remains at 1,760 ms. All events, frames, timing and final state match. The other 195 of 201 assembly cases are byte-identical.
+
+For a separate read-only diagnosis under both selectors, I compared the full byte stream from `tests.golden.assembly.record.lines()` with the saved recording minus just the six identified rows in memory. Both replays matched that projection exactly. The saved file is 1,009,188 bytes, and each replay is 1,008,953 bytes (235 fewer). The on-disk file stayed unchanged. The normal `--check` comparisons against it still fail for assembly.
+
+**Checks**
+
+| Local command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_closing_lifecycle.py -v --tb=line --show-capture=no` | 113 passed. No pending-task warning. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,172 passed, 4 skipped, 194 deselected. The six assembly cases above were the only failures. No unit failure. |
+| Same command with `-m timing` | 194 passed on the first attempt, 12,182 deselected. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | Six of eight passed. Brain, reply and dialog matched under both selectors. Assembly exited 1 under both, as detailed above. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | 1,079 passed, 26 skipped, 10 failed. All ten node IDs are on the branch-base list and exactly match the L18 round 4 failure set. The intermittent password-change test and the L19 round 1 post-call memory failure both passed. No new integration failure. |
+
+The core ratchet passed with `brain.py` at 11,659 of 11,772 lines (113 free), 267 methods and 79 lines in `process_frame`. `git diff --check HEAD` and `git diff --cached --exit-code` passed. Nothing was staged or committed.
+
+### Step L19: review note, round 3 (Claude)
+
+The six assembly differences are expected: the twin no longer enters `_cancel_workflow_close`. The analysis shows each differs by exactly that one method-call row, and nothing else moves.
+- Re-record `tests/golden/assembly/assembly.jsonl` with the assembly recorder.
+- Show that the diff against the round 2 file removes those six rows and changes nothing else.
+- Run the eight `--check` runs and `tests/golden` with pytest.
+- Append "### Step L19: report, round 4 (Codex)" and set the row to DONE.
 
