@@ -376,6 +376,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
+| L18 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2463,6 +2464,62 @@ Unchanged: the completed-flow close with its follow-up and `closingFollowups`, t
 3. Say "phone rakh dijiye", then only "theek hai" or "bye". Expected: the call ends.
 4. Say "mujhe dobara call mat karna". While the bot confirms, ask "aapko mera number kahan se mila?". Expected: one short answer, no offer, and the call ends. The call record shows do not call.
 5. Let a call finish normally and say nothing. Expected: it ends as before, about one second after the goodbye.
+
+### Step L18: text
+
+**Purpose.** The owner made ten test calls on DEMO on 2026-12-15 with L17 live (two bots, mode `local_legacy_sarvam`). L17 did what it was built for wherever a close began:
+
+| Case | Calls | Result |
+| --- | ---: | --- |
+| No-response goodbye, the caller speaks | 2 | Goodbye and hang-up cancelled, the call went on to its end |
+| Hang-up request, then a short goodbye word | 3 | Retained as a reaction with no model call; one goodbye; ended |
+| Do not call, silent | 1 | Ended, disposition `do_not_call` |
+| Do not call, then a question | 1 | One short answer, no offer, the close began again, disposition `do_not_call` |
+
+Two defects showed in the other calls. Both are older than L17.
+
+- **A. One letter, two spellings.** Unicode has two spellings for the Devanagari letters with a dot below: the base letter followed by U+093C, and one code point (U+0958 to U+095F). The speech-to-text service returns both. Every word list in the repository is written in the first. A hang-up request that arrived in the second was not recognised: `detect_hangup` returned False for it and True for the same words in the first spelling. The turn went to the decision model instead, and no close began.
+  - Measured on DEMO, read-only, caller turns since 2026-11-15: 8,220 turns; 284 carry the first spelling, 56 carry the second (50 calls, 11 bots).
+  - Hang-up requests missed for this reason: 6 (2 before L17, 4 in three of the ten test calls).
+  - Five other detectors on the same 56 turns (do not call, closing reaction, contact check, directed stop, filler only) gave the same answer in both spellings. They have the same weakness; no stored turn hit it.
+- **B. The flow's own do-not-call closing loses the disposition.** `_close_with_flow_do_not_call` sets the disposition `do_not_call`. When the goodbye has played, `_finish_workflow_close` writes the policy's disposition (None for a bot with no policy) over it. One test call shows it: the record `call_control` with `action=do_not_call` and `closing=workflow`, then `call_completed_by_workflow` with no disposition, and the stored conversation has none. The docstring of `_close_with_flow_do_not_call` says the revocation is recorded exactly as on the platform path.
+
+**Facts checked** (prototype outside the repository):
+- **The normal form.** NFC maps each of U+0958 to U+095F to the base letter and U+093C, and does the same for the letters of this kind in Bengali, Gurmukhi and Odia. Every text file under `shared`, `voice_runtime` and `control_plane` is already NFC, except one line of `shared/orchestration/identifier_confirmation.py` that lists both spellings on purpose. So normalising the caller's text to NFC cannot take a match away.
+- **The place.** A frame processor directly after the speech-to-text service in `build_voice_pipeline`, before the turn processor and the brain, covers every provider and every reader (the start strategy, the turn end, the brain). With it in place `tests/golden` passes unchanged (2,685) and the pipeline tests pass (`tests/unit/*pipeline*.py`, `test_turn_enforce.py`, `test_core_ratchet.py`: 149 passed).
+- **The transcript frames can be rewritten in place** (`frame.text = …`).
+- **The ratchet** counts Indic letters in a new runtime file from zero. Write code points as escapes in the module; the tests may hold the letters.
+
+**Do.**
+1. **New module `voice_runtime/transcript_text.py`.**
+   - `caller_text(text)`: the text in NFC. Empty or None comes back as it is. A text that is already NFC, ASCII included, comes back as the same object.
+   - `CallerTextNormalizer(FrameProcessor)`: sets `frame.text = caller_text(frame.text)` on `InterimTranscriptionFrame` and `TranscriptionFrame`, and pushes every frame on, the same object, in the same order and direction. It changes nothing else on a frame.
+2. **`voice_runtime/pipeline.py`.** Append one `CallerTextNormalizer()` directly after `stt`, for every provider and every profile.
+3. **Typed text.** Apply `caller_text` where a typed user message enters the runtime: the Studio test chat (`backend/routers/testing.py`) and the WhatsApp chat. One place per channel, at the entry, before any detector reads the message. Name the places in the report. If a channel has no single entry, leave it and say so.
+4. **`voice_runtime/brain.py`, `_finish_workflow_close`.** When `self._dnc` is set, the disposition that is stored and recorded in `call_completed_by_workflow` is `do_not_call`. `mark_closed` and everything else stay. Correct nothing else there.
+5. **Tests.** Made-up phrases only.
+   - **New file `tests/unit/test_transcript_text.py`.**
+     - Each of U+0958 to U+095F and one such letter of Bengali: the one-code-point spelling in, the two-code-point spelling out. NFC text, ASCII, empty and None: unchanged, the same object.
+     - The processor: an interim and a final are rewritten; any other frame passes as the same object; the order of a mixed sequence holds; a frame with no text passes.
+     - A hang-up request and a do-not-call request, each in both spellings, are recognised after `caller_text`, and the one-code-point spelling is not recognised without it (this pins the reason for the step).
+   - **Assembly.** For each speech-to-text provider the pipeline builds (`tests/unit/test_voice_pipeline_stt_config.py` shows how): the normaliser is the processor directly after the service.
+   - **Through the pipeline.** A final with a hang-up request in the one-code-point spelling begins the hang-up close (`closing_started` with `close=hangup`) and the decision model is not asked.
+   - **The flow's do-not-call closing** (the helpers of `tests/unit/test_workflow_closing.py` and the existing tests of that closing):
+     - After the goodbye has played: the recorder's disposition is `do_not_call`, the completion record carries it, and the call state has `last_disposition`.
+     - The same when the caller asks a question during that goodbye and the flow answers and closes again.
+     - A flow close with no do-not-call request stores the policy's disposition, as today.
+6. **Existing tests and goldens.** None should change. The eight `--check` runs pass unchanged. If one changes, set the row to BLOCKED and name it.
+
+**Not in this step.**
+- A decision that asks for `end_call` on a bot without the `endCall` opt-in: the reply says goodbye and the call stays open (12 decisions in 8 of 855 DEMO calls since 2026-11-25). That is the opt-in's documented behaviour and the owner's decision.
+- A caller who hangs up during a flow's goodbye: the call is stored with `workflow_closing_cancelled` (`shutdown`) and no completion record. Nothing else is lost.
+
+**Run and report.**
+- The new test file and every file you touched.
+- `tests/unit/*pipeline*.py`, `tests/unit/test_workflow_closing*.py`, `tests/unit/test_closing_lifecycle.py`, and every file from `grep -rlE --include="test_*.py" "do_not_call|detect_hangup" tests/unit`.
+- `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
+- `tests/integration`, against the known list.
+- Report: the places of item 3, the free lines of `brain.py` after the change, and anything that was not as this text says.
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
