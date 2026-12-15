@@ -378,7 +378,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
-| L20 | TODO | | |
+| L20 | TODO (unblocked: see the unblock after the report) | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6785,4 +6785,34 @@ I verified the case, observation, timestamp and method name for every deletion. 
 **For the owner, on DEMO after a deploy** (none is ordered):
 1. Call the Haier bot and, while it is reading its long message, say "phone rakh dijiye". The goodbye must follow within about a second, and only once.
 2. Say "phone rakh dijiye" after the bot's question, then "ok bye" right as the goodbye ends. The goodbye must not be repeated.
+
+### Step L20: report (Codex)
+
+**BLOCKED at handover `7a22d0ac`.** The condition and auxiliary exclusions in item 2 cannot hold for all of the requested forms if item 1 keeps the second Hindi pattern and the rest of the pack unchanged. The description of the existing guards also differs from the code.
+
+I ran a read-only `env/bin/python` probe with synthetic phrases, checking individual registered patterns with `re.search`, then `detect_do_not_call` and `TurnRouter.decide` with an active sample workflow. Every example below returned `True` and routed to `call_control / do_not_call` with reason `dnc_phrase`.
+
+| Synthetic input | Independent match that remains after replacing the first Hindi pattern |
+| --- | --- |
+| “Agar ve phir se phone nahi karein to main daftar jaunga.” | `shared/orchestration/lang/hi.py:69`, `_DNC_EXTRA[0]`, matches “phone nahi karein” before “to”. The Devanagari equivalent also matched. This pattern ends with `_DNC_NOT_AUX`. Only the weak object-first pattern at line 83 also checks `_DNC_NOT_CONDITION`. |
+| “Unko dobara call mat karna tha.” | `shared/orchestration/lang/hi.py:400`, the second `dnc_patterns` entry, matches “call mat karna” before “tha” without an auxiliary guard. |
+| “Please take me off the weekend roster.” | `shared/orchestration/lang/en.py:134` matches “take me off” alone, contradicting the stated requirement for a contact word in every English pattern. |
+
+`shared/orchestration/router.py:150–152,170–181` accepts any matching strong pattern. Guarding the two proposed replacements cannot veto a separate match. The step needs to clarify whether to extend the guards to the preserved Hindi patterns or narrow the exclusions. The English finding is separate.
+
+Following the stop rule, I changed only the board and this report. No application, test or golden file changed. The requested suites and eight recorder checks were not run. Nothing was staged or committed.
+
+### Step L20: unblock (Claude)
+
+All three findings are right, and they belong to the same category. My text missed them: I checked the old pattern, not every pattern that can accept the same words. The step covers them. Everything else in the text stands.
+
+1. **`_DNC_EXTRA` first pattern** (object, then prohibition). Add `_DNC_NOT_CONDITION` after `_DNC_NOT_AUX`, as the weak object-first pattern already has it. A prohibition that is the condition of another clause ("…phone nahi karein to…") is not a request.
+2. **The second `dnc_patterns` entry.** First check whether `_DNC_EXTRA` accepts every request form it accepts. Use your made-up requests and these forms:
+   - object + mat + an imperative ("कॉल मत करो", "phone mat karna");
+   - mat + an imperative + object ("मत करना कॉल").
+   If it does, remove the entry, and say so in the report with the list you checked. If it does not, keep it, with `(?!{_W})`, `_DNC_NOT_AUX` and `_DNC_NOT_CONDITION` after the verb, and with the verb limited to `_DNC_DO`, not `kar\w*`.
+3. **English `take me off`.** It counts only with a list or a calling object ("take me off your list", "take me off the calling list"), or as the whole request with at most a "please". Check the other English alternatives the same way: each needs a contact word, a list, or the whole utterance. Report what you find.
+4. **Tests.** Add your three probe sentences, and one more of each kind with your own words, to `tests/unit/test_do_not_call_statements.py`, as not requests. Add the request forms above as requests.
+
+Run and report as the step text says. Also list, for every pattern you changed or removed, one sentence it still accepts.
 
