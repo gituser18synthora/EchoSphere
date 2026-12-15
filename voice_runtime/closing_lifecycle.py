@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
-from dataclasses import dataclass
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 
 from pipecat.frames.frames import EndWorkerFrame, InterruptionFrame
 
@@ -11,6 +13,7 @@ from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
 from shared.orchestration.deterministic_answers import closing_reaction
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind, detect_do_not_call, detect_hangup
+from voice_runtime import turn_recovery
 from voice_runtime.endpointing import is_filler_only
 from voice_runtime.frames import WorkflowClosingFrame
 from voice_runtime.recording import TurnRecord
@@ -19,6 +22,8 @@ from voice_runtime.turn_understanding import _HISTORY_MAX_TURNS
 
 
 logger = logging.getLogger(__name__)
+
+_REQUEST_START_BOUND_S = 0.300
 
 _ENDS = {
     "hangup": "caller_hangup_request",
@@ -36,6 +41,20 @@ _DNC_INSTRUCTION = (
 
 
 @dataclass
+class RequestStart:
+    final_at: float
+    deadline: float
+    passed: asyncio.Event = field(default_factory=asyncio.Event)
+    continuation: asyncio.Task | None = None
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def waiting(self) -> bool:
+        return not self.passed.is_set() and self.remaining() > 0
+
+
+@dataclass
 class CloseIntent:
     kind: str
     reason: str
@@ -45,6 +64,7 @@ class CloseIntent:
     cut_seconds: float | None = None
     replayed: bool = False
     transport_played: bool = False
+    request_start: RequestStart | None = None
 
 
 @dataclass
@@ -70,13 +90,61 @@ def _reserve(brain, intent):
     return pending
 
 
+@contextmanager
+def request_start(brain, frame):
+    """Capture the held start before buffering or replacing the previous reply."""
+    previous = brain._close_intent
+    waiting = previous.request_start if previous else None
+    if brain._transfer_requested:
+        yield None
+        return
+    final_at = brain._last_final_at
+    if waiting and waiting.waiting():
+        # The new request has its own timestamp but awaits the same physical start.
+        wait = RequestStart(final_at, waiting.deadline)
+    elif not brain._speech_start_open and (brain._bot_speaking or turn_recovery.reply_in_preparation(brain)):
+        wait = RequestStart(final_at, final_at + _REQUEST_START_BOUND_S)
+    else:
+        yield None
+        return
+
+    # Pipecat can cancel the data-frame handler from its system-frame queue
+    # during the filler clear. Keep this accepted request alive through begin.
+    interruptible = frame.interruptible
+    frame.interruptible = False
+    try:
+        yield wait
+    finally:
+        frame.interruptible = interruptible
+
+
+def owns_start(brain, reason):
+    intent = brain._close_intent
+    return (reason in ("caller_interruption", "barge_in") and intent is not None
+            and intent.request_start is not None and intent.request_start.waiting())
+
+
+def start_pushed(brain, frame):
+    intent = brain._close_intent
+    if isinstance(frame, InterruptionFrame) and intent is not None and intent.request_start is not None:
+        intent.request_start.passed.set()
+
+
 def cancelled(brain, pending, reason):
     intent = brain._close_intent
     if intent is None:
         brain._recorder.add_event("workflow_closing_cancelled", workflow=pending[1], reason=reason)
         return
+    wait, intent.request_start = intent.request_start, None
+    if wait and wait.continuation:
+        wait.continuation.cancel()
     if reason == "caller_interruption" and not intent.transport_played:
-        intent.cut_seconds = brain._reply_played_seconds() if brain._bot_speaking else 0.0
+        if wait or brain._reply_audio_started_at is None:
+            intent.cut_seconds = 0.0
+        elif brain._bot_speaking:
+            intent.cut_seconds = brain._reply_played_seconds()
+        else:
+            intent.cut_seconds = None
     brain._recorder.add_event("closing_cancelled", close=intent.kind, reason=reason)
 
 
@@ -159,7 +227,7 @@ async def _deliver(brain, pending, farewell):
         await brain.push_frame(WorkflowClosingFrame(token=pending[0]))
 
 
-async def begin(brain, kind, *, reason="", text=None):
+async def begin(brain, kind, *, reason="", text=None, request_start=None):
     if brain._closing:
         return
     if kind == "no_response" and (brain._close_intent is not None or brain._pending_workflow_close is not None):
@@ -188,7 +256,7 @@ async def begin(brain, kind, *, reason="", text=None):
         question = brain._pending_ask().question
     goodbye = (canned(_GOODBYES[kind], brain._conversation_language) if kind in _GOODBYES
                else brain._last_bot_reply)
-    intent = CloseIntent(kind, reason, goodbye, question, brain._silence_prompts)
+    intent = CloseIntent(kind, reason, goodbye, question, brain._silence_prompts, request_start=request_start)
     brain._open_turn.text = brain._open_turn.record = None
     if transfer:
         brain._closing = True
@@ -227,11 +295,32 @@ async def begin(brain, kind, *, reason="", text=None):
             return
     await brain._stop_backchannel_monitor()
     brain._end_backchannel_window()
+    if not transfer and brain._pending_workflow_close != pending:
+        return
+    if request_start and request_start.waiting():
+        request_start.continuation = brain.create_task(_wait_for_start(brain, pending, intent, request_start))
+        return
+    await _finish_begin(brain, pending, intent, text)
+
+
+async def _wait_for_start(brain, pending, intent, wait):
+    try:
+        async with asyncio.timeout(wait.remaining()):
+            await wait.passed.wait()
+    except TimeoutError:
+        pass
+    if brain._pending_workflow_close == pending:
+        await _finish_begin(brain, pending, intent, None)
+
+
+async def _finish_begin(brain, pending, intent, text):
+    kind, goodbye = intent.kind, intent.farewell
+    transfer = pending is None
     if kind != "no_response":
-        if not transfer and brain._pending_workflow_close != pending:
-            return
         # Clear the old reply from the TTS contexts and the transport's audio queue.
         await brain.push_frame(InterruptionFrame())
+        if not transfer and brain._pending_workflow_close != pending:
+            return
     brain._naturalness.set_turn_criticality(True, "compliance_route" if kind == "do_not_call" else "call_control")
     if transfer:
         _record_request(brain, text)
@@ -242,6 +331,12 @@ async def begin(brain, kind, *, reason="", text=None):
         await brain._say(goodbye)
         await brain.push_frame(EndWorkerFrame(reason=_ENDS[kind]))
     elif brain._pending_workflow_close == pending:
+        wait, intent.request_start = intent.request_start, None
+        if wait and wait.continuation:
+            brain._recorder.add_event(
+                "closing_goodbye_waited", ms=round((time.monotonic() - wait.final_at) * 1000, 1),
+                by="start" if wait.passed.is_set() else "bound",
+            )
         brain._begin_reply_tracking()
         await _speak_and_fence(brain, pending, goodbye)
 

@@ -18,6 +18,7 @@ import pytest
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
+    InterruptionFrame,
     TranscriptionFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
@@ -33,6 +34,7 @@ from tests.unit.test_background_speech_guard import FakeGate, level_events
 from tests.unit.test_brain_turn_taking import (
     GRACE,
     _RecorderStub,
+    settle,
     settle_turn,
     stub_turn_handler,
 )
@@ -225,6 +227,10 @@ class TestHeldMultiword:
         stub_turn_handler(brain)
         await brain.process_frame(BotStartedSpeakingFrame(), DOWN)
         await say(brain, gate, "फोन काट दो", during_bot=True)
+        await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+        await brain.process_frame(InterruptionFrame(), DOWN)
+        await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        await settle()
         assert brain._held_multiword == []
         await brain.process_frame(BotStoppedSpeakingFrame(), DOWN)
         await finish_playback(brain)

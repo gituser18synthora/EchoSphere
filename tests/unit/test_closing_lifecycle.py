@@ -1,26 +1,31 @@
 """The ordinary call stays open until the ordered goodbye has played."""
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame, BotStoppedSpeakingFrame, EndWorkerFrame,
-    InterruptionFrame, TextFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame,
+    InterruptionFrame, StartFrame, TextFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+from pipecat.utils.asyncio.task_manager import TaskManager
 
 from shared.guardrails.engine import InputCheck
 from shared.orchestration.decision_schema import ConversationDecision
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind
 from tests.closing_playback import finish_playback
+from tests.golden.assembly.clock import VirtualLoop
 from tests.unit.test_brain_collection_policy import make_brain as policy_brain, snapshot
 from tests.unit.test_brain_goal_end_call import WRONG_PERSON, opted_in, survey_brain
 from tests.unit.test_brain_workflow_routing import (
-    _LLMStub, _WorkflowStub, consumed_result, make_brain, transcript,
+    _LLMStub, _WorkflowStub, consumed_result, make_brain, settle, transcript,
 )
 from tests.unit.test_filler_interruption_pipeline import InterruptSocket, until
 from tests.unit.test_filler_websocket_cleanup import ObservedOutput
@@ -28,6 +33,7 @@ from tests.unit.test_latency_ack_pipeline import Provider, Recorder, Router, _ru
 from tests.unit.test_workflow_closing import (
     DOWN, UP, cleanup, closing_brain, endings, fence, played, short_close_grace,
 )
+from voice_runtime import closing_lifecycle
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.closing import ClosingPlaybackObserver
 from voice_runtime.frames import WorkflowClosingFrame
@@ -43,6 +49,10 @@ QUESTION = "Should the copper sample be archived?"
 QUESTION_TURN = "Which drawer contains the copper sample?"
 REPLY = "The sample is in the amber drawer."
 WORKFLOW = "sample_archive"
+REQUESTS = {
+    "hangup": ("Please disconnect the call.", "hangup_ack"),
+    "do_not_call": ("Please remove my number.", "dnc_ack"),
+}
 
 
 def call():
@@ -106,6 +116,376 @@ async def finish_turn(brain, text):
         await brain._consume_pending_turn()
     if brain._generation is not None:
         await brain._generation
+
+
+async def caller_start(brain):
+    await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+    interruption = InterruptionFrame()
+    await brain.process_frame(interruption, DOWN)
+    return interruption
+
+
+def preparing_reply(brain):
+    brain._open_turn.text = QUESTION_TURN
+    brain._generation = asyncio.create_task(asyncio.Event().wait())
+    return brain._generation
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+@pytest.mark.parametrize("phase", ["audible", "preparing"])
+async def test_request_final_precedes_its_own_start(kind, phase):
+    brain, _, _ = call()
+    text, goodbye = REQUESTS[kind]
+    try:
+        if phase == "audible":
+            await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        else:
+            previous = preparing_reply(brain)
+        await brain.process_frame(transcript(text), DOWN)
+        assert events(brain, "closing_started") == [{"close": kind}]
+        assert not spoken(brain) and not any(isinstance(f, InterruptionFrame) for f in brain._pushed)
+        if phase == "preparing":
+            assert previous.cancelled()
+            assert events(brain, "generation_cancelled") == [{"reason": kind}]
+        if kind == "do_not_call":
+            assert brain._recorder.disposition == "do_not_call"
+            assert brain._recorder.call_state["last_disposition"] == "do_not_call"
+        continuation = brain._close_intent.request_start.continuation
+        await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+        assert not spoken(brain) and not events(brain, "closing_cancelled")
+        interruption = InterruptionFrame()
+        await brain.process_frame(interruption, DOWN)
+        await continuation
+        assert not events(brain, "closing_cancelled")
+        waited, = events(brain, "closing_goodbye_waited")
+        assert waited["by"] == "start" and waited["ms"] >= 0
+        clears = [i for i, f in enumerate(brain._pushed) if isinstance(f, InterruptionFrame)]
+        assert len(clears) == 2 and brain._pushed[clears[0]] is interruption
+        assert clears[1] < next(i for i, f in enumerate(brain._pushed) if type(f) is TextFrame)
+        assert spoken(brain) == [canned(goodbye, brain._conversation_language)]
+        await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        if phase == "audible":
+            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await finish_playback(brain)
+        assert [f.reason for f in endings(brain)] == [REASONS[kind]]
+        assert events(brain, "call_control") == [{"action": kind}]
+        if kind == "do_not_call":
+            assert brain._recorder.disposition == "do_not_call"
+            assert brain._recorder.call_state["last_disposition"] == "do_not_call"
+    finally:
+        await cleanup(brain)
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["alone", "first"])
+async def test_interruption_releases_goodbye_only_after_push(paired):
+    brain, _, _ = call()
+    interruption = InterruptionFrame()
+    push = brain.push_frame
+
+    async def slow_push(frame, direction=None):
+        if frame is interruption:
+            # Give a prematurely released continuation a chance to overtake this frame.
+            await settle()
+            assert not spoken(brain)
+            assert not any(isinstance(f, InterruptionFrame) for f in brain._pushed)
+        await push(frame, direction)
+
+    brain.push_frame = slow_push
+    try:
+        await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        await brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN)
+        continuation = brain._close_intent.request_start.continuation
+        await brain.process_frame(interruption, DOWN)
+        if paired:
+            await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+        assert not events(brain, "closing_cancelled")
+        await continuation
+        waited, = events(brain, "closing_goodbye_waited")
+        assert waited["by"] == "start"
+        assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)]
+        caller = next(i for i, f in enumerate(brain._pushed) if f is interruption)
+        assert caller < next(i for i, f in enumerate(brain._pushed) if type(f) is TextFrame)
+        if paired:
+            await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await finish_playback(brain)
+        assert not events(brain, "closing_cancelled")
+        assert [f.reason for f in endings(brain)] == [REASONS["hangup"]]
+    finally:
+        await cleanup(brain)
+
+
+async def test_already_started_request_speaks_immediately():
+    brain, _, _ = call()
+    try:
+        await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        await caller_start(brain)
+        await brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN)
+        assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)]
+        assert not events(brain, "closing_goodbye_waited")
+        await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        await finish_playback(brain)
+        assert [f.reason for f in endings(brain)] == [REASONS["hangup"]]
+    finally:
+        await cleanup(brain)
+
+
+@pytest.mark.parametrize("clear_ms", [0, 120])
+def test_missing_start_releases_goodbye_at_300_ms_from_final(monkeypatch, clear_ms):
+    loop = VirtualLoop()
+    monkeypatch.setattr(time, "monotonic", loop.time)
+    brain, _, _ = call()
+    clearing, release = pause_filler(brain)
+
+    async def request():
+        await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        await brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN)
+
+    try:
+        handling = loop.create_task(request())
+        loop.drain()
+        assert clearing.is_set() and not spoken(brain)
+        loop.advance(clear_ms)
+        release.set()
+        loop.drain()
+        handling.result()  # The frame path returned while the timer was still armed.
+        loop.advance(299)
+        assert not spoken(brain)
+        loop.advance(300)
+        assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)]
+        assert events(brain, "closing_goodbye_waited") == [{"ms": 300, "by": "bound"}]
+        assert fence(brain).token == 1
+    finally:
+        brain.begin_shutdown()
+        loop.finish()
+        loop.close()
+
+
+def pause_filler(brain):
+    clearing, release = asyncio.Event(), asyncio.Event()
+    original = brain._cancel_latency_filler
+
+    async def clear(reason):
+        if reason == "hangup":
+            clearing.set()
+            await release.wait()
+        await original(reason)
+
+    brain._cancel_latency_filler = clear
+    return clearing, release
+
+
+async def test_request_start_during_filler_clear_uses_real_pipecat_queues(monkeypatch):
+    # A real InterruptionFrame can cancel the SDK's non-system handler mid-clear.
+    brain, _, _ = call()
+    await brain.setup(FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(), pipeline_worker=None))
+    clearing, release = pause_filler(brain)
+    monkeypatch.setattr(closing_lifecycle, "_REQUEST_START_BOUND_S", 60)
+    handler = None
+
+    async def send(frame):
+        done = asyncio.Event()
+
+        async def processed(*_):
+            done.set()
+
+        await brain.queue_frame(frame, DOWN, processed)
+        await done.wait()
+
+    try:
+        async with asyncio.timeout(2):
+            await send(StartFrame())
+            previous = preparing_reply(brain)
+            final = transcript(REQUESTS["hangup"][0])
+            handler = asyncio.create_task(send(final))
+            await clearing.wait()
+            assert previous.cancelled()
+            await send(UserStartedSpeakingFrame())
+            await send(InterruptionFrame())
+            assert not events(brain, "closing_cancelled") and not spoken(brain)
+            release.set()
+            await handler
+            assert final.interruptible
+            assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)]
+            assert not events(brain, "closing_goodbye_waited")
+            await send(UserStoppedSpeakingFrame())
+            await finish_playback(brain)
+            assert [f.reason for f in endings(brain)] == [REASONS["hangup"]]
+    finally:
+        release.set()
+        if handler is not None and not handler.done():
+            handler.cancel()
+            await asyncio.gather(handler, return_exceptions=True)
+        await brain.cleanup()
+
+
+async def test_next_start_after_own_start_can_reopen_before_goodbye():
+    brain, flow, _ = call()
+    clearing, release = pause_filler(brain)
+    preparing_reply(brain)
+    handler = asyncio.create_task(brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN))
+    try:
+        async with asyncio.timeout(2):
+            await clearing.wait()
+            await caller_start(brain)
+            assert not events(brain, "closing_cancelled")
+            await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+            await caller_start(brain)
+            release.set()
+            await handler
+        assert events(brain, "closing_cancelled") == [{"close": "hangup", "reason": "caller_interruption"}]
+        assert not spoken(brain) and not any(isinstance(f, WorkflowClosingFrame) for f in brain._pushed)
+        await finish_turn(brain, QUESTION_TURN)
+        assert events(brain, "closing_reopened") == [{"close": "hangup"}]
+        assert flow.calls[-1]["user_text"] == QUESTION_TURN and not endings(brain)
+    finally:
+        release.set()
+        await asyncio.gather(handler, return_exceptions=True)
+        await cleanup(brain)
+
+
+async def test_new_start_before_goodbye_then_reaction_keeps_one_unheard_goodbye():
+    brain, _, _ = call()
+    clearing, release = pause_filler(brain)
+    await brain.process_frame(BotStartedSpeakingFrame(), UP)
+    handler = asyncio.create_task(brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN))
+    try:
+        async with asyncio.timeout(2):
+            await clearing.wait()
+            await caller_start(brain)
+            await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+            # Only the displaced reply has played. Its stop cannot count as a heard goodbye.
+            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+            assert brain._reply_audio_started_at is not None and not events(brain, "closing_cancelled")
+            await caller_start(brain)
+            release.set()
+            await handler
+        assert events(brain, "closing_cancelled") == [{"close": "hangup", "reason": "caller_interruption"}]
+        assert not spoken(brain)
+        await finish_turn(brain, "Thank you.")
+        assert events(brain, "closing_retained") == [{"close": "hangup", "by": "reaction"}]
+        assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)]
+        await finish_playback(brain)
+        assert [f.reason for f in endings(brain)] == [REASONS["hangup"]]
+    finally:
+        release.set()
+        await asyncio.gather(handler, return_exceptions=True)
+        await cleanup(brain)
+
+
+def test_superseding_dnc_keeps_first_request_deadline(monkeypatch):
+    loop = VirtualLoop()
+    monkeypatch.setattr(time, "monotonic", loop.time)
+    brain, _, _ = call()
+
+    def send(frame, direction):
+        handling = loop.create_task(brain.process_frame(frame, direction))
+        loop.drain()
+        handling.result()
+
+    try:
+        send(BotStartedSpeakingFrame(), UP)
+        send(transcript(REQUESTS["hangup"][0]), DOWN)
+        loop.advance(200)
+        send(transcript(REQUESTS["do_not_call"][0]), DOWN)
+        assert events(brain, "closing_started") == [{"close": "hangup"}, {"close": "do_not_call"}]
+        loop.advance(299)
+        assert not spoken(brain)
+        loop.advance(300)
+        assert spoken(brain) == [canned("dnc_ack", brain._conversation_language)]
+        assert events(brain, "closing_goodbye_waited") == [{"ms": 100, "by": "bound"}]
+        loop.advance(500)
+        assert len(spoken(brain)) == 1
+        assert [f.token for f in brain._pushed if isinstance(f, WorkflowClosingFrame)] == [2]
+    finally:
+        brain.begin_shutdown()
+        loop.finish()
+        loop.close()
+
+
+@pytest.mark.parametrize("phase", ["audible", "preparing"])
+async def test_dnc_supersedes_waiting_hangup(phase):
+    brain, _, _ = call()
+    try:
+        if phase == "audible":
+            await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        else:
+            preparing_reply(brain)
+        await brain.process_frame(transcript(REQUESTS["hangup"][0]), DOWN)
+        replaced = brain._close_intent.request_start.continuation
+        await brain.process_frame(transcript(REQUESTS["do_not_call"][0]), DOWN)
+        current = brain._close_intent.request_start.continuation
+        assert brain._recorder.disposition == "do_not_call" and not spoken(brain)
+        await caller_start(brain)
+        await current
+        assert replaced.cancelled()
+        assert spoken(brain) == [canned("dnc_ack", brain._conversation_language)]
+        assert len(events(brain, "closing_goodbye_waited")) == 1
+        assert [f.token for f in brain._pushed if isinstance(f, WorkflowClosingFrame)] == [2]
+        await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        if phase == "audible":
+            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await finish_playback(brain)
+        assert [f.reason for f in endings(brain)] == [REASONS["do_not_call"]]
+        assert events(brain, "call_control") == [{"action": "do_not_call"}]
+    finally:
+        await cleanup(brain)
+
+
+@pytest.mark.parametrize("kind", REQUESTS)
+async def test_shutdown_drops_waiting_goodbye_but_keeps_request(kind):
+    brain, _, _ = call()
+    await brain.process_frame(BotStartedSpeakingFrame(), UP)
+    text, _ = REQUESTS[kind]
+    await brain.process_frame(transcript(text), DOWN)
+    continuation = brain._close_intent.request_start.continuation
+    await settle()  # Let the continuation arm its deadline before shutdown.
+    await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+    brain.begin_shutdown()
+    await brain.cleanup()
+    await asyncio.gather(continuation, return_exceptions=True)
+    assert continuation.cancelled()
+    assert brain._pending_workflow_close is None and brain._close_intent is None
+    assert not spoken(brain) and not endings(brain) and not events(brain, "closing_goodbye_waited")
+    assert [turn.text for turn in brain._recorder.turns if turn.role == "user"] == [text]
+    assert events(brain, "call_control") == [{"action": kind}]
+    if kind == "do_not_call":
+        assert brain._recorder.call_state["last_disposition"] == "do_not_call"
+
+
+@pytest.mark.parametrize("audio", ["stopped", "early_cut", "not_started", "stopped_then_question"])
+async def test_retention_uses_goodbye_audio_before_played_receipt(audio):
+    brain, _, _ = call()
+    try:
+        await begin(brain, "hangup")
+        first = fence(brain).token
+        if audio != "not_started":
+            await brain.process_frame(BotStartedSpeakingFrame(), UP)
+        if audio == "early_cut":
+            brain._reply_played_seconds = Mock(return_value=0.08)
+        if audio in ("stopped", "stopped_then_question"):
+            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await caller_start(brain)
+        assert brain._close_intent.cut_seconds == {"early_cut": 0.08, "not_started": 0.0}.get(audio)
+        if audio == "early_cut":
+            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await played(brain, first)
+        assert brain._workflow_close_task is None
+        if audio == "stopped_then_question":
+            await finish_turn(brain, QUESTION_TURN)
+            assert events(brain, "closing_reopened") == [{"close": "hangup"}]
+            assert not events(brain, "closing_retained") and not endings(brain)
+            assert spoken(brain).count(canned("hangup_ack", brain._conversation_language)) == 1
+        else:
+            await finish_turn(brain, "Thank you.")
+            assert events(brain, "closing_retained") == [{"close": "hangup", "by": "reaction"}]
+            assert spoken(brain) == [canned("hangup_ack", brain._conversation_language)] * (
+                1 if audio == "stopped" else 2)
+            await finish_playback(brain)
+            assert [f.reason for f in endings(brain)] == [REASONS["hangup"]]
+    finally:
+        await cleanup(brain)
 
 
 @pytest.mark.parametrize("kind", REASONS)
@@ -340,6 +720,11 @@ async def test_duplicate_and_superseding_requests():
         assert fence(brain).token == first and len(spoken(brain)) == 1
         await brain.process_frame(BotStartedSpeakingFrame(), UP)
         await brain.process_frame(transcript("Please hang up."), DOWN)
+        continuation = brain._close_intent.request_start.continuation
+        await brain.process_frame(UserStartedSpeakingFrame(), DOWN)
+        await brain.process_frame(InterruptionFrame(), DOWN)
+        await brain.process_frame(UserStoppedSpeakingFrame(), DOWN)
+        await continuation
         await brain.process_frame(transcript("Disconnect the call."), DOWN)
         assert len(spoken(brain)) == 2
         await played(brain, first)

@@ -1922,7 +1922,6 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _on_user_started_speaking(self, frame: Frame, direction: FrameDirection):
-        self._cancel_workflow_close("caller_interruption")
         self._pending_missing_stt_generation = None
         # One PHYSICAL speech start arrives as up to two frames of
         # DIFFERENT types (InterruptionFrame + UserStartedSpeakingFrame
@@ -1942,6 +1941,7 @@ class ConversationBrain(FrameProcessor):
         if duplicate_start:
             self._speech_start_kinds.add(frame_kind)
         else:
+            self._cancel_workflow_close("caller_interruption")
             self._speech_start_serial += 1
             self._speech_start_kinds = {frame_kind}
             if self._latency.speech_marks_stale():
@@ -1974,6 +1974,7 @@ class ConversationBrain(FrameProcessor):
                 frame=type(frame).__name__,
             )
             await self.push_frame(frame, direction)
+            closing_lifecycle.start_pushed(self, frame)
             if isinstance(frame, UserStartedSpeakingFrame):
                 self._start_backchannel_monitor()
             return
@@ -2125,6 +2126,7 @@ class ConversationBrain(FrameProcessor):
         if resumed_before_reply:
             await self._rollback_open_turn(claimed)
         await self.push_frame(frame, direction)
+        closing_lifecycle.start_pushed(self, frame)
         # A barge-in during a transfer/stop announcement must not lose the
         # control event — the caller already asked for it.
         await self._flush_pending_controls()
@@ -3479,14 +3481,16 @@ class ConversationBrain(FrameProcessor):
             is_filler_only(text) or closing_reaction(text)
         )
         if not reaction and detect_hangup(text):
-            self._append_segment(text, provenance)
-            await self._begin_hangup(" ".join(self._pending_segments).strip())
+            with closing_lifecycle.request_start(self, frame) as wait:
+                self._append_segment(text, provenance)
+                await self._begin_hangup(" ".join(self._pending_segments).strip(), request_start=wait)
             return
         # Consent revocation is equally deterministic and immediate: the
         # caller must never hear another pitch after "don't call me again".
         if not reaction and detect_do_not_call(text) and self._known_do_not_call_flow() is None:
-            self._append_segment(text, provenance)
-            await self._begin_do_not_call(" ".join(self._pending_segments).strip())
+            with closing_lifecycle.request_start(self, frame) as wait:
+                self._append_segment(text, provenance)
+                await self._begin_do_not_call(" ".join(self._pending_segments).strip(), request_start=wait)
             return
         # A flow that declares its own stop-calling closing takes the request
         # as an ordinary turn (routed below as call control): the caller hears
@@ -6003,11 +6007,11 @@ class ConversationBrain(FrameProcessor):
         """
         await turn_recovery.maybe_resume_interrupted_reply(self)
 
-    async def _begin_hangup(self, text: str | None) -> None:
-        await closing_lifecycle.begin(self, "hangup", text=text)
+    async def _begin_hangup(self, text: str | None, *, request_start=None) -> None:
+        await closing_lifecycle.begin(self, "hangup", text=text, request_start=request_start)
 
-    async def _begin_do_not_call(self, text: str | None) -> None:
-        await closing_lifecycle.begin(self, "do_not_call", text=text)
+    async def _begin_do_not_call(self, text: str | None, *, request_start=None) -> None:
+        await closing_lifecycle.begin(self, "do_not_call", text=text, request_start=request_start)
 
     def _do_not_call_flow_name(self) -> str | None:
         """The workflow this call is in, has finished or would enter on its
@@ -6162,6 +6166,8 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(WorkflowClosingFrame(token=token))
 
     def _cancel_workflow_close(self, reason: str) -> None:
+        if closing_lifecycle.owns_start(self, reason):
+            return
         pending, self._pending_workflow_close = self._pending_workflow_close, None
         task, self._workflow_close_task = self._workflow_close_task, None
         if task is not None and not task.done():
