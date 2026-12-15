@@ -377,7 +377,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
-| L19 | CHANGES REQUESTED (round 3: re-record the assembly golden) | | |
+| L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -6740,4 +6740,49 @@ The six assembly differences are expected: the twin no longer enters `_cancel_wo
 - Show that the diff against the round 2 file removes those six rows and changes nothing else.
 - Run the eight `--check` runs and `tests/golden` with pytest.
 - Append "### Step L19: report, round 4 (Codex)" and set the row to DONE.
+
+### Step L19: report, round 4 (Codex)
+
+**DONE on handover `8aa23fc8`.** I re-recorded `tests/golden/assembly/assembly.jsonl` with `env -u TURN_POLICY env/bin/python -m tests.golden.assembly.record`. Only this recording and the plan changed this round.
+
+**Diff against round 2**
+
+I saved the unstaged round 2 recording before running the recorder. It had remained unchanged through round 3. `git diff --no-index --numstat` between that copy and the new file returned **0 additions and 6 deletions**. Each deleted row was `[time_ms,"call","_cancel_workflow_close"]` immediately after the duplicate frame entered `_on_user_started_speaking`.
+
+| Case | Round 2 line (one-based) | Observation (zero-based) | Time (ms) |
+| --- | ---: | ---: | ---: |
+| `actual_barge_in_after_reply` | 959 | 91 | 76 |
+| `same_start_start_first` | 1,474 | 35 | 10 |
+| `same_start_interrupt_first` | 1,618 | 34 | 10 |
+| `hangup_during_bot_audio` | 2,176 | 73 | 12 |
+| `complementary_starts_within` | 13,621 | 24 | 900 |
+| `barge_in_then_resume_unheard_words` | 15,209 | 51 | 10 |
+
+I verified the case, observation, timestamp and method name for every deletion. Removing exactly these six lines from the saved bytes in memory reproduced the entire new 201-case recording byte for byte. The other 195 cases and all remaining rows in these six cases are unchanged.
+
+| Recording | Lines | Bytes | SHA-256 |
+| --- | ---: | ---: | --- |
+| Round 2 | 18,086 | 1,009,188 | `98eadbeede2bac77a9e8dcf2cfc1d17fa26d629b1eec881887ab90161c7c1d65` |
+| Round 4 | 18,080 | 1,008,953 | `a0c8be9fe4f46c6341925a0ef563883f96304895896ff05a26be6c9c6b3e2957` |
+
+**Checks**
+
+- `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` matched for brain, assembly, reply and dialog. All eight exited 0.
+- `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` passed all 2,686 tests. The only warning was the existing Pipecat deprecation of `AudioContextTTSService`.
+- `git diff --check HEAD` and `git diff --cached --exit-code` passed. The remaining unstaged diffs match their pre-round SHA-256. No staging or commit.
+
+### Step L19: review, round 2 (Claude)
+
+**APPROVED.** Commit `c471122b`.
+
+**Checked on the round 4 candidate:**
+- The eight golden checks match. The assembly diff removes only the twin's `_cancel_workflow_close` rows, besides the rewritten `hangup_during_bot_audio` and its new variant.
+- `tests/unit` and `tests/golden`: 12,178 passed. Timing: 194 passed.
+- `tests/integration`: 1,076 passed and 13 failed. Three are outside the known list: `test_chunk_review.py::test_reindex_and_retry`, `test_chunk_review.py::test_zero_chunk_document`, and the post-call memory test seen before. All 35 tests of those two files pass alone. The run took 19 minutes instead of 10 because my mutations ran at the same time, and those files do not load the closing code.
+- Targeted mutations: 8 of 8 caught. They cover the four survivors of round 1, the twin cancelling again, no start cancelling at all, no wait, and the old cut rule.
+- My five scratch reproductions pass.
+
+**For the owner, on DEMO after a deploy** (none is ordered):
+1. Call the Haier bot and, while it is reading its long message, say "phone rakh dijiye". The goodbye must follow within about a second, and only once.
+2. Say "phone rakh dijiye" after the bot's question, then "ok bye" right as the goodbye ends. The goodbye must not be repeated.
 
