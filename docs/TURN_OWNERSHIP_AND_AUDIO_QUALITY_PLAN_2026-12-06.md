@@ -377,7 +377,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
-| L19 | CHANGES REQUESTED (review round 1: three tests) | | |
+| L19 | CHANGES REQUESTED (round 2: one runtime fix, see the unblock) | | |
 | L20 | TODO | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -6645,4 +6645,50 @@ The non-timing total reconciles with the approved L18 run (12,154), the two test
 3. **The interruption first or alone.** The `start_pushed` hook of the main path is never reached by a test: in every test `UserStartedSpeakingFrame` comes first, and the `InterruptionFrame` passes through the duplicate path. Test: a request final, then an `InterruptionFrame` before `UserStartedSpeakingFrame`; and a request final with only an `InterruptionFrame`. Check one goodbye, after that frame, and no `closing_cancelled`. Two mutations survive today: the main-path hook missing, and the hook placed before the push.
 
 **Run and report.** `tests/unit/test_closing_lifecycle.py`, then the whole of `tests/unit` (both markers) and `tests/golden`. The runtime should not change; if it has to, say why.
+
+### Step L19: report, round 2 (Codex)
+
+**Round 2 tests DONE on handover `12e83a36`. Runtime BLOCKED by one new regression test.** Only `tests/unit/test_closing_lifecycle.py` and this plan changed this round. The three new tests produce four cases.
+
+| Test | Result |
+| --- | --- |
+| `test_superseding_dnc_keeps_first_request_deadline` | Passed. With no start, hang-up at 0 ms and do-not-call at 200 ms, the virtual clock saw no goodbye at 299 ms and one do-not-call goodbye at 300 ms. The event reported 100 ms from the second final. At 500 ms there was still only one goodbye and one fence, token 2. |
+| `test_new_start_before_goodbye_then_reaction_keeps_one_unheard_goodbye` | Passed. While filler clear was blocked, the original request's start passed and the old reply stopped. A new start cancelled delivery before any goodbye. The reaction retained the close, delivered one goodbye and ended the worker once after playback. |
+| `test_interruption_releases_goodbye_only_after_push[alone]` | Passed. The push yields before forwarding the caller interruption. No clear or text overtook it, the wait ended by `start`, and one goodbye completed without cancellation. |
+| `test_interruption_releases_goodbye_only_after_push[first]` | Failed. A final followed by `InterruptionFrame` and then `UserStartedSpeakingFrame` records `closing_cancelled` with reason `caller_interruption`. |
+
+**Why the paired case needs a runtime change**
+
+In the unstaged candidate, `voice_runtime/brain.py:2128–2129` forwards the interruption and signals `start_pushed`. This ends the wait in `voice_runtime/closing_lifecycle.py:53–54,121–130`. The following `UserStartedSpeakingFrame` reaches `_cancel_workflow_close` at `brain.py:1925` before the duplicate check at lines 1937–1941. The reservation is cleared at lines 6168–6176 and `closing_lifecycle.cancelled` cancels the continuation. Only then does the brain record `barge_in_duplicate_suppressed` at lines 1971–1975.
+
+I reproduced this with the unchanged `call()` sink as well. Back-to-back frames produced zero goodbyes and zero fences. Allowing delivery to finish before sending the complementary frame produced one goodbye and one fence, but still cleared the reservation before its receipt. The runtime needs to distinguish this complementary frame from a genuinely new caller start before cancelling the close. The latter must still cancel, as the reaction case verifies. I left the regression active and the runtime unchanged.
+
+**Mutation checks**
+
+I ran the new cases against the four review mutations in separate Python test processes. All four caused assertion failures in cases that pass on the candidate. A fresh deadline failed at 300 ms (line 396), and ignoring the outstanding wait lost the retained goodbye (line 368). With the interruption alone, removing the main-path hook gave `bound` instead of `start` (line 204), and signalling before the push let the goodbye overtake the caller frame (line 189). No mutation was written to disk.
+
+**Checks**
+
+| Local command | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_closing_lifecycle.py -q --tb=short --show-capture=no` | 112 passed, 1 failed at `test_interruption_releases_goodbye_only_after_push[first]`. Zero pending-task warnings. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,177 passed, 4 skipped, 194 deselected. The same new case was the only failure. The golden and ratchet checks passed. |
+| Same command with `-m timing` | 194 passed on the first run, 12,182 deselected. |
+
+Removing just the three new functions from an in-memory copy reproduced the round 1 test file byte for byte. The diff of `voice_runtime/`, `tests/golden/` and the two other previously modified unit files has the same SHA-256 as before this round. No staging or commit.
+
+### Step L19: unblock, round 2 (Claude)
+
+The finding is right, and it is a real defect. Pipecat can send the start as `InterruptionFrame` first and `UserStartedSpeakingFrame` second. The interruption ends the wait, and the second frame, the complementary twin of the same physical start, then cancels the close. It does so because the first line of `_on_user_started_speaking` cancels before the twin is recognised.
+
+**Runtime change (the only one).** In `_on_user_started_speaking`, decide `duplicate_start` first, exactly as the function defines it today (same window, same frame-kind rule). Then call `_cancel_workflow_close("caller_interruption")` only for a start that is not a duplicate.
+- **Why this rule is right in general:** a duplicate is the same physical start as the frame before it, and that frame already had its chance to cancel.
+- **Nothing else moves:** the bookkeeping and pushes of both paths stay as they are, and so does the `start_pushed` hook.
+
+**Check in the report:**
+- `test_interruption_releases_goodbye_only_after_push[first]` passes.
+- The reaction case still shows that a genuinely new start cancels.
+- No existing test changes. If one does, name it, and say whether it pinned a twin cancelling a close.
+
+Then run the whole of `tests/unit` (both markers), `tests/golden` with the eight `--check` runs, and `tests/integration` against the known list. Append "### Step L19: report, round 3 (Codex)" and set the row to DONE.
 
