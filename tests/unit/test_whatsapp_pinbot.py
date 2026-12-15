@@ -291,3 +291,44 @@ def test_live_profile_context_values_never_read_the_test_payload():
     values = _chat_context_values(NoDb(), bot, "hi-IN", live)
     assert values == {"customer_name": "Asha", "call_channel": "whatsapp",
                       "bot_language": "hi-IN"}
+
+
+# ── customer facts a chat may use ────────────────────────────────────────────
+
+
+def _context_from(payload_source):
+    from shared.runtime_context import build_runtime_context
+
+    fields = [{"key": "customer_name", "type": "string"},
+              {"key": "product", "type": "string"}]
+    return build_runtime_context(
+        tenant_id="tn_x", bot_id="bot_x", field_definitions=fields,
+        payload={"customer_name": "Test Person", "product": "AC"},
+        payload_source=payload_source, system_values={"call_channel": "whatsapp"},
+    )
+
+
+def _person_context_with(monkeypatch, context):
+    import shared.runtime_context as runtime_context
+    from backend.whatsapp import chat
+
+    async def fake_load(*args, **kwargs):
+        return context
+
+    monkeypatch.setattr(runtime_context, "load_runtime_context", fake_load)
+    return asyncio.run(chat._person_context("tn_x", "bot_x", "919811122233"))
+
+
+def test_the_studio_test_customer_never_reaches_a_real_chat(monkeypatch):
+    # No record matched the number, so the loader fell back to the schema's
+    # test payload: none of it may be told to the person writing in.
+    facts = _person_context_with(monkeypatch, _context_from("test"))
+    assert "customer_name" not in facts and "product" not in facts
+    assert "Test Person" not in json.dumps(facts)
+
+
+def test_a_real_record_for_the_number_is_used(monkeypatch):
+    facts = _person_context_with(monkeypatch, _context_from("record"))
+    assert facts.get("customer_name") == "Test Person"
+    assert facts.get("product") == "AC"
+    assert "call_channel" not in facts

@@ -54,8 +54,12 @@ _HISTORY_LIMIT = 20
 # The turn request accepts this many characters of one message.
 _MESSAGE_LIMIT = 1000
 _HISTORY_MESSAGE_LIMIT = 4000
-# Runtime-context values that describe the platform, not the person.
-_SYSTEM_CONTEXT_SOURCES = frozenset({"system"})
+# Runtime-context values a chat never passes on: "system" describes the
+# platform, not the person; "test" is the Studio test customer, which the
+# loader falls back to when no record matches the number, and must never be
+# told to a real person (seen on DEMO 2026-12-14: "Am I speaking with
+# <test customer>?").
+_DROPPED_CONTEXT_SOURCES = frozenset({"system", "test"})
 
 
 def _now() -> float:
@@ -173,13 +177,13 @@ async def _person_context(tenant_id: str, bot_id: str, sender: str) -> dict:
         return {}
     if context is None:
         return {}
-    system_keys = {
+    dropped_keys = {
         item["key"] for item in context.items_with_sources()
-        if item.get("source") in _SYSTEM_CONTEXT_SOURCES
+        if item.get("source") in _DROPPED_CONTEXT_SOURCES
     }
     return {
         key: value for key, value in context.prompt_values().items()
-        if key.split(".", 1)[0] not in system_keys
+        if key.split(".", 1)[0] not in dropped_keys
     }
 
 
