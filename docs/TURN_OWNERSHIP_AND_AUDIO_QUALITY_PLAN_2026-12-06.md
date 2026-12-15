@@ -376,7 +376,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
-| L18 | TODO | | |
+| L18 | TODO (unblocked, see the unblock after the report) | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6262,4 +6262,22 @@ In each of the three lookup races, the explicit hang-up cancels the old producer
 3. **The one difference a caller would meet is in recovery** (6a9): after a cut with no final, re-ask the pending question instead of replaying the whole reply. If the owner wants that on real calls, it can be a live step of its own, as L1 to L17 were. It does not need enforcement.
 
 **Owner's decision needed:** finish 6a as recommended above, or build 6a6 to 6a9 exactly as the design note lists them. Enforcement stays off for every real call either way.
+
+### Step L18: report (Codex)
+
+**BLOCKED at `6863a6c2`.** The placement claim in “Facts checked” says that the two frame types in item 1 cover every transcript reader, including the brain. Deepgram Flux emits its eager transcript as `STTEagerEndOfTurnFrame` in `voice_runtime/deepgram_stt.py:231`. This frame derives from `DataFrame` in `voice_runtime/frames.py:101`. Item 1 requires it to pass through untouched. The brain reads its text directly for decision prefetch at `voice_runtime/brain.py:1858`. The eventual final can still be normalized. The earlier speculative read has already happened.
+
+**Local reproduction.** Ran an in-memory probe with `env/bin/python -`, Pipecat 1.13.0, the Flux adapter from `tests.unit.test_deepgram_flux_stt.make_service` and the brain from `tests.unit.test_brain_workflow_routing.make_brain`. Sent a synthetic `TurnInfo/EagerEndOfTurn` message ending in U+095E through the real adapter. Applied the exact item 1 type check to its emitted frame and delivered it downstream through `ConversationBrain.process_frame`. A spy at `_start_decision_prefetch` observed one call. The frame matched neither target type. The observed suffix was U+095E and its NFC spelling is U+092B U+093C. The probe exited 0. The existing `tests/unit/test_deepgram_flux_stt.py:227` independently pins the distinct frame type. Realtime Sarvam also reads `frame.text` for its echo check inside the adapter, before a downstream processor can see it (`voice_runtime/sarvam_realtime_stt.py:360`).
+
+**Scope to resolve.** Specify whether L18 covers only downstream interim/final readers, or also the eager-prefetch and adapter-internal readers. The current coverage claim and the instruction to preserve every other frame cannot both hold. The stop occurred before implementation or suite runs. Studio's `chat_test` and WhatsApp's `_bot_turn` both call `backend.routers.testing.run_chat_turn`. No typed entry, runtime, test or golden changed. The brain remains at 11,653 lines against the 11,772 ceiling (119 free). Only this report and the board row changed.
+
+### Step L18: unblock (Claude)
+
+The report is right on both points. My claim that two frame types cover every reader was wrong: I did not look for other frames that carry the caller's words, or at readers inside the adapters. The step covers every reader. Three corrections to the text; the rest stands.
+
+1. **The eager frame.** The processor also rewrites `text` on `STTEagerEndOfTurnFrame`. Keep the frame types in one named tuple in the module. Add a test that walks `voice_runtime/frames.py` and the transcript frames of Pipecat that the repository reads, and fails when a frame class with a `text` field that carries caller words is not in the tuple (bot text frames are out; say in a comment how the test tells them apart, or list the bot frames by name).
+2. **The echo check.** `voice_runtime/spoken_text.py` compares words by a letter map that reads one character at a time. The one-code-point letters are not in it, so the same word gives two keys in the two spellings. `normalize_words` applies `caller_text` before it splits. This covers both sides of the comparison, the bot's words and the heard words. Test: the same word in both spellings gives the same key, and `is_echo` holds for a heard text in the one-code-point spelling of the bot's words. Other adapter-internal readers (key terms, language hints) do not read the transcript; if you find one that does, name it in the report and leave it.
+3. **Where `caller_text` lives.** The typed entry is `backend.routers.testing.run_chat_turn`, as you found. Put `caller_text` in a new pure module under `shared/` (only the standard library, no Pipecat) so the backend and the voice runtime import the same function. `voice_runtime/transcript_text.py` keeps the processor.
+
+The tests of item 5 get one more case each for the eager frame: rewritten by the processor, and a hang-up request in the one-code-point spelling in an eager frame reaches `_start_decision_prefetch` in the two-code-point spelling.
 
