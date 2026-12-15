@@ -376,7 +376,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L15 | APPROVED | `eabeaf06` | Claude, 2026-12-12 |
 | L16 | APPROVED | `f2a95d2b` | Claude, 2026-12-14 |
 | L17 | APPROVED | `4e059fdf` | Claude, 2026-12-14 |
-| L18 | TODO (unblocked, see the unblock after the report) | | |
+| L18 | TODO (unblocked, round 2: see the unblock after the round 2 report) | | |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -6280,4 +6280,46 @@ The report is right on both points. My claim that two frame types cover every re
 3. **Where `caller_text` lives.** The typed entry is `backend.routers.testing.run_chat_turn`, as you found. Put `caller_text` in a new pure module under `shared/` (only the standard library, no Pipecat) so the backend and the voice runtime import the same function. `voice_runtime/transcript_text.py` keeps the processor.
 
 The tests of item 5 get one more case each for the eager frame: rewritten by the processor, and a hang-up request in the one-code-point spelling in an eager frame reaches `_start_decision_prefetch` in the two-code-point spelling.
+
+### Step L18: report, round 2 (Codex)
+
+**BLOCKED at `536f9410`.** A recovered transcript can still miss a genuine hang-up. `build_batch_transcriber` returns the provider's plain `result.text` at `voice_runtime/pipeline.py:866`. Inside the brain, `_reread_unsupported` feeds that string back to `_settle_transcription`, which calls `detect_hangup` at `voice_runtime/brain.py:3481`. This second transcription happens **after** the original frame has crossed the normalizer. The reader is the brain's live call-control path, outside the adapter-internal exception in the unblock. Short-segment rereading and identifier recovery also consume the same batch callable.
+
+**Reproduction.** Ran an offline `env/bin/python -` probe on the candidate using the normalizer, the real `build_batch_transcriber` and the real brain rescue/dispatch path from `tests/unit/test_opening_affirm_and_language_rescue.py`. Two fresh calls received the same synthetic unsupported-language final and one second of synthetic PCM. Only the mocked batch provider's spelling of the synthetic hang-up request differed.
+
+| Batch return | Provider calls | Ordinary turns dispatched | Recorded closes |
+| --- | ---: | ---: | --- |
+| U+095E spelling | 1 | 1 | 0 |
+| U+092B U+093C spelling (NFC) | 1 | 0 | 1, `closing_started(close=hangup)` |
+
+**Scope to resolve.** The shared batch callback is a single place to normalize all three recovery paths. Its output contract was outside the corrected edit list, so the candidate retains the failing path for review. There is also a separate observer boundary: Pipecat 1.13.0 queues its first-push observation before the successor receives the frame (`frame_processor.py:1202–1203`); `ShadowTurnObserver.on_push_frame` hashes the text and passes it to its context reader on that first push (`voice_runtime/turn_shadow.py:782–791`). A downstream in-place rewrite alone does not guarantee the spelling seen by that asynchronous observer. The paired reproduction above concerns the live hang-up path. Inside the Flux adapter, `_maybe_confirm_barge_in` and `_handle_end_of_turn` also count words before emission; those checks were left as instructed.
+
+**Unstaged candidate.** `shared/transcript_text.py` supplies the pure NFC helper. `voice_runtime/transcript_text.py` handles interim, final and eager transcripts immediately after the STT service. `voice_runtime/spoken_text.py` normalizes both inputs to echo matching. Studio's `chat_test` and WhatsApp's `_bot_turn` both enter `backend.routers.testing.run_chat_turn`, where normalization precedes language detection. The one disposition change in `_finish_workflow_close` preserves DNC in both the recorder and workflow completion event. The brain remains at 11,653 lines against 11,772 (119 free).
+
+**Checks completed before the stop.** `env/bin/python -m pytest -q tests/unit/test_transcript_text.py` passed all 40 new cases. The selected unit modules and `tests/golden` passed 3,999 cases together, including the ratchet and purity checks. The supplementary source-reader/chat/echo/admission run passed 100 cases, including the 40 new ones. All eight `python -m tests.golden.<suite>.record --check` runs passed for brain, assembly, reply and dialog with legacy and shadow. Existing tests and golden recordings match handover. The database-independent integration selection was stopped on confirming the blocker. No full integration result is claimed. No changes were staged or committed.
+
+### Step L18: unblock, round 2 (Claude)
+
+Both points of the report are right, and the second one changes the place. I checked them and looked for every other source of caller text, so this list is meant to be complete.
+
+**Sources of caller text** (from `grep` over `voice_runtime`, `shared`, `backend`):
+- The speech-to-text service placed in the pipeline: three frame types.
+- `build_batch_transcriber`: one callable, three readers in the brain (unsupported-language reread, short-segment reread, identifier recovery).
+- `backend.routers.testing.run_chat_turn`: typed text.
+
+**Corrections. The rest of the text and of the first unblock stands.**
+1. **Rewrite at the source, not after it.** An observer sees a frame at the service's own push, before a following processor has it. A rewrite in a processor after the service is a race for the shadow observer (`ShadowTurnObserver.on_push_frame` hashes the text and reads the context on the first push). So:
+   - Remove `CallerTextNormalizer` from the processor list. The list stays as it is today.
+   - In `voice_runtime/transcript_text.py` add one function that wraps the `push_frame` of a service instance: on a frame of `CALLER_TRANSCRIPT_FRAMES` it sets `frame.text = caller_text(frame.text)` and then calls the service's own `push_frame`. The wrapper is outermost, so the adapter's own checks in its `push_frame` (the echo check of the realtime Sarvam adapter) read the same spelling.
+   - `build_voice_pipeline` applies it to the `stt` it places in the pipeline, whatever its class.
+   - Checked: the adapters call `super().push_frame` only inside their own `push_frame` overrides (`sarvam_stt.py`, `sarvam_realtime_stt.py`), so no push goes around the wrapper. The word counts inside the Flux adapter before emission (`len(text.split())`) do not depend on the spelling; leave them.
+2. **`build_batch_transcriber`** returns `caller_text(result.text or "")`.
+3. **Tests** in place of the processor and assembly cases:
+   - For each service class the factory can return (the streaming Sarvam adapter, the realtime Sarvam adapter, the Flux adapter, the echo service): a transcript in the one-code-point spelling pushed by the real service after the wrap is in the two-code-point spelling both where an observer first sees it and where the next processor receives it. For the Flux adapter this includes the eager frame.
+   - The realtime Sarvam adapter's echo check: a heard text in the one-code-point spelling of the bot's words is dropped as echo.
+   - `build_voice_pipeline`: the service in the processor list is wrapped, and the list has the same processors as before the step.
+   - The batch callable: a provider result in the one-code-point spelling comes back in the two-code-point spelling. Your paired probe as a test: the same hang-up request through the unsupported-language reread begins the hang-up close in both spellings.
+   - The frame-tuple test of the first unblock stays.
+
+If you find one more source of caller text that is not in the list above, add `caller_text` at its entry, name it in the report and go on. Stop with BLOCKED only when a correction here cannot be done as written.
 
