@@ -1,6 +1,15 @@
 """English surface forms (Latin script, ``\\b`` word boundaries are reliable)."""
 from shared.orchestration.lang.base import LanguagePack
 
+# A bare opt-out can stand alone. In a longer sentence the object matters:
+# "take me off hold" and "the unsubscribe button" do not revoke consent.
+_DNC_SHORT = r"(?:take\s+me\s+off|unsubscribe(?:\s+me)?)"
+_DNC_TARGET = (
+    r"(?:(?:the|your|this|that|these|those)\s+)?"
+    r"(?:(?:(?:call|calling|contact|phone|mailing|marketing)\s+)?lists?|"
+    r"(?:(?:phone|marketing)\s+)?calls)"
+)
+
 PACK = LanguagePack(
     code='en',
     label='English',
@@ -131,7 +140,13 @@ PACK = LanguagePack(
         r"""\b(hang ?up|end (the |this )?call|disconnect( the| this)?( call| phone)?|(cut|stop|drop) (the |this )?call)\b""",
     ),
     dnc_patterns=(
-        r"""\b(?:do ?n[o']t|never|stop) call(?:ing)?( me| again| back)?\b|\bremove (?:my|this) number\b|\bstop (?:these|the) calls\b|\btake me off\b|\bunsubscribe\b""",
+        # "Never call me", "remove my number", "stop these calls".
+        r"\b(?:do ?n[o']t|never|stop) call(?:ing)?( me| again| back)?\b|"
+        r"\b(?:remove|unsubscribe)\s+(?:my|this)\s+number\b|\bstop (?:these|the) calls\b",
+        # "Take me off your list", "unsubscribe me from the calling list".
+        rf"\b(?:take\s+me\s+off(?:\s+of)?|unsubscribe(?:\s+me)?\s+from)\s+{_DNC_TARGET}\b",
+        # "Take me off, please" or "please unsubscribe".
+        rf"^(?:please[\s,]+{_DNC_SHORT}|{_DNC_SHORT}(?:[\s,]+please)?)[\s.,!?…।]*$",
     ),
     # The rest of the explicit "stop contacting me" category. "Stop bothering
     # me" without a contact verb is left to each bot's own flow.

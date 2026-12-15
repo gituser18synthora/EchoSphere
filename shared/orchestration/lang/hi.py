@@ -17,6 +17,10 @@ from shared.orchestration.lang.base import LanguagePack
 _W = r"[\wऀ-ॣ०-ॿ']"
 # "फ़ोन" is written with a combining nukta or as the single letter U+095E.
 _DNC_OBJ = r"(?:calls?|phone|phon|fone|kaal|कॉल(?:्स)?|काल|कौल|फ(?:\u093c)?ोन|\u095eोन)"
+_DNC_AGAIN = (
+    r"(?:dobara|dubara|doobara|(?:ph|f)ir(?:\s*se)?|aage(?:\s*se)?|kabhi(?:\s+bhi)?|"
+    r"दोबारा|दुबारा|दूबारा|फ(?:\u093c)?िर(?:\s*से)?|आगे(?:\s*से)?|कभी(?:\s+भी)?)"
+)
 _DNC_GAP = (
     r"(?:hi|bhi|to|toh|ab|dobara|dubara|doobara|phir(?:\s*se)?|fir(?:\s*se)?|firse|kabhi(?:\s+bhi)?|"
     r"aage(?:\s*se)?|wapas|vapas|mujhe|mujhko|mere\s*ko|hume|humein|hamein|humko|aap(?:\s*log)?|yahan|yaha|"
@@ -52,6 +56,12 @@ _DNC_NOT_AUX = (
     rf"(?!{_W}))"
 )
 _DNC_NOT_CONDITION = rf"(?!\W+(?:to|toh|तो)(?!{_W}))"
+# "phone mat kar" uses the bare imperative. In "kar diya tha" the auxiliary
+# follows "diya", so the guard immediately after "kar" cannot see it.
+_DNC_MAT_DO = (
+    rf"{_DNC_NOT}\s*(?:{_DNC_DO}|(?:kar|कर)(?!\W+(?:diya|दिया)(?!{_W})))"
+    rf"(?!{_W}){_DNC_NOT_AUX}{_DNC_NOT_CONDITION}"
+)
 # What makes the object part of another phrase: "phone cut", "call transfer",
 # "phone par", "call aaya", "phone number".
 _DNC_COMPOUND = (
@@ -66,7 +76,7 @@ _DNC_STOP = (
 )
 _DNC_EXTRA = (
     # object (+ particles) + prohibition: "कॉल ही मत करो", "दोबारा फ़ोन मत करना"
-    rf"(?<!{_W}){_DNC_OBJ}(?:\W+{_DNC_GAP}){{0,3}}\W+{_DNC_FORBID}(?!{_W}){_DNC_NOT_AUX}",
+    rf"(?<!{_W}){_DNC_OBJ}(?:\W+{_DNC_GAP}){{0,3}}\W+{_DNC_FORBID}(?!{_W}){_DNC_NOT_AUX}{_DNC_NOT_CONDITION}",
     # prohibition + object in the same clause: "मत करना कॉल"
     rf"(?<!{_W}){_DNC_FORBID}[\s,]+(?:{_DNC_GAP}[\s,]+){{0,2}}{_DNC_OBJ}(?!{_W})(?![\s,]+{_DNC_COMPOUND}(?!{_W}))",
     # "कॉल करना बंद करो", "कॉल आना बंद होना चाहिए", "कॉलिंग बंद कीजिए", "ये कॉल्स बंद करवाइए"
@@ -396,8 +406,14 @@ PACK = LanguagePack(
         r"""kaat\W+rah[aie]\W+(?:hoon|hun|hu|hain)|काट\W+रह[ाीे]\W+(?:हूँ|हूं|हु|हैं)""",
     ),
     dnc_patterns=(
-        r"""(?:dobara|dubara|phir|firse|fir se|aage|kabhi|दोबारा|दुबारा|फिर|आगे|कभी)\s*(?:se\s*|से\s*)?(?:call|phone|कॉल|फोन)?\s*(?:mat|मत|na|नहीं|nahi)\s*(?:kar|कर|karna|करना|karo|करो)""",
-        r"""(?:call|phone|कॉल|फोन)\s*(?:mat|मत)\s*(?:kar|कर)\w*|(?:mat|मत)\s*(?:karo|करो|karna|करना)\s*(?:call|phone|कॉल|फोन)""",
+        # "aage se phone nahi karna" needs the call object for "nahi karna".
+        rf"(?<!{_W}){_DNC_AGAIN}(?:\W+(?:se|से))?\W+{_DNC_OBJ}\W+"
+        rf"(?:{_DNC_FORBID}|{_DNC_FORBID_WEAK}|{_DNC_NAHI}\W*(?:karna|करना))(?!{_W}){_DNC_NOT_AUX}{_DNC_NOT_CONDITION}",
+        # "दोबारा मत कीजिए" is a prohibition even without a call object.
+        rf"(?<!{_W}){_DNC_AGAIN}\W+(?:{_DNC_FORBID}|{_DNC_FORBID_WEAK})(?!{_W}){_DNC_NOT_AUX}{_DNC_NOT_CONDITION}",
+        # "callमत करना" can arrive without a space. Also accept "मत करना कॉल".
+        rf"(?<!{_W})(?:{_DNC_OBJ}\s*{_DNC_MAT_DO}|"
+        rf"{_DNC_MAT_DO}\s+{_DNC_OBJ}(?!{_W})(?![\s,]+{_DNC_COMPOUND}(?!{_W})))",
     ),
     # The whole "stop calling me" category (built above, see _DNC_*).
     dnc_patterns_extra=_DNC_EXTRA,
