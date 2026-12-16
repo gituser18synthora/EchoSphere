@@ -379,7 +379,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
-| L22 | TODO | — | — |
+| L22 | CHANGES REQUESTED | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -7021,3 +7021,63 @@ For each of `brain`, `assembly`, `reply` and `dialog`, I ran `env -u TURN_POLICY
 
 **For the owner, on DEMO after a deploy** (none is ordered): on the Jio bot, refuse to pay with "kabhi nahi karunga". The bot must not say the number goes on the do-not-call list, and the conversation must not show the do-not-call disposition. "Mujhe dobara call mat karna" must still end the call as do-not-call.
 
+### Step L22: report (Codex)
+
+**REVIEW on handover `8da80142`.** The fast path now requires a request form. The router still checks negation, then reports, then the positive patterns. Uncertain turns stay with the existing decision path. This step adds no model action or request vocabulary for other languages.
+
+**Files by logical change**
+
+- `shared/orchestration/lang/hi.py` groups Hindi and Hinglish forms by the object, verb and position in the reply. It distinguishes a preceding answer from a prohibition, and a closing “na” from one before the verb. The four existing report patterns are unchanged. The fifth checks reported speech and conditions in the same sentence. The phone object accepts the combining nukta spelling at the NFC boundary.
+- `shared/orchestration/lang/en.py` recognises sentence-initial commands, requests with a subject, the caller's own act and voicemail permission. I treated a readback followed by “and hang up” as a coordinated imperative starting at the sentence boundary. This preserves `tests/unit/test_value_readback.py::test_escape_hatches_win`. The new tests also reject a report of that instruction.
+- `tests/unit/test_hangup_request_forms.py` uses synthetic examples. It covers both scripts, the four requested pairs and native, Romanized and mixed examples for all eight languages. In the in-memory brain, a switched-off phone, a Marathi prohibition and a Marathi dropped-call report all reached the active workflow with no close or `call_control`. A direct request started the goodbye on the final transcript. The worker ended and recorded the hang-up only after the simulated playback receipt and grace period.
+- `tests/golden/router_signals.json` was re-recorded for “rakh do phone” alone using `tests.golden.build_router_corpus.classify`. I compared the bytes with the handover. Only `hangup` changed from `false` to `true` at zero-based row 1,227 of 1,253. Verb-first cut and keep forms require the phone or call object. “band karo call” retains its frozen result.
+- This plan contains the L22 board change and report.
+
+**Local checks**
+
+The first 201 cases in the new file produced 80 failures and 121 passes on the unchanged runtime. I added 37 more cases covering ambiguous objects, permission, clipped forms and reported instructions. The final selection included the new file, `test_answer_word_categories.py` and `test_platform_commands.py` among 39 grep matches, plus ratchet and purity.
+
+```bash
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "detect_hangup|hangup|hang_up|hang-up" tests/unit | sort) tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q --tb=line --show-capture=no
+```
+
+| Check | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_hangup_request_forms.py -q --tb=short --show-capture=no` | 238 passed. |
+| Selection above | 1,938 passed. |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,513 passed, 4 skipped, 194 deselected. |
+| Same command with `-m timing` | 194 passed on the first attempt, 12,517 deselected. |
+
+For each of `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`. All eight passed. The §11 source-reader search identified the frozen router test in `tests/golden`. `git diff --check HEAD` passed. No existing test, router code, brain code or other golden changed. I did not access DEMO or production or repeat the live-turn study. Nothing was staged or committed.
+
+### Step L22: review, round 1 (Claude)
+
+**CHANGES REQUESTED: six small changes in the two packs.** The structure is right and stays: the named pieces, the sentence-start anchor in English, the whole-reply anchors in Hindi, the object list without "line".
+
+**Checked.**
+- **The study sets** (made-up phrases, outside the repository): requests 112 of 116 (handover: 106), non-requests 130 of 130 (handover: 58), other-language Romanized requests accepted 1 of 15 (handover: 13).
+- **Real caller turns, read-only** (DEMO and production since 2026-10-01, 16,486): 76 accepted (handover: 80). The two wrong turns are gone, the three missed requests are found, all fifteen voicemail announcements are kept. Two real requests are lost against the prototype; changes 5 and 6 bring one back.
+- **117 new probes** of my own: 93 right. The wrong ones are the changes below.
+- **Mutations:** 20 on a scratch copy against the new test file, 16 caught. The four survivors are in change 7.
+
+**Changes.**
+1. **"lo" / "lijiye" are not light verbs of a hang-up.** `_HU_LIGHT` accepts `lo|lijiye|लो|लीजिए|लीजिये`. "हाँ काट लो", "kaat lijiye" and "ठीक है काट लो" are a caller agreeing to a deduction, and "फोन रख लो" / "phone rakh lijiye" is "keep the phone". All five are a hang-up now, and were not at the handover. Remove the four forms.
+2. **"nahi" directly before the verb, with no object and no comma, is left out.** "नहीं कट करो", "nahi kaato", "nahi cut karo", "नहीं काटो" and "nahi kat karo" are accepted now. In the Hindi of many callers this is a prohibition, and the rule leaves out what it is not sure of. These stay requests: "नहीं, कट करो" (comma), "नहीं फोन काट दो" and "नहीं, फोन काट दो" (the object after "nahi"), "nahi chahiye, phone kat kar do".
+3. **English: a time or a condition after the command is not a request now.** `_HU_END` allows `when` and `after`: "I'll end the call when I'm done", "you can hang up after you confirm the address", "can you hang up when the technician arrives", "I will hang up after this". Remove both words. "hang up because I am busy" stays a request.
+4. **Reported speech with a continuous or habitual verb.** "वो बोल रहा था फोन रख दो" is accepted. In the fifth report pattern accept the speech verbs by stem, with their endings: bol-, keh- / kah-, बोल-, कह- ("bol raha tha", "keh rahi thi", "kehta hai", "बोलता है", "कह रहे थे").
+5. **The own-act question with "keep" and the object** is a request, like "फोन कट करूँ?" is: "फोन रखूँ?", "फोन रख दूँ?", "phone rakh doon?", "phone rakhu?". Without the object ("रख दूँ?") it is not.
+6. **More words of address at the end of a whole-reply form:** guru, boss, madam, ma'am, bhaiya, bro, dost, भैया, मैडम, बॉस, दोस्त ("call disconnect guru", "phone rakh boss", "फोन रखो भैया"). And the tag may stand between the verb and the object in the verb-first form: "रखो ना फोन", "काट दो ना फोन".
+7. **Indian English "cut the phone" and "keep the phone".** `_HU_COMMAND` allows the phone only after "hang up" and "disconnect". Add "cut the phone" and "keep the phone" / "keep the phone down" / "put the phone down" under the same start and end guards ("okay, keep the phone", "please cut the phone", "you can keep the phone now"). "keep the phone with you", "keep the phone on charge" and "cut the phone bill" are not requests.
+
+**Tests.**
+- Each phrase quoted in changes 1 to 7, on its side.
+- **The four surviving mutations.** For each, either a test that fails without the line, or remove the line and say so:
+  - Hindi negation "object, nahi, verb" removed ("फोन नहीं काटो" must be false because of it; today nothing else accepts that sentence, so say whether the line is needed);
+  - Hindi negation "cut na karo" removed;
+  - English `hangup_negation` removed (a retraction is where it decides: "hang up. no wait, don't hang up");
+  - English: `(?:end|cut|stop|drop)` given the phone object ("stop the phone" and "drop the phone" are not requests; "cut the phone" is, after change 7).
+
+**Not asked:** "फोन काट दो वरना…" stays a request. A request split by a sentence mark inside it ("तुम फोन। काट सकती है।") is left to the decision.
+
+**Run and report.** The new test file, the hang-up selection, `tests/golden` with the eight `--check` runs, and the whole of `tests/unit` (both markers). If the frozen router corpus changes on any row other than "rakh do phone", name the row. Append "### Step L22: report, round 2 (Codex)" and set the row to REVIEW.
