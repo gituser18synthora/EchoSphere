@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -60,6 +61,16 @@ _HISTORY_MESSAGE_LIMIT = 4000
 # told to a real person (seen on DEMO 2026-12-14: "Am I speaking with
 # <test customer>?").
 _DROPPED_CONTEXT_SOURCES = frozenset({"system", "test"})
+
+
+# Turn routes on which the person's message is stored with digits withheld.
+_WITHHELD_ROUTES = frozenset({"safety", "guardrail"})
+_DIGIT_RUN_RE = re.compile(r"\d(?:[\s-]?\d){3,}")
+
+
+def withhold_digits(text: str) -> str:
+    """Replace every run of four or more digits with a marker."""
+    return _DIGIT_RUN_RE.sub("[withheld]", text or "")
 
 
 def _now() -> float:
@@ -284,6 +295,11 @@ def _outcome(result: dict) -> dict:
             outcome["disposition"] = "do_not_call"
     if route == "handoff" or (route == "call_control" and action == "transfer"):
         outcome["handoff"] = True
+    # A workflow's handover node ends the flow with status "handoff": in a
+    # chat nothing is transferred, so the conversation is marked escalated
+    # for the support team, as a handoff route is.
+    if (result.get("workflow") or {}).get("status") == "handoff":
+        outcome["handoff"] = True
     return outcome
 
 
@@ -342,7 +358,7 @@ async def handle_message(channel_id: str, message: InboundMessage) -> None:
 async def _answer(channel_id: str, message: InboundMessage) -> None:
     from shared.bot_config import resolve_bot_config
     from shared.models import ChannelConfig, VoiceBot
-    from backend.core.written_phrases import chat_phrase
+    from backend.core.written_phrases import chat_phrase, writes_in_latin
 
     db = get_sessionmaker()()
     try:
@@ -403,11 +419,16 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
                 db.rollback()
                 reply = ""
             if not reply:
-                reply = chat_phrase("error", state.get("language") or bot_config.language)
+                reply = chat_phrase("error", state.get("language") or bot_config.language,
+                                    latin=writes_in_latin(message.text))
             state["language"] = result.get("language") or state.get("language")
         else:
             user_text = message.text or f"[{message.kind}]"
-            reply = chat_phrase("text_only", state.get("language") or bot_config.language)
+            # No text to judge the script by: the person's last typed message.
+            last_typed = next((item["content"] for item in reversed(state.get("history") or [])
+                               if item.get("role") == "user"), "")
+            reply = chat_phrase("text_only", state.get("language") or bot_config.language,
+                                latin=writes_in_latin(last_typed))
         latency_ms = round((time.perf_counter() - started) * 1000)
 
         delivery_error: str | None = None
@@ -423,6 +444,11 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
 
         sent_at = _now()
         outcome = _outcome(result)
+        # A message the bot refused for sensitive data (an OTP, card number,
+        # PIN) is kept only with its digits withheld: neither the stored
+        # transcript nor a later reply's history may carry them.
+        if result.get("route") in _WITHHELD_ROUTES:
+            user_text = withhold_digits(user_text)
         intent = result.get("matchedIntent")
         if intent and intent not in state["intents"]:
             state["intents"].append(intent)

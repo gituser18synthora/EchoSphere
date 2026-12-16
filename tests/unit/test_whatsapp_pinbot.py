@@ -209,6 +209,13 @@ def test_network_failure_is_a_pinbot_error():
     ({"route": "call_control", "action": "transfer"},
      {"end": False, "handoff": True, "disposition": None}),
     ({}, {"end": False, "handoff": False, "disposition": None}),
+    # A workflow handover node: the chat is escalated for the support team.
+    ({"route": "workflow", "workflow": {"status": "handoff"}},
+     {"end": False, "handoff": True, "disposition": None}),
+    ({"route": "workflow", "workflow": {"status": "done"}},
+     {"end": False, "handoff": False, "disposition": None}),
+    ({"route": "workflow", "workflow": None},
+     {"end": False, "handoff": False, "disposition": None}),
 ])
 def test_turn_outcome(result, expected):
     assert _outcome(result) == expected
@@ -332,3 +339,50 @@ def test_a_real_record_for_the_number_is_used(monkeypatch):
     assert facts.get("customer_name") == "Test Person"
     assert facts.get("product") == "AC"
     assert "call_channel" not in facts
+
+
+# ── chat replies use the bot's reply options ─────────────────────────────────
+
+
+def test_chat_reply_carries_the_reply_reasoning_effort_and_keeps_settings():
+    from backend.routers.testing import _chat_llm_extra
+
+    extra = _chat_llm_extra("bot_x", {"max_tokens": 256, "reply_reasoning_effort": "lowest",
+                                      "reply_service_tier": "fast"})
+    assert extra["reasoning_effort"] == "lowest"
+    assert extra["service_tier"] == "fast"
+    assert extra["prompt_cache_key"] == "bot_x"
+    assert extra["max_tokens"] == 256
+
+
+def test_chat_reply_without_reply_options_adds_only_the_cache_key():
+    from backend.routers.testing import _chat_llm_extra
+
+    extra = _chat_llm_extra("bot_x", {"temperature": 0.3})
+    assert "reasoning_effort" not in extra and "service_tier" not in extra
+    assert extra == {"temperature": 0.3, "prompt_cache_key": "bot_x"}
+
+
+# ── Roman Hinglish chat phrases and withheld digits ─────────────────────────
+
+
+def test_a_latin_typing_hindi_chat_gets_roman_hinglish_phrases():
+    from backend.core.written_phrases import chat_phrase, writes_in_latin
+
+    assert writes_in_latin("mera AC kharab hai") is True
+    assert writes_in_latin("मेरा AC खराब है") is False
+    assert writes_in_latin("1234") is False
+    roman = chat_phrase("safety", "hi-IN", latin=True)
+    assert roman.startswith("Aapki suraksha") and not any("ऀ" <= c <= "ॿ" for c in roman)
+    assert any("ऀ" <= c <= "ॿ" for c in chat_phrase("safety", "hi-IN"))
+    # English and phrases without a Roman row are unchanged.
+    assert chat_phrase("safety", "en-IN", latin=True) == chat_phrase("safety", "en-IN")
+    assert chat_phrase("clarify", "hi-IN", latin=True).startswith("Maaf kijiye")
+
+
+def test_withheld_digits_hide_otps_and_card_numbers_only():
+    from backend.whatsapp.chat import withhold_digits
+
+    assert withhold_digits("OTP 482913 hai, paani leak ho raha hai") == "OTP [withheld] hai, paani leak ho raha hai"
+    assert withhold_digits("card 4111 1111 1111 1111") == "card [withheld]"
+    assert withhold_digits("2 din se AC band hai") == "2 din se AC band hai"

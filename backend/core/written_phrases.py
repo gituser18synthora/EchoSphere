@@ -8,6 +8,8 @@ This is a channel-owned table resolved with the shared locale rules
 (``resolve_phrase``): English is the fallback for a language without a row.
 """
 
+import re
+
 from shared.orchestration.phrases import canned, resolve_phrase
 
 _CHAT_PHRASES: dict[str, dict[str, str]] = {
@@ -57,9 +59,37 @@ _CHAT_PHRASES: dict[str, dict[str, str]] = {
     },
 }
 
+# Hindi in Latin letters, for a person who types Hinglish: most people in
+# India write Hindi on WhatsApp this way and should not get Devanagari back.
+_ROMAN_HINDI: dict[str, str] = {
+    "hangup_ack": "Message karne ke liye dhanyavaad. Namaste!",
+    "dnc_ack": "Theek hai, is number par aapse dobara sampark nahi kiya jayega.",
+    "safety": ("Aapki suraksha ke liye, card number, OTP ya password is chat mein "
+               "kabhi na bhejiye. Bataiye, aur kya madad chahiye?"),
+    "error": "Maaf kijiye, kuch gadbad ho gayi. Kripya dobara message bhejiye.",
+    "handoff": "Theek hai, aapki baat hamari team tak pahuncha di gayi hai.",
+    "text_only": "Maaf kijiye, abhi sirf text message padhe ja sakte hain. Kripya apna message type karke bhejiye.",
+    "clarify": "Maaf kijiye, thoda aur bataiye ki aapko kya chahiye?",
+    "kb_miss": "Maaf kijiye, iski jaankari abhi mere paas nahi hai.",
+}
 
-def chat_phrase(key: str, locale: str | None = None) -> str:
-    """The fallback phrase ``key`` worded for a text chat."""
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+
+
+def writes_in_latin(text: str | None) -> bool:
+    """Whether a message is typed in Latin letters (no Devanagari)."""
+    return bool(text) and bool(_LATIN_RE.search(text)) and not _DEVANAGARI_RE.search(text)
+
+
+def chat_phrase(key: str, locale: str | None = None, *, latin: bool = False) -> str:
+    """The fallback phrase ``key`` worded for a text chat.
+
+    ``latin``: the person types in Latin letters, so a Hindi phrase is sent
+    in Roman Hinglish when one exists.
+    """
+    if latin and (locale or "").split("-")[0].lower() == "hi" and key in _ROMAN_HINDI:
+        return _ROMAN_HINDI[key]
     if key in _CHAT_PHRASES:
         return resolve_phrase(_CHAT_PHRASES, key, locale)
     return canned(key, locale)

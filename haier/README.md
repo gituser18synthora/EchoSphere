@@ -154,3 +154,11 @@ sheets), `tenant/Haier/call_transcripts.md` (8 real agent calls),
 Pick the voice in the Studio, set `AGENT_GENDER` in `setup/haier_config.py` to match, re-run
 `02_prompts.py --apply` and `03_workflow.py --apply`. The platform's speaker-grammar adapter
 (raha/rahi, sakta/sakti, -unga/-ungi) is a second safety net for fixed text.
+
+## WhatsApp chat bot (draft)
+
+`whatsapp/` holds a separate DRAFT bot, "Haier WhatsApp Support", for inbound WhatsApp chat
+under the same tenant. The voice bot is not changed. `whatsapp/setup_local.py` creates it on
+the LOCAL API (dry run by default); `whatsapp/run_local_chat.py` runs scripted chats through
+the real WhatsApp chat path. Open requirements, platform gaps and the DEMO rollout plan are in
+`whatsapp/REQUIREMENTS.md`.
