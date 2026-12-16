@@ -382,7 +382,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
 | L23 | APPROVED | `6db76dc5` | Claude, 2026-12-16 |
 | L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
-| L24b | CHANGES REQUESTED | — | — |
+| L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | TODO | — | — |
 | L21 | TODO | — | — |
 | 6b | TODO | — | — |
@@ -3177,7 +3177,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 **Gujarati (`gu`)**
 - `hello_words`: હલો હેલો હેલ્લો
 - `greeting_words`: નમસ્કાર નમસ્તે
-- `presence_words`: અવાજ આવે છું તમારો પર બરાબર મને લાઇન સંભળાય સાંભળું હવે
+- `presence_words`: અવાજ આવે છું તમારો પર મને લાઇન સંભળાય સાંભળું હવે
 
 **Punjabi (`pa`)**
 - `hello_words`: ਹਲੋ ਹੇਲੋ ਹੈਲੋ
@@ -7955,3 +7955,54 @@ These checks cover synthetic replies and local replay. Native-speaker review and
 Append "### Step L24b: report, round 3 (Codex)" and set the row to REVIEW.
 
 **Also in this plan commit, for the later steps** (found while reading their pinned tests and ceilings): Step L25 puts its lines into a new `shared/orchestration/lang/lines.py` (the Indic-literal ceiling of `phrases.py` is not raised) and names four tests that use Bengali as the language without a listening pool; Step L21 keeps `brain.py` at its new size and `turn_understanding.py` within two lines.
+
+### Step L24b: report, round 3 (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at plan commit `570ffe41`.
+
+**Changes since round 2**
+
+- **Hearing replies.** In `shared/orchestration/deterministic_answers.py`, the yes part of `_PRESENCE_REPLY_WORDS` now uses `bare_yes` minus `agreement_words`. In `shared/orchestration/lang/{hi,en,te,mr,gu,pa,kn,bn,ur,or_,ml,ta}.py` I added exactly the 46 listed words to `presence_words` in NFC. The Gujarati word `બરાબર` already belonged to the original L24b presence list. It remains a hearing reply through that list and is outside the 46 additions.
+- **Brain tests.** In `tests/unit/test_multilingual_brain_replies.py` eight cases start with a hearing check pending at a yes/no question. Three confirmations pass once to the workflow as `affirm` without repeating the question. Five hearing replies repeat the question and leave it pending without a decision or workflow call. The old literal tests and all other round 2 work are unchanged.
+
+**Checks**
+
+```bash
+env/bin/python -m pytest tests/unit/test_multilingual_brain_replies.py tests/unit/test_workflow_closing_bounded.py -q --tb=line --show-capture=no
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "hearing_probe|presence_check|pickup_hello|closing_acknowledgement|attention_only" tests/unit | sort) tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q --tb=line --show-capture=no
+```
+
+- Before the rule change, the two files had 90 passes and exactly three failures. The Hindi, English and Telugu confirmations all triggered `presence_check_answered`. After the change all 93 passed. The overlapping grep selection with ratchet and purity passed all 1,160 tests.
+- For each of `brain`, `assembly`, `reply` and `dialog`, both `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` exited 0. **Zero changed golden rows.**
+- `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` passed all 2,686 tests.
+- `git diff --check` and `git diff --cached --exit-code` passed. The full unit, timing and integration runs remain with the reviewer at approval. L25 remains untouched. Nothing staged or committed.
+
+### Step L24b: review, round 2 (Claude)
+
+**APPROVED.** Code commit `0f055db4` (local).
+
+**One change by the reviewer, in the reviewer's own list.** The Gujarati word "બરાબર" ("correct") stood in the `presence_words` draft of the step text, against the rule of review round 1. It is removed from the pack and from the list in the step text, and the brain test of the hearing check has one more row ("હા બરાબર" answers the pending question).
+
+**Checked:**
+- **The lists:** the 30 lists of the step text plus the 46 words of round 1 are in the packs and nothing else (0 differences by script). No existing pack field and no shared reader changed.
+- **Mutations:** 41 valid ones on a scratch copy, all caught. They cover the separators, every part of the four word unions, the bounds, the hum exception, the narrowed yes part, "correct" put back into the presence words of four languages, the "all right" words taken out of two, and the four brain methods.
+- **Real caller turns, read-only on DEMO** (15,402; handover against this code, served from memory):
+
+  | Reading | Handover | Now | Lost |
+  | --- | --- | --- | --- |
+  | Contact check | 317 | 319 | 0 |
+  | Pickup hello | 325 | 327 | 0 |
+  | Reply to a hearing check | 3,024 | 3,305 | 0 |
+  | Reaction after a goodbye, plain flow | 2,334 | 3,367 | 0 |
+
+  Of the 346 turns that follow one of the bot's hearing checks, 101 are read as a hearing reply (87 at the handover). The 14 new ones are bare yes and no spellings. "हाँ सही है।" and its forms stay answers. The other answer-word readings (Step L24's scan) did not move: 0 of 15,402.
+- **Privacy:** of the sentences of three words or more in the new test file, one equals real caller turns: "हाँ सही है।", the commonest confirmation there is. It stays.
+- **The full check:**
+  - the eight golden `--check` runs: exit 0, no changed row;
+  - `tests/unit tests/golden`, not timing: 12,873 passed, 4 skipped, 1 failed. The failure is `tests/unit/test_filler_interruption_pipeline.py::test_real_brain_and_tts_router_process_new_speech_after_interruption[True-tts]`, a real pipeline with sleeps; its file passed five times out of five alone (14 tests each);
+  - timing: 194 passed;
+  - `tests/integration`: 1,079 passed, 26 skipped, 12 failed. Ten are on the known list. The other two are races with the local job worker (`test_end_to_end.py::test_full_flow`: the document was still `processing`; `test_post_call_memory.py::TestApi::test_queued_row_reports_processing_state`: the row was already `processing`). Alone they passed two runs of three, with the same race in the third. The step touches none of that code.
+
+**For the owner and the native speakers:** in Tamil and Malayalam one word means both "all right" and "correct" ("சரி", "ശരി"). After a hearing check it is read as "all right", as Hindi "ठीक है" always was.
+
+**Next.** Step L25.
