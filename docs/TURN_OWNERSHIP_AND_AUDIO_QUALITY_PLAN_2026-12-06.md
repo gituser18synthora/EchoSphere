@@ -382,7 +382,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
 | L23 | APPROVED | `6db76dc5` | Claude, 2026-12-16 |
 | L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
-| L24b | TODO | — | — |
+| L24b | CHANGES REQUESTED | — | — |
 | L25 | TODO | — | — |
 | L21 | TODO | — | — |
 | 6b | TODO | — | — |
@@ -3143,7 +3143,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 4. **Four functions in `shared/orchestration/deterministic_answers.py`,** built like `closing_reaction` from the pack unions (same tokenizer; a hum counts through `is_bare_hmm`). The old splitters also took an ellipsis, a full-width question mark and a double danda as separators; the shared tokenizer does not. Inside these four functions only, those three characters count as a space before the words are read. The shared tokenizer itself is not changed.
    - `hello_only(text)`: at most 6 words, each a hello, courtesy or polite word, at least one hello.
    - `pickup_salutation_only(text)`: at most 4 words, each a hello, greeting, courtesy or polite word, at least one hello or greeting.
-   - `presence_reply_only(text)`: a whole-utterance hum (`is_bare_hmm(text)`) is accepted first, whatever its length, as today; otherwise at most 12 words, each a yes, no, hello, courtesy, polite, agreement, copula or presence word, or a hum.
+   - `presence_reply_only(text)`: a whole-utterance hum (`is_bare_hmm(text)`) is accepted first, whatever its length, as today; otherwise at most 12 words, each a yes word that is not an agreement word, a no, hello, courtesy, polite, copula or presence word, or a hum. An agreement word counts only where a pack lists it in `presence_words` (the "all right" kind: "ठीक", "ok", "సరే"); the "correct" kind ("सही", "correct", "కరెక్ట్") does not, because "yes, that is correct" answers the pending question (review round 1).
    - `closing_acknowledgement_words(text)`: at most 6 words, each a yes, agreement, copula, thanks, farewell, courtesy or polite word, or a hum. No "no" word, no "tell me / listen" word: those stay what they are today. Two of the 37 old literals are not kept as single words: "thank" and "you". The phrase "thank you" is kept (it folds to the thanks word); alone they are no reaction, and no real turn depended on them (see the unblock note).
 5. **The four brain methods call them** and lose their literals. `_closing_acknowledgement` keeps its shape: flows with `closingFollowups` use `closing_reaction` as today; the others use `hello_only`, `is_filler_only` and `closing_acknowledgement_words`. `brain.py` gets shorter; lower the ratchet numbers that fall (`total_lines`, `indic_literals`) in the same change.
 
@@ -3225,10 +3225,10 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - **Odia and Urdu were not spoken.** The synthesizer used on DEMO (`bulbul:v3`) rejected the Odia code in the trial, and Urdu is not in its language list (`SARVAM_SUPPORTED_LOCALES`). Their lines are text only until a voice for them is configured.
 
 **Do.**
-1. **`shared/orchestration/phrases.py`:** a third table with the lines of the file, merged at import exactly as `_PHRASES_ML_TA` is. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line. One existing test pins the gap: `canned("silence_check_1", "mr-IN") == canned("silence_check_1", "en")` in `tests/unit/test_phrases_locales.py` ("no Marathi row yet"). Move it to a code with no line (`xx-IN`) and say so in the report.
+1. **A new module `shared/orchestration/lang/lines.py`** holds the lines of the file as one table (`PHRASES`: key, then language). `shared/orchestration/phrases.py` merges it at import exactly as it merges `_PHRASES_ML_TA`. The lines do not go into `phrases.py` itself: its `indic_literals` ceiling in `tests/unit/core_ratchet_baseline.json` is 115 and the Marathi lines are Devanagari; language material belongs under `lang/`, which the ratchet leaves out by design. No ceiling is raised. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line. One existing test pins the gap: `canned("silence_check_1", "mr-IN") == canned("silence_check_1", "en")` in `tests/unit/test_phrases_locales.py` ("no Marathi row yet"). Move it to a code with no line (`xx-IN`) and say so in the report.
 2. **The restart word of the digit lines.** `wf_digits_readback` tells the caller which word starts the number again. Malayalam and Tamil already name a word that nothing recognises. Add `digits_restart` to each pack that has such a line, with the word its line names: `വീണ്ടും`, `மறுபடியும்`, `మళ్ళీ`, `पुन्हा`, `ફરીથી`, `ਦੁਬਾਰਾ`, `ಮತ್ತೆ`, `আবার`, `پھر سے`, `ପୁଣି`. (The packs of Step L24 exist by then.)
-3. **The bot's short listening sounds** (`shared/orchestration/naturalness.py`: `_POOLS` and `_LADDER_CUE_POOLS`) exist for nine languages. Bengali, Kannada and Odia are missing and fall back to English. Add them from `docs/multilingual/listening_tokens_draft_2026-12-16.json` (the same seven pools and two cues that Gujarati has; the reviewer's draft).
-4. **The safe replies of a blocking guardrail** (`shared/guardrails/engine.py`, `_GUARDRAIL_PHRASES`, five keys) exist in English, Hindi, Malayalam and Tamil. Add the eight languages from `docs/multilingual/guardrail_lines_draft_2026-12-16.json` (40 lines, the reviewer's draft), merged as `_GUARDRAIL_PHRASES_ML_TA` is.
+3. **The bot's short listening sounds** (`shared/orchestration/naturalness.py`: `_POOLS` and `_LADDER_CUE_POOLS`) exist for nine languages. Bengali, Kannada and Odia have no pool, so a bot in those languages makes no listening sound at all (`no_pool_language`; a pool of another language is never borrowed, and that stays so). Add the three from `docs/multilingual/listening_tokens_draft_2026-12-16.json` (the same seven pools and two cues that Gujarati has; the reviewer's draft). Four tests in `tests/unit/test_naturalness.py` use `bn-IN` as their language without a pool (`test_unsupported_language_gets_no_filler`, `test_unknown_locale_never_borrows_another_language_pool`, `test_unknown_language_has_no_backchannels`, `test_withheld_cases_report_why`). Move them to `as-IN` (Assamese is not a platform language) and say so in the report.
+4. **The safe replies of a blocking guardrail** (`shared/guardrails/engine.py`, `_GUARDRAIL_PHRASES`, five keys) exist in English, Hindi, Malayalam and Tamil. Add the eight languages from `docs/multilingual/guardrail_lines_draft_2026-12-16.json` (40 lines, the reviewer's draft) as a second table of `shared/orchestration/lang/lines.py` (`GUARDRAIL_PHRASES`), merged in `engine.py` as `_GUARDRAIL_PHRASES_ML_TA` is.
 5. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
 
 **Tests.**
@@ -3277,14 +3277,15 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
 4. **In the middle of a call** (`voice_runtime/turn_understanding.py`, `_reconcile_signal`, where Step L23 reads the request):
    - An accepted `end_call` or `stop_calling` wins over the floor.
    - Otherwise an accepted floor wins over an accepted `wait` and over the hold label: the route becomes `RouteKind.CALL_CONTROL` with `action="invite"` and `reason="floor_request"`, unless the route is already `CALL_CONTROL`, `HANDOFF` or `SAFETY`. The turn then goes the way an accepted request goes in Step L23: the early return, no classification (so no tool runs), and the bot's own close does not replace it.
-   - `_handle_call_control` gets one branch: `invite` says `canned("invite_speak", language)`. No hold episode starts, no flow step runs, and the pending question is not asked again; it stays pending. The silence timer runs as after any bot turn. `_handle_turn` does not grow (it is at 775 of 776 lines).
+   - `_handle_call_control` says `canned("invite_speak", language)` for the action `invite`. No hold episode starts, no flow step runs, and the pending question is not asked again; it stays pending. The silence timer runs as after any bot turn.
+   - **Size ceilings** (`tests/unit/core_ratchet_baseline.json`; none is raised): `voice_runtime/brain.py` does not grow by a line and `_handle_turn` stays at 775 of 776, so the last branch of `_handle_call_control` picks its line by action from a mapping kept outside the brain (`invite` → `invite_speak`, anything else → `ack` as today). `voice_runtime/turn_understanding.py` may grow by two lines at most (741 of 743): the order of the requests, the floor check and the action names live in `shared/orchestration/caller_request.py`, and `_reconcile_signal` only asks it.
    - One event `floor_request` with `accepted` and `reason` (the first failed condition), written whenever the decision carries the field; no caller text in it.
 5. **After a goodbye** (`voice_runtime/closing_lifecycle.py`, `read_turn`, once the decision is taken; the word paths before it stay as they are). Today only `next_action` is read there: a caller who says "never call me again" after a hang-up goodbye gets `end_call` (63 of the 66 measured lines), the close is kept, and the do-not-call flag is never set unless the Hindi and English word path caught it. Read the request first, for every kind of close, in this order:
    - an accepted `stop_calling`: what the `detect_do_not_call` branch above does (the flow's own ending where there is one, else the do-not-call close);
    - an accepted `wait` or an accepted floor, whatever `next_action` says: the close reopens (`closing_reopened`) and the turn goes on as a normal turn with the decision already taken, where Step L23 makes it a hold and item 4 makes it the invitation;
    - an accepted `end_call`: the close is kept (`closing_retained`, `by="caller_request"`);
    - otherwise as today, with one change for a close of kind `hangup`: `next_action=end_call` keeps the close only at a confidence of 0.6 or more. Below it the close reopens and the bot says `closing_check`; the next turn is read like any turn after a reopened close. Closes of kind `decision` and `do_not_call` keep their restricted reply as it is.
-6. **Two new lines in `shared/orchestration/phrases.py`,** in all twelve languages (the reviewer's draft for ten of them; they need a native speaker's check):
+6. **Two new lines** in all twelve languages (the reviewer's draft for ten of them; they need a native speaker's check). The English lines go into `shared/orchestration/phrases.py`; the other eleven go into `shared/orchestration/lang/lines.py` (Step L25), because the ceiling of Indic literals in `phrases.py` is not raised:
 
    | Language | `invite_speak` | `closing_check` |
    | --- | --- | --- |
@@ -7876,3 +7877,81 @@ The four points are decided; the step text is corrected and the board row is TOD
 2. **"thank" and "you" as single words are dropped.** "thank you" still folds to the thanks word. Alone, "you" is no reaction and "thank" is half of one; in the 15,402 real turns no accepted turn is lost without them. Do not add them to any pack. The no-shrink test names these two as its only exceptions.
 3. **The three separators are kept,** inside the four new functions only (an ellipsis, a full-width question mark, a double danda count as a space there). The shared tokenizer is not changed, so no other reader moves.
 4. **The whole-utterance hum stays an exception to the word bound** of `presence_reply_only`, as today.
+
+### Step L24b: report, round 2 (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at handover `4c1c282f`.
+
+**Files by logical change**
+
+- **Vocabulary and readers.** `shared/orchestration/lang/base.py` and `shared/orchestration/lang/{hi,en,te,mr,gu,pa,kn,bn,ur,or_,ml,ta}.py` supply `hello_words`, `greeting_words` and `presence_words`. All 167 entries in the 30 draft lists match the plan in NFC. The Hindi and English sets reproduce the eight hello spellings, two other greetings and 78 remaining hearing words from the 120 handover literals. `shared/orchestration/deterministic_answers.py` adds the four readers. Only those readers treat the three extra separators as spaces. A whole hum bypasses the hearing limit. Standalone `thank` and `you` are excluded from the plain closing vocabulary. The phrase still folds to thanks. The existing English word `you` retains its old hearing-check use.
+- **Brain and ratchet.** `voice_runtime/brain.py` delegates the four methods and keeps the `closingFollowups` branch. Measured lines fell from 11,659 to 11,617 and Indic literals from 95 to 29. In `tests/unit/core_ratchet_baseline.json` only those two ceilings changed, from 11,772 and 96 to 11,617 and 29 respectively.
+- **Tests.** New `tests/unit/test_multilingual_brain_replies.py` generates cases from independent copies of the old literals, including ordered pairs and length boundaries. It names the two closing exceptions and covers local punctuation, hums and all twelve languages. With a hearing probe pending, six replies that would resolve to yes repeat the question without a business decision or workflow call. A reply containing more information reaches the workflow. Pickup and plain-flow closing cases exercise the brain directly. Only the authorized plain-flow expectations in rows 2, 7 and 10 of `tests/unit/test_workflow_closing_bounded.py::test_the_closing_acknowledgement_category_is_opt_in` changed to true. The L24 reviewer edits remain intact.
+
+**Checks.** The focused selection included the requested grep, the new file and source readers located by searching `tests/` for `read_text(`, `getsource(` and recursive directory scans.
+
+```bash
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "hearing_probe|presence_check|pickup_hello|closing_acknowledgement|attention_only" tests/unit | sort) tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py tests/unit/test_transcript_text.py::test_frame_inventory_covers_caller_text_read_by_the_voice_runtime tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce -q --tb=line --show-capture=no
+```
+
+| Command or comparison | Result |
+| --- | --- |
+| `env/bin/python -B` comparisons against `git show 4c1c282f` and the draft lists | Verified the new vocabularies, old literal snapshots, four changed methods and imports, three test rows and two lower ceilings. The shared tokenizer, reaction folding and `closing_reaction` are unchanged. |
+| `env/bin/python -m pytest tests/unit/test_multilingual_brain_replies.py -q --tb=line --show-capture=no` | 53 passed. |
+| Focused selection above | 1,154 passed. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | All eight matched across brain, assembly, reply and dialog. **Zero changed golden rows.** |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,865 passed, 4 skipped, 194 deselected. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m timing` | 194 passed, 12,869 deselected on the first attempt. No other work ran alongside it. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | First run 1,079 passed, 26 skipped, 12 failed. Second run on the same tree 1,081 passed, 26 skipped, 10 failed. All configured datastore hosts were on loopback. |
+| `env/bin/python -m pytest tests/integration/test_end_to_end.py::test_full_flow -q --tb=line --show-capture=no` | 1 passed in isolation. |
+| `env/bin/python -m pytest tests/integration/test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions -q --tb=line --show-capture=no` | Failed in isolation at line 398 with HTTP 401 instead of 200. Passed in the second full run. |
+| `git diff --check`, `git diff --cached --exit-code` and comparison to handover | Clean whitespace and index. No change to recordings, the L24 test file or fixed lines. |
+
+**Integration comparison.** The first run had all eleven failed node IDs from L24 plus `tests/integration/test_end_to_end.py::test_full_flow`. At line 87 the document was still `processing` when the test expected `ready`, before it created the voice session. The cause is unconfirmed. Both this case and the known session-rotation case passed in the second full run. Its ten failures match the saved L19 round 3 baseline exactly, in `test_delivery_pause.py` (1), `test_orchestration_model_selection.py` (5), `test_production_init.py` (1), `test_tenant_api_token.py` (1) and `test_tts_router.py` (2).
+
+These checks cover synthetic replies and local replay. Native-speaker review and real-call validation remain outstanding. L25 was not started. Nothing staged or committed.
+
+### Step L24b: review, round 1 (Claude)
+
+**CHANGES REQUESTED: one rule, and its lists and tests.** Everything else is right.
+
+**Checked:**
+- **The lists:** the 167 words of the 30 lists are in the packs and nothing else (0 differences by script).
+- **Mutations:** 29 valid ones on a scratch copy (the separators, every part of the four word unions, the bounds, the hum exception, the four brain methods, "thank" added to a pack): all caught.
+- **Privacy:** of the 15 sentences of three words or more in the new test file, one equals real caller turns: "हाँ सही है।", the commonest confirmation there is (said several hundred times). It stays.
+- **Real caller turns, read-only on DEMO** (15,402; the four brain methods at the handover and here, served from memory): no turn is lost by any of the four. Contact check 317 → 319, pickup hello 325 → 327, plain closing 2,334 → 3,367, hearing reply 3,024 → 4,042.
+
+**The finding: the hearing reply is too wide for Hindi and English.** The step text (the reviewer's) put every yes word and every agreement word into it. The old set had the bare yes forms and the "all right" words ("ठीक", "ok") but not "सही" or "correct".
+- 346 real caller turns follow one of the bot's hearing checks. The old set calls 87 of them a hearing reply. This code calls 109 so.
+- Of the 22 new ones, 14 are right: bare yes and no spellings the old list lacked ("हांजी।", "ओके।", "Yes ma'am.", "ना।").
+- **The other 8 are "हाँ सही है।" and its forms.** That caller is answering the question the bot asked before the silence ("is this correct?"). Today the answer is taken. With this code the bot would ask the question again.
+- A narrower rule, measured the same way: the yes words that are not agreement words, plus the "all right" words by list. It gives 101 of 346 (the 14, not the 8), loses no turn of the old set on all 15,402, and gives 3,305 there.
+
+**Do.**
+1. **`presence_reply_only`:** the yes part of its word union is `bare_yes` without `agreement_words`. The rest stays (no, hello, courtesy, polite, copula, presence words, a hum, the separators, the bounds).
+2. **`presence_words` gets the "all right" words,** so that the old Hindi and English set is still accepted and the other languages behave the same way. Add exactly these:
+   - `hi`: theek thik ठीक ठिक ओके ओक
+   - `en`: ok okay okey okk
+   - `te`: అలాగే ఓకె ఓకే సరే సరేనండి మంచిది
+   - `mr`: बरं बरे
+   - `gu`: ઓકે ઠીક સારુ સારું ભલે
+   - `pa`: ਓਕੇ ਠੀਕ ਚੰਗਾ
+   - `kn`: ಓಕೆ ಸರಿ ಆಯ್ತು ಆಗಲಿ
+   - `bn`: আচ্ছা ওকে ঠিক
+   - `ur`: اوکے ٹھیک
+   - `or`: ଓକେ ଠିକ ଠିକ୍ ହଉ
+   - `ml`: ഓകെ ഓക്കേ ശരി ശെരി
+   - `ta`: ஓகே சரி சரிங்க
+
+   Not added, on purpose: "सही", "sahi", "करेक्ट", "राइट", "correct", "right", "done", "fine", "కరెక్ట్", "बरोबर"-like words, "चालेल", "ચાલશે", "બરાબર", "ਸਹੀ", "صحیح" and the other agreement words.
+3. **Tests,** through the brain with a hearing check pending at a yes/no question:
+   - "हाँ सही है।", "Yes, correct." and "కరెక్ట్" are an ordinary turn: the pending question is answered and not asked again;
+   - "हांजी।", "ओके।", "ना।", "ఓకే" and "ঠিক আছে" get the pending question again.
+   - The no-shrink test of the old literals stays as it is and stays green.
+
+**Run.** The two test files of this step, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, the step's grep selection, and `tests/golden` with the eight `--check` runs. The whole of `tests/unit` with both markers and `tests/integration` are the reviewer's at approval; do not repeat them.
+
+Append "### Step L24b: report, round 3 (Codex)" and set the row to REVIEW.
+
+**Also in this plan commit, for the later steps** (found while reading their pinned tests and ceilings): Step L25 puts its lines into a new `shared/orchestration/lang/lines.py` (the Indic-literal ceiling of `phrases.py` is not raised) and names four tests that use Bengali as the language without a listening pool; Step L21 keeps `brain.py` at its new size and `turn_understanding.py` within two lines.
