@@ -379,7 +379,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
-| L22 | CHANGES REQUESTED | — | — |
+| L22 | REVIEW | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -7081,3 +7081,41 @@ For each of `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY 
 **Not asked:** "फोन काट दो वरना…" stays a request. A request split by a sentence mark inside it ("तुम फोन। काट सकती है।") is left to the decision.
 
 **Run and report.** The new test file, the hang-up selection, `tests/golden` with the eight `--check` runs, and the whole of `tests/unit` (both markers). If the frozen router corpus changes on any row other than "rakh do phone", name the row. Append "### Step L22: report, round 2 (Codex)" and set the row to REVIEW.
+
+### Step L22: report, round 2 (Codex)
+
+**REVIEW on handover `6d389889`.** I applied all seven numbered changes to the unstaged L22 candidate.
+
+**Files by logical change**
+
+- `shared/orchestration/lang/hi.py` (1, 2, 4, 5, 6) removes the `lo` and `lijiye` forms, guards `nahi` immediately before the verb, and recognises continuous and habitual speech reports within the sentence. A comma or the phone object can still separate an answer from a command. The new “keep” question requires the object. The whole-reply forms allow the requested terms of address, and a verb-first request can take the tag `na` before the object.
+- `shared/orchestration/lang/en.py` (3, 7) removes `when` and `after` from the command endings and retains `because`. The new “cut the phone”, “keep the phone”, “keep the phone down” and “put the phone down” forms use the existing command guards. End, stop and drop still require a call.
+- `tests/unit/test_hangup_request_forms.py` covers the requested phrases and retractions. I moved three earlier `lo` or `lijiye` examples in this new L22 file to the non-request group. On the round 1 packs the updated file had 53 failures and 258 passes.
+- This plan contains the board update and this report. The router corpus is byte-identical to the round 1 candidate. Relative to the commit, only the authorised “rakh do phone” flag differs.
+
+**Tests for the four mutations missed in round 1**
+
+I loaded one altered language pack at a time from a temporary directory in a fresh pytest process. All four mutations caused assertion failures in the new file.
+
+| Mutation | Evidence |
+| --- | --- |
+| Remove the Hindi “object, nahi, verb” guard | “फोन नहीं काटो” alone stays false without the guard because it has no positive match. On the original pack all three retraction cases passed. Removing the guard broke “फोन काट दो। रुको, फोन नहीं काटो”. The separate object requirement is redundant, so I replaced that line with the direct `nahi` guard. Removing the replacement failed the same retraction and five objectless prohibitions. |
+| Remove the Hindi “cut na karo” guard | One failure on “phone cut karo. ruko, cut na karo”. |
+| Remove English `hangup_negation` | One failure on “hang up. no wait, don't hang up”. |
+| Allow phone for the entire end/cut/stop/drop group | Three failures on “stop the phone”, “drop the phone” and “end the phone”. |
+
+**Local checks**
+
+```bash
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "detect_hangup|hangup|hang_up|hang-up" tests/unit | sort) tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q --tb=line --show-capture=no
+```
+
+| Check | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_hangup_request_forms.py -q --tb=short --show-capture=no` | 311 passed. |
+| Selection above, 39 grep matches plus core ratchet and purity | 2,011 passed. |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,586 passed, 4 skipped, 194 deselected. |
+| Same command with `-m timing` | 194 passed on the first attempt, 12,590 deselected. |
+
+For `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`. All eight passed. The §11 source-reader search identified the frozen router test covered by `tests/golden`. `git diff --check HEAD` passed. I did not access DEMO or production or repeat the reviewer's real-turn study. Nothing was staged or committed.

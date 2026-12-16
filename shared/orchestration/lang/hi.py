@@ -115,6 +115,109 @@ _DNC_PERMANENT = (
     rf"दोबारा|दुबारा|कभी|आगे\s*से|आज\s+के\s+बाद|हमेशा|(?:अभी|आज|कल|अब)\s*से)(?!{_W})",
 )
 
+# Hang-up requests. Match the NFC spelling of फ़ोन at the transcript boundary.
+# "line", "number" and "connection" can refer to a service the caller owns.
+_HU_OBJECT = r"(?:phone|phon|fone|call|kaal|फ(?:\u093c)?ोन|कॉल|काल)"
+_HU_YOU = r"(?:aap|tum|आप|तुम)"
+_HU_GAP = rf"(?:[\s,]+(?:ko|ab|abhi|neeche|niche|को|अब|अभी|नीचे|{_HU_YOU})){{0,3}}[\s,]+"
+_HU_PHONE = rf"{_HU_OBJECT}{_HU_GAP}"
+# Only conversational lead-ins and tags can surround a clipped request.
+_HU_BEGIN = (
+    r"^(?:(?:haan?|han|ji|jee|achha|accha|theek\s+hai|thik\s+hai|chalo?|chaliye|bas|are|aur|"
+    r"ab|abhi|ok|okay|please|nahin?|हाँ|हां|जी|अच्छा|ठीक\s+है|चलो?|चलिए|बस|अरे|और|अब|अभी|ओके|प्लीज़?|नहीं)[\s,]+)*"
+)
+_HU_FINISH = (
+    r"(?:[\s,]+(?:ab|naa?|please|ji|jee|bhai(?:ya)?|yaar|sir|guru|boss|madam|ma['’]am|bro|dost|"
+    r"अब|ना|न|प्लीज़?|जी|भाई|यार|सर|भैया|मैडम|बॉस|दोस्त))*[.!?।…]*$"
+)
+# "phone kaat dena" can be a command. "phone kaat dena sahi nahi hai" is a statement.
+_HU_CLAUSE_END = rf"(?={_HU_FINISH}|[.,!?।])"
+
+_HU_CUT = r"(?:kaat|katt?|cut|काट|कट)"
+_HU_KEEP = r"(?:rakh|रख)"
+_HU_CLOSE = r"(?:bandh?|khat[ae]?m|बंद|बन्द|ख(?:\u093c)?त्?म)"
+_HU_DISCONNECT = r"(?:disconnect|डिस्?कनेक्ट)"
+_HU_KAR = r"(?:kar|kr|कर)"
+# "kaat lo" can authorise a deduction and "phone rakh lo" can mean keep the handset.
+_HU_LIGHT = (
+    r"(?:do|de|dein|den|dijiye(?:ga)?|dijie|deejiye|दो|दे|दें|दीजिए(?:गा)?|दीजिये(?:गा)?|"
+    rf"(?:dena|देना){_HU_CLAUSE_END})"
+)
+_HU_DO = (
+    rf"(?:{_HU_KAR}\s*{_HU_LIGHT}|ka?ro|kar(?:ein|en|iye(?:ga)?|ie)|kijiye(?:ga)?|kijie|keejiye|"
+    rf"करो|करें|करिए(?:गा)?|करिये(?:गा)?|कीजिए(?:गा)?|कीजिये(?:गा)?|(?:karna|करना){_HU_CLAUSE_END})"
+)
+_HU_CUT_COMMAND = (
+    rf"(?:{_HU_CUT}\s*(?:{_HU_DO}|{_HU_LIGHT})|(?:kaat|katt?)(?:o|iye|ie|ein|en)|काटो|काटिए|काटिये|काटें)"
+)
+_HU_KEEP_COMMAND = (
+    rf"(?:{_HU_KEEP}\s*{_HU_LIGHT}|rakh(?:o|iye(?:ga)?|ie|ein|en)|रखो|रखिए(?:गा)?|रखिये(?:गा)?|रखें)"
+)
+_HU_CUT_KEEP = rf"(?:{_HU_CUT_COMMAND}|{_HU_KEEP_COMMAND})"
+_HU_COMMAND = rf"(?:{_HU_CUT_KEEP}|(?:{_HU_CLOSE}|{_HU_DISCONNECT})\s*{_HU_DO})"
+# "फोन काट देना चाहिए था" and "call cut kar do to..." continue the thought.
+_HU_END = (
+    rf"(?!{_W})(?![\s,]+(?:toh?|hai|hain|tha|thi|the|hoga|chahiye|chaiye|pad\w*|"
+    rf"तो|है|हैं|था|थी|थे|होगा|चाहिए|चाहिये|पड़?{_W}*)(?!{_W}))"
+)
+
+_HU_BARE = rf"(?:{_HU_CUT}|{_HU_KEEP}|{_HU_DISCONNECT})"
+_HU_CLIPPED = rf"(?:{_HU_BARE}|(?:{_HU_CUT}|{_HU_CLOSE}|{_HU_DISCONNECT})\s*{_HU_KAR})"
+_HU_I = r"(?:main|mai|mein|मैं)"
+_HU_AM = r"(?:hoon|hun|hu|हूँ|हूं|हु)"
+_HU_PRESENT = rf"(?:rah[ai]|det[ai]|रह[ाी]|देत[ाी])\s+{_HU_AM}"
+_HU_CUT_ACT = rf"(?:kaat|काट|{_HU_CUT}\s*{_HU_KAR})\s+{_HU_PRESENT}"
+_HU_KEEP_ACT = rf"{_HU_KEEP}(?:\s+{_HU_PRESENT}|(?:ta|ti|ता|ती)\s+{_HU_AM})"
+_HU_ACT = rf"(?:{_HU_CUT_ACT}|{_HU_KEEP_ACT})"
+_HU_CUT_ASK = rf"{_HU_CUT}\s*(?:karu|karun|karoon|करूँ|करूं)"
+_HU_KEEP_ASK = rf"{_HU_KEEP}(?:un?|oon|ू[ँं]|\s+(?:dun?|doon|दू[ँं]))"
+_HU_CAN = r"(?:sakt[ei]|सकत[ेी])\s+(?:hain|hai|ho|हैं|है|हो)"
+_HU_LEAVE = rf"(?:{_HU_KEEP}|{_HU_CUT}(?:\s*{_HU_KAR})?)\s+{_HU_CAN}"
+_HU_SPEECH = r"(?:(?:bol|keh|kah)(?:t?[aei])?|(?:बोल|कह)(?:त?[ाीे])?)"
+
+# Attach the negation to the verb. An answer before the object ("नहीं, फोन
+# काट दो") and a tag after a complete command ("रखो ना") are both allowed.
+_HU_NAHI = r"(?:nahin?|nhi|नहीं|नही)"
+_HU_NA = r"(?:naa?|ना|न)"
+_HU_VERB = rf"(?:{_HU_COMMAND}|{_HU_BARE}|{_HU_CLOSE}|kaatna|katna|rakhna|काटना|रखना)"
+_HU_NEGATION = (
+    # "फोन मत काटो", "na phone rakho"
+    rf"(?<!{_W})(?:mat|मत|{_HU_NA})\s+(?:{_HU_PHONE})?{_HU_VERB}(?!{_W})",
+    # "फोन नहीं काटो" and "nahi cut karo". A comma separates the answer in "नहीं, कट करो".
+    rf"(?<!{_W}){_HU_NAHI}\s+{_HU_VERB}(?!{_W})",
+    # "काटना मत", "cut nahi karna", "phone rakho mat"
+    rf"(?<!{_W}){_HU_VERB}\s+(?:mat|मत|{_HU_NAHI})(?!{_W})",
+    # "phone cut na karo"
+    rf"(?<!{_W})(?:{_HU_BARE}|{_HU_CLOSE})\s+{_HU_NA}\s+{_HU_DO}(?!{_W})",
+)
+_HU_PATTERNS = (
+    # "कॉल को कट कर दो", "phone rakhiye", "फोन बंद कर दीजिए"
+    rf"(?<!{_W}){_HU_PHONE}{_HU_COMMAND}{_HU_END}",
+    # "काट दो ना फोन", "rakh do phone". The object must not begin "phone ke paas".
+    rf"(?<!{_W}){_HU_CUT_KEEP}(?:\s+{_HU_NA})?\s+{_HU_OBJECT}{_HU_END}{_HU_CLAUSE_END}",
+    # "कट करो भाई", "disconnect karo"
+    rf"{_HU_BEGIN}(?:{_HU_CUT_COMMAND}|{_HU_DISCONNECT}\s*{_HU_DO}){_HU_FINISH}",
+    # "bas ab band karo"
+    rf"{_HU_BEGIN}(?:bas|बस){_HU_GAP}{_HU_CLOSE}\s*{_HU_DO}{_HU_FINISH}",
+    # "चल फोन रख", "phone band kar", "call cut" (never a prefix of "call cut cheyyalle")
+    rf"{_HU_BEGIN}{_HU_PHONE}{_HU_CLIPPED}{_HU_FINISH}",
+    # "फोन रख देता हूँ", "main call cut kar raha hoon"
+    rf"(?<!{_W}){_HU_PHONE}{_HU_ACT}{_HU_END}",
+    # "काट रही हूँ", "main cut kar raha hoon"
+    rf"{_HU_BEGIN}(?:{_HU_I}\s+)?{_HU_CUT_ACT}{_HU_FINISH}",
+    # "cut karu", "फोन कट करूँ?" (the entire reply)
+    rf"{_HU_BEGIN}(?:{_HU_I}\s+)?(?:{_HU_PHONE})?{_HU_CUT_ASK}{_HU_FINISH}",
+    # "फोन रख दूँ?", "phone rakhu?" require the phone object.
+    rf"{_HU_BEGIN}(?:{_HU_I}\s+)?{_HU_PHONE}{_HU_KEEP_ASK}{_HU_FINISH}",
+    # "ठीक है, रखता हूँ" / "चलो रखती हूँ" as the whole turn or its last words.
+    r"(?:^|[।.,!]|\b(?:theek\s+hai|accha|achha|chalo|chaliye|ok|okay|bas|phir)\b|ठीक\s+है|अच्छा|चलो|चलिए|ओके|बस|फिर)"
+    r"\W*(?:(?:main|mai|mein|मैं|अब|ab)\W+)?(?:rakh(?:ta|ti|te)\W+(?:hoon|hun|hu|hain)|रख(?:ता|ती|ते)\W+(?:हूँ|हूं|हु|हैं))\W*$",
+    # "आप फोन रख सकते हैं", "tum phone kaat sakti ho"
+    rf"(?<!{_W})(?:{_HU_YOU}\s+{_HU_PHONE}|{_HU_PHONE}{_HU_YOU}\s+){_HU_LEAVE}{_HU_END}",
+    # "फोन रख सकते हो" as the whole reply, without a third-party subject.
+    rf"{_HU_BEGIN}{_HU_PHONE}{_HU_LEAVE}{_HU_FINISH}",
+)
+
 _EMERGENCY_WEAK = (
     rf"(?<!{_W})(?:pulis|pulees|पुलिस)(?!{_W})",
     rf"(?<!{_W})(?:mar|मर)\s+(?:raha|rahi|rahe|रहा|रही|रहे)(?!{_W})",
@@ -379,32 +482,23 @@ PACK = LanguagePack(
         r"""अब तक क्या""",
         r"""कितने अंक""",
     ),
-    hangup_negation=(
-        r"""(?:\bmat\b|\bna\b|\bnahin?\b|\bdon'?t\b|\bdo not\b|मत|ना|नहीं)\W*(?:\w+\W+)?(?:kat+\w*|kaat\w*|cut|band|bandh|khat[ae]?m|rakh\w*|hang|disconnect|काट\w*|कट|बंद|ख़?त्म|रख)|(?:kat+n[aei]|kaatn[aei]|काटना|कट करना)\W+(?:mat\b|मत)|(?:kat+\w*|kaat\w*|cut|band|bandh|काट\w*|कट|बंद|rakh\w*|रख\w*|disconnect|hang\s+up)\W+(?:mat|na|nahin?|मत|ना|नहीं|नही)(?![\wऀ-ॿ])""",
-    ),
-    # A REPORT that someone hung up or that the line dropped is not a request
-    # to end this call: "टेक्नीशियन ने फोन काट दिया", "usne phone rakh diya
-    # tha", "कॉल कट गया था".
+    hangup_negation=_HU_NEGATION,
     hangup_report=(
+        # "टेक्नीशियन ने फोन काट दिया"
         r"""(?:\bne\b|ने)\W+(?:[\wऀ-ॿ']+\W+){0,4}?(?:kaat|kat+|rakh|काट|कट|रख)\W*(?:diya|diye|di|dee|दिया|दिये|दिए|दी)(?![\wऀ-ॣ०-ॿ])""",
+        # "phone rakh diya tha"
         r"""(?:kaat|kat+|rakh|काट|कट|रख)\W*(?:diya|diye|di|दिया|दिये|दिए|दी)\W+(?:tha|thi|the|था|थी|थे)(?![\wऀ-ॣ०-ॿ])""",
+        # "कॉल कट गया था"
         r"""(?:kat+|कट)\W*(?:gaya|gayi|gaye|jata|jati|jate|गया|गई|गयी|गए|जाता|जाती|जाते)(?![\wऀ-ॣ०-ॿ])""",
         # "कॉल कट रहे हैं", "आवाज़ कट रही है", "फोन कट जा रहा था": the line keeps
         # dropping. ("मैं काट रहा हूँ" — I am hanging up — has the transitive
         # verb and is no report.)
         r"""(?:kat+|कट)\W*(?:(?:ja|जा)\W*)?(?:rah[aie]|रह[ाीे])\W+(?:hai|hain|he|tha|thi|the|है|हैं|था|थी|थे)(?![\wऀ-ॣ०-ॿ])""",
+        # "वो बोल रहा था फोन रख दो", "agar aap phone kaat do" in the same sentence.
+        rf"(?<!{_W})(?:agar|yadi|अगर|यदि|{_HU_SPEECH})(?!{_W})"
+        rf"[^.!?।\n]*?(?<!{_W})(?:{_HU_COMMAND}|{_HU_LEAVE}|{_HU_ACT})(?!{_W})",
     ),
-    hangup_patterns=(
-        r"""(?:\b(?:phone|phon|fone|call|kaal)\b|फ़?ोन|फ़ोन|फोन|कॉल|काल)\W*(?:ko\W+|को\W*)?(?:kat+\w*|kaat\w*|cut|band\w*|khat[ae]?m|khatm|rakh\w*|काट\w*|कट|बंद|ख़?त्म|रख)""",
-        r"""\b(?:kat+|kaat|cut)\s+(?:kar\w*|kr\w*|do|de|dijiye|dena)\b""",
-        r"""(?:काट|कट)\s*(?:कर\s*)?(?:दो|दे|दीजिए|करो|करिए)""",
-        r"""\bbas\b.{0,16}\b(?:band|bandh|khat[ae]?m|khatm)\s+kar\w*""",
-        r"""बस.{0,16}(?:बंद|ख़?त्म)\s*कर""",
-        # "ठीक है, रखता हूँ" / "चलो रखती हूँ" as the whole turn or its last words.
-        r"""(?:^|[।.,!]|\b(?:theek\s+hai|accha|achha|chalo|chaliye|ok|okay|bas|phir)\b|ठीक\s+है|अच्छा|चलो|चलिए|ओके|बस|फिर)\W*(?:(?:main|mai|mein|मैं|अब|ab)\W+)?(?:rakh(?:ta|ti|te)\W+(?:hoon|hun|hu|hain)|रख(?:ता|ती|ते)\W+(?:हूँ|हूं|हु|हैं))\W*$""",
-        # "काट रहा हूँ" (I am hanging up). Not "कट": "कॉल कट रहे हैं" says the calls keep dropping.
-        r"""kaat\W+rah[aie]\W+(?:hoon|hun|hu|hain)|काट\W+रह[ाीे]\W+(?:हूँ|हूं|हु|हैं)""",
-    ),
+    hangup_patterns=_HU_PATTERNS,
     dnc_patterns=(
         # "aage se phone nahi karna" needs the call object for "nahi karna".
         rf"(?<!{_W}){_DNC_AGAIN}(?:\W+(?:se|से))?\W+{_DNC_OBJ}\W+"

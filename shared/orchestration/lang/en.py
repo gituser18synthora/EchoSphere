@@ -1,6 +1,28 @@
 """English surface forms (Latin script, ``\\b`` word boundaries are reliable)."""
 from shared.orchestration.lang.base import LanguagePack
 
+# Start a command at a sentence boundary. A mention after "why did you",
+# "he will" or "I didn't" cannot start one.
+_HU_START = (
+    r"(?:^|[.!?;।])\s*"
+    r"(?:(?:ok(?:ay)?|alright|yes|no|so|now|then|just|please|thanks|thank\s+you|bye)[\s,]+)*"
+)
+_HU_CALL = r"(?:(?:the|this)\s+)?call"
+_HU_OBJECT = r"(?:(?:the|this)\s+)?(?:call|phone)"
+# With no call object, avoid requests such as "disconnect my broadband".
+_HU_END = r"(?=$|[.,!?;।…]|\s+(?:now|right\s+now|please|thanks|thank\s+you|bye|sir|immediately|because)\b)"
+_HU_COMMAND = (
+    rf"(?:hang\s*up(?:\s+{_HU_OBJECT})?|disconnect(?:\s+(?:me|{_HU_OBJECT}))?|"
+    rf"(?:end|cut|stop|drop)\s+{_HU_CALL}|"
+    # "cut the phone" is a request. "stop the phone" and "drop the phone" are not.
+    r"cut\s+the\s+phone|keep\s+the\s+phone(?:\s+down)?|put\s+the\s+phone\s+down)\b"
+)
+_HU_SUBJECT = r"(?:(?:can|could|will|would)\s+you|you\s+can|let\s+me|i['’]ll|i\s+will|i\s+want\s+to)"
+_HU_READBACK = (
+    r"(?:repeat|read\s+back)\s+(?:it|(?:my|the|this|that)\s+(?:\w+\s+){0,2}\w+)"
+    r"\s+and\s+(?:then\s+)?"
+)
+
 # A bare opt-out can stand alone. In a longer sentence the object matters:
 # "take me off hold" and "the unsubscribe button" do not revoke consent.
 _DNC_SHORT = r"(?:take\s+me\s+off|unsubscribe(?:\s+me)?)"
@@ -136,8 +158,22 @@ PACK = LanguagePack(
     ),
     digits_readback=(
     ),
+    hangup_negation=(
+        # "Don't hang up", "please do not disconnect"
+        rf"\b(?:don['’]?t|do\s+not|never|didn['’]?t|did\s+not)\s+(?:please\s+)?{_HU_COMMAND}",
+    ),
     hangup_patterns=(
-        r"""\b(hang ?up|end (the |this )?call|disconnect( the| this)?( call| phone)?|(cut|stop|drop) (the |this )?call)\b""",
+        # "Okay thanks, cut the call"
+        rf"{_HU_START}{_HU_COMMAND}{_HU_END}",
+        # A coordinated imperative starts with a readback request, as in
+        # "repeat the reference and then hang up".
+        rf"{_HU_START}{_HU_READBACK}{_HU_COMMAND}{_HU_END}",
+        # "Can you hang up?", "I'll end the call"
+        rf"{_HU_START}{_HU_SUBJECT}\s+(?:please\s+)?{_HU_COMMAND}{_HU_END}",
+        # Voicemail permission can follow a longer announcement: "you may hang up".
+        rf"\byou\s+may\s+{_HU_COMMAND}(?:{_HU_END}|(?=\s+(?:or|and|at)\b))",
+        # "I'm hanging up", "I am ending the call"
+        rf"{_HU_START}i(?:['’]m|\s+am)\s+(?:hanging\s+up|ending\s+{_HU_CALL})\b{_HU_END}",
     ),
     dnc_patterns=(
         # "Never call me", "remove my number", "stop these calls".

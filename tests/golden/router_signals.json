@@ -12273,7 +12273,7 @@
 "text": "rakh do phone",
 "signal": null,
 "question": false,
-"hangup": false,
+"hangup": true,
 "dnc": false,
 "emergency": false,
 "consent_refusal": false,
