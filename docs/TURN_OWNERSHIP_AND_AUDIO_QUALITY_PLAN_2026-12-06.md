@@ -380,10 +380,11 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
 | L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
-| L23 | CHANGES REQUESTED | — | — |
+| L23 | APPROVED | `6db76dc5` | Claude, 2026-12-16 |
 | L24 | TODO | — | — |
 | L24b | TODO | — | — |
 | L25 | TODO | — | — |
+| L21 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2684,7 +2685,7 @@ The owner asked for the closing and call-control behaviour of L17 to L21 to hold
 - The decision model reads every language right (measured: `end_call`, `hold` and `question` at 0.96 to 0.99 in seven languages), but the code does not act on it: `end_call` binds only with the bot's `endCall` opt-in, `hold` needs the wait lexicon, and do-not-call has no model path.
 - The first hang-up pattern reads "phone or call, then cut, close or keep" anywhere as a request. A Marathi "do not cut the call" ends the call.
 
-The steps, in order. The texts of L23, L24, L24b and L25 were written together on 2026-12-16, from prototypes measured side by side; the review of a step may still change a later text. The text of L21 is written after L23 is approved.
+The steps, in order. The texts of L23, L24, L24b and L25 were written together on 2026-12-16, from prototypes measured side by side; the review of a step may still change a later text. The text of L21 was written after L23 was approved, on its measured prototype.
 
 | Step | What |
 | --- | --- |
@@ -3239,6 +3240,76 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 **Not in this step, and still English or Hindi only** (to be listed for the owner): the identity-confirmation questions (`voice_runtime/identity_confirmation.py`), the collections lines (`voice_runtime/call_policy.py`), the visit-date prompts (`shared/orchestration/visit_datetime.py`), the listening tokens and fillers (`shared/orchestration/naturalness.py`), and capturing spoken digits in these languages.
 
 **Run and report.** The new tests, `tests/unit/test_core_purity.py`, the phrase tests (`grep -rlE --include="test_*.py" "canned\(|resolve_phrase" tests/unit`), `tests/golden`, `tests/integration`, the whole of `tests/unit` (both markers).
+
+### Step L21: text
+
+**Purpose.** Two behaviours from the owner's DEMO calls of 2026-12-15, now for every language and without a word list:
+- **A.** A caller who only announces that they want to ask or say something is invited to say it. Today the bot answers with the hold line ("जी बिल्कुल, मैं line पर हूँ।"), or says "जी, पूछिए।" and asks its own pending question in the same breath.
+- **B.** After a goodbye, the caller's words are read with the same request object as Step L23, and a guess does not end the call.
+
+**Why the earlier draft is dropped.** It recognised an announcement by Hindi and English word lists (`announce_words`). The decision reads it in every language. A fourth kind of `caller_request` was tried first, and the model did not name it reliably; a boolean of its own with its own rule is named.
+
+**Measured** (prototype on top of Step L23; the real decision model; made-up lines in eleven languages, two runs each):
+
+| Set | Result |
+| --- | --- |
+| 108 announcement-only turns in the middle of a call ("I have a question", "one minute, I want to ask something", "listen to me") | 104 marked. With the signal check below: 102 accepted. |
+| 120 turns that are no announcement (the announcement with the question in the same breath, a plain question, a wait, "yes, tell me", an answer) and 212 ordinary answers | 8 of 120 marked, all of them "I wanted to ask something, when will the technician come?", and all with the signal `question`. With the signal check: 0 accepted. Ordinary answers: 0 of 212. |
+| After a hang-up goodbye, 96 announcement-only turns | 90 marked. |
+| After a hang-up goodbye: "one minute" and "do not cut the call" (102), "never call me again" (66), thanks and goodbyes (66), a new hang-up request (66) | A wait named for 102 of 102. A do-not-call named for 66 of 66. The close kept for 66 of 66 thanks and goodbyes and for 64 of 66 hang-up requests. |
+| After a hang-up goodbye: 20 lines of background speech, 12 unfinished lines | Background: the close kept for 19 of 20, at 0.98 or 0.99. Unfinished lines: `end_call` at 0.42 and 0.55, `clarify` at 0.28 and 0.55, but also `end_call` and `answer` at 0.98. |
+
+A first wording of the rule missed "one minute, I want to ask something" in every language (the model chose `hold`): 97 of 108. The sentence about a wait word fixed that and raised the marks on "announcement with the question" from 1 to 8 of 120; the signal check removes those.
+
+**Do.**
+1. **`shared/orchestration/decision_schema.py`:** `floor_request: bool = False` on the decision, true only for JSON true or the string "true".
+2. **`shared/orchestration/goal_engine.py`:** this decision rule, word for word, directly before the `- scope:` rule (after the `caller_request` rule):
+
+   `- floor_request: add "floor_request":true only when the whole turn says no more than that the caller wants to ask, say or tell you something, or wants you to listen, and does NOT yet say what ('I have a question', 'I wanted to ask something', 'one minute, listen to me', 'ek baat poochni thi'), in any language or script. Omit it when the turn already contains the question, the request or the information itself, answers your last line, only asks you to wait, or invites YOU to speak ('yes, tell me'). A wait word in front of it does not change this: 'one minute, I want to ask something' and 'wait, listen to me' are floor_request (the caller wants to speak now), not signal hold and not caller_request wait.`
+3. **`shared/orchestration/caller_request.py`:** `floor_requested(decision)`, beside `read_caller_request`, is true when all of these hold:
+   - `floor_request` is true;
+   - the signal is not `question` (a turn that holds a question is answered);
+   - `next_action` is not `answer_from_knowledge`;
+   - the scope is not `injection_attempt`, `needs_clarification` is false, confidence is at least 0.6.
+4. **In the middle of a call** (`voice_runtime/turn_understanding.py`, `_reconcile_signal`, where Step L23 reads the request):
+   - An accepted `end_call` or `stop_calling` wins over the floor.
+   - Otherwise an accepted floor wins over an accepted `wait` and over the hold label: the route becomes `RouteKind.CALL_CONTROL` with `action="invite"` and `reason="floor_request"`, unless the route is already `CALL_CONTROL`, `HANDOFF` or `SAFETY`. The turn then goes the way an accepted request goes in Step L23: the early return, no classification (so no tool runs), and the bot's own close does not replace it.
+   - `_handle_call_control` gets one branch: `invite` says `canned("invite_speak", language)`. No hold episode starts, no flow step runs, and the pending question is not asked again; it stays pending. The silence timer runs as after any bot turn. `_handle_turn` does not grow (it is at 775 of 776 lines).
+   - One event `floor_request` with `accepted` and `reason` (the first failed condition), written whenever the decision carries the field; no caller text in it.
+5. **After a goodbye** (`voice_runtime/closing_lifecycle.py`, `read_turn`, once the decision is taken; the word paths before it stay as they are). Today only `next_action` is read there: a caller who says "never call me again" after a hang-up goodbye gets `end_call` (63 of the 66 measured lines), the close is kept, and the do-not-call flag is never set unless the Hindi and English word path caught it. Read the request first, for every kind of close, in this order:
+   - an accepted `stop_calling`: what the `detect_do_not_call` branch above does (the flow's own ending where there is one, else the do-not-call close);
+   - an accepted `wait` or an accepted floor, whatever `next_action` says: the close reopens (`closing_reopened`) and the turn goes on as a normal turn with the decision already taken, where Step L23 makes it a hold and item 4 makes it the invitation;
+   - an accepted `end_call`: the close is kept (`closing_retained`, `by="caller_request"`);
+   - otherwise as today, with one change for a close of kind `hangup`: `next_action=end_call` keeps the close only at a confidence of 0.6 or more. Below it the close reopens and the bot says `closing_check`; the next turn is read like any turn after a reopened close. Closes of kind `decision` and `do_not_call` keep their restricted reply as it is.
+6. **Two new lines in `shared/orchestration/phrases.py`,** in all twelve languages (the reviewer's draft for ten of them; they need a native speaker's check):
+
+   | Language | `invite_speak` | `closing_check` |
+   | --- | --- | --- |
+   | `en` | Yes, please go ahead. | Sorry, did you want to say something? |
+   | `hi` | जी, बताइए। | जी, आप कुछ कहना चाहते हैं? |
+   | `ml` | ശരി, പറയൂ. | ക്ഷമിക്കണം, നിങ്ങൾക്ക് എന്തെങ്കിലും പറയാനുണ്ടോ? |
+   | `ta` | சரி, சொல்லுங்கள். | மன்னிக்கவும், நீங்கள் ஏதாவது சொல்ல வேண்டுமா? |
+   | `te` | సరే, చెప్పండి. | క్షమించండి, మీరు ఏమైనా చెప్పాలనుకుంటున్నారా? |
+   | `mr` | हो, सांगा. | माफ करा, तुम्हाला काही सांगायचं आहे का? |
+   | `gu` | જી, બોલો. | માફ કરશો, તમારે કંઈ કહેવું છે? |
+   | `pa` | ਜੀ, ਦੱਸੋ। | ਮਾਫ਼ ਕਰਨਾ, ਤੁਸੀਂ ਕੁਝ ਕਹਿਣਾ ਚਾਹੁੰਦੇ ਹੋ? |
+   | `kn` | ಸರಿ, ಹೇಳಿ. | ಕ್ಷಮಿಸಿ, ನೀವು ಏನಾದರೂ ಹೇಳಬೇಕಿತ್ತಾ? |
+   | `bn` | হ্যাঁ, বলুন। | দুঃখিত, আপনি কি কিছু বলতে চান? |
+   | `ur` | جی، بتائیے۔ | معاف کیجیے، کیا آپ کچھ کہنا چاہتے ہیں؟ |
+   | `or` | ହଁ, କୁହନ୍ତୁ। | କ୍ଷମା କରନ୍ତୁ, ଆପଣ କିଛି କହିବାକୁ ଚାହାଁନ୍ତି କି? |
+
+**Tests.**
+- `floor_requested`: each condition, both ways.
+- **Understanding, with a stubbed decision** (caller lines in Telugu or Marathi): a floor request gets the invitation and nothing else: no hold line, no pending question, no flow call, and the pending question is still pending on the next turn; a floor request with the signal `question` is answered as today; floor with an accepted `wait` gets the invitation; floor with an accepted `end_call` closes.
+- **After a goodbye, with a stubbed decision:** each branch of item 5; `next_action=end_call` with an accepted `wait` does not cut; an `end_call` at 0.42 after a hang-up goodbye reopens with `closing_check`, at 0.6 and at 0.98 keeps the close; after a do-not-call goodbye the same 0.42 changes nothing; a do-not-call after a hang-up goodbye sets the flag and the disposition; a refused request (evidence not in the turn) changes nothing.
+- **Lines:** both keys exist in twelve languages.
+- **Goldens:** the decision prompt changes by the rule; `dialog.jsonl` and `reply.jsonl` are re-recorded. Any other changed row: BLOCKED.
+
+**Open with the owner** (defaults used here): the wording of the two lines; whether "hello" or "listen" after a goodbye should reopen the call (today, on a flow with `closingFollowups`, it is a reaction and the close is kept).
+
+**Not in this step:** the word lists (Steps L24, L24b), any other line (Step L25), the hold path itself.
+
+**Run and report.** The new tests, `tests/unit/test_closing_lifecycle.py`, the hold tests, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, `tests/golden` with the eight `--check` runs, `tests/integration`, the whole of `tests/unit` (both markers).
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
@@ -7675,3 +7746,31 @@ I compared failed integration node IDs with the saved L19 round 3 run. Ten match
 **Run.** The two new test files, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`. The full check (goldens, the whole of `tests/unit` with both markers, `tests/integration`) is the reviewer's at approval; do not repeat it for this round.
 
 Append "### Step L23: report, round 2 (Codex)" and set the row to REVIEW.
+
+### Step L23: report, round 2 (Codex)
+
+**REVIEW.** One parameterized test in `tests/unit/test_caller_request_runtime.py` covers an accepted Telugu `end_call` and Gujarati `wait`. Both decisions also classify an above-threshold `order_status` intent bound to `lookup_order`. The test checks the binding, zero calls to the fake executor and exactly one TTS `TextFrame` containing the expected acknowledgement. The transcript alone would miss a transient lookup preface. Both locales have a neutral checking phrase, and the test sets its probability to 1.
+
+- `env/bin/python -m pytest tests/unit/test_caller_request.py tests/unit/test_caller_request_runtime.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -q --tb=short --show-capture=no` passed all 136 tests.
+- I ran the same four files with an in-memory import substitution in `TurnUnderstanding._reconcile_signal` that returned `classification` in place of `None` on acceptance. Only the two new cases failed, with 134 passing. Each made one `lookup_order` call and emitted two TTS frames, the lookup preface followed by the acknowledgement.
+
+The product files, recordings and first-round tests remain byte-identical to the handover apart from the new test and its imports. The reviewer lifted the timing block. I left the full check to the reviewer. Nothing staged or committed.
+
+### Step L23: review, round 2 (Claude)
+
+**APPROVED.** Code commit `6db76dc5` (local).
+
+- **Round 2:** the new test fails when the accepted branch returns the classification (checked on a scratch copy) and passes on the code. Product files and recordings are byte-identical to round 1. With it, 46 of 46 mutations are caught.
+- **Recordings:** `dialog.jsonl` (230 of 10,331 rows) and `reply.jsonl` (2 of 1,682 rows) differ from the handover only by two inserted texts, the output line and the rule, and both equal the measured texts word for word.
+- **Privacy:** none of the 38 sentences of three words or more in the two new test files equals a real caller turn (15,330 distinct turns on DEMO, read-only).
+- **Full check on a quiet machine:** the eight golden `--check` runs exit 0. `tests/unit` and `tests/golden` without timing: 12,724 passed, 4 skipped. Timing: 194 passed. `tests/integration`: 1,080 passed, 11 failed, 26 skipped; all eleven are on the known list.
+- **Measured on this code with the real decision model:** see round 1. No wrong hang-up and no wrong do-not-call on 512 lines that are no request.
+
+**What the step does not do,** by design or by measurement:
+- A reply to the bot's own offer can still be read as a request in rare wordings (9 of 369; one Tamil sentence after a reminder offer, and a caller agreeing to wait for the bot).
+- A bare "cut it" with no object is not acted on by this path (`bare_request`); the Hindi and English fast path of Step L22 still catches its forms.
+- A bot with the decision engine off gets only the fast paths.
+- A farewell beside a yes ("ok bye") is still read as a yes at an answer-options question: Step L24, item 5.
+- After a goodbye the request is not read yet: Step L21.
+
+Next: Step L24.
