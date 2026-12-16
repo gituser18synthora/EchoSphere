@@ -2926,7 +2926,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
    - `copula_words`: the "is" that may follow a yes word ("ठीक **है**", "ठीक **आहे**", "ঠিক **আছে**").
    - `polite_words`: the particle that is a yes alone and politeness beside a no ("जी").
    - `closing_extra_words`: words of a returned farewell or greeting.
-   - `reaction_phrases`: pairs of a regex and a category (`thanks`, `bye`, `greeting`, `yes`). A match is folded to that category before the word check, as `_REACTION_PHRASES` does today.
+   - `reaction_phrases`: pairs of a regex and a category: `thanks`, `bye`, `namaste` (a returned greeting) or `yes`. A match is replaced by that category's word before the word check, as `_REACTION_PHRASES` does today: " thanks ", " bye ", " namaste ", and " haan " for `yes`.
 2. **`shared/orchestration/deterministic_answers.py` has no caller-language word left.** `_POLITE_WORDS`, the literal part of `_COURTESY_WORDS`, `_COPULA_WORDS`, `_CLOSING_EXTRA_WORDS` and `_REACTION_PHRASES` move into the Hindi and English packs, word for word, and the module composes them from the packs. Nothing changes for Hindi and English by this move; the frozen corpora are the check.
 3. **`closing_reaction` also allows the copula and the agreement words,** so that "ठीक आहे", "ઠીક છે" and "ঠিক আছে" after a goodbye are a reaction.
 4. **New packs** `te`, `mr`, `gu`, `pa`, `kn`, `bn`, `ur`, `or`, registered after the four that exist, and the additions to `ml` and `ta`. The words are in the lists below. Write them in NFC. A word may be dropped, with the reason in the report, if it breaks a frozen corpus or the shared-script rule. Do not add words of your own: every list goes to a native speaker as it stands here.
@@ -2935,7 +2935,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 **Tests.**
 - For each new language: a yes, a no, a listening word, "hello", thanks and a goodbye are read as their category by `acknowledgement_only`, `attention_only`, `contact_check_only`, `thanks_only`, `closing_reaction` and `yes_no_polarity`. One phrase of two or three such words per language ("సరే సరే", "ठीक आहे", "ઠીક છે", "ਹਾਂਜੀ ਠੀਕ ਹੈ", "ঠিক আছে", "ಸರಿ ಸರಿ").
 - **The shared-script pairs:** "हो." and "हो हो." are a yes; "बोल रहे हो।", "हाँ बोल रहे हो बताइए।", "हाँ बोला तो।" and "भाई बोला तो सही है।" are read exactly as at the handover.
-- **Consistency of the lists,** for every registered pack: no word is in a yes list and a no list; every word is NFC and survives the tokenizer as one token; every `contact_words` entry is also in `attention_words`.
+- **Consistency of the lists,** for every registered pack: no word is in a yes list and a no list; every word is NFC and survives the tokenizer as one token; every `contact_words` entry is also in `attention_words`; every `agreement_words` entry is also in `bare_yes`.
 - **Barge-in:** while the bot speaks, a listening word in Telugu, Marathi and Gujarati does not cut the bot, and "hello" in each does what the Hindi "हेलो" does.
 - **Closing:** after a goodbye, "thank you" and "ok" in Telugu, Gujarati and Bengali keep the close without a decision call.
 - **Item 5:** "ठीक है, बाय" and "okay bye" at an answer-options question are not a plain yes; "ठीक है, थैंक यू" still is.
@@ -2952,7 +2952,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 
 **Telugu (`te`)**
 - `letters`: `\u0c00-\u0c7f`
-- `bare_yes`: అలాగే అలాగేనండి అవునండి అవునండీ అవును ఆ ఆఁ ఎస్ ఓకె ఓకే ఔను కరెక్ట్ తప్పకుండా యస్ సరే సరేనండి సరేనండీ హా
+- `bare_yes`: అలాగే అలాగేనండి అవునండి అవునండీ అవును ఆ ఆఁ ఎస్ ఓకె ఓకే ఔను కరెక్ట్ తప్పకుండా మంచిది యస్ సరే సరేనండి సరేనండీ హా
 - `bare_no`: కాదండి కాదు నో లేదండి లేదండీ లేదు వద్దండి వద్దు
 - `agreement_words`: అలాగే ఓకె ఓకే కరెక్ట్ మంచిది సరే సరేనండి
 - `attention_words`: ఆహా ఉమ్ ఊ ఊఁ చెప్పండి చెప్పు నమస్కారం నమస్తే మ్ వినండి హలో హల్లో హ్మ్
@@ -3043,7 +3043,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - `bare_yes`: অবশ্যই আচ্ছা ওকে জি ঠিক নিশ্চয়ই হাঁ হুম হ্যা হ্যাঁ
 - `bare_no`: না নাহ নো
 - `agreement_words`: আচ্ছা ওকে ঠিক
-- `attention_words`: নমস্কার বলুন বলো শুনুন হুঁ হ্যালো
+- `attention_words`: নমস্কার বলুন বলো শুনছেন শুনুন হুঁ হ্যালো
 - `contact_words`: শুনছেন শুনুন হ্যালো
 - `thanks_words`: থ্যাংকস থ্যাঙ্কস ধন্যবাদ
 - `farewell_words`: আসছি টাটা বাই রাখছি
@@ -7774,3 +7774,24 @@ The product files, recordings and first-round tests remain byte-identical to the
 - After a goodbye the request is not read yet: Step L21.
 
 Next: Step L24.
+
+### Step L24: report (Codex)
+
+**BLOCKED at handover `39cd92b8`.** Section 11 rule 3 and the instruction to preserve the measured lists require a reviewer decision before implementation.
+
+- **Bengali** — lines 3046–3047 put `শুনছেন` in `contact_words` only. The required per-pack check at line 2938 fails because `contact_words - attention_words` contains that word. The contract in `shared/orchestration/lang/base.py:45–49` agrees with the check. In `shared/orchestration/deterministic_answers.py:229–240,285–290`, both `attention_only` and `contact_check_only` return false for it with the draft sets.
+- **Telugu** — lines 2955–2957 put `మంచిది` in `agreement_words` only. The contract in `shared/orchestration/lang/base.py:54–57` makes that set a subset of `bare_yes`. The draft gives `None` from `yes_no_polarity` even with agreement allowed, both with and without `with_thanks=True` (`shared/orchestration/deterministic_answers.py:170–197`). Adding the word to `bare_yes` would change how a proposal is answered.
+
+Please specify the intended membership of both words. Neither omission is covered by the shared-script or frozen-corpus exception. One separate label discrepancy is worth clarifying in the same edit. Item 1 names the category `greeting`, while the Punjabi and Urdu patterns at lines 3021 and 3074 say `namaste`, the existing greeting replacement token at `shared/orchestration/deterministic_answers.py:113`.
+
+**Checks and scope.** `git log -1 --oneline`, `rg` and `nl -ba` established the references. A read-only `env/bin/python -B` check parsed the ten drafts, compared their NFC word sets with the four registered packs, and exercised the handover reader with the relevant unions in memory. Those were the only two subset differences. The combined bare yes and no sets were disjoint. Only this plan changed. The stop precedes the runtime and test edits, including the pinned `ok bye` row, so there is no candidate for the unit, timing, golden or integration runs. Nothing staged or committed.
+
+### Step L24: unblock (Claude)
+
+All three points are right; the lists and item 1 are corrected in the step text. The board row is TODO again.
+
+- **Bengali `শুনছেন`** ("are you listening?") is a contact check. It is now in `attention_words` as well as in `contact_words`.
+- **Telugu `మంచిది`** ("fine", "all right") agrees to a proposal and is no answer to a question about a fact: that is what `agreement_words` means. It is now in `bare_yes` as well. In the prototype it was in the agreement list only and therefore did nothing, so no measured reading depended on it; it goes to the native speaker with the rest.
+- **The category names** of `reaction_phrases` are `thanks`, `bye`, `namaste` and `yes`. Item 1 said `greeting`; the lists were right. A match is replaced by " thanks ", " bye ", " namaste " or " haan ".
+
+The consistency test of the step has one more check, for every registered pack: `agreement_words` is a subset of `bare_yes`.
