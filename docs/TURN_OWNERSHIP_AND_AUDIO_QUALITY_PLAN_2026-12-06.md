@@ -380,7 +380,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
 | L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
-| L23 | TODO | — | — |
+| L23 | CHANGES REQUESTED | — | — |
 | L24 | TODO | — | — |
 | L24b | TODO | — | — |
 | L25 | TODO | — | — |
@@ -2929,7 +2929,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 2. **`shared/orchestration/deterministic_answers.py` has no caller-language word left.** `_POLITE_WORDS`, the literal part of `_COURTESY_WORDS`, `_COPULA_WORDS`, `_CLOSING_EXTRA_WORDS` and `_REACTION_PHRASES` move into the Hindi and English packs, word for word, and the module composes them from the packs. Nothing changes for Hindi and English by this move; the frozen corpora are the check.
 3. **`closing_reaction` also allows the copula and the agreement words,** so that "ठीक आहे", "ઠીક છે" and "ঠিক আছে" after a goodbye are a reaction.
 4. **New packs** `te`, `mr`, `gu`, `pa`, `kn`, `bn`, `ur`, `or`, registered after the four that exist, and the additions to `ml` and `ta`. The words are in the lists below. Write them in NFC. A word may be dropped, with the reason in the report, if it breaks a frozen corpus or the shared-script rule. Do not add words of your own: every list goes to a native speaker as it stands here.
-5. **A goodbye beside a yes is not a plain yes.** Today "ठीक है, बाय" at a question with answer options is read as "yes" without a model call, and the bot asks its next question. In `yes_no_polarity` a farewell word makes the reading None also with `with_thanks=True`; thanks stays as it is ("ठीक है, थैंक यू" is still a yes). The turn then reaches the decision, and Step L23 ends the call.
+5. **A goodbye beside a yes is not a plain yes.** Today "ठीक है, बाय" at a question with answer options is read as "yes" without a model call, and the bot asks its next question. In `yes_no_polarity` a farewell word makes the reading None also with `with_thanks=True`; thanks stays as it is ("ठीक है, थैंक यू" is still a yes). The turn then reaches the decision, and Step L23 ends the call. One existing test pins the defect: the row `ok bye` of `test_thanks_beside_a_yes_or_no_is_read_only_where_answer_options_are_declared` in `tests/unit/test_answer_word_categories.py`. Move that row to the new expectation and say so in the report. On the prototype no other test and no golden row changed.
 
 **Tests.**
 - For each new language: a yes, a no, a listening word, "hello", thanks and a goodbye are read as their category by `acknowledgement_only`, `attention_only`, `contact_check_only`, `thanks_only`, `closing_reaction` and `yes_no_polarity`. One phrase of two or three such words per language ("సరే సరే", "ठीक आहे", "ઠીક છે", "ਹਾਂਜੀ ਠੀਕ ਹੈ", "ঠিক আছে", "ಸರಿ ಸರಿ").
@@ -3225,13 +3225,15 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 **Do.**
 1. **`shared/orchestration/phrases.py`:** a third table with the lines of the file, merged at import exactly as `_PHRASES_ML_TA` is. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line.
 2. **The restart word of the digit lines.** `wf_digits_readback` tells the caller which word starts the number again. Malayalam and Tamil already name a word that nothing recognises. Add `digits_restart` to each pack that has such a line, with the word its line names: `വീണ്ടും`, `மறுபடியும்`, `మళ్ళీ`, `पुन्हा`, `ફરીથી`, `ਦੁਬਾਰਾ`, `ಮತ್ತೆ`, `আবার`, `پھر سے`, `ପୁଣି`. (The packs of Step L24 exist by then.)
-3. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
+3. **The bot's short listening sounds** (`shared/orchestration/naturalness.py`: `_POOLS` and `_LADDER_CUE_POOLS`) exist for nine languages. Bengali, Kannada and Odia are missing and fall back to English. Add them from `docs/multilingual/listening_tokens_draft_2026-12-16.json` (the same seven pools and two cues that Gujarati has; the reviewer's draft).
+4. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
 
 **Tests.**
 - Every key of the table has a line in all twelve languages; each line has the placeholders of its English line and no others; the two prefix lines end in a space; every line is NFC.
 - `canned("hangup_ack", "te-IN")` and `canned("hold_ack", "mr")` return the Telugu and Marathi lines; `canned("hangup_ack", "xx-IN")` returns English.
 - **Through the brain, on a bot whose language is Telugu:** a hang-up request is answered with the Telugu `hangup_ack`, a wait with the Telugu `hold_ack`, a do-not-call with the Telugu `dnc_ack`, and the silence ladder speaks the Telugu check lines.
 - **The restart word:** for each of the ten languages, the word starts the digits again where "फिर से" does today.
+- **Listening sounds:** Bengali, Kannada and Odia each have the seven pools and the two cues, and a Bengali bot's acknowledgement comes from the Bengali pool.
 - **Frozen corpora:** `tests/golden` must pass unchanged.
 
 **Not in this step, and still English or Hindi only** (to be listed for the owner): the identity-confirmation questions (`voice_runtime/identity_confirmation.py`), the collections lines (`voice_runtime/call_policy.py`), the visit-date prompts (`shared/orchestration/visit_datetime.py`), the listening tokens and fillers (`shared/orchestration/naturalness.py`), and capturing spoken digits in these languages.
@@ -7607,3 +7609,69 @@ For `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY env/bin/
 2. Say "technician ने फोन काट दिया था". The bot must go on with its question.
 3. Say "हाँ काट लो" where the bot asked nothing about the call. The call must stay up.
 4. Say "फोन रख दो" and, in another call, "ठीक है, disconnect करो". Each must end the call with the goodbye.
+
+### Step L23: report (Codex)
+
+Local handover `c98cd1ac` on `turn-ownership-audio-quality`. L23 only. No staging or commit.
+
+**BLOCKED on the timing suite.** `tests/unit/test_background_ambience.py::TestTransportOn::test_presets_at_full_volume_on_the_wire[busy_office-browser]` failed at line 981 on all three full timing attempts allowed by `docs/TESTING.md`. The simulated browser reported a gap after the reply of 25.0, 23.7 and 24.2 ms respectively. The same full suite passed on the clean handover, and the affected case passed alone on L23. The cause of the difference is unknown. I left the test, its thresholds, the transport and the mixer unchanged.
+
+**Changes by logical group**
+
+- `shared/orchestration/decision_schema.py`, `shared/orchestration/router.py`, new `shared/orchestration/caller_request.py` and new `tests/unit/test_caller_request.py` cover the optional object, the two shared guards and the eleven ordered checks. A named object with confidence can carry a wait even if the model omits both signal and action. A new test first reproduced the parser dropping that case. Malformed request-only output still falls back. The decision event carries only the kind or null when the field was supplied. Omitted fields stay absent from ordinary events and serialized decisions. Check 9 uses only the negation guard. The fast path keeps its separate report guard.
+- `shared/orchestration/goal_engine.py` and re-recorded `tests/golden/reply/reply.jsonl` and `tests/golden/dialog/dialog.jsonl` add the two measured lines. Both were copied from §11. I compared each rendered line with the plan in the fast and regular layouts, each with reply text on and off. The output line follows the correction example and the rule precedes `- scope: classify against`. The earlier wrong-person scope rule remains intact.
+- `voice_runtime/turn_understanding.py`, `voice_runtime/brain.py` and new `tests/unit/test_caller_request_runtime.py` reconcile the request once. Each named request gets one event with the original decision signal and the specific result, plus one trace line at the existing `decision_engine` stage with source `caller_request` and reason `decision` or `unchanged`. Neither carries the quote. Accepted controls keep the priority routes, use the existing close or hold paths and bypass ordinary answer handling. The new `caller_request_accepted` condition prevents the bot's own goodbye from replacing them. A three-line comment replaces four lines beside that condition. The AST span of `_handle_turn` is 775 lines on both revisions (776 is the ceiling). The brain remains 11,659 lines with 267 methods. Understanding went from 743 to 741 lines by sharing the fallback signal lookup and shortening the hold comments. No baseline changed.
+
+**Checks**
+
+| Command or comparison | Result |
+| --- | --- |
+| `env/bin/python -m pytest tests/unit/test_caller_request.py tests/unit/test_caller_request_runtime.py -q --tb=short --show-capture=no` | 129 passed. Includes paired turns with and without refused requests, a workflow's own do-not-call ending, a matching bot-initiated close, playback receipts and waits without lexical support. |
+| `env/bin/python -m pytest $(cat "$checks") -q --tb=line --show-capture=no` | 2,376 passed across the 49 files below, including ratchet and purity. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --output <temporary-file>` for reply and dialog | Replaced the two recordings after verifying the exact bytes against `git show c98cd1ac:<path>` with only the two insertions. 2 of 1,682 reply rows and 230 of 10,331 dialog rows changed. Removing the two lines restored the original bytes. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | All eight passed. Each selector covered brain (300, 15 and 11 cases), assembly (201), reply (134) and dialog (232). |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,722 passed, 4 skipped, 194 deselected. |
+| Same command with `-m timing` | Three attempts. Each had 193 passed, 1 failed and 12,726 deselected. See the blocker above. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | 1,080 passed, 26 skipped and 11 failed. See comparison below. |
+| Same timing command in a temporary `git archive c98cd1ac` export using the same interpreter and linked local `.env` | 194 passed, 12,597 deselected. Verified that the export loaded the handover schema. |
+| `env/bin/python -m pytest 'tests/unit/test_background_ambience.py::TestTransportOn::test_presets_at_full_volume_on_the_wire[busy_office-browser]' -q --tb=line --show-capture=no` | 1 passed in isolation on L23. |
+| `env/bin/python -m pytest tests/integration/test_post_call_memory.py -q --tb=line --show-capture=no` | 17 passed in isolation. |
+| AST and file counts, `git diff --check`, `git diff --cached --exit-code`, file comparison against `c98cd1ac` | Clean whitespace and index. The only existing test artifacts changed are the two prompt recordings. |
+
+I searched `tests/` for `read_text(` and `getsource(` including directory scans. The focused selection was built with
+
+```bash
+checks=$(mktemp)
+{
+    grep -rlE --include="test_*.py" "hold_label|hold_evidence|caller_request" tests/unit
+    grep -rlE --include="test_*.py" "detect_hangup|hangup|hang_up|hang-up" tests/unit
+    printf '%s\n' tests/unit/test_{answer_word_categories,platform_commands,pipecat_112_followups,core_ratchet,core_purity,turn_recovery_delegation,turn_enforce,transcript_text}.py tests/golden/brain/test_understanding_trace.py
+} | sort -u > "$checks"
+```
+
+I compared failed integration node IDs with the saved L19 round 3 run. Ten match exactly across `test_delivery_pause.py` (1), `test_orchestration_model_selection.py` (5), `test_production_init.py` (1), `test_tenant_api_token.py` (1) and `test_tts_router.py` (2). The additional failure was `test_post_call_memory.py::TestProcessing::test_llm_failure_retries_then_fails_with_fallback` at line 306, which saw `processing` instead of `queued`. The same node was reported in the 6a1 and L17 reviews. The isolated file passed on the unchanged candidate. All configured integration stores were on loopback. Only the local test fixtures exercised them.
+
+**Limits.** The new turns use made-up text and a scripted decision model. Real speech, live calls and the model's accuracy and latency were not remeasured.
+
+### Step L23: review, round 1 (Claude)
+
+**CHANGES REQUESTED: one test. The block is lifted.**
+
+**The timing failure was the reviewer's load, not this step.** While the three timing attempts ran, the reviewer's own measurements (several hundred real decision calls, and whole turns in eleven languages) were running on the same machine. With nothing else running, the whole timing set passes on this tree: 194 passed. The reviewer will not run measurements during a timing run again.
+
+**Checked so far:**
+- **The real decision model on this code** (the scripts of the prototype, pointed at the working tree; made-up lines):
+  - 870 lines in eleven languages: hang-up 69 of 73, never call 70 of 78, wait 51 of 51 ("hold" 31, "do not cut" 20), "not now" 72 of 72 untouched, ordinary answers 106 of 106 untouched. On the 512 lines that are no request: no wrong hang-up and no wrong do-not-call.
+  - 123 replies to the bot's own offer, three runs (369): 9 wrong, the two known kinds (the Tamil reply to a reminder offer, three times; a caller agreeing to wait for the bot, six times, as today). 61 of 63 real requests in those contexts acted on; the other two had no decision at all in that run.
+  - Whole turns, eleven bot languages: hang-up 21 of 22 (the one miss did not repeat in three more runs), do-not-call 11 of 11 with the disposition, wait 11 of 11, "do not cut the call" 11 of 11 (Marathi now right, by Step L22), "not now" and ordinary 22 of 22. The two farewell misses are Step L24, item 5.
+- **Mutations:** 46 on a scratch copy: every check of `read_caller_request`, the comparison of the evidence, the two router helpers, the route change, the priority routes, the event, the brain's condition, the schema, the parser and the two prompt lines. 45 caught.
+- The prompt additions match the step text; the report's golden comparison is accepted as stated and is repeated in the full check at approval.
+
+**The one survivor.** In `_reconcile_signal` the accepted branch returns no classification, with the comment "this turn runs no classified intent tool". Returning the classification instead passes every test. The line matters: `_handle_turn` runs `_run_intent_tool(classification)` before the dispatch, so a decision that names a tool intent beside the request ("I have already paid, now cut the call") would run the lookup, speak its preface, and only then close.
+
+**Do.** One test in `tests/unit/test_caller_request_runtime.py`, for an accepted `end_call` and an accepted `wait`: the decision also carries an intent with a tool; no tool runs and no lookup preface is spoken. Check that it fails with the classification returned.
+
+**Run.** The two new test files, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`. The full check (goldens, the whole of `tests/unit` with both markers, `tests/integration`) is the reviewer's at approval; do not repeat it for this round.
+
+Append "### Step L23: report, round 2 (Codex)" and set the row to REVIEW.
