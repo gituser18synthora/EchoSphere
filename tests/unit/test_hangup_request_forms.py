@@ -65,7 +65,7 @@ def test_retraction_cancels_an_otherwise_clear_request(command, retraction):
     "चल फोन रख", "phone kaat yaar", "call cut", "call disconnect",
     "chalo phone rakh", "ठीक है, कॉल कट।", "कॉल डिस्कनेक्ट", "जी फोन काट",
     "ab phone band kar", "कॉल कट कर भाई", "call disconnect kar",
-    "call disconnect guru", "phone rakh boss", "फोन रखो भैया", "फोन रख भैया",
+    "call cut guru", "phone rakh boss", "फोन रखो भैया", "फोन रख भैया",
     "call cut madam", "cut kar do ma'am", "kaat do bhaiya", "call disconnect bro",
     "phone kaat dost", "कॉल कट मैडम", "फोन रख बॉस", "काट दो दोस्त",
     # The caller announces their own action or asks to leave.

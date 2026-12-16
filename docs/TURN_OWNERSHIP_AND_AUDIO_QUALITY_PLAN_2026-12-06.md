@@ -379,7 +379,11 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
-| L22 | REVIEW | — | — |
+| L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
+| L23 | TODO | — | — |
+| L24 | TODO | — | — |
+| L24b | TODO | — | — |
+| L25 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2680,14 +2684,15 @@ The owner asked for the closing and call-control behaviour of L17 to L21 to hold
 - The decision model reads every language right (measured: `end_call`, `hold` and `question` at 0.96 to 0.99 in seven languages), but the code does not act on it: `end_call` binds only with the bot's `endCall` opt-in, `hold` needs the wait lexicon, and do-not-call has no model path.
 - The first hang-up pattern reads "phone or call, then cut, close or keep" anywhere as a request. A Marathi "do not cut the call" ends the call.
 
-The steps, in order. Each text is written after the review of the one before it.
+The steps, in order. The texts of L23, L24, L24b and L25 were written together on 2026-12-16, from prototypes measured side by side; the review of a step may still change a later text. The text of L21 is written after L23 is approved.
 
 | Step | What |
 | --- | --- |
 | L22 | The fast hang-up path accepts request forms only. Everything else is left to the turn's decision. |
 | L23 | The decision carries the caller's own call-control request (end the call, wait, stop calling). The runtime acts on it in every language, without the `endCall` opt-in. A model-initiated end stays restricted. |
-| L24 | Listening words, contact checks, thanks and farewells for every supported language. |
-| L25 | The fixed lines (goodbye, do-not-call, hold) in every supported language. |
+| L24 | Listening words, contact checks, thanks, farewells and a bare yes or no for every supported language (the shared word lists). |
+| L24b | The brain's own four word sets (contact check, pickup hello, reply to "can you hear me?", reaction after a goodbye) come from the same lists. Required after L24 before any deploy. |
+| L25 | The bot's fixed lines in every supported language. |
 | L21 | Redesigned on the decision: a caller who announces a question is invited to ask it; a guess does not end the call. |
 
 ### Step L22: text
@@ -2771,6 +2776,467 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - The new file, and every file from `grep -rlE --include="test_*.py" "detect_hangup|hangup|hang_up|hang-up" tests/unit`, with `tests/unit/test_answer_word_categories.py` and `tests/unit/test_platform_commands.py`.
 - `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
 - The whole of `tests/unit` (both markers).
+
+### Step L23: text
+
+**Purpose.** A caller who asks to end the call, to wait, or never to be called again is obeyed in every language the platform supports, without a word list for that language and without the `endCall` opt-in. The bot ending a call on its own judgement stays behind the opt-in.
+
+**Cause.** The turn's decision already understands these requests in every language (measured 2026-12-16: "end the call" → `next_action=end_call` at 0.96 to 0.99 in seven bot languages, "wait" → `signal=hold` at 0.99). The runtime does not act on it:
+- `end_call` binds only through `goal_policy.endCall`, which no workflow bot sets;
+- `hold` is dropped unless the wait word list of Hindi, English, Malayalam or Tamil agrees (`hold_label_rejected` in Telugu, Marathi, Gujarati, Punjabi);
+- "never call me again" has no model path at all: outside Hindi and English no do-not-call is ever recorded.
+
+**Why not simply trust `next_action=end_call` above a confidence.** Measured on the real decision model, 870 made-up caller lines in eleven languages and 144 replies in context (numbers below):
+- confidence does not separate right from wrong: every wrong reading came at 0.96 to 0.99, the same as the right ones;
+- `next_action=end_call` is also the model's own judgement that the conversation is over (after a refusal, after a goodbye). That is the bot ending the call, which the opt-in governs;
+- a reply to the bot's own offer is the hard case. After "shall I close your complaint?" the answer "ok, stop it" was read as a hang-up, and after "shall I give you a reminder call?" the answer "no, don't call" as a do-not-call, in 10% of such replies.
+
+**The design.** The decision names the caller's own request in a small optional object, in the same model call. The runtime acts on it only when the object passes checks that do not depend on the language.
+
+`"caller_request":{"about":"this_call","kind":"end_call","explicit":true,"evidence":"<the caller's exact words>"}`
+
+| Field | Values | Meaning |
+| --- | --- | --- |
+| `kind` | `end_call`, `wait`, `stop_calling` | What the caller asks for. |
+| `about` | `this_call`, `all_future_calls`, `your_question`, `other` | What the caller's words refer to. A reply to the bot's own offer is `your_question`. |
+| `explicit` | boolean | True when the words name the call, the phone or being called, or say that the caller is leaving. False for a bare "stop it" / "end it" whose meaning depends on the bot's last line. For `stop_calling`: true only with words of permanence. |
+| `evidence` | string | The caller's exact words for it, from this turn. |
+
+**The checks, in this order** (`read_caller_request(decision, text)` in a new module `shared/orchestration/caller_request.py`; it returns the kind the model named, whether it is accepted, and the reason):
+
+| # | Check | Reason on refusal |
+| --- | --- | --- |
+| 1 | `kind` is one of the three | `none` |
+| 2 | The evidence, compared as NFC text, case-folded, punctuation as spaces, is inside the caller's turn | `evidence_not_in_turn` |
+| 3 | `about` is `this_call` for `end_call` and `wait`. For `stop_calling` it is anything but `other` or empty: the model gives `your_question` for a real "never call me again" as often as not, and check 4 is what separates that kind | `about_<value>` |
+| 4 | `explicit` is true, for `end_call` and `stop_calling` | `bare_request` |
+| 5 | The decision's scope is not `injection_attempt` | `injection_attempt` |
+| 6 | `needs_clarification` is false | `needs_clarification` |
+| 7 | Confidence is at least 0.6 (the floor the hold label already uses; a floor, not the test) | `low_confidence` |
+| 8 | `end_call` and `wait`: the decision's signal is not `callback` ("busy now, call me later" belongs to the callback handling) | `callback_signal` |
+| 9 | `end_call`: the signal is not `hold`, and the negation guard of Step L22 does not match (Hindi and English: "फोन मत काटो", "don't hang up"). The report guard is **not** applied here; see the note below the table | `hold_signal`, `negated` |
+| 10 | `wait`: `hold_counter_evidence(text)` is None | `counter_<name>` |
+| 11 | `stop_calling`: the turn is not "do not call now / today" without a word of permanence (the guard `detect_do_not_call` already applies) | `not_now` |
+
+**Why check 9 leaves the report guard out.** The fast path refuses "वो बोल रहे हैं फोन काट दो" (someone else says so) by the speech verb, and with it "मैं बोल रहा हूँ फोन काट दो" (the caller insisting). It cannot tell the two apart; the model can. Measured, 30 made-up lines in Hindi and English: the model named a hang-up for 13 of 14 first-person lines and for none of 16 third-person reports and conditions. Nine of those 13 match the report guard and would be refused by it.
+
+**What an accepted request does** (in `voice_runtime/turn_understanding.py`, inside `_reconcile_signal`, where the hold label is reconciled today):
+- **`end_call`:** the route becomes `RouteKind.CALL_CONTROL` with `action="hangup"` and `reason="caller_request_end_call"`. The brain then closes exactly as it does for the fast path (`_handle_call_control` → `_begin_hangup`). `goal_policy.endCall` is not consulted.
+- **`stop_calling`:** the route becomes `CALL_CONTROL` with `action="do_not_call"`. The brain's existing branch runs: the flow's own do-not-call ending where the flow has one (`_close_with_flow_do_not_call`), else `_begin_do_not_call` (flag, disposition, acknowledgement, close).
+- **`wait`:** the hold label is corroborated (`hold_label_corroborated`, `evidence="caller_request"`), and the signal is set to `hold` if the model left it out. The word list and the tenant's `hold_trust_decision_enabled` stay as further corroboration for a turn without the object.
+- A route that is already `CALL_CONTROL`, `HANDOFF` or `SAFETY` is not replaced.
+- Every named request, accepted or refused, writes one event `caller_request` (`request`, `accepted`, `reason`, `signal`) and one line of the understanding trace.
+
+**A refused request changes nothing:** the turn goes on as it does today.
+
+**What stays as it is.**
+- The fast paths run first and are unchanged: `detect_hangup` (after Step L22) and `detect_do_not_call` decide before any model call.
+- `end_call_reason` and `goal_policy.endCall`: the bot's own ending. A decision with `next_action=end_call` and no accepted `caller_request` is treated exactly as today. Pin this with a test.
+- A turn that the deterministic answer path, the identifier path or a fast-path rule decides makes no decision call and so has no request. (One case of this is a defect and belongs to Step L24: "ठीक है, बाय" at a yes/no question is read as a plain yes.)
+- A bot whose decision engine is off has no model path. It keeps the fast paths only.
+
+**Measured with this design** (prototype outside the repository; the real decision model on the Haier flow with the bot's language set to each language in turn; all caller lines made up):
+
+| Set | Result |
+| --- | --- |
+| 227 requests in eleven languages (native script, Romanized, mixed) | Acted on: end the call 90 of 98, never call again 73 of 78, wait 51 of 51. The misses are left as ordinary turns. Most are Romanized lines of other languages, which the recognizer does not produce with the language pinned. |
+| 512 lines that are no request: "not now, call in the evening", refusals, apologies, reports ("the call got cut"), acknowledgements, contact checks, ordinary answers, background speech, 130 hang-up look-alikes | No wrong hang-up and no wrong do-not-call. Three farewells ("bye") closed the call, rightly. |
+| 123 replies to the bot's own offer, three runs each (369): "ok, stop it" after "shall I close your complaint?", "yes, keep it" after "shall I keep the visit for tomorrow?", "no, don't call" after "shall I give you a reminder call?", in seven languages | 4 of 369 wrong, from two sentences: English "go ahead and end it" after the complaint offer (a hang-up in 2 of 3 runs), Tamil "no calls and all needed" after the reminder offer (a do-not-call in 2 of 3 runs). Without `about` and `explicit` the same set was 10% wrong. Six more are a caller agreeing to wait for the bot, read as a wait as it is today. |
+| 21 real requests inside those contexts, three runs each (63) | 62 acted on. |
+| Whole turns through the runtime, eleven bot languages | Hang-up 22 of 22, do-not-call 11 of 11 with the disposition, wait 11 of 11, "not now" and ordinary answers 22 of 22 untouched. |
+
+- **Per language,** end the call / never call again / wait: Hindi 9/10, 6/7, 5/5; English 9/9, 7/7, 5/5; Malayalam 7/10, 8/8, 5/5; Tamil 9/10, 8/8, 5/5; Telugu 9/10, 7/8, 5/5; Marathi 10/10, 8/8, 5/5; Gujarati 10/10, 7/8, 5/5; Punjabi 10/10, 8/8, 5/5; Urdu 7/7, 6/6, 5/5; Bengali 5/6, 4/5, 3/3; Kannada 5/6, 4/5, 3/3.
+- **Confidence:** the wrong readings came at 0.98 and 0.99. No floor separates them; the checks do.
+- **Cost:** no new model call. Measured side by side on the same lines, median decision time: ordinary answers 1.21 s without the field and 1.24 s with it; acknowledgements 1.25 s both; turns that carry a request 1.26 s and 1.37 s. A turn without a request has the same output as today (about 75 tokens); a turn with one has 25 to 45 tokens more. No decision was lost to the output limit, also with the reply text on (`orchestration_response_text`).
+- **Known limits.** A bare "cut it" or "stop it" in a language without a fast path is not acted on (check 4); the caller says it again with the object, or hangs up. A sentence the model itself misreads with every field right (the two above) is acted on.
+- **Not measured:** real speech. The lines were text; Step L22's recognizer study showed that the recognizer returns native script for these languages. DEMO calls after the deploy are the check.
+
+**Do.**
+1. **`shared/orchestration/decision_schema.py`:** a model `CallerRequest` (`about`, `kind`, `explicit`, `evidence`), tolerant like `CallerCorrection`: an unknown `kind` or `about` becomes empty, `explicit` is true only for JSON true or the string "true", evidence is trimmed and capped at 180 characters, and anything that is not an object becomes None. `ConversationDecision.caller_request` is optional and defaults to None. The decision's event gains `caller_request` (the kind, or None).
+2. **`shared/orchestration/goal_engine.py`:** the two prompt additions below, word for word. They were measured as written; a change of wording needs a new measurement, so report a problem instead of rewording.
+   - In both output layouts, directly after the line that describes `correction`:
+
+     `Only when the caller explicitly asks for it in this turn, add "caller_request":{"about":"this_call","kind":"end_call","explicit":true,"evidence":"short verbatim quote from this caller turn"}; about is this_call, all_future_calls, your_question or other; kind is end_call, wait or stop_calling. Omit it otherwise. Write it directly after "signal".`
+   - In the decision rules, directly before the `- scope:` rule:
+
+     `- caller_request: only the caller's OWN explicit request to you in this turn about THIS PHONE CALL or about being called at all, in any language or script. Before end_call or stop_calling, read the turn as a reply to your last line: words that accept, decline or answer what you just asked or offered (closing, cancelling, stopping, keeping or scheduling something; a call, reminder or visit you offered; whether something is on or off) are an answer, never a caller_request, even when the same words alone would sound like one. about says what the caller's words refer to: this_call (the phone call you are on), all_future_calls (being called at all), your_question (what you just asked or offered), other (anything else: a service, complaint, device, another person). explicit is true only when the caller's own words name the phone call, the phone or being called, or say that the caller is leaving, hanging up or goodbye; it is false for a bare instruction with no object ('stop it', 'end it', 'ok close it', 'cut it', 'no need') whose meaning depends on what you just said; for stop_calling it is true only with words of permanence or totality (never, again, anymore, at all, stop calling, remove my number). end_call = asks you to end, cut or hang up this phone call now, says they are hanging up, or says goodbye to leave. wait = asks YOU to wait or hold on (also 'one minute, let me check' before answering your question), or not to disconnect; every turn with signal hold carries caller_request wait; agreeing to wait for you is not a request. stop_calling = wants NO more calls at all from you; it needs words of permanence or totality (never, not again, not anymore, stop calling, remove my number). A bare 'don't call' / 'no need to call' / 'message me instead' right after you offered a call declines that one call (about=your_question), and 'do not call now / today / at this time' with or without another time is the callback signal; neither is stop_calling. Also NOT a caller_request: asking to be called later (the callback signal); closing or cancelling a service, connection, account, number, complaint, order, booking or request; a refusal to pay or to do something; a negated request ('do not cut the call' is wait, never end_call); a report of what happened or what someone else did ('the call got cut', 'he hung up', 'my phone was off'); a question or complaint about it; a condition; speech not addressed to you. Quote the caller's exact words. If unsure, omit caller_request.`
+3. **`shared/orchestration/router.py`:** two small public helpers that expose guards the module already has: `hangup_negated(text)` (the negation patterns of `detect_hangup`) and `not_now_call_request(text)` (the not-now and permanence test of `detect_do_not_call`). `detect_hangup` and `detect_do_not_call` use them, so each rule has one home.
+4. **`shared/orchestration/caller_request.py`:** `read_caller_request` with the eleven checks.
+5. **`voice_runtime/turn_understanding.py`:** read the request once in `_reconcile_signal`, before the hold reconciliation; apply "what an accepted request does".
+6. **The bot's own ending must not replace an accepted request.** In `_handle_turn`, `goal_close` can turn the route into the model-written goodbye. For a bot with `endCall` on and no workflow, an accepted `stop_calling` would then lose its do-not-call. An accepted request wins. `_handle_turn` is at its limit of 776 lines and may not grow; say in the report how you did it.
+
+**Tests.**
+- **`read_caller_request`:** one case for each of the eleven checks, on each kind it applies to, and the accepted case of each kind. Evidence that differs from the turn only in case, punctuation or NFC form is accepted.
+- **Schema:** a decision without the object, with a string in its place, with an unknown kind, with `explicit` as the string "false".
+- **Understanding, with a stubbed decision** (caller lines in Telugu, Marathi, Gujarati or Punjabi, so that no word list can be the cause):
+  - an accepted `end_call` closes with the hang-up acknowledgement on a bot without `endCall`;
+  - an accepted `stop_calling` sets the do-not-call flag and the disposition; on a flow with its own do-not-call ending, that ending runs;
+  - an accepted `wait` is acknowledged as a hold where the wait word list has nothing;
+  - each refusal reason leaves the turn on its ordinary route, with the event;
+  - `next_action=end_call` without the object does not close on a bot without `endCall`, and closes as today on a bot with it;
+  - a bot with `endCall` on and no workflow: an accepted `stop_calling` records the do-not-call.
+- **Prompt:** both output layouts carry the two additions.
+- **Goldens:** `tests/golden/dialog/dialog.jsonl` and `tests/golden/reply/reply.jsonl` hold the decision prompt and change by the added text only. Re-record them and say so. Any other golden or existing test that changes: set the row to BLOCKED and name it.
+
+**Not in this step:** the turn after a goodbye (`closing_lifecycle`, Step L21), a caller who only announces a question (Step L21; a fourth kind for it was tried and the model did not name it reliably), word lists (Step L24), spoken lines (Step L25), a model path for bots with the decision engine off.
+
+**Run and report.**
+- The new tests, the hold tests (`grep -rlE --include="test_*.py" "hold_label|hold_evidence|caller_request" tests/unit`), the hang-up selection of Step L22.
+- `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, `tests/integration`.
+- The whole of `tests/unit` (both markers).
+
+### Step L24: text
+
+**Purpose.** The short replies that need no model are recognised in every supported language: a listening word while the bot speaks, "hello?", thanks, a goodbye, a bare yes or no. Today the word lists exist for Hindi and English. Malayalam and Tamil have yes and no only. Telugu, Marathi, Gujarati, Punjabi, Kannada, Bengali, Urdu and Odia have nothing. (These twelve are the platform's languages: `_LANGUAGE_LABELS` in `shared/orchestration/response_modes.py`.)
+
+**Why this still matters after Step L23.** These paths run without the decision, by design:
+- while the bot is speaking, a listening word must not stop it and "hello?" must get the contact answer. Without the words, any two words in another language stop the bot;
+- after a goodbye, "ok, thank you" keeps the call closing without a model call;
+- a bare yes or no at a question is answered without a model call (about 1.3 s saved).
+
+**Measured** (prototype outside the repository; made-up phrases, right of total):
+
+| Language | Reaction to a goodbye: today → prototype | Listening word: today → prototype | "Hello" forms: today → prototype |
+| --- | --- | --- | --- |
+| Hindi | 6/6 → 6/6 | 6/6 → 6/6 | 3/4 → 3/4 |
+| English | 5/6 → 5/6 | 4/6 → 4/6 | 2/4 → 2/4 |
+| Malayalam | 1/6 → 6/6 | 4/6 → 4/6 | 0/4 → 2/4 |
+| Tamil | 1/6 → 6/6 | 4/6 → 4/6 | 0/4 → 2/4 |
+| Telugu | 1/6 → 6/6 | 0/6 → 5/6 | 0/4 → 2/4 |
+| Marathi | 2/6 → 6/6 | 1/6 → 5/6 | 2/4 → 2/4 |
+| Gujarati | 1/7 → 7/7 | 1/6 → 5/6 | 0/4 → 2/4 |
+| Punjabi | 1/7 → 7/7 | 1/6 → 5/6 | 0/4 → 2/4 |
+| Urdu | 1/6 → 6/6 | 0/5 → 4/5 | 0/4 → 3/4 |
+| Bengali | 1/4 → 4/4 | 0/3 → 3/3 | 0/2 → 1/2 |
+| Kannada | 1/4 → 4/4 | 0/3 → 3/3 | 0/2 → 1/2 |
+
+- The "hello" misses that remain are whole questions ("can you hear me?"). They are not word-list cases in Hindi or English either; the decision answers them.
+- **Real caller turns on DEMO, read-only** (15,402 since 2026-10-01): the prototype changes the reading of 14. All 14 are Marathi and Malayalam words spoken to today's bots ("yes", "no", "it will do", "hello", "tell me", "thank you") that are now read for what they are.
+- **A first version changed 23.** The other nine were wrong, and they are the rule below: Marathi "हो" (yes) and "बोला" (speak) are also Hindi words ("बोल रहे हो", "हाँ बोला तो"), and as plain list words they turned Hindi sentences into a yes or a contact check.
+- `tests/golden` and the answer-word unit files pass unchanged on the prototype (3,915 tests).
+- **Recognizer forms:** the short words of Telugu, Marathi, Gujarati, Punjabi, Kannada, Bengali, Malayalam and Tamil (yes, no, hello, thanks, goodbye, listening words) were spoken by the real synthesizer and read back by the real recognizer with the language pinned. The lists include the spelling the recognizer returned where it differs from the dictionary form. Urdu and Odia were not spoken (no voice for them on the synthesizer used here).
+
+**The rule for languages that share a script.** The word sets are one union across all languages. A word enters a list only if it is not a word with another meaning in a language written in the same script.
+- Marathi shares Devanagari with Hindi. "हो" is the Marathi yes and a Hindi verb form. It counts as a yes only as the whole reply ("हो.", "हो हो."), through a whole-reply pattern. "बोला" and "येतो" are left out.
+- A word that is right in two languages with the same meaning needs no second entry ("ठीक", "नमस्कार", "धन्यवाद" for Marathi are already Hindi entries).
+
+**Do.**
+1. **`shared/orchestration/lang/base.py`:** new pack fields.
+   - `copula_words`: the "is" that may follow a yes word ("ठीक **है**", "ठीक **आहे**", "ঠিক **আছে**").
+   - `polite_words`: the particle that is a yes alone and politeness beside a no ("जी").
+   - `closing_extra_words`: words of a returned farewell or greeting.
+   - `reaction_phrases`: pairs of a regex and a category (`thanks`, `bye`, `greeting`, `yes`). A match is folded to that category before the word check, as `_REACTION_PHRASES` does today.
+2. **`shared/orchestration/deterministic_answers.py` has no caller-language word left.** `_POLITE_WORDS`, the literal part of `_COURTESY_WORDS`, `_COPULA_WORDS`, `_CLOSING_EXTRA_WORDS` and `_REACTION_PHRASES` move into the Hindi and English packs, word for word, and the module composes them from the packs. Nothing changes for Hindi and English by this move; the frozen corpora are the check.
+3. **`closing_reaction` also allows the copula and the agreement words,** so that "ठीक आहे", "ઠીક છે" and "ঠিক আছে" after a goodbye are a reaction.
+4. **New packs** `te`, `mr`, `gu`, `pa`, `kn`, `bn`, `ur`, `or`, registered after the four that exist, and the additions to `ml` and `ta`. The words are in the lists below. Write them in NFC. A word may be dropped, with the reason in the report, if it breaks a frozen corpus or the shared-script rule. Do not add words of your own: every list goes to a native speaker as it stands here.
+5. **A goodbye beside a yes is not a plain yes.** Today "ठीक है, बाय" at a question with answer options is read as "yes" without a model call, and the bot asks its next question. In `yes_no_polarity` a farewell word makes the reading None also with `with_thanks=True`; thanks stays as it is ("ठीक है, थैंक यू" is still a yes). The turn then reaches the decision, and Step L23 ends the call.
+
+**Tests.**
+- For each new language: a yes, a no, a listening word, "hello", thanks and a goodbye are read as their category by `acknowledgement_only`, `attention_only`, `contact_check_only`, `thanks_only`, `closing_reaction` and `yes_no_polarity`. One phrase of two or three such words per language ("సరే సరే", "ठीक आहे", "ઠીક છે", "ਹਾਂਜੀ ਠੀਕ ਹੈ", "ঠিক আছে", "ಸರಿ ಸರಿ").
+- **The shared-script pairs:** "हो." and "हो हो." are a yes; "बोल रहे हो।", "हाँ बोल रहे हो बताइए।", "हाँ बोला तो।" and "भाई बोला तो सही है।" are read exactly as at the handover.
+- **Consistency of the lists,** for every registered pack: no word is in a yes list and a no list; every word is NFC and survives the tokenizer as one token; every `contact_words` entry is also in `attention_words`.
+- **Barge-in:** while the bot speaks, a listening word in Telugu, Marathi and Gujarati does not cut the bot, and "hello" in each does what the Hindi "हेलो" does.
+- **Closing:** after a goodbye, "thank you" and "ok" in Telugu, Gujarati and Bengali keep the close without a decision call.
+- **Item 5:** "ठीक है, बाय" and "okay bye" at an answer-options question are not a plain yes; "ठीक है, थैंक यू" still is.
+- **Frozen corpora:** `tests/golden` must pass unchanged. If a row changes, set the board row to BLOCKED and name it.
+
+**Not in this step:** hang-up, do-not-call and wait forms of these languages (the decision reads them, Step L23); whole-question contact checks ("can you hear me?"); the brain's reply-to-probe vocabulary (`_presence_check_only`) and its three other word sets (Step L24b, which must follow this step before any deploy); spoken lines (Step L25).
+
+**Run and report.**
+- The new tests, `tests/unit/test_answer_word_categories.py`, `tests/unit/test_deterministic_answers.py`, `tests/unit/test_barge_in_acknowledgements.py`, `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
+- `tests/golden` with pytest and the eight `--check` runs, `tests/integration`.
+- The whole of `tests/unit` (both markers).
+
+**The word lists** (drafted by the reviewer, who is not a native speaker of most of these languages; they need a native speaker's check, and corrections will come as a later step):
+
+**Telugu (`te`)**
+- `letters`: `\u0c00-\u0c7f`
+- `bare_yes`: అలాగే అలాగేనండి అవునండి అవునండీ అవును ఆ ఆఁ ఎస్ ఓకె ఓకే ఔను కరెక్ట్ తప్పకుండా యస్ సరే సరేనండి సరేనండీ హా
+- `bare_no`: కాదండి కాదు నో లేదండి లేదండీ లేదు వద్దండి వద్దు
+- `agreement_words`: అలాగే ఓకె ఓకే కరెక్ట్ మంచిది సరే సరేనండి
+- `attention_words`: ఆహా ఉమ్ ఊ ఊఁ చెప్పండి చెప్పు నమస్కారం నమస్తే మ్ వినండి హలో హల్లో హ్మ్
+- `contact_words`: వినండి హలో హల్లో
+- `thanks_words`: థాంక్యూ థాంక్స్ థ్యాంక్యూ థ్యాంక్స్ ధన్యవాదం ధన్యవాదములు ధన్యవాదాలు
+- `farewell_words`: ఉంటానండి ఉంటాను టాటా బాయ్ బై వస్తాను
+- `courtesy_words`: అండి అండీ అక్కా అన్నా గారు దయచేసి ప్లీజ్ మేడం మేడమ్ సర్ సార్
+- `fillers`: అంటే మరి
+- `hmm_forms`: `ఊ+` , `ఊఁ` , `హ్మ్+` , `మ్+` , `ఉమ్+`
+- `reaction_phrases`, thanks: `థాంక్\s*యూ|థ్యాంక్\s*యూ`
+- `reaction_phrases`, bye: `గుడ్\s*బై|బై\s*బై`
+- `affirm_tokens` and `leading_affirm_tokens`: అవును , ఔను , అవునండి , సరే , సరేనండి , ఓకే , అలాగే , హా
+- `no_tokens`: లేదు , కాదు , వద్దు , లేదండి , కాదండి
+
+**Marathi (`mr`)**
+- `bare_yes`: चालेल नक्की बरं बरे व्हय होय
+- `bare_no`: नको नाय नाही नाहीये
+- `agreement_words`: चालेल बरं बरे
+- `attention_words`: ऐका सांगा
+- `contact_words`: ऐका
+- `thanks_words`: आभारी थँक्यू थँक्स थॅंक्यू थॅंक्स
+- `farewell_words`: ठेवते ठेवतो
+- `courtesy_words`: काका काकू ताई दादा मॅडम साहेब
+- `copula_words`: आहे आहेत
+- `lead_in_words`: चला
+- `hmm_forms`: `हं+`
+- `reaction_phrases`, thanks: `थँक\s*यू|थॅंक\s*यू`
+- `reaction_phrases`, yes: `^\W*(?:हो\W*){1,3}$`
+- `affirm_tokens` and `leading_affirm_tokens`: होय , बरं , चालेल
+- `no_tokens`: नाही , नको
+
+**Gujarati (`gu`)**
+- `letters`: `\u0a80-\u0aff`
+- `bare_yes`: ઓકે ચાલશે ચોક્કસ જી ઠીક પાક્કું બરાબર ભલે યસ સારુ સારું હા હાજી હોવે
+- `bare_no`: નથી નહિ નહીં ના નો
+- `agreement_words`: ઓકે ચાલશે ઠીક બરાબર ભલે સારુ સારું
+- `attention_words`: કહો નમસ્કાર નમસ્તે બોલો સાંભળો હં હમ હમ્મ હલો હેલો હેલ્લો
+- `contact_words`: સાંભળો હલો હેલો હેલ્લો
+- `thanks_words`: આભાર થેન્ક્યુ થેન્ક્યૂ થેન્ક્સ ધન્યવાદ
+- `farewell_words`: આવજો ટાટા બાય
+- `courtesy_words`: કૃપા પ્લીઝ બેન ભાઈ મેડમ સર સાહેબ
+- `copula_words`: છે
+- `closing_extra_words`: અચ્છા કૃષ્ણ જય શ્રી
+- `hmm_forms`: `હં+` , `હમ્?મ*`
+- `reaction_phrases`, thanks: `થેન્ક\s*(?:યુ|યૂ)`
+- `reaction_phrases`, bye: `બાય\s*બાય|મૂકું\s+છું`
+- `affirm_tokens` and `leading_affirm_tokens`: હા , હાજી , સારું , ઠીક છે , ચાલશે , ઓકે , બરાબર
+- `no_tokens`: ના , નહીં , નથી
+
+**Punjabi (`pa`)**
+- `letters`: `\u0a00-\u0a7f`
+- `bare_yes`: ਆਹੋ ਓਕੇ ਚੰਗਾ ਜ਼ਰੂਰ ਜੀ ਠੀਕ ਬਿਲਕੁਲ ਸਹੀ ਹਾਂ ਹਾਂਜੀ
+- `bare_no`: ਨਹੀ ਨਹੀਂ ਨਾ ਨੋ
+- `agreement_words`: ਓਕੇ ਚੰਗਾ ਠੀਕ ਸਹੀ
+- `attention_words`: ਦੱਸੋ ਨਮਸਤੇ ਬੋਲੋ ਸੁਣੋ ਹਮ ਹੂੰ ਹੇਲੋ ਹੈਲੋ
+- `contact_words`: ਸੁਣੋ ਹੇਲੋ ਹੈਲੋ
+- `thanks_words`: ਥੈਂਕਸ ਧੰਨਵਾਦ ਮਿਹਰਬਾਨੀ ਮੇਹਰਬਾਨੀ ਸ਼ੁਕਰੀਆ
+- `farewell_words`: ਬਾਈ ਬਾਏ
+- `courtesy_words`: ਕਿਰਪਾ ਜੀ ਪਲੀਜ਼ ਭਾਜੀ ਮੈਡਮ ਵੀਰ ਸਰ
+- `copula_words`: ਏ ਹਨ ਹੈ
+- `polite_words`: ਜੀ
+- `closing_extra_words`: ਅੱਛਾ
+- `hmm_forms`: `ਹੂੰ+` , `ਹਮ+`
+- `reaction_phrases`, thanks: `ਥੈਂਕ\s*ਯੂ`
+- `reaction_phrases`, bye: `ਰੱਬ\s+ਰਾਖਾ|ਬਾਏ\s*ਬਾਏ|ਰੱਖ(?:ਦਾ|ਦੀ)\s+ਹਾਂ`
+- `reaction_phrases`, namaste: `ਸਤਿ?\s+ਸ[਼]?੍ਰੀ\s+ਅਕਾਲ`
+- `affirm_tokens` and `leading_affirm_tokens`: ਹਾਂ , ਹਾਂਜੀ , ਠੀਕ ਹੈ , ਚੰਗਾ , ਆਹੋ , ਓਕੇ
+- `no_tokens`: ਨਹੀਂ , ਨਾ
+
+**Kannada (`kn`)**
+- `letters`: `\u0c80-\u0cff`
+- `bare_yes`: ಆಗಲಿ ಆಯ್ತು ಓಕೆ ಖಂಡಿತ ಸರಿ ಹಾ ಹಾಂ ಹೂ ಹೂಂ ಹೌದು
+- `bare_no`: ಅಲ್ಲ ಇಲ್ಲ ಇಲ್ಲಾ ನೋ ಬೇಡ
+- `agreement_words`: ಆಗಲಿ ಆಯ್ತು ಓಕೆ ಸರಿ
+- `attention_words`: ಆ ಕೇಳಿ ನಮಸ್ಕಾರ ನಮಸ್ತೆ ಹಲೋ ಹೇಳಿ ಹ್ಮ್
+- `contact_words`: ಕೇಳಿ ಹಲೋ
+- `thanks_words`: ಥ್ಯಾಂಕ್ಯೂ ಥ್ಯಾಂಕ್ಸ್ ಧನ್ಯವಾದ ಧನ್ಯವಾದಗಳು
+- `farewell_words`: ಇಡ್ತೀನಿ ಟಾಟಾ ಬರ್ತೀನಿ ಬಾಯ್ ಬೈ
+- `courtesy_words`: ಅಕ್ಕ ಅಣ್ಣ ದಯವಿಟ್ಟು ಪ್ಲೀಸ್ ಮೇಡಂ ಮೇಡಮ್ ಸರ್ ಸಾರ್
+- `hmm_forms`: `ಹ್ಮ್+` , `ಹೂಂ*`
+- `reaction_phrases`, thanks: `ಥ್ಯಾಂಕ್\s*ಯು`
+- `reaction_phrases`, bye: `ಬೈ\s*ಬೈ|ಬಾಯ್\s*ಬಾಯ್`
+- `affirm_tokens` and `leading_affirm_tokens`: ಹೌದು , ಸರಿ , ಆಯ್ತು , ಓಕೆ , ಹೂಂ
+- `no_tokens`: ಇಲ್ಲ , ಬೇಡ , ಅಲ್ಲ
+
+**Bengali (`bn`)**
+- `letters`: `\u0980-\u09ff`
+- `bare_yes`: অবশ্যই আচ্ছা ওকে জি ঠিক নিশ্চয়ই হাঁ হুম হ্যা হ্যাঁ
+- `bare_no`: না নাহ নো
+- `agreement_words`: আচ্ছা ওকে ঠিক
+- `attention_words`: নমস্কার বলুন বলো শুনুন হুঁ হ্যালো
+- `contact_words`: শুনছেন শুনুন হ্যালো
+- `thanks_words`: থ্যাংকস থ্যাঙ্কস ধন্যবাদ
+- `farewell_words`: আসছি টাটা বাই রাখছি
+- `courtesy_words`: দয়া দাদা দিদি প্লিজ ম্যাডাম স্যার
+- `copula_words`: আছে
+- `hmm_forms`: `হুম+` , `হুঁ+`
+- `reaction_phrases`, thanks: `থ্যা(?:ং|ঙ্)ক\s*ইউ`
+- `reaction_phrases`, bye: `বাই\s*বাই`
+- `affirm_tokens` and `leading_affirm_tokens`: হ্যাঁ , হ্যা , আচ্ছা , ঠিক আছে , ওকে
+- `no_tokens`: না , নাহ
+
+**Urdu (`ur`)**
+- `letters`: `\u0600-\u06ff`
+- `bare_yes`: اوکے بالکل جی صحیح ضرور ٹھیک ہاں
+- `bare_no`: نہ نہیں
+- `agreement_words`: اوکے صحیح ٹھیک
+- `attention_words`: آداب بتائیے بولیے سنیں سنیے ہیلو
+- `contact_words`: سنیں سنیے ہیلو
+- `thanks_words`: تھینکس شکریہ مہربانی
+- `farewell_words`: بائے
+- `courtesy_words`: جناب سر صاحب میڈم پلیز
+- `copula_words`: ہیں ہے
+- `polite_words`: جی
+- `closing_extra_words`: اچھا
+- `hmm_forms`: `ہوں` , `ہمم+`
+- `reaction_phrases`, thanks: `تھینک\s*یو`
+- `reaction_phrases`, bye: `(?:خدا|اللہ)\s+حافظ`
+- `reaction_phrases`, namaste: `السلام\s+علیکم`
+- `affirm_tokens` and `leading_affirm_tokens`: ہاں , جی ہاں , ٹھیک ہے , بالکل
+- `no_tokens`: نہیں
+
+**Odia (`or`)**
+- `letters`: `\u0b00-\u0b7f`
+- `bare_yes`: ଆଚ୍ଛା ଓକେ ଠିକ ଠିକ୍ ହଁ ହଉ
+- `bare_no`: ନା ନାଇଁ ନାହିଁ
+- `agreement_words`: ଓକେ ଠିକ ଠିକ୍ ହଉ
+- `attention_words`: କୁହନ୍ତୁ ନମସ୍କାର ଶୁଣନ୍ତୁ ହେଲୋ
+- `contact_words`: ଶୁଣନ୍ତୁ ହେଲୋ
+- `thanks_words`: ଧନ୍ୟବାଦ
+- `farewell_words`: ବାଏ ରଖୁଛି
+- `courtesy_words`: ମ୍ୟାଡାମ୍ ସାର୍
+- `copula_words`: ଅଛି
+- `hmm_forms`: `ହୁଁ` , `ହମ୍`
+- `affirm_tokens` and `leading_affirm_tokens`: ହଁ , ହଉ , ଠିକ୍ ଅଛି
+- `no_tokens`: ନା , ନାହିଁ
+
+**Malayalam, additions to the pack (`ml`)**
+- `bare_yes`: അതെ അതേ ആ ആയിക്കോട്ടെ ഉവ്വ് ഓകെ ഓക്കേ ശരി ശരിയാ ശെരി ഹാ
+- `bare_no`: അല്ല ഇല്ല വേണ്ട
+- `agreement_words`: ഓകെ ഓക്കേ ശരി ശെരി
+- `attention_words`: ഉം കേൾക്കു കേൾക്കൂ നമസ്കാരം പറ പറഞ്ഞോളൂ പറയൂ ഹം ഹലോ
+- `contact_words`: കേൾക്കു കേൾക്കൂ ഹലോ
+- `thanks_words`: താങ്ക്യൂ താങ്ക്സ് നന്ദി
+- `farewell_words`: ടാറ്റാ ബൈ വെക്കട്ടെ വെക്കുവാ
+- `courtesy_words`: ചേച്ചി ചേട്ടാ ദയവായി പ്ലീസ് മാഡം സാർ സർ
+- `hmm_forms`: `ഉം+` , `ഹം+` , `ഹ്മ്+`
+- `reaction_phrases`, thanks: `താങ്ക്\s*യൂ`
+- `reaction_phrases`, bye: `ബൈ\s*ബൈ`
+
+**Tamil, additions to the pack (`ta`)**
+- `bare_yes`: ஆமா ஆமாங்க ஆமாம் ஆம் ஓகே கண்டிப்பா சரி சரிங்க
+- `bare_no`: இல்ல இல்லங்க இல்லை இல்லைங்க வேணாம் வேண்டாம்
+- `agreement_words`: ஓகே சரி சரிங்க
+- `attention_words`: ஆஹா கேளுங்க சொல்லு சொல்லுங்க சொல்லுங்கள் ம் ம்ம் வணக்கம் ஹலோ
+- `contact_words`: கேளுங்க ஹலோ
+- `thanks_words`: தேங்க்யூ தேங்க்ஸ் நன்றி
+- `farewell_words`: டாட்டா பை வரேன் வைக்கிறேன்
+- `courtesy_words`: அக்கா அண்ணா சார் தயவுசெய்து ப்ளீஸ் மேடம்
+- `hmm_forms`: `ம்+`
+- `reaction_phrases`, thanks: `தேங்க்\s*யூ`
+- `reaction_phrases`, bye: `பை\s*பை`
+
+### Step L24b: text
+
+**Purpose.** Four word sets inside `voice_runtime/brain.py` are Hindi and English only. They come from the language packs instead, so that these replies are recognised in every supported language: "hello" as a contact check, "hello" at the pickup, the reply to the bot's "can you hear me?", and a reaction after a goodbye.
+
+**Why it must follow Step L24 before any deploy.** Step L24 makes a bare yes in Telugu, Marathi and the other new languages a deterministic answer. The bot's "hello, can you hear me?" is answered with exactly that word. `_presence_check_only` does not know it, so the turn falls through to the pending business question and the yes answers it (`_handle_turn`, the `_hearing_probe_pending` branch). Before Step L24 that reply went to the model.
+
+**The four sets today.**
+
+| Method | What it decides | Words today |
+| --- | --- | --- |
+| `_attention_only_turn` | A contact check has no answer in it | 8 spellings of hello, 9 address words |
+| `_pickup_hello_only` | A hello at the pickup is no answer to the opening question | 9 salutations, 8 address words |
+| `_presence_check_only` | A reply to "can you hear me?" is no answer to the pending question | 120 words: yes, no, hello, "I can hear you" in Hindi and English |
+| `_closing_acknowledgement`, flows without `closingFollowups` | A reaction after a goodbye does not reopen the flow | 37 words: a few yes words, ok, thanks, bye, sir, madam, hmm |
+
+**Measured, read-only, on 15,402 real caller turns on DEMO** (every turn, not only those after a goodbye): the closing set calls 2,333 of them a reaction. Composed from the packs as below, it calls 3,399 so. All 1,066 new ones are empty of content, and most are Hindi: the 37 words leave out "सही है", "हांजी", "बिल्कुल", "थैंक यू", "बाय" and the word "correct". After a goodbye each of those reopens the flow today. No turn goes the other way.
+
+**Do.**
+1. **`shared/orchestration/lang/base.py`:** three pack fields.
+   - `hello_words`: the spellings of hello.
+   - `greeting_words`: salutations other than hello ("नमस्ते", "வணக்கம்", "السلام علیکم" as its words).
+   - `presence_words`: the words of "I can hear you / your voice is coming / I am on the line".
+2. **Hindi and English packs:** today's literals, word for word. `hello_words` is the 8 spellings; `greeting_words` is "नमस्ते", "नमस्कार"; `presence_words` is what remains of the `_presence_check_only` set after the yes, no, hello, address, agreement and copula words that the packs already hold.
+3. **The other ten packs:** the lists below, in NFC.
+4. **Four functions in `shared/orchestration/deterministic_answers.py`,** built like `closing_reaction` from the pack unions (same tokenizer; a hum counts through `is_bare_hmm`):
+   - `hello_only(text)`: at most 6 words, each a hello, courtesy or polite word, at least one hello.
+   - `pickup_salutation_only(text)`: at most 4 words, each a hello, greeting, courtesy or polite word, at least one hello or greeting.
+   - `presence_reply_only(text)`: at most 12 words, each a yes, no, hello, courtesy, polite, agreement, copula or presence word, or a hum.
+   - `closing_acknowledgement_words(text)`: at most 6 words, each a yes, agreement, copula, thanks, farewell, courtesy or polite word, or a hum. No "no" word, no "tell me / listen" word: those stay what they are today.
+5. **The four brain methods call them** and lose their literals. `_closing_acknowledgement` keeps its shape: flows with `closingFollowups` use `closing_reaction` as today; the others use `hello_only`, `is_filler_only` and `closing_acknowledgement_words`. `brain.py` gets shorter; lower the ratchet numbers that fall (`total_lines`, `indic_literals`) in the same change.
+
+**Tests.**
+- Each function: for Hindi, English and each new language, one phrase that is in and one that is not (a business word beside the hello; a yes beside a number).
+- **The hearing check, through the brain:** with a hearing check pending at a yes/no question, "అవును", "हो", "હા", "ਹਾਂ ਜੀ", "হ্যাঁ" and "ಹೌದು" get the pending question again and do not answer it. A reply with content ("అవును, రేపు రండి") is an ordinary turn.
+- **The pickup:** "హలో", "নমস্কার", "வணக்கம்" at the opening greeting are treated as "हेलो" is.
+- **After a goodbye,** a flow without `closingFollowups`: "हांजी।", "हाँ सही है।", "थैंक यू।", "ओके, बाय।", "సరే, థాంక్యూ", "ঠিক আছে" keep the close; "नहीं", "एक बात पूछनी थी" and "बोलिए" do what they do today.
+- **Hindi and English are otherwise unchanged:** every phrase the four old sets accepted is still accepted (generate the cases from the old literals in the test, so the test does not depend on the reviewer's reading of them).
+- **Frozen corpora:** `tests/golden` with pytest and the eight `--check` runs. A row that changes because a reaction after a goodbye now keeps the close is expected: name each one in the report. Any other changed row: BLOCKED.
+
+**Not in this step:** what the bot says in reply (Step L25); whole-question contact checks ("are you there?" from the caller), which the decision reads.
+
+**Run and report.**
+- The new tests; `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`; the hearing-probe, pickup and closing files (`grep -rlE --include="test_*.py" "hearing_probe|presence_check|pickup_hello|closing_acknowledgement|attention_only" tests/unit`).
+- `tests/golden`, `tests/integration`, the whole of `tests/unit` (both markers).
+
+**The word lists** (the reviewer's draft; they need a native speaker's check, and corrections will come as a later step):
+
+**Telugu (`te`)**
+- `hello_words`: హలో హల్లో హెలో
+- `greeting_words`: నమస్కారం నమస్కారమండి నమస్తే
+- `presence_words`: ఇప్పుడు ఉన్నాను నాకు బాగా బాగానే మాట మాటలు మీ మీరు లైన్లో లైన్‌లో వాయిస్ వినబడుతోంది వినిపిస్తుంది వినిపిస్తున్నది వినిపిస్తోందండి వినిపిస్తోంది
+
+**Marathi (`mr`)**
+- `hello_words`: हॅलो हेलो
+- `greeting_words`: नमस्कार
+- `presence_words`: आता आवाज ऐकू तुमचा मला येत येतंय येतय येतोय लाईनवर व्यवस्थित स्पष्ट
+
+**Gujarati (`gu`)**
+- `hello_words`: હલો હેલો હેલ્લો
+- `greeting_words`: નમસ્કાર નમસ્તે
+- `presence_words`: અવાજ આવે છું તમારો પર બરાબર મને લાઇન સંભળાય સાંભળું હવે
+
+**Punjabi (`pa`)**
+- `hello_words`: ਹਲੋ ਹੇਲੋ ਹੈਲੋ
+- `greeting_words`: ਅਕਾਲ ਨਮਸਕਾਰ ਨਮਸਤੇ ਸਤ ਸਤਿ ਸ੍ਰੀ
+- `presence_words`: ਆ ਆਵਾਜ਼ ਤੁਹਾਡੀ ਤੇ ਦੇ ਮੈਨੂੰ ਰਹੀ ਰਹੇ ਰਿਹਾ ਲਾਈਨ ਸੁਣ ਸੁਣਾਈ ਹੁਣ
+
+**Kannada (`kn`)**
+- `hello_words`: ಹಲೋ ಹೆಲೋ
+- `greeting_words`: ನಮಸ್ಕಾರ ನಮಸ್ತೆ
+- `presence_words`: ಇದ್ದೀನಿ ಇದ್ದೇನೆ ಈಗ ಕೇಳಿಸುತ್ತಿದೆ ಕೇಳಿಸ್ತಿದೆ ಕೇಳುತ್ತಿದೆ ಕೇಳ್ತಿದೆ ಚೆನ್ನಾಗಿ ಧ್ವನಿ ನನಗೆ ನಿಮ್ಮ ಲೈನ್‌ನಲ್ಲಿ
+
+**Bengali (`bn`)**
+- `hello_words`: হেলো হ্যালো
+- `greeting_words`: নমস্কার
+- `presence_words`: আওয়াজ আছি আপনার আমি এখন কথা পরিষ্কার পাচ্ছি যাচ্ছে লাইনে শুনতে শোনা
+
+**Urdu (`ur`)**
+- `hello_words`: ہلو ہیلو
+- `greeting_words`: آداب السلام سلام علیکم
+- `presence_words`: آ آواز آپ اب ابھی بالکل دے رہا رہی رہے سن سنائی صاف لائن مجھے پر کی ہوں
+
+**Odia (`or`)**
+- `hello_words`: ହାଲୋ ହେଲୋ
+- `greeting_words`: ନମସ୍କାର
+- `presence_words`: ଆପଣଙ୍କ ଏବେ କଥା ମୋତେ ଲାଇନ୍‌ରେ ଶୁଣାଯାଉଛି ଶୁଭୁଛି
+
+**Malayalam (`ml`)**
+- `hello_words`: ഹലോ ഹെലോ
+- `greeting_words`: നമസ്കാരം നമസ്തേ
+- `presence_words`: ഇപ്പോൾ എനിക്ക് കേൾക്കാം കേൾക്കുന്നു കേൾക്കുന്നുണ്ട് നിങ്ങളുടെ ലൈനിൽ ശബ്ദം
+
+**Tamil (`ta`)**
+- `hello_words`: ஹலோ ஹெலோ
+- `greeting_words`: வணக்கம்
+- `presence_words`: இப்போ இருக்கேன் உங்க உங்கள் எனக்கு குரல் கேக்குது கேட்கிறது கேட்குது நல்லா லைன்ல
+
+### Step L25: text
+
+**Purpose.** The bot's fixed lines exist in English, Hindi, Malayalam and Tamil. In every other language the caller hears the English line: a Telugu caller who asks to end the call gets "Alright, ending the call now. Goodbye!". After Steps L23 and L24 those lines are reached in every language, so they are needed in every language.
+
+**The lines.** `docs/multilingual/fixed_lines_draft_2026-12-16.json`, committed with this step text: all 38 keys of `shared/orchestration/phrases.py` for Telugu, Marathi, Gujarati, Punjabi, Kannada, Bengali, Urdu and Odia (304 lines).
+- **They are the reviewer's draft.** The reviewer is not a native speaker of these languages. The file goes to native speakers as it is; corrections will come as a later step. Do not reword a line; report a problem instead.
+- **How they were written:** the spoken register of a phone call, with the English words callers themselves use (call, line, number, agent, OTP, ID). No first-person verb that changes with the speaker's gender in Marathi, Punjabi and Urdu: only Hindi has the grammar adapter.
+- **Checked by machine:** every key present, the same placeholders as the English line, the trailing space of the two prefix lines, NFC. For Telugu, Marathi, Gujarati, Punjabi, Kannada and Bengali the 33 lines without a placeholder were spoken by the real synthesizer and read back by the real recognizer: every line came back with a similarity of 0.99 or 1.0. That shows each line can be spoken and understood. It does not show that it is natural.
+- **Odia and Urdu were not spoken.** The synthesizer used on DEMO (`bulbul:v3`) rejected the Odia code in the trial, and Urdu is not in its language list (`SARVAM_SUPPORTED_LOCALES`). Their lines are text only until a voice for them is configured.
+
+**Do.**
+1. **`shared/orchestration/phrases.py`:** a third table with the lines of the file, merged at import exactly as `_PHRASES_ML_TA` is. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line.
+2. **The restart word of the digit lines.** `wf_digits_readback` tells the caller which word starts the number again. Malayalam and Tamil already name a word that nothing recognises. Add `digits_restart` to each pack that has such a line, with the word its line names: `വീണ്ടും`, `மறுபடியும்`, `మళ్ళీ`, `पुन्हा`, `ફરીથી`, `ਦੁਬਾਰਾ`, `ಮತ್ತೆ`, `আবার`, `پھر سے`, `ପୁଣି`. (The packs of Step L24 exist by then.)
+3. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
+
+**Tests.**
+- Every key of the table has a line in all twelve languages; each line has the placeholders of its English line and no others; the two prefix lines end in a space; every line is NFC.
+- `canned("hangup_ack", "te-IN")` and `canned("hold_ack", "mr")` return the Telugu and Marathi lines; `canned("hangup_ack", "xx-IN")` returns English.
+- **Through the brain, on a bot whose language is Telugu:** a hang-up request is answered with the Telugu `hangup_ack`, a wait with the Telugu `hold_ack`, a do-not-call with the Telugu `dnc_ack`, and the silence ladder speaks the Telugu check lines.
+- **The restart word:** for each of the ten languages, the word starts the digits again where "फिर से" does today.
+- **Frozen corpora:** `tests/golden` must pass unchanged.
+
+**Not in this step, and still English or Hindi only** (to be listed for the owner): the identity-confirmation questions (`voice_runtime/identity_confirmation.py`), the collections lines (`voice_runtime/call_policy.py`), the visit-date prompts (`shared/orchestration/visit_datetime.py`), the listening tokens and fillers (`shared/orchestration/naturalness.py`), and capturing spoken digits in these languages.
+
+**Run and report.** The new tests, `tests/unit/test_core_purity.py`, the phrase tests (`grep -rlE --include="test_*.py" "canned\(|resolve_phrase" tests/unit`), `tests/golden`, `tests/integration`, the whole of `tests/unit` (both markers).
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
@@ -7053,7 +7519,7 @@ For each of `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY 
 
 ### Step L22: review, round 1 (Claude)
 
-**CHANGES REQUESTED: six small changes in the two packs.** The structure is right and stays: the named pieces, the sentence-start anchor in English, the whole-reply anchors in Hindi, the object list without "line".
+**CHANGES REQUESTED: seven small changes in the two packs.** The structure is right and stays: the named pieces, the sentence-start anchor in English, the whole-reply anchors in Hindi, the object list without "line".
 
 **Checked.**
 - **The study sets** (made-up phrases, outside the repository): requests 112 of 116 (handover: 106), non-requests 130 of 130 (handover: 58), other-language Romanized requests accepted 1 of 15 (handover: 13).
@@ -7067,7 +7533,7 @@ For each of `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY 
 3. **English: a time or a condition after the command is not a request now.** `_HU_END` allows `when` and `after`: "I'll end the call when I'm done", "you can hang up after you confirm the address", "can you hang up when the technician arrives", "I will hang up after this". Remove both words. "hang up because I am busy" stays a request.
 4. **Reported speech with a continuous or habitual verb.** "वो बोल रहा था फोन रख दो" is accepted. In the fifth report pattern accept the speech verbs by stem, with their endings: bol-, keh- / kah-, बोल-, कह- ("bol raha tha", "keh rahi thi", "kehta hai", "बोलता है", "कह रहे थे").
 5. **The own-act question with "keep" and the object** is a request, like "फोन कट करूँ?" is: "फोन रखूँ?", "फोन रख दूँ?", "phone rakh doon?", "phone rakhu?". Without the object ("रख दूँ?") it is not.
-6. **More words of address at the end of a whole-reply form:** guru, boss, madam, ma'am, bhaiya, bro, dost, भैया, मैडम, बॉस, दोस्त ("call disconnect guru", "phone rakh boss", "फोन रखो भैया"). And the tag may stand between the verb and the object in the verb-first form: "रखो ना फोन", "काट दो ना फोन".
+6. **More words of address at the end of a whole-reply form:** guru, boss, madam, ma'am, bhaiya, bro, dost, भैया, मैडम, बॉस, दोस्त ("call cut guru", "phone rakh boss", "फोन रखो भैया"). And the tag may stand between the verb and the object in the verb-first form: "रखो ना फोन", "काट दो ना फोन".
 7. **Indian English "cut the phone" and "keep the phone".** `_HU_COMMAND` allows the phone only after "hang up" and "disconnect". Add "cut the phone" and "keep the phone" / "keep the phone down" / "put the phone down" under the same start and end guards ("okay, keep the phone", "please cut the phone", "you can keep the phone now"). "keep the phone with you", "keep the phone on charge" and "cut the phone bill" are not requests.
 
 **Tests.**
@@ -7119,3 +7585,25 @@ env/bin/python -m pytest $(grep -rlE --include="test_*.py" "detect_hangup|hangup
 | Same command with `-m timing` | 194 passed on the first attempt, 12,590 deselected. |
 
 For `brain`, `assembly`, `reply` and `dialog` I ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check`. All eight passed. The §11 source-reader search identified the frozen router test covered by `tests/golden`. `git diff --check HEAD` passed. I did not access DEMO or production or repeat the reviewer's real-turn study. Nothing was staged or committed.
+
+### Step L22: review, round 2 (Claude)
+
+**APPROVED.** The code is in the owner's commit `d319a18d` ("update"), which holds the round 2 files as Codex left them.
+
+**Checked:**
+- The eight golden checks match. `tests/unit` and `tests/golden`: 12,586 passed, 4 skipped. Timing: 194 passed.
+- `tests/integration`: 1,079 passed and 10 failed, every one of them in the known list.
+- **The seven changes,** 72 made-up phrases on both sides of each: all right.
+- **Three-way comparison** (handover, the reviewer's prototype, this code): requests 106, 116 and 116 of 116; non-requests 58, 130 and 130 of 130; Romanized requests of other languages accepted 13, 0 and 0 of 15.
+- **117 adversarial probes** from round 1: 116 right. The one left is "फोन काट दो वरना…", which round 1 chose to keep as a request.
+- **31 mutations** (each of the seven changes undone, the four that survived round 1, and the older guards): all caught by the new test file or the router corpus.
+- **DEMO history, read-only, with the new packs loaded in memory** (140 real turns that mention a hang-up): accepted 80 at the handover, 76 now. Seven dropped: two Marathi lines (one of them a report), a wrong word of the recognizer, a complaint that the bot keeps cutting the call, and three requests in forms that are left to the decision (a long sentence, a dismissal, one split by a sentence mark). Three added: plain requests with "disconnect" and with "no" before the object.
+- **Privacy:** one test phrase and one phrase in the round 1 review were word for word a real caller turn of three words (no personal data in it). Both are replaced by a made-up phrase in this commit.
+
+**Known and accepted.** A request the fast path now leaves out goes to the turn's decision: a first-person "I am telling you, cut the phone" (refused with the reported-speech rule, because the rule cannot tell it from "he says cut the phone"), a request split by a sentence mark, a long sentence with the request in the middle. Until Step L23 the decision's reading of them does not end the call on a bot without `endCall`. Step L23 measured these: the model names 13 of 14 first-person lines as a request and none of 16 third-person ones.
+
+**For the owner, on DEMO after a deploy:**
+1. Say "फोन मत काटो" or, on a Marathi line, "कॉल कट करू नका". The call must stay up.
+2. Say "technician ने फोन काट दिया था". The bot must go on with its question.
+3. Say "हाँ काट लो" where the bot asked nothing about the call. The call must stay up.
+4. Say "फोन रख दो" and, in another call, "ठीक है, disconnect करो". Each must end the call with the goodbye.
