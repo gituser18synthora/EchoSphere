@@ -25,5 +25,6 @@ PACK = LanguagePack(
     hmm_forms=(r"ହୁଁ", r"ହମ୍"),
     affirm_tokens=_AFFIRM,
     leading_affirm_tokens=_AFFIRM,
+    digits_restart=("ପୁଣି",),
     no_tokens=("ନା", "ନାହିଁ"),
 )

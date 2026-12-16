@@ -52,6 +52,7 @@ PACK = LanguagePack(
         r"""aamam""",
         r"""aama""",
     ),
+    digits_restart=("மறுபடியும்",),
     no_tokens=(
         r"""இல்லை""",
         r"""இல்ல""",

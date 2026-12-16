@@ -40,7 +40,7 @@ def test_locale_lookup_is_plain_and_falls_back_to_english():
     assert MALAYALAM.search(canned("silence_check_1", "ml-IN"))
     assert TAMIL.search(canned("silence_check_1", "ta-IN"))
     assert canned("silence_check_1", "ml") == canned("silence_check_1", "ml-IN")
-    assert canned("silence_check_1", "mr-IN") == canned("silence_check_1", "en")   # no Marathi row yet
+    assert canned("silence_check_1", "xx-IN") == canned("silence_check_1", "en")
     assert canned("silence_check_1", "hi-IN").startswith("Hello")
 
 

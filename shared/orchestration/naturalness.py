@@ -41,6 +41,7 @@ from shared.audio.ambience_presets import (
     DEFAULT_AMBIENCE_PRESET,
     DEFAULT_AMBIENCE_VOLUME,
 )
+from shared.orchestration.lang import lines
 
 from .voice_identity import VoiceIdentity, adapt_authored_speaker_grammar
 
@@ -688,6 +689,7 @@ _POOLS: dict[str, dict[str, tuple[str, ...]]] = {
         "backchannel": ("ہمم...", "جی...", "اچھا..."),
         "correction_token": ("معاف کیجیے",),
     },
+    **lines.LISTENING_POOLS,
 }
 
 # Caller signals (shared/orchestration/intent_classifier PLATFORM_SIGNALS)
@@ -774,6 +776,7 @@ _LADDER_CUE_POOLS: dict[str, dict[str, tuple[tuple[str, str], ...]]] = {
     "ta": {"hmm": (("hmm", "ம்…"),), "wait": (("wait", "ஒரு நிமிடம்…"),)},
     "te": {"hmm": (("hmm", "హ్మ్…"),), "wait": (("wait", "ఒక్క క్షణం…"),)},
     "ur": {"hmm": (("hmm", "ہمم…"),), "wait": (("wait", "ایک لمحہ…"),)},
+    **lines.LADDER_CUE_POOLS,
 }
 # Default text per language and rung (the first pool entry).
 _LADDER_CUES: dict[str, dict[str, str]] = {

@@ -67,6 +67,7 @@ PACK = LanguagePack(
         r"""athey""",
         r"""seri""",
     ),
+    digits_restart=("വീണ്ടും",),
     no_tokens=(
         r"""ഇല്ല""",
         r"""ഇല്ലാ""",

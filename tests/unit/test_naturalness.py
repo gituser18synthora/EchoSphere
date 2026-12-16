@@ -179,7 +179,7 @@ class TestPlanTurn:
 
     def test_unsupported_language_gets_no_filler(self):
         p = planner({"tool_ack_probability": 1.0})
-        plan = p.plan_turn(language="bn-IN", identity=MALE,
+        plan = p.plan_turn(language="as-IN", identity=MALE,
                            route_kind="tool", turn_index=2)
         assert not plan.has_preface
 
@@ -271,10 +271,10 @@ class TestPlanTurn:
     def test_unknown_locale_never_borrows_another_language_pool(self):
         p = planner({"tool_ack_probability": 1.0}, seed=9)
         plan = p.plan_turn(
-            language="bn-IN", identity=MALE, route_kind="tool", turn_index=2
+            language="as-IN", identity=MALE, route_kind="tool", turn_index=2
         )
         assert plan.preface == ""
-        assert plan.telemetry["suppression_reason"] == "no_pool_language:bn"
+        assert plan.telemetry["suppression_reason"] == "no_pool_language:as"
 
     def test_structured_critical_turn_suppresses_preface_and_correction(self):
         p = planner({
@@ -438,7 +438,7 @@ class TestBackchannels:
 
     def test_unknown_language_has_no_backchannels(self):
         p = planner({"backchannel_probability": 1.0})
-        assert p.plan_backchannel(language="bn-IN", identity=MALE, now=5.0) == ""
+        assert p.plan_backchannel(language="as-IN", identity=MALE, now=5.0) == ""
 
     @pytest.mark.parametrize(
         "signal", [
@@ -650,8 +650,8 @@ class TestEarlyAck:
 
     def test_withheld_cases_report_why(self):
         p = planner({"acknowledgement_probability": 1.0})
-        assert p.plan_early_ack(language="bn-IN", identity=MALE, turn_index=1) == ""
-        assert p.last_early_ack_reason == "no_pool_language:bn"
+        assert p.plan_early_ack(language="as-IN", identity=MALE, turn_index=1) == ""
+        assert p.last_early_ack_reason == "no_pool_language:as"
         assert p.plan_early_ack(language="hi-IN", identity=MALE, turn_index=0) == ""
         assert p.last_early_ack_reason == "greeting_turn"
         off = planner({"acknowledgements": False})

@@ -42,5 +42,6 @@ PACK = LanguagePack(
     ),
     affirm_tokens=_AFFIRM,
     leading_affirm_tokens=_AFFIRM,
+    digits_restart=("మళ్ళీ",),
     no_tokens=("లేదు", "కాదు", "వద్దు", "లేదండి", "కాదండి"),
 )

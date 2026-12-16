@@ -29,5 +29,6 @@ PACK = LanguagePack(
     ),
     affirm_tokens=_AFFIRM,
     leading_affirm_tokens=_AFFIRM,
+    digits_restart=("ಮತ್ತೆ",),
     no_tokens=("ಇಲ್ಲ", "ಬೇಡ", "ಅಲ್ಲ"),
 )

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from shared.guardrails.loader import EffectiveGuardrails, GuardrailRule
 from shared.knowledge.security import _PII_PATTERNS, detect_prompt_injection, mask_pii
 from shared.logging_utils import redact_secrets
+from shared.orchestration.lang import lines
 from shared.orchestration.phrases import resolve_phrase
 
 
@@ -206,6 +207,8 @@ _GUARDRAIL_PHRASES_ML_TA: dict[str, dict[str, str]] = {
     },
 }
 for _key, _extra in _GUARDRAIL_PHRASES_ML_TA.items():
+    _GUARDRAIL_PHRASES.setdefault(_key, {}).update(_extra)
+for _key, _extra in lines.GUARDRAIL_PHRASES.items():
     _GUARDRAIL_PHRASES.setdefault(_key, {}).update(_extra)
 
 

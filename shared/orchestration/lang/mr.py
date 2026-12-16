@@ -31,5 +31,6 @@ PACK = LanguagePack(
     ),
     affirm_tokens=_AFFIRM,
     leading_affirm_tokens=_AFFIRM,
+    digits_restart=("पुन्हा",),
     no_tokens=("नाही", "नको"),
 )

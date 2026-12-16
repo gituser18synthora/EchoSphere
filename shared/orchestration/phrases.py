@@ -23,6 +23,9 @@ English values are byte-for-byte the strings the runtime used before
 localization, so transcripts/tests keyed on them keep working.
 """
 
+from shared.orchestration.lang import lines
+
+
 _PHRASES: dict[str, dict[str, str]] = {
     # Spoken when the caller has repeatedly been heard in a language the bot
     # does not support (voice_runtime.brain): a telephony caller has no UI
@@ -443,6 +446,8 @@ _PHRASES_ML_TA: dict[str, dict[str, str]] = {
     },
 }
 for _key, _extra in _PHRASES_ML_TA.items():
+    _PHRASES.setdefault(_key, {}).update(_extra)
+for _key, _extra in lines.PHRASES.items():
     _PHRASES.setdefault(_key, {}).update(_extra)
 
 

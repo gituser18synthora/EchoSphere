@@ -35,5 +35,6 @@ PACK = LanguagePack(
     ),
     affirm_tokens=_AFFIRM,
     leading_affirm_tokens=_AFFIRM,
+    digits_restart=("ફરીથી",),
     no_tokens=("ના", "નહીં", "નથી"),
 )
