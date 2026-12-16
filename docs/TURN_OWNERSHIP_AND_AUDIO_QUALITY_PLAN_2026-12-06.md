@@ -3140,11 +3140,11 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
    - `presence_words`: the words of "I can hear you / your voice is coming / I am on the line".
 2. **Hindi and English packs:** today's literals, word for word. `hello_words` is the 8 spellings; `greeting_words` is "नमस्ते", "नमस्कार"; `presence_words` is what remains of the `_presence_check_only` set after the yes, no, hello, address, agreement and copula words that the packs already hold.
 3. **The other ten packs:** the lists below, in NFC.
-4. **Four functions in `shared/orchestration/deterministic_answers.py`,** built like `closing_reaction` from the pack unions (same tokenizer; a hum counts through `is_bare_hmm`):
+4. **Four functions in `shared/orchestration/deterministic_answers.py`,** built like `closing_reaction` from the pack unions (same tokenizer; a hum counts through `is_bare_hmm`). The old splitters also took an ellipsis, a full-width question mark and a double danda as separators; the shared tokenizer does not. Inside these four functions only, those three characters count as a space before the words are read. The shared tokenizer itself is not changed.
    - `hello_only(text)`: at most 6 words, each a hello, courtesy or polite word, at least one hello.
    - `pickup_salutation_only(text)`: at most 4 words, each a hello, greeting, courtesy or polite word, at least one hello or greeting.
-   - `presence_reply_only(text)`: at most 12 words, each a yes, no, hello, courtesy, polite, agreement, copula or presence word, or a hum.
-   - `closing_acknowledgement_words(text)`: at most 6 words, each a yes, agreement, copula, thanks, farewell, courtesy or polite word, or a hum. No "no" word, no "tell me / listen" word: those stay what they are today.
+   - `presence_reply_only(text)`: a whole-utterance hum (`is_bare_hmm(text)`) is accepted first, whatever its length, as today; otherwise at most 12 words, each a yes, no, hello, courtesy, polite, agreement, copula or presence word, or a hum.
+   - `closing_acknowledgement_words(text)`: at most 6 words, each a yes, agreement, copula, thanks, farewell, courtesy or polite word, or a hum. No "no" word, no "tell me / listen" word: those stay what they are today. Two of the 37 old literals are not kept as single words: "thank" and "you". The phrase "thank you" is kept (it folds to the thanks word); alone they are no reaction, and no real turn depended on them (see the unblock note).
 5. **The four brain methods call them** and lose their literals. `_closing_acknowledgement` keeps its shape: flows with `closingFollowups` use `closing_reaction` as today; the others use `hello_only`, `is_filler_only` and `closing_acknowledgement_words`. `brain.py` gets shorter; lower the ratchet numbers that fall (`total_lines`, `indic_literals`) in the same change.
 
 **Tests.**
@@ -3152,7 +3152,8 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - **The hearing check, through the brain:** with a hearing check pending at a yes/no question, "అవును", "हो", "હા", "ਹਾਂ ਜੀ", "হ্যাঁ" and "ಹೌದು" get the pending question again and do not answer it. A reply with content ("అవును, రేపు రండి") is an ordinary turn.
 - **The pickup:** "హలో", "নমস্কার", "வணக்கம்" at the opening greeting are treated as "हेलो" is.
 - **After a goodbye,** a flow without `closingFollowups`: "हांजी।", "हाँ सही है।", "थैंक यू।", "ओके, बाय।", "సరే, థాంక్యూ", "ঠিক আছে" keep the close; "नहीं", "एक बात पूछनी थी" and "बोलिए" do what they do today.
-- **Hindi and English are otherwise unchanged:** every phrase the four old sets accepted is still accepted (generate the cases from the old literals in the test, so the test does not depend on the reviewer's reading of them).
+- **Hindi and English are otherwise unchanged:** every phrase the four old sets accepted is still accepted (generate the cases from the old literals in the test, so the test does not depend on the reviewer's reading of them). The only exceptions are the single words "thank" and "you" of the closing set; name them in the test.
+- **Three rows of `test_the_closing_acknowledgement_category_is_opt_in`** (`tests/unit/test_workflow_closing_bounded.py`) change from False to True for the plain flow: "थैंक यू", "हाँ सही है।" and "बाय". The other rows stay ("अच्छा", "हाँ बोलिए।" and "आपका भी दिन शुभ रहे" are still False for the plain flow), so the test still shows that the wider category is opt-in.
 - **Frozen corpora:** `tests/golden` with pytest and the eight `--check` runs. A row that changes because a reaction after a goodbye now keeps the close is expected: name each one in the report. Any other changed row: BLOCKED.
 
 **Not in this step:** what the bot says in reply (Step L25); whole-question contact checks ("are you there?" from the caller), which the decision reads.
@@ -7846,3 +7847,32 @@ These are synthetic text, frame and scripted decision checks. Native-speaker rev
 - Older test files hold more sentences that equal real caller turns (`tests/unit/test_answer_word_categories.py`, already pushed in earlier steps). That is for a clean-up of its own; the owner is told.
 
 Next: Step L24b.
+
+### Step L24b: report (Codex)
+
+**BLOCKED at `4583dde4` before implementation.** The handover instruction and §11 rules 3 and 5 require reporting the conflict and leaving the existing test intact.
+
+**Three pinned expectations conflict with items 4 and 5.** In `tests/unit/test_workflow_closing_bounded.py:234–245`, `test_the_closing_acknowledgement_category_is_opt_in` asserts that a flow without `closingFollowups` returns the parameter's `legacy` value. The following one-based rows require `False` where L24b requires `True`.
+
+| Row | Line | Reading under L24b |
+| --- | --- | --- |
+| 2 | 235 | The Hindi rendering of “thank you” folds to the single thanks token. |
+| 7 | 237 | The three tokens are a yes, an agreement word and a copula. This exact case is also required to keep the close at plan line 3154. |
+| 10 | 237 | The single token is in the Hindi farewell set. |
+
+The other seven rows agree. The declared-flow assertion at line 244 can stay unchanged. Please authorize the three changes to the plain-flow expectations if L24b is to take precedence.
+
+**Handover coverage also needs clarification.** Two of the 37 literals at `voice_runtime/brain.py:5865–5872`, standalone `thank` and `you`, are outside the specified closing union. The phrase folds to `thanks`, but its separate words do not. `you` belongs to `closing_extra_words` (`shared/orchestration/lang/en.py:54–59`), which also contains unrelated words. Please specify how to preserve these two literals for the plain closing path without widening other readers.
+
+Two boundary cases affect the requested no-shrink test. The old splitters at `brain.py:5785,5865,6478,7310` accept an ellipsis as a separator, and the pickup splitter also accepts the full-width question mark and double danda. The shared tokenizer at `shared/orchestration/deterministic_answers.py:112–114,135–136` leaves these attached to the preceding word. Also, `brain.py:6476–6477` accepts a whole hum before applying the word bound. A generated string of 13 hums passes that branch. Please clarify whether to preserve these separators and the whole-hum exception to the 12-word limit.
+
+**Checks and scope.** `git log -2 --oneline`, the step's `grep` selection, `rg` and `nl -ba` located the methods and pinned test. A read-only `env/bin/python -B` comparison extracted the handover literals and all ten parameter rows with `ast`, then applied the specified unions with the existing reaction tokenizer, filler and hum readers in memory. All 30 draft lists passed the NFC single-token check. Only the board and this report changed. There is no candidate to run through pytest, the eight golden checks or the ratchet. No tests, recordings, code or baselines changed. Nothing staged or committed.
+
+### Step L24b: unblock (Claude)
+
+The four points are decided; the step text is corrected and the board row is TODO again.
+
+1. **The three pinned rows change, and the reviewer authorizes it.** The test pins that the wider category of a returned farewell is opt-in, and that stays true: "अच्छा", "हाँ बोलिए।" and "आपका भी दिन शुभ रहे" remain False for a flow without `closingFollowups`. The three rows that change are not that wider category. They are the words the plain set already accepts, in the other script or with a synonym: "थैंक यू" is "thank you" (True today), "बाय" is "bye" (in the old set), "हाँ सही है" is built like "हाँ ठीक है" (True today). The recognizer writes Hindi speech in Devanagari, so today the plain flow keeps the close for the Latin spelling it rarely gets and reopens for the spelling it does get. Measured on 15,402 real turns: the composed set accepts 1,066 more, all without content, and loses none.
+2. **"thank" and "you" as single words are dropped.** "thank you" still folds to the thanks word. Alone, "you" is no reaction and "thank" is half of one; in the 15,402 real turns no accepted turn is lost without them. Do not add them to any pack. The no-shrink test names these two as its only exceptions.
+3. **The three separators are kept,** inside the four new functions only (an ellipsis, a full-width question mark, a double danda count as a space there). The shared tokenizer is not changed, so no other reader moves.
+4. **The whole-utterance hum stays an exception to the word bound** of `presence_reply_only`, as today.
