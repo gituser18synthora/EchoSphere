@@ -55,8 +55,14 @@ class LanguagePack:
     # I forward it?") but describes the product at a status question ("does
     # it still have a problem?"). A subset of bare_yes.
     agreement_words: frozenset[str] = frozenset()
+    copula_words: frozenset[str] = frozenset()       # "is" after an agreement
+    polite_words: frozenset[str] = frozenset()       # yes alone, courtesy beside a no
+    closing_extra_words: frozenset[str] = frozenset()  # words of a returned farewell or greeting
 
     # ── regex fragments ─────────────────────────────────────────────────────
+    # (pattern, category) folded to a single token before reading a short reply.
+    # Categories are thanks, bye, namaste (a returned greeting) and yes.
+    reaction_phrases: tuple[tuple[str, str], ...] = ()
     affirm_tokens: tuple[str, ...] = ()             # bare confirmations
     leading_affirm_tokens: tuple[str, ...] = ()     # confirmations that may OPEN an utterance
     no_tokens: tuple[str, ...] = ()                 # bare negations

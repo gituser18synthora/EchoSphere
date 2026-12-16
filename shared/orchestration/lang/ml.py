@@ -7,6 +7,23 @@ PACK = LanguagePack(
     code='ml',
     label='Malayalam',
     letters='ഀ-ൿ',
+    bare_yes=frozenset({
+        "അതെ", "അതേ", "ആ", "ആയിക്കോട്ടെ", "ഉവ്വ്", "ഓകെ", "ഓക്കേ", "ശരി", "ശരിയാ", "ശെരി", "ഹാ",
+    }),
+    bare_no=frozenset({"അല്ല", "ഇല്ല", "വേണ്ട"}),
+    agreement_words=frozenset({"ഓകെ", "ഓക്കേ", "ശരി", "ശെരി"}),
+    attention_words=frozenset({
+        "ഉം", "കേൾക്കു", "കേൾക്കൂ", "നമസ്കാരം", "പറ", "പറഞ്ഞോളൂ", "പറയൂ", "ഹം", "ഹലോ",
+    }),
+    contact_words=frozenset({"കേൾക്കു", "കേൾക്കൂ", "ഹലോ"}),
+    thanks_words=frozenset({"താങ്ക്യൂ", "താങ്ക്സ്", "നന്ദി"}),
+    farewell_words=frozenset({"ടാറ്റാ", "ബൈ", "വെക്കട്ടെ", "വെക്കുവാ"}),
+    courtesy_words=frozenset({"ചേച്ചി", "ചേട്ടാ", "ദയവായി", "പ്ലീസ്", "മാഡം", "സാർ", "സർ"}),
+    hmm_forms=(r"ഉം+", r"ഹം+", r"ഹ്മ്+"),
+    reaction_phrases=(
+        (r"താങ്ക്\s*യൂ", "thanks"),
+        (r"ബൈ\s*ബൈ", "bye"),
+    ),
     affirm_tokens=(
         r"""അതെ""",
         r"""അതേ""",

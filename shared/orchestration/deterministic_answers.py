@@ -80,10 +80,8 @@ _YES_WORDS = _lang.union("bare_yes")
 _NO_WORDS = _lang.union("bare_no")
 # "जी" is courtesy as much as assent: alone it is a yes, next to a no word it
 # is the polite form of that no ("जी नहीं").
-_POLITE_WORDS = frozenset({"ji", "jee", "जी"})
-_COURTESY_WORDS = frozenset({
-    "sir", "madam", "mam", "maam", "ma'am", "सर", "मैडम", "मैम", "मेम",
-}) | _lang.union("courtesy_words")
+_POLITE_WORDS = _lang.union("polite_words")
+_COURTESY_WORDS = _lang.union("courtesy_words")
 _NEUTRAL_WORDS = (
     _lang.union("fillers") | _COURTESY_WORDS | _POLITE_WORDS | _lang.union("lead_in_words")
 )
@@ -92,7 +90,7 @@ _NEUTRAL_WORDS = (
 _INTENSIFIER_WORDS = _lang.union("intensifier_words")
 _AGREEMENT_WORDS = _lang.union("agreement_words")
 # "है" after a yes word ("ठीक है", "सही है") adds nothing to it.
-_COPULA_WORDS = frozenset({"hai", "hain", "है", "हैं"})
+_COPULA_WORDS = _lang.union("copula_words")
 # Replies that are a reaction, not an answer. A contact check ("hello",
 # "hmm", "haan boliye"), thanks and a goodbye never answer a business
 # question: no permission, no refusal, no option.
@@ -106,25 +104,16 @@ _THANKS_WORDS = _lang.union("thanks_words")
 _FAREWELL_WORDS = _lang.union("farewell_words")
 _REACTION_MAX_WORDS = 6
 # Multi-word reactions, folded to one category word before the word check.
-_REACTION_PHRASES = (
-    (re.compile(
-        r"\bgood\s*(?:morning|afternoon|evening)\b|गुड\s*(?:मॉर्निंग|मार्निंग|इवनिंग|ईवनिंग|आफ्टरनून)",
-        # a returned greeting: attention, but not a contact check
-        re.I), " namaste "),
-    (re.compile(
-        r"\bthank\s*(?:you|u)\b(?:\s+(?:so|very)\s+much)?|\bthanks\s+a\s+lot\b"
-        r"|थैंक\s*(?:यू|यु|ऊ)(?:\s+(?:सो|वेरी)\s+मच)?|बहुत[\s-]*बहुत\s+(?=धन्यवाद|शुक्रिया)|बहुत\s+(?=धन्यवाद|शुक्रिया)",
-        re.I), " thanks "),
-    (re.compile(
-        r"\bgood\s*(?:night|day|bye)\b|\bbye[\s-]*bye\b|\bsee\s+you(?:\s+(?:later|soon|again))?\b"
-        r"|\btake\s+care\b|गुड\s*(?:नाइट|डे|बाय)|बाय[\s-]*बाय|शुभ\s+रात्रि|फिर\s+मिलते\s+हैं|फिर\s+मिलेंगे",
-        re.I), " bye "),
+_REACTION_PHRASES = tuple(
+    (re.compile(pattern, re.I), f" {_lang.REACTION_WORDS[category]} ")
+    for pack in _lang.packs()
+    for pattern, category in pack.reaction_phrases
 )
 _TOKEN_SPLIT = re.compile(
     r"[\s,;:\-\"()\[\]" + re.escape(_lang.sentence_terminators()) + r"]+"
 )
 # Postpositions that may follow a day or time ("कल को", "पाँच बजे को").
-_DATETIME_PARTICLES = frozenset({"ko", "को"})
+_DATETIME_PARTICLES = _lang.DATETIME_PARTICLES
 # The regex signals a short answer may carry; any other signal (hold,
 # callback, complaint, agent request, wrong person, hardship, question, …)
 # is more than an answer.
@@ -164,14 +153,13 @@ def yes_no_polarity(
 
     ``with_thanks=True`` is for a question that declares answer options:
     "ठीक है, थैंक यू" is then still a yes and "no, thank you" still a no.
-    Elsewhere thanks or a goodbye beside the word keeps the reply out of this
-    deterministic reading ("okay, thank you" after "anything else?" declines),
-    exactly as before."""
+    Elsewhere thanks keeps the reply out of this deterministic reading.
+    A farewell always leaves the reply to the decision model."""
     yes = no = polite = intensifier = thanks = False
     for token in _reaction_tokens(text):
         if not agreement and token in _AGREEMENT_WORDS:
             return None
-        if not with_thanks and (token in _THANKS_WORDS or token in _FAREWELL_WORDS):
+        if token in _FAREWELL_WORDS or (not with_thanks and token in _THANKS_WORDS):
             return None
         if token in _NO_WORDS:
             no = True
@@ -181,7 +169,7 @@ def yes_no_polarity(
             intensifier = True
         elif token in _YES_WORDS:
             yes = True
-        elif token in _THANKS_WORDS or token in _FAREWELL_WORDS:
+        elif token in _THANKS_WORDS:
             # "ठीक है, थैंक यू" is still a yes and "no, thank you" still a no.
             thanks = True
         elif token in _NEUTRAL_WORDS:
@@ -192,7 +180,7 @@ def yes_no_polarity(
         return None if yes else "no"
     if yes or intensifier:
         return "yes"
-    # The courtesy "जी" alone is a yes; beside thanks or a goodbye it is only
+    # The courtesy "जी" alone is a yes; beside thanks it is only
     # the polite form of that ("जी, धन्यवाद").
     return "yes" if polite and not thanks else None
 
@@ -311,13 +299,7 @@ def reaction_only(text: str) -> bool:
 
 
 # What a caller says back to a goodbye without asking for anything more.
-_CLOSING_EXTRA_WORDS = frozenset({
-    "accha", "acha", "achha", "achcha", "अच्छा", "ओके", "ok", "okay", "bas", "बस",
-    "theek", "thik", "ठीक", "hai", "है", "phir", "फिर", "milte", "मिलते", "hain", "हैं",
-    "aapka", "आपका", "aapko", "आपको", "bhi", "भी", "din", "दिन", "shubh", "शुभ", "rahe", "रहे",
-    "same", "to", "too", "you", "aap", "आप", "namaste", "नमस्ते", "नमस्कार", "namaskar",
-    "jai", "जय", "hind", "हिंद", "ram", "राम", "shri", "श्री", "krishna", "कृष्ण", "radhe", "राधे",
-})
+_CLOSING_EXTRA_WORDS = _lang.union("closing_extra_words")
 _CLOSING_REACTION_MAX_WORDS = 8
 
 
@@ -332,7 +314,8 @@ def closing_reaction(text: str) -> bool:
     if not tokens or len(tokens) > _CLOSING_REACTION_MAX_WORDS or "?" in (text or ""):
         return False
     allowed = (_NEUTRAL_WORDS | _YES_WORDS | _INTENSIFIER_WORDS | _ATTENTION_WORDS
-               | _THANKS_WORDS | _FAREWELL_WORDS | _CLOSING_EXTRA_WORDS)
+               | _THANKS_WORDS | _FAREWELL_WORDS | _CLOSING_EXTRA_WORDS
+               | _COPULA_WORDS | _AGREEMENT_WORDS)
     return all(t in allowed for t in tokens)
 
 

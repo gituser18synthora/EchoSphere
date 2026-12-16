@@ -42,7 +42,7 @@ def test_a_plain_no_in_every_form(text):
 
 
 @pytest.mark.parametrize("text", [
-    "ठीक है, थैंक यू", "हाँ जी, थैंक यू।", "Okay, thank you.", "ok bye", "नहीं, धन्यवाद", "no thank you", "No thanks.",
+    "ठीक है, थैंक यू", "हाँ जी, थैंक यू।", "Okay, thank you.", "नहीं, धन्यवाद", "no thank you", "No thanks.",
 ])
 def test_thanks_beside_a_yes_or_no_is_read_only_where_answer_options_are_declared(text):
     """"okay, thank you" after "anything else?" declines. A question without

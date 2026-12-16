@@ -4,6 +4,10 @@ Python's \\b misfires after Devanagari matra-final words — Devanagari alternat
 ``(?<![\\wऀ-ॿ])`` / ``(?![\\wऀ-ॿ])`` guards instead (``{L}`` = every registered script's letters)."""
 from shared.orchestration.lang.base import LanguagePack
 
+REACTION_WORDS = {"namaste": "namaste", "yes": "haan"}
+# Postpositions that may follow a day or time in a short answer.
+DATETIME_PARTICLES = frozenset({"ko", "को"})
+
 # ── "do not call me again" ──────────────────────────────────────────────────
 # A request to STOP CALLING: the phone/call as the direct object of a negative
 # imperative of "to call" ("कॉल मत करो", "दोबारा फ़ोन ना करें", "मत करना कॉल",
@@ -300,6 +304,20 @@ PACK = LanguagePack(
     farewell_words=frozenset({
         "alvida", "tata", "अलविदा", "टाटा", "बाय", "बाई", "गुडबाय",
     }),
+    copula_words=frozenset({"hai", "hain", "है", "हैं"}),
+    polite_words=frozenset({"ji", "jee", "जी"}),
+    closing_extra_words=frozenset({
+        "accha", "acha", "achha", "achcha", "अच्छा", "ओके", "bas", "बस",
+        "theek", "thik", "ठीक", "hai", "है", "phir", "फिर", "milte", "मिलते", "hain", "हैं",
+        "aapka", "आपका", "aapko", "आपको", "bhi", "भी", "din", "दिन", "shubh", "शुभ", "rahe", "रहे",
+        "aap", "आप", "namaste", "नमस्ते", "नमस्कार", "namaskar",
+        "jai", "जय", "hind", "हिंद", "ram", "राम", "shri", "श्री", "krishna", "कृष्ण", "radhe", "राधे",
+    }),
+    reaction_phrases=(
+        (r"गुड\s*(?:मॉर्निंग|मार्निंग|इवनिंग|ईवनिंग|आफ्टरनून)", "namaste"),
+        (r"थैंक\s*(?:यू|यु|ऊ)(?:\s+(?:सो|वेरी)\s+मच)?|बहुत[\s-]*बहुत\s+(?=धन्यवाद|शुक्रिया)|बहुत\s+(?=धन्यवाद|शुक्रिया)", "thanks"),
+        (r"गुड\s*(?:नाइट|डे|बाय)|बाय[\s-]*बाय|शुभ\s+रात्रि|फिर\s+मिलते\s+हैं|फिर\s+मिलेंगे", "bye"),
+    ),
     intensifier_words=frozenset({"bilkul", "bilkool", "ekdam", "बिलकुल", "बिल्कुल", "एकदम"}),
     agreement_words=frozenset({
         "theek", "thik", "sahi", "chalega", "ठीक", "ठिक", "सही", "पक्का", "चलेगा",

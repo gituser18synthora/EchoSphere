@@ -137,7 +137,14 @@ def short_token_floor(token: str, codes: Iterable[str] | None = None) -> int:
 
 
 # ── built-in packs ──────────────────────────────────────────────────────────
-from shared.orchestration.lang import en as _en, hi as _hi, ml as _ml, ta as _ta  # noqa: E402
+from shared.orchestration.lang import (  # noqa: E402
+    bn as _bn, en as _en, gu as _gu, hi as _hi, kn as _kn, ml as _ml,
+    mr as _mr, or_ as _or, pa as _pa, ta as _ta, te as _te, ur as _ur,
+)
 
-for _pack in (_hi.PACK, _en.PACK, _ml.PACK, _ta.PACK):
-    register(_pack)
+for _module in (_hi, _en, _ml, _ta, _te, _mr, _gu, _pa, _kn, _bn, _ur, _or):
+    register(_module.PACK)
+
+# Every script folds a phrase to the same existing single-word vocabulary.
+REACTION_WORDS = {**_hi.REACTION_WORDS, **_en.REACTION_WORDS}
+DATETIME_PARTICLES = _hi.DATETIME_PARTICLES

@@ -1,6 +1,8 @@
 """English surface forms (Latin script, ``\\b`` word boundaries are reliable)."""
 from shared.orchestration.lang.base import LanguagePack
 
+REACTION_WORDS = {"thanks": "thanks", "bye": "bye"}
+
 # Start a command at a sentence boundary. A mention after "why did you",
 # "he will" or "I didn't" cannot start one.
 _HU_START = (
@@ -51,6 +53,13 @@ PACK = LanguagePack(
     directed_stop_companions=frozenset({"a", "just", "minute", "moment", "second", "sec"}),
     thanks_words=frozenset({"thanks", "thankyou", "thanku", "thankx", "thnx", "thx", "welcome"}),
     farewell_words=frozenset({"bye", "goodbye", "byebye", "tata", "cheers"}),
+    closing_extra_words=frozenset({"ok", "okay", "same", "to", "too", "you"}),
+    reaction_phrases=(
+        (r"\bgood\s*(?:morning|afternoon|evening)\b", "namaste"),
+        (r"\bthank\s*(?:you|u)\b(?:\s+(?:so|very)\s+much)?|\bthanks\s+a\s+lot\b", "thanks"),
+        (r"\bgood\s*(?:night|day|bye)\b|\bbye[\s-]*bye\b|\bsee\s+you(?:\s+(?:later|soon|again))?\b"
+         r"|\btake\s+care\b", "bye"),
+    ),
     intensifier_words=frozenset({"absolutely", "definitely"}),
     agreement_words=frozenset({"ok", "okay", "okey", "okk", "fine", "right", "correct", "alright", "allright",
                                "done", "pakka", "agreed"}),

@@ -1,0 +1,28 @@
+"""Marathi short replies in the script shared with Hindi."""
+from shared.orchestration.lang.base import LanguagePack
+
+_AFFIRM = ("होय", "बरं", "चालेल")
+
+PACK = LanguagePack(
+    code="mr",
+    label="Marathi",
+    bare_yes=frozenset({"चालेल", "नक्की", "बरं", "बरे", "व्हय", "होय"}),
+    bare_no=frozenset({"नको", "नाय", "नाही", "नाहीये"}),
+    agreement_words=frozenset({"चालेल", "बरं", "बरे"}),
+    attention_words=frozenset({"ऐका", "सांगा"}),
+    contact_words=frozenset({"ऐका"}),
+    thanks_words=frozenset({"आभारी", "थँक्यू", "थँक्स", "थॅंक्यू", "थॅंक्स"}),
+    farewell_words=frozenset({"ठेवते", "ठेवतो"}),
+    courtesy_words=frozenset({"काका", "काकू", "ताई", "दादा", "मॅडम", "साहेब"}),
+    copula_words=frozenset({"आहे", "आहेत"}),
+    lead_in_words=frozenset({"चला"}),
+    hmm_forms=(r"हं+",),
+    reaction_phrases=(
+        (r"थँक\s*यू|थॅंक\s*यू", "thanks"),
+        # The same word is a Hindi verb. Only the entire reply can be assent.
+        (r"^\W*(?:हो\W*){1,3}$", "yes"),
+    ),
+    affirm_tokens=_AFFIRM,
+    leading_affirm_tokens=_AFFIRM,
+    no_tokens=("नाही", "नको"),
+)

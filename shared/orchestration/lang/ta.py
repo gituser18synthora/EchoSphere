@@ -6,6 +6,21 @@ PACK = LanguagePack(
     code='ta',
     label='Tamil',
     letters='\u0b80-\u0bff',
+    bare_yes=frozenset({"ஆமா", "ஆமாங்க", "ஆமாம்", "ஆம்", "ஓகே", "கண்டிப்பா", "சரி", "சரிங்க"}),
+    bare_no=frozenset({"இல்ல", "இல்லங்க", "இல்லை", "இல்லைங்க", "வேணாம்", "வேண்டாம்"}),
+    agreement_words=frozenset({"ஓகே", "சரி", "சரிங்க"}),
+    attention_words=frozenset({
+        "ஆஹா", "கேளுங்க", "சொல்லு", "சொல்லுங்க", "சொல்லுங்கள்", "ம்", "ம்ம்", "வணக்கம்", "ஹலோ",
+    }),
+    contact_words=frozenset({"கேளுங்க", "ஹலோ"}),
+    thanks_words=frozenset({"தேங்க்யூ", "தேங்க்ஸ்", "நன்றி"}),
+    farewell_words=frozenset({"டாட்டா", "பை", "வரேன்", "வைக்கிறேன்"}),
+    courtesy_words=frozenset({"அக்கா", "அண்ணா", "சார்", "தயவுசெய்து", "ப்ளீஸ்", "மேடம்"}),
+    hmm_forms=(r"ம்+",),
+    reaction_phrases=(
+        (r"தேங்க்\s*யூ", "thanks"),
+        (r"பை\s*பை", "bye"),
+    ),
     affirm_tokens=(
         r"""ஆமாம்""",
         r"""ஆமா""",

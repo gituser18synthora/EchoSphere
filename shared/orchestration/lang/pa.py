@@ -1,0 +1,30 @@
+"""Punjabi short replies."""
+from shared.orchestration.lang.base import LanguagePack
+
+_AFFIRM = ("ਹਾਂ", "ਹਾਂਜੀ", "ਠੀਕ ਹੈ", "ਚੰਗਾ", "ਆਹੋ", "ਓਕੇ")
+
+PACK = LanguagePack(
+    code="pa",
+    label="Punjabi",
+    letters="\u0a00-\u0a7f",
+    bare_yes=frozenset({"ਆਹੋ", "ਓਕੇ", "ਚੰਗਾ", "ਜ਼ਰੂਰ", "ਜੀ", "ਠੀਕ", "ਬਿਲਕੁਲ", "ਸਹੀ", "ਹਾਂ", "ਹਾਂਜੀ"}),
+    bare_no=frozenset({"ਨਹੀ", "ਨਹੀਂ", "ਨਾ", "ਨੋ"}),
+    agreement_words=frozenset({"ਓਕੇ", "ਚੰਗਾ", "ਠੀਕ", "ਸਹੀ"}),
+    attention_words=frozenset({"ਦੱਸੋ", "ਨਮਸਤੇ", "ਬੋਲੋ", "ਸੁਣੋ", "ਹਮ", "ਹੂੰ", "ਹੇਲੋ", "ਹੈਲੋ"}),
+    contact_words=frozenset({"ਸੁਣੋ", "ਹੇਲੋ", "ਹੈਲੋ"}),
+    thanks_words=frozenset({"ਥੈਂਕਸ", "ਧੰਨਵਾਦ", "ਮਿਹਰਬਾਨੀ", "ਮੇਹਰਬਾਨੀ", "ਸ਼ੁਕਰੀਆ"}),
+    farewell_words=frozenset({"ਬਾਈ", "ਬਾਏ"}),
+    courtesy_words=frozenset({"ਕਿਰਪਾ", "ਜੀ", "ਪਲੀਜ਼", "ਭਾਜੀ", "ਮੈਡਮ", "ਵੀਰ", "ਸਰ"}),
+    copula_words=frozenset({"ਏ", "ਹਨ", "ਹੈ"}),
+    polite_words=frozenset({"ਜੀ"}),
+    closing_extra_words=frozenset({"ਅੱਛਾ"}),
+    hmm_forms=(r"ਹੂੰ+", r"ਹਮ+"),
+    reaction_phrases=(
+        (r"ਥੈਂਕ\s*ਯੂ", "thanks"),
+        (r"ਰੱਬ\s+ਰਾਖਾ|ਬਾਏ\s*ਬਾਏ|ਰੱਖ(?:ਦਾ|ਦੀ)\s+ਹਾਂ", "bye"),
+        (r"ਸਤਿ?\s+ਸ[਼]?੍ਰੀ\s+ਅਕਾਲ", "namaste"),
+    ),
+    affirm_tokens=_AFFIRM,
+    leading_affirm_tokens=_AFFIRM,
+    no_tokens=("ਨਹੀਂ", "ਨਾ"),
+)
