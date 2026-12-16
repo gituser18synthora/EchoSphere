@@ -383,7 +383,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L23 | APPROVED | `6db76dc5` | Claude, 2026-12-16 |
 | L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
-| L25 | TODO | — | — |
+| L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -8006,3 +8006,48 @@ env/bin/python -m pytest $(grep -rlE --include="test_*.py" "hearing_probe|presen
 **For the owner and the native speakers:** in Tamil and Malayalam one word means both "all right" and "correct" ("சரி", "ശരി"). After a hearing check it is read as "all right", as Hindi "ठीक है" always was.
 
 **Next.** Step L25.
+
+### Step L25: report (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at handover `58d46a75`.
+
+**Files by logical change**
+
+- **Fixed lines and guardrails.** New `shared/orchestration/lang/lines.py` holds the key-first `PHRASES` and `GUARDRAIL_PHRASES` tables. `shared/orchestration/phrases.py` and `shared/guardrails/engine.py` merge them at import. The eight additions are Telugu, Marathi, Gujarati, Punjabi, Kannada, Bengali, Urdu and Odia. All 38 fixed keys and five guardrail keys now cover twelve languages. The existing four languages, `resolve_phrase` and its English fallback are unchanged. In `tests/unit/test_phrases_locales.py` the unknown-locale assertion moved from `mr-IN` to `xx-IN`.
+- **Digit restart.** In `shared/orchestration/lang/{ml,ta,te,mr,gu,pa,kn,bn,ur,or_}.py` the only addition to each pack is the `digits_restart` word or phrase advertised by its readback. The existing workflow handles the reset.
+- **Listening sounds.** `shared/orchestration/naturalness.py` adds the seven pools and two cue options per language for Bengali, Kannada and Odia to `_POOLS` and `_LADDER_CUE_POOLS`. Their text also lives in `lang/lines.py` because six Bengali and Odia strings contain U+0964, which counts toward the existing Indic literal ceiling. No ceiling changed. In `tests/unit/test_naturalness.py`, `test_unsupported_language_gets_no_filler`, `test_unknown_locale_never_borrows_another_language_pool`, `test_unknown_language_has_no_backchannels` and `test_withheld_cases_report_why` now use `as-IN` and the corresponding suppression reason where asserted.
+- **Coverage.** New `tests/unit/test_multilingual_fixed_lines.py` compares the tables with the committed drafts, checks NFC, placeholders, prefix spaces, lookups and fallback, and exercises the Telugu brain with scripted decisions and captured speech frames for all three caller requests, three silence checks and the silence close. The in-memory workflow tests verify held digits before each restart, the localized reply, an empty buffer and a fresh partial. The listening tests cover each pool, each cue and Bengali acknowledgement selection.
+
+**Checks**
+
+```bash
+env/bin/python -m pytest tests/unit/test_multilingual_fixed_lines.py -q --tb=short --show-capture=no
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "canned\(|resolve_phrase" tests/unit | sort) tests/unit/test_core_purity.py tests/unit/test_core_ratchet.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce -m "not timing" -q --tb=line --show-capture=no
+```
+
+- The new file passed all 21 tests. The overlapping phrase selection with core purity, ratchet and the shared-source import check passed all 1,004 tests.
+- For each of `brain`, `assembly`, `reply` and `dialog`, both `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` exited 0. **Zero changed golden rows.**
+- `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` passed all 2,686 tests.
+- `env/bin/python -m pytest tests/unit tests/golden -m "not timing" -q --tb=line --show-capture=no` ran once. 12,895 passed, 4 skipped, 194 timing tests deselected, 0 failed. Pytest reported 1,060 warnings, including an unawaited Pipecat frame-handler coroutine reported under the playback tests. Its cause was not investigated in L25.
+- `env/bin/python -B` comparisons with `git show 58d46a75` verified exact equality to all 304 fixed lines, 40 guardrail replies, 45 listening tokens and six cues, plus the ten restart additions and the five authorized test edits. `git diff --check` and `git diff --cached --exit-code` passed.
+
+**For the owner.** Native-speaker review is pending. The checks cover text and in-memory routing. Odia and Urdu remain text-only until suitable voices are configured. Collections lines in `voice_runtime/call_policy.py`, visit-date prompts and spoken date rendering in `shared/orchestration/visit_datetime.py`, and spoken-digit capture in the new languages remain outside L25. Identity re-asks keep the existing `_adapt_scripted_ask` path. Timing and integration are reserved for the reviewer's approval run. L21 was not started. Nothing staged or committed.
+
+### Step L25: review, round 1 (Claude)
+
+**APPROVED.** Code commit `71bdd324` (local).
+
+**Checked:**
+- **The lines:** the 304 fixed lines, the 40 guardrail replies and the listening pools of three languages equal the three draft files (0 differences by script). All 38 keys and the five guardrail keys have twelve languages, the placeholders of the English line, and NFC text.
+- **The voice-gender adapter:** every new line was run through the Hindi grammar adapter for a male and a female voice (688 runs). It rewrites none of them, the Marathi lines in Devanagari included.
+- **The restart word** is read only while digits are held at a digit question (`digits_restart` in `ask_resolution.py`), as the Hindi words always were.
+- **Mutations:** 10 valid ones on a scratch copy (each merge, one language left out of a merge, the pools, the cues, a restart word dropped and changed, one line changed, one placeholder lost): all caught.
+- **Privacy:** no sentence of the new test file equals a real caller turn (15,330 compared, read-only on DEMO).
+- **Spoken and read back** (the real synthesizer and recognizer, before the step): the guardrail lines of Telugu, Marathi, Gujarati, Punjabi, Kannada and Bengali came back at 0.99. Odia is rejected by the voice, Urdu is not in its list; both stay text only.
+- **The full check:**
+  - the eight golden `--check` runs: exit 0, no changed row;
+  - `tests/unit tests/golden`, not timing: 12,895 passed, 4 skipped;
+  - timing: 194 passed;
+  - `tests/integration`: 1,080 passed, 26 skipped, 11 failed. Ten are on the known list. The eleventh, `test_post_call_memory.py::TestProcessing::test_analysis_persists_structured_memory`, found its row still `processing` (the race with the local job worker seen in Step L24b); its file passed three times out of three alone.
+
+**Next.** Step L21.
