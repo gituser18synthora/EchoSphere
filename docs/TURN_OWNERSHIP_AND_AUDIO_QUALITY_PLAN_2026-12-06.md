@@ -379,6 +379,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L18 | APPROVED | `a8aba4db` | Claude, 2026-12-15 |
 | L19 | APPROVED | `c471122b` | Claude, 2026-12-15 |
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
+| L22 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -2668,6 +2669,106 @@ The candidate adds no turn.
 
 **Run and report.**
 - The new file, `tests/unit/test_answer_word_categories.py`, `tests/unit/test_platform_commands.py`, and every file from `grep -rlE --include="test_*.py" "do_not_call|detect_do_not_call|dnc" tests/unit`.
+- `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
+- The whole of `tests/unit` (both markers).
+
+### Multilingual program (owner instruction, 2026-12-16)
+
+The owner asked for the closing and call-control behaviour of L17 to L21 to hold in every language the platform supports: Hindi, Hinglish, English, Malayalam, Telugu, Tamil, Marathi and Gujarati first, then Punjabi, Kannada, Bengali, Urdu and the rest. An audit on 2026-12-16 found:
+
+- The word rules know Hindi, Hinglish and English. Malayalam and Tamil have packs with no hang-up, do-not-call, contact or farewell words; the other languages have no pack.
+- The decision model reads every language right (measured: `end_call`, `hold` and `question` at 0.96 to 0.99 in seven languages), but the code does not act on it: `end_call` binds only with the bot's `endCall` opt-in, `hold` needs the wait lexicon, and do-not-call has no model path.
+- The first hang-up pattern reads "phone or call, then cut, close or keep" anywhere as a request. A Marathi "do not cut the call" ends the call.
+
+The steps, in order. Each text is written after the review of the one before it.
+
+| Step | What |
+| --- | --- |
+| L22 | The fast hang-up path accepts request forms only. Everything else is left to the turn's decision. |
+| L23 | The decision carries the caller's own call-control request (end the call, wait, stop calling). The runtime acts on it in every language, without the `endCall` opt-in. A model-initiated end stays restricted. |
+| L24 | Listening words, contact checks, thanks and farewells for every supported language. |
+| L25 | The fixed lines (goodbye, do-not-call, hold) in every supported language. |
+| L21 | Redesigned on the decision: a caller who announces a question is invited to ask it; a guess does not end the call. |
+
+### Step L22: text
+
+**Purpose.** The fast hang-up path must fire only on a request to end the call. Today it fires on three words standing together.
+
+**Cause.** The first pattern of `hangup_patterns` in `shared/orchestration/lang/hi.py` accepts a phone or call word followed by any word that starts with kat, kaat, cut, band, khatam or rakh. The guards (`hangup_negation`, `hangup_report`) list Hindi forms one by one, so everything they do not list is a request:
+- a state or a past event: "मेरा फोन बंद था", "technician ka phone band aa raha hai", "कॉल कट हो गई थी", "फोन रखा हुआ है टेबल पर";
+- another language with the same loan words: Marathi "कॉल कट करू नका" (do not cut the call), "कॉल कट झाला" (the call dropped), and Romanized or mixed Malayalam, Tamil, Telugu, Gujarati, Punjabi, Bengali and Kannada ("call cut cheyyalle", "call cut pannadheenga");
+- a complaint about the bot: "बार बार फोन कट कर देते हो".
+
+The negation guard is also too wide the other way. It reads any "nahi" or "na" near the verb as a prohibition:
+- "Nahi, phone cut kar do" (an answer, then a request) is refused;
+- "फोन रखो ना" (a request with a tag) is refused on the Roman side.
+
+The English pattern accepts "hang up", "end the call" and "cut the call" anywhere: "why did you hang up", "he will cut the call", "I didn't hang up".
+
+**Measured** (prototype outside the repository, phrases made up for the study):
+
+| Set | Today | Candidate |
+| --- | ---: | ---: |
+| 116 requests (Hindi, Hinglish, English) | 106 | 116 |
+| 130 sentences that are not a request (prohibitions, past events, states, third parties, conditions, other uses of the verbs, eight other languages) | 58 right | 130 right |
+| Caller turns on DEMO and production since 2026-10-01, read-only (16,486) | 80 accepted | 77 accepted |
+
+On the real turns the candidate:
+- drops two turns that are wrong today (a Marathi statement that a call had dropped, and a Hindi complaint that the bot keeps cutting the call);
+- adds three requests that are missed today (two "disconnect" imperatives in Devanagari, and an answer "no" followed by a request);
+- drops four real requests in forms outside the rule (a misheard object word, a Marathi first-person form, two long rude sentences). They go to the turn's decision, which Step L23 makes binding;
+- keeps all fifteen voicemail announcements ("… you may hang up").
+
+**The rule.** `detect_hangup` is true only for a request form. Anything else with these words is ordinary speech for the turn. A sentence the rule is not sure of is left out: the decision reads it with the conversation, and L23 acts on that.
+
+**Request forms, Hindi and Hinglish** (Roman and Devanagari; text is NFC after L18):
+
+| Form | Examples | Needs the object (phone, call)? |
+| --- | --- | --- |
+| Imperative of cut | "फोन काटो", "कॉल काट दीजिए", "call cut karo", "कॉल को कट कर दो" | No, when it is the whole reply ("कट करो भाई", "cut kar do", "और कट कर दो अब"). Yes inside a longer sentence. |
+| Imperative of keep | "फोन रख दो", "phone rakhiye", "फोन नीचे रख दीजिए" | Always |
+| Imperative of close | "कॉल बंद करो", "phone band kar do", "कॉल खत्म करो", "call disconnect kar do" | Yes, except "disconnect karo" as the whole reply, and "bas … band karo" |
+| The verb first | "काट दो फोन", "rakh do phone" | Yes |
+| The bare verb or no verb form, as the whole reply | "चल फोन रख", "phone kaat yaar", "call cut", "call disconnect" | Yes |
+| The caller's own act, present | "फोन रख रहा हूँ", "काट रही हूँ", "main call cut kar raha hoon", "फोन रख देता हूँ", "ठीक है, रखता हूँ" (as today, at the end of the turn), "फोन कट करूँ?", "cut karu" | Cut: no. Keep: yes, except the turn-end form kept from today. |
+| Leave to go | "आप फोन रख सकते हैं", "tum phone kaat sakti ho" | Yes |
+
+A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum, aap). Lead-in words (haan, ji, accha, theek hai, chalo, bas, are, aur) and closing words (ab, na, please, ji, bhai, yaar, sir) may surround a whole-reply form.
+
+**Not a request:**
+- **A prohibition attached to the verb:** "mat" or "na" before the verb ("फोन मत काटो", "na kaatein"); "mat" or "nahi" after the verb or before its "kar" ("काटना मत", "cut mat karo", "कट नहीं करना"); "na" before the light verb ("cut na karo"); object, "nahi", verb ("फोन नहीं काटो").
+- **Not a prohibition:** "nahi" before the object or at the start, with or without a comma ("नहीं, फोन काट दो", "nahi chahiye, phone kat kar do"), and "na" as a tag after the complete verb ("रखो ना", "काट दो ना").
+- **An auxiliary or a condition after the verb:** "… काट देना चाहिए था", "… कर दो तो".
+- **Someone else's words or a condition in the same sentence:** "उसने बोला फोन रखो", "agar aap phone kaat do". Keep the four report patterns of today.
+- **Everything that has no request form,** by construction: "band tha", "kat gaya", "band aa raha hai", "kat karne lagti ho", "rakha hua hai", "rakh ke …", and any other language's verb after "call cut".
+- **Other objects:** "account se kaat do", "connection band kar do", "number band kar dijiye", "speaker pe rakhiye", "theek hai rakh do" (keep the booking). "line" is not an object here: for a telecom caller "line band kar do" asks to close the service.
+
+**Request forms, English:**
+- an imperative at the start of a sentence, after lead-in words only (ok, okay, alright, yes, no, so, now, then, just, please, thanks, thank you, bye): "please hang up", "okay thanks, cut the call", "drop the call", "disconnect";
+- with a subject that makes it a request: "can you hang up", "you can hang up", "let me hang up", "I'll end the call", "I want to end the call";
+- leave to go, anywhere in the sentence: "… when you have finished recording you may hang up" (the voicemail announcements end the call today and must keep doing so);
+- the caller's own act: "I'm hanging up", "I am ending the call".
+- **Not a request:** "don't hang up", "why did you hang up", "did you cut the call", "he will cut the call", "the technician told me to hang up", "I didn't hang up", "if you hang up", "before you hang up", "should I hang up or wait".
+
+**Do.**
+1. **`shared/orchestration/lang/hi.py`:** rebuild `hangup_patterns` and `hangup_negation` from named pieces, the way `_DNC_*` is built, and add the reported-speech line to `hangup_report`. Use the word guards the file already uses (`_W`). One comment with an example per pattern.
+2. **`shared/orchestration/lang/en.py`:** rebuild `hangup_patterns` and add `hangup_negation`.
+3. **`shared/orchestration/router.py`:** `detect_hangup` keeps its shape (negation wins, then report, then any pattern). Change it only if a form above cannot be expressed in a pack.
+4. **Tests,** in a new file `tests/unit/test_hangup_request_forms.py`, with phrases of your own beside the ones above:
+   - each request form, in Roman and in Devanagari;
+   - each "not a request" group, including other languages in native script, Romanized and mixed (Marathi, Malayalam, Tamil, Telugu, Gujarati, Punjabi, Bengali, Kannada);
+   - the pairs that differ by one word: "फोन रखो ना" / "फोन ना रखो"; "नहीं, फोन काट दो" / "फोन नहीं काटना"; "कॉल कट कर दो" / "कॉल कट कर दो तो"; "you may hang up" / "why did you hang up";
+   - **through the brain:** a statement of the "phone was switched off" kind during a call reaches normal handling (no close, no `call_control`); a Marathi "do not cut the call" does too; a request closes as today.
+5. **Existing tests and goldens.**
+   - One frozen row changes and is right: "rakh do phone" in the router corpus becomes a hang-up. Re-record that row and say so in the report.
+   - `tests/unit/test_transcript_text.py` pins that the single-letter spelling U+095E is not matched before normalization. Keep that: write the object with the combining nukta only.
+   - `tests/unit/test_turn_router.py` and `tests/unit/test_brain_turn_taking.py` pin "cut karu" as a request. Keep it (the whole-reply own-act form).
+   - If any other test or golden changes, set the row to BLOCKED and name it.
+
+**Not in this step:** other languages' own request forms, the model path (L23), "bye" as a request.
+
+**Run and report.**
+- The new file, and every file from `grep -rlE --include="test_*.py" "detect_hangup|hangup|hang_up|hang-up" tests/unit`, with `tests/unit/test_answer_word_categories.py` and `tests/unit/test_platform_commands.py`.
 - `tests/golden` with pytest and the eight `--check` runs, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`.
 - The whole of `tests/unit` (both markers).
 
