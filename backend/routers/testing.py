@@ -509,9 +509,20 @@ def _testing_system_prompt(
         provider=provider_code,
         model=model,
         api_key_reference=settings.llm_api_key_reference,
-        extra=(vbs.llm_settings or {}) if vbs else {},
+        extra=_chat_llm_extra(bot.id, (vbs.llm_settings or {}) if vbs else {}),
     ))
     return rendered, llm
+
+
+def _chat_llm_extra(bot_id: str, llm_settings: dict) -> dict:
+    """Provider options for a chat reply: the bot's LLM settings plus the
+    reply options a call uses (reply_reasoning_effort, service tier, prompt
+    cache key). Without the effort a reasoning model such as gpt-6-luna runs
+    at its default effort and can spend the whole reply budget reasoning,
+    returning no text (seen on WhatsApp chat, 2026-12-16)."""
+    from shared.bot_config import _reply_request_options
+
+    return {**llm_settings, **_reply_request_options(bot_id, llm_settings)}
 
 
 _LANGUAGE_TAG_RE = re.compile(r"^\s*<\|(?:HINDI|ENGLISH)(?:\s*\([^|]+\))?\|>\s*", re.I)
@@ -695,7 +706,7 @@ async def run_chat_turn(
         register_session_engine,
         release_session_engine,
     )
-    from backend.core.written_phrases import chat_phrase
+    from backend.core.written_phrases import chat_phrase, writes_in_latin
     from shared.orchestration.phrases import canned
     from shared.orchestration.router import RouteDecision, RouteKind
     from shared.orchestration.workflow_engine import get_workflow_engine
@@ -706,7 +717,7 @@ async def run_chat_turn(
     def phrase(key: str, locale: str | None) -> str:
         # A text chat gets the chat wording of a call-worded fallback.
         if profile.written_replies:
-            return chat_phrase(key, locale)
+            return chat_phrase(key, locale, latin=writes_in_latin(body.message))
         return canned(key, locale)
 
     supported = [item.language_code for item in bot.languages]

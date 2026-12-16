@@ -7,6 +7,7 @@ touches is removed in teardown.
 """
 
 import asyncio
+import json
 import os
 import time
 import uuid
@@ -458,3 +459,42 @@ def test_do_not_contact_runs_the_real_turn_and_ends_the_chat(wa_bot, sent):
     finally:
         session.close()
     assert row is not None and row.channel == "whatsapp"
+
+
+def test_a_refused_sensitive_message_is_kept_with_digits_withheld(wa_bot, sent, monkeypatch):
+    """A safety turn stores the person's message without the OTP, in the
+    transcript and in the history a later reply is written from."""
+    from backend.whatsapp import chat
+
+    calls: list[dict] = []
+
+    async def safety_turn(db, bot, config, message, state):
+        calls.append({"history": list(state.get("history") or [])})
+        route = "safety" if "OTP" in message.text else "chat"
+        return {"reply": f"reply to {route}", "route": route, "language": "en-IN"}
+
+    monkeypatch.setattr(chat, "_bot_turn", safety_turn)
+    sender = _sender(40)
+    _run(chat.handle_message(wa_bot["channel_id"], _message(sender, "my OTP is 482913")))
+    _run(chat.handle_message(wa_bot["channel_id"], _message(sender, "the washer leaks")))
+    state = _state(wa_bot["channel_id"], sender)
+    doc = _transcript(state["conversation_id"])
+    assert doc["turns"][0]["text"] == "my OTP is [withheld]"
+    assert "482913" not in json.dumps(doc["turns"]) and "482913" not in json.dumps(state)
+    assert calls[1]["history"][0] == {"role": "user", "content": "my OTP is [withheld]"}
+    # An ordinary message is stored as written.
+    assert doc["turns"][2]["text"] == "the washer leaks"
+
+
+def test_a_workflow_handover_marks_the_chat_escalated(wa_bot, sent, monkeypatch):
+    from backend.whatsapp import chat
+
+    async def handover_turn(db, bot, config, message, state):
+        return {"reply": "noted", "route": "workflow", "language": "en-IN",
+                "workflow": {"status": "handoff"}}
+
+    monkeypatch.setattr(chat, "_bot_turn", handover_turn)
+    sender = _sender(41)
+    _run(chat.handle_message(wa_bot["channel_id"], _message(sender, "yes")))
+    row = _conversation(_state(wa_bot["channel_id"], sender)["conversation_id"])
+    assert row.contained is False and row.escalation_reason == "human_handoff"
