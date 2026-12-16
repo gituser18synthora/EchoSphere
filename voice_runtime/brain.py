@@ -7709,11 +7709,11 @@ class ConversationBrain(FrameProcessor):
             if (
                 not workflow_owns_turn and not completed_followup
                 and not self._transfer_requested and signal != "hold"
+                and not understanding_result.caller_request_accepted
             ):
-                # Opt-in close (goal_policy.endCall). A workflow that owns the
-                # turn keeps its own terminal nodes as the only close, and a
-                # hold ("ek minute rukiye") is answered by the hold branch
-                # below — never followed by a hang-up.
+                # The bot's opt-in close (goal_policy.endCall) defers to the
+                # workflow's terminal nodes, a hold and the caller's own
+                # request, including the do-not-call disposition.
                 goal_close = self._goal_session.end_call_reason(orchestrated)
             if goal_close:
                 # The goodbye turn runs no tool and no knowledge retrieval.

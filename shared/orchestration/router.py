@@ -134,12 +134,17 @@ _HANGUP_PATTERNS: list[re.Pattern] = _lang.compile_any("hangup_patterns")
 _HANGUP_REPORT = _lang.compile_alternation("hangup_report")
 
 
+def hangup_negated(text: str) -> bool:
+    """A request not to hang up, independent of the fast path's report guard."""
+    return bool(_HANGUP_NEGATION is not None and _HANGUP_NEGATION.search((text or "").strip()))
+
+
 def detect_hangup(text: str) -> bool:
     """Deterministic multilingual hang-up intent."""
     stripped = (text or "").strip()
     if not stripped:
         return False
-    if _HANGUP_NEGATION is not None and _HANGUP_NEGATION.search(stripped):
+    if hangup_negated(stripped):
         return False
     if _HANGUP_REPORT is not None and _HANGUP_REPORT.search(stripped):
         # The caller is describing a hang-up, not asking for one.
@@ -167,6 +172,15 @@ def _weak_do_not_call(stripped: str) -> bool:
         _DNC_WEAK_SUPPORT is not None and _DNC_WEAK_SUPPORT.search(stripped))
 
 
+def not_now_call_request(text: str) -> bool:
+    """A time restriction without a request to stop calling permanently."""
+    stripped = (text or "").strip()
+    return bool(
+        _DNC_NOT_NOW is not None and _DNC_NOT_NOW.search(stripped)
+        and not (_DNC_PERMANENT is not None and _DNC_PERMANENT.search(stripped))
+    )
+
+
 def detect_do_not_call(text: str) -> bool:
     """Deterministic 'never call me again' consent revocation."""
     stripped = (text or "").strip()
@@ -174,14 +188,7 @@ def detect_do_not_call(text: str) -> bool:
         any(p.search(stripped) for p in _DNC_PATTERNS) or _weak_do_not_call(stripped)
     ):
         return False
-    if (
-        _DNC_NOT_NOW is not None and _DNC_NOT_NOW.search(stripped)
-        and not (_DNC_PERMANENT is not None and _DNC_PERMANENT.search(stripped))
-    ):
-        # "Don't call me now, call in the evening": a request for another
-        # time. Only "never / again" makes it a revocation.
-        return False
-    return True
+    return not not_now_call_request(stripped)
 
 
 _EMERGENCY = _lang.compile_alternation("emergency")

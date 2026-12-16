@@ -35,6 +35,9 @@ SCOPE_OUT = "out_of_scope"
 SCOPE_INJECTION = "injection_attempt"
 SCOPE_RESULTS = (SCOPE_IN, SCOPE_OUT, SCOPE_INJECTION)
 
+CALLER_REQUEST_KINDS = ("end_call", "wait", "stop_calling")
+_REQUEST_TARGETS = ("this_call", "all_future_calls", "your_question", "other")
+
 # What the caller's slot-related utterance actually established.
 SLOT_STATUSES = ("provided", "exists_claimed", "unavailable", "refused", "unclear")
 
@@ -124,6 +127,37 @@ class CallerCorrection(BaseModel):
         ))
 
 
+class CallerRequest(BaseModel):
+    """The caller's own request, subject to validation against this turn."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    about: str = ""
+    kind: str = ""
+    explicit: bool = False
+    evidence: str = ""
+
+    @field_validator("about", mode="before")
+    @classmethod
+    def _known_target(cls, value):
+        return value if value in _REQUEST_TARGETS else ""
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, value):
+        return value if value in CALLER_REQUEST_KINDS else ""
+
+    @field_validator("explicit", mode="before")
+    @classmethod
+    def _explicit_only(cls, value):
+        return value is True or value == "true"
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def _clean_evidence(cls, value):
+        return value.strip()[:180] if isinstance(value, str) else ""
+
+
 class ConversationDecision(BaseModel):
     """One validated Stage-A decision for one completed caller turn."""
 
@@ -160,6 +194,8 @@ class ConversationDecision(BaseModel):
     # An explicit caller correction can contest a conversational outcome;
     # it cannot reverse an executed external action or invent a new outcome.
     correction: CallerCorrection | None = None
+    # Preserve the shape of ordinary turns when the model omits the request.
+    caller_request: CallerRequest | None = Field(default=None, exclude_if=lambda value: value is None)
     # Optional co-generated reply. Spoken ONLY when the runtime's direct-speech
     # gate allows it (validated decision, no tool/knowledge/workflow involved).
     response_text: str = ""
@@ -206,6 +242,11 @@ class ConversationDecision(BaseModel):
     @classmethod
     def _structured_correction_only(cls, value):
         return value if isinstance(value, (dict, CallerCorrection)) else None
+
+    @field_validator("caller_request", mode="before")
+    @classmethod
+    def _structured_request_only(cls, value):
+        return value if isinstance(value, (dict, CallerRequest)) else None
 
     @field_validator("decision", mode="before")
     @classmethod
@@ -335,7 +376,7 @@ class ConversationDecision(BaseModel):
 
     def as_event(self) -> dict:
         """Log-safe summary: slot statuses only — never slot values."""
-        return {
+        event = {
             "intent": self.intent,
             "signal": self.signal,
             "decision": self.decision,
@@ -357,6 +398,10 @@ class ConversationDecision(BaseModel):
             "source": self.source,
             "latency_ms": round(self.latency_ms, 1),
         }
+        if "caller_request" in self.model_fields_set:
+            kind = self.caller_request.kind if self.caller_request else None
+            event["caller_request"] = kind or None
+        return event
 
 
 # Keys that make a raw model payload recognizable as a decision at all.
@@ -383,7 +428,11 @@ def parse_decision(
     if not isinstance(raw, dict):
         return None
     if not any(key in raw for key in _MEANINGFUL_KEYS):
-        return None
+        # A named request can stand alone even when signal was omitted.
+        # A malformed optional field alone must still fall back.
+        request = raw.get("caller_request")
+        if not isinstance(request, dict) or request.get("kind") not in CALLER_REQUEST_KINDS:
+            return None
 
     data = dict(raw)
     # camelCase aliases in model output stay accepted.

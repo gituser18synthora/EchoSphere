@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from shared.guardrails import GuardrailEngine, guardrail_reply
+from shared.orchestration.caller_request import read_caller_request
 from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
 from shared.orchestration.deterministic_answers import ASK_KIND_HUB, DeterministicAnswer
 from shared.orchestration.goal_engine import GoalEngine
@@ -37,10 +38,9 @@ _ENTRY_WORKFLOW_REASONS = (
     "affirm_entry_workflow", "llm_affirm_entry_workflow", "llm_intent_workflow",
 )
 _HISTORY_MAX_TURNS = 20
-# Hold / wait handling (see shared.orchestration.hold_intent and
-# ``_acknowledge_hold``).  A model 'hold' label is honoured with wait wording
-# at this confidence; without any wording only for a tenant that opted in,
-# and then at the higher one.
+# Without an accepted caller request, a model 'hold' label needs wait
+# wording at the lower floor, or tenant opt-in at the higher floor.
+# See shared.orchestration.hold_intent and ``_acknowledge_hold``.
 _HOLD_LABEL_MIN_CONFIDENCE = 0.6
 _HOLD_TRUST_MIN_CONFIDENCE = 0.9
 
@@ -76,6 +76,7 @@ class UnderstandingResult:
     fast_path: str | None
     context_clarification_reply: bool | None
     handled: bool
+    caller_request_accepted: bool = False
 
 
 class PendingAskView(Protocol):
@@ -203,9 +204,17 @@ class TurnUnderstanding:
         decision, classification, orchestrated, fast_path = await self._understand(
             turn, ports, collaborators, decision, trace,
         )
-        decision, classification, signal = self._reconcile_signal(
+        decision, classification, signal, accepted = self._reconcile_signal(
             turn, ports, collaborators, decision, classification, orchestrated, trace,
         )
+        if accepted:
+            # A request to control this call cannot answer a pending question.
+            ports.add_event("turn_understanding", **trace.as_event())
+            return UnderstandingResult(
+                decision=decision, classification=classification, orchestrated=orchestrated,
+                signal=signal, fast_path=fast_path, context_clarification_reply=False,
+                handled=False, caller_request_accepted=True,
+            )
         decision, classification, orchestrated, signal, context_clarification_reply = self._resolve_clarification(
             turn, ports, collaborators, decision, classification, orchestrated, signal, trace,
         )
@@ -516,47 +525,44 @@ class TurnUnderstanding:
         collaborators: UnderstandingCollaborators, decision: RouteDecision,
         classification: IntentClassification | None, orchestrated: ConversationDecision | None,
         trace: _UnderstandingTrace,
-    ) -> tuple[RouteDecision, IntentClassification | None, str | None]:
+    ) -> tuple[RouteDecision, IntentClassification | None, str | None, bool]:
         text = turn.text
-        if orchestrated is not None:
-            # The validated decision is the single source of meaning for the
-            # turn — the regex bank must not resurrect a signal the decision
-            # layer did not issue (e.g. payment words inside an off-goal or
-            # injection utterance).
-            signal = classification.signal if classification is not None else None
-        else:
-            signal = (
-                (classification.signal if classification is not None else None)
-                or decision.signal
-                or classify_user_signal(text)
-                or ports.hmm_affirm(text)
-            )
+        signal = classification.signal if classification is not None else None
+        # Never resurrect a signal the validated decision withheld.
+        if orchestrated is None:
+            upstream = signal or decision.signal
+            signal = upstream or classify_user_signal(text) or ports.hmm_affirm(text)
             trace.add(
-                "regex_signal_fallback", bool(signal) and not (
-                    (classification.signal if classification is not None else None) or decision.signal
-                ), "regex_or_hmm", "upstream_label" if (
-                    (classification.signal if classification is not None else None) or decision.signal
-                ) else "wording_signal" if signal else "no_signal",
+                "regex_signal_fallback", bool(signal) and not upstream, "regex_or_hmm",
+                "upstream_label" if upstream else "wording_signal" if signal else "no_signal",
             )
+
+        kind, accepted, reason = read_caller_request(orchestrated, text)
+        if kind:
+            ports.add_event(
+                "caller_request", request=kind, accepted=accepted, reason=reason, signal=orchestrated.signal,
+            )
+            # Same decision stage. The event carries the specific guard result.
+            trace.add("decision_engine", accepted, "caller_request", "decision" if accepted else "unchanged")
+        if accepted and decision.kind not in (RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY):
+            if kind == "wait":
+                signal = "hold"
+                ports.add_event("hold_label_corroborated", source="decision", evidence="caller_request")
+            else:
+                before = decision
+                decision = RouteDecision(
+                    kind=RouteKind.CALL_CONTROL, confidence=orchestrated.confidence,
+                    action="hangup" if kind == "end_call" else "do_not_call",
+                    reason=f"caller_request_{kind}",
+                )
+                trace.route_change(before, decision, "decision_engine")
+            # Like a fast-path control, this turn runs no classified intent tool.
+            return replace(decision, signal=signal), None, signal, True
         if signal == "hold" and classify_user_signal(text) != "hold":
-            # A model 'hold' is not acted on by itself. Honouring a wrong one
-            # makes the bot acknowledge and then WAIT in silence: on live
-            # MDND calls "Koi nahi hai sir" (an answer to "whom did you hand
-            # the order to?") and "haan bataiye kya bol rahe ho sir" (spoken
-            # right after the first hold acknowledgement — a hold loop) were
-            # both labelled hold. The command lexicon (ruko / hold on / line
-            # par raho / kat mat karo …) is the first corroboration.
-            #
-            # It is not the only one: callers mostly ask for TIME or say what
-            # they are doing ("जी, मुझे थोड़ा टाइम दीजिए, मैं देख रहा हूँ।",
-            # "can you just give me some time so that I can check the VID?",
-            # "Please stay on the line." — DEMO cv_274f233cec5a,
-            # cv_1f3a067e03ab: labelled hold at 0.98-0.99, dropped here, sent
-            # to the workflow as an unmatched answer, two "sorry, I did not
-            # understand" and then the ask's fallback edge). Such wording
-            # corroborates the label too, unless the same turn says the wait
-            # is refused, already over, or carries the answer
-            # (shared.orchestration.hold_intent).
+            # A false hold can silence the bot or loop on an acknowledgement.
+            # Beyond commands, requests for time and descriptions of looking
+            # something up also corroborate a label (cv_274f233cec5a,
+            # cv_1f3a067e03ab), unless the wait was refused, ended or answered.
             source = "decision" if orchestrated is not None else "classifier"
             confidence = getattr(
                 orchestrated if orchestrated is not None else classification,
@@ -606,17 +612,9 @@ class TurnUnderstanding:
             and getattr(classification, "source", "regex") in ("regex", "none")
         ):
             trace.add("hold_reconciliation", False, "hold_wording", "no_uncorroborated_hold")
-            # No model read this turn (the decision call failed, or the
-            # classifier ran out of its budget and fell back to regex), so
-            # there is no label to corroborate. Wording that asks the BOT for
-            # time or to stay on the line still means what it says (LOCAL
-            # voice run 2026-11-26: "जी मुझे थोड़ा टाइम दीजिए मैं देख रहा हूँ" at a
-            # Terminal ID ask, classifier timeout at 2.0 s → "sorry, I did
-            # not understand"). Bots with a domain policy keep their own
-            # reading: on a collections call "thoda time dijiye" asks for
-            # more time to pay. The regex 'question' shape does not stand in
-            # the way ("can you give me some time so that I can check?");
-            # a question ABOUT time ("kitna time lagega?") is no request.
+            # No model read the turn. A direct request for time can look like
+            # a question (LOCAL 2026-11-26, Terminal ID timeout). Domain policies
+            # keep their own reading, e.g. a request for more time to pay.
             explicit = explicit_wait_request(text)
             if explicit is not None:
                 ports.add_event(
@@ -631,7 +629,7 @@ class TurnUnderstanding:
         # Opening fallback must see the semantic understanding, even when
         # classification found no configured business intent to upgrade.
         decision = replace(decision, signal=signal)
-        return decision, classification, signal
+        return decision, classification, signal, accepted
 
     def _resolve_clarification(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,
