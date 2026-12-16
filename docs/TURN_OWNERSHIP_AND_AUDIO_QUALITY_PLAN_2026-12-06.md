@@ -3285,7 +3285,7 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
    - an accepted `wait` or an accepted floor, whatever `next_action` says: the close reopens (`closing_reopened`) and the turn goes on as a normal turn with the decision already taken, where Step L23 makes it a hold and item 4 makes it the invitation;
    - an accepted `end_call`: the close is kept (`closing_retained`, `by="caller_request"`);
    - otherwise as today, with one change for a close of kind `hangup`: `next_action=end_call` keeps the close only at a confidence of 0.6 or more. Below it the close reopens and the bot says `closing_check`; the next turn is read like any turn after a reopened close. Closes of kind `decision` and `do_not_call` keep their restricted reply as it is.
-6. **Two new lines** in all twelve languages (the reviewer's draft for ten of them; they need a native speaker's check). The English lines go into `shared/orchestration/phrases.py`; the other eleven go into `shared/orchestration/lang/lines.py` (Step L25), because the ceiling of Indic literals in `phrases.py` is not raised:
+6. **Two new lines** in all twelve languages (the reviewer's draft for ten of them; they need a native speaker's check). The English lines go into `shared/orchestration/phrases.py`; the other eleven go into `shared/orchestration/lang/lines.py` (Step L25), because the ceiling of Indic literals in `phrases.py` is not raised. `tests/unit/test_multilingual_fixed_lines.py::test_fixed_lines_cover_every_language_and_match_the_draft` (Step L25) pins 38 keys and the draft's key set: change it to 40 keys, the draft's keys plus exactly these two, and say so in the report. The lines:
 
    | Language | `invite_speak` | `closing_check` |
    | --- | --- | --- |
