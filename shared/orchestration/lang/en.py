@@ -48,6 +48,13 @@ PACK = LanguagePack(
     courtesy_words=frozenset({"sir", "madam", "mam", "maam", "ma'am", "miss", "mister", "please", "plz", "pls", "dear"}),
     filler_words=frozenset({"it", "that", "thats", "so", "well", "indeed"}),
     attention_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey", "hmm", "hm", "hmmm", "mm", "mhm"}),
+    hello_words=frozenset({"hello", "helo", "hallo", "hi", "hey"}),
+    presence_words=frozenset({
+        "hear", "hearing", "can", "you", "i", "me", "am", "able", "to", "here", "there", "on",
+        "line", "speak", "speaking", "listening", "not", "cannot", "now", "your", "voice", "clearly",
+        "clear", "audible",
+        "ok", "okay", "okey", "okk",
+    }),
     contact_words=frozenset({"hello", "helo", "hallo", "hullo", "hi", "hey"}),
     directed_stop_words=frozenset({"stop", "wait"}),
     directed_stop_companions=frozenset({"a", "just", "minute", "moment", "second", "sec"}),

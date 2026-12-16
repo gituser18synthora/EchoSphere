@@ -105,9 +105,13 @@ from shared.orchestration.deterministic_answers import (
     DeterministicAnswer,
     acknowledgement_only,
     attention_only as _attention_only_reply,
+    closing_acknowledgement_words,
     closing_reaction,
     contact_check_only as _contact_check_only_reply,
     directed_stop_only as _directed_stop_only_reply,
+    hello_only,
+    pickup_salutation_only,
+    presence_reply_only,
     reaction_only as _reaction_only_reply,
     resolve_plain_yes_no,
     resolve_reaction,
@@ -5779,16 +5783,8 @@ class ConversationBrain(FrameProcessor):
 
     @staticmethod
     def _attention_only_turn(text: str) -> bool:
-        """A contact check contains no answer to a business question (the
-        vocabulary every workflow has always had)."""
-        # Include Indic combining marks by tokenizing punctuation/space instead.
-        words = [w for w in re.split(r"[\s.,!?।…:;]+", (text or "").casefold()) if w]
-        vocabulary = {
-            "hello", "helo", "hallo", "hi", "hey", "हेलो", "हैलो", "हलो",
-            "ji", "jee", "जी", "sir", "ma'am", "madam", "mam", "सर", "मैडम",
-        }
-        attention = {"hello", "helo", "hallo", "hi", "hey", "हेलो", "हैलो", "हलो"}
-        return bool(words and len(words) <= 6 and set(words) <= vocabulary and set(words) & attention)
+        """A contact check carries no answer to a business question."""
+        return hello_only(text)
 
     def _attention_reaction(self, text: str) -> bool:
         """The same for a question that declares answer options: there the
@@ -5850,26 +5846,10 @@ class ConversationBrain(FrameProcessor):
         return None
 
     def _closing_acknowledgement(self, text: str) -> bool:
-        """Bounded, content-free farewell reactions must not reopen a flow.
-
-        A flow that declares ``closingFollowups`` gets the whole category,
-        not a word list: acknowledgements, thanks, goodbyes, returned
-        greetings, contact checks and hums in every script and spelling
-        (``deterministic_answers.closing_reaction``). Every other flow keeps
-        the vocabulary it has always had.
-        """
+        """A flow with closingFollowups also accepts wider farewell reactions."""
         if self._closing_followup_limit is not None:
             return is_filler_only(text) or closing_reaction(text)
-        if self._attention_only_turn(text) or is_filler_only(text):
-            return True
-        words = [w for w in re.split(r"[\s.,!?।…:;]+", (text or "").casefold()) if w]
-        vocabulary = {
-            "yes", "yeah", "yep", "haan", "han", "ha", "हाँ", "हां", "ji", "jee", "जी",
-            "ok", "okay", "theek", "thik", "ठीक", "hai", "है", "thanks", "thank", "you",
-            "thankyou", "dhanyavaad", "dhanyawad", "धन्यवाद", "shukriya", "शुक्रिया",
-            "bye", "goodbye", "sir", "madam", "mam", "सर", "मैडम", "hmm", "hm", "हम्म",
-        }
-        return bool(words and len(words) <= 6 and set(words) <= vocabulary)
+        return hello_only(text) or is_filler_only(text) or closing_acknowledgement_words(text)
 
     async def _retain_completed_close(
         self, text: str, audio_started_at: float | None,
@@ -6473,25 +6453,7 @@ class ConversationBrain(FrameProcessor):
     @staticmethod
     def _presence_check_only(text: str) -> bool:
         """Strictly content-free replies to 'can you hear me/are you there?'."""
-        if is_bare_hmm(text):
-            return True
-        words = [w for w in re.split(r"[\s.,!?।…:;]+", (text or "").casefold()) if w]
-        vocabulary = {
-            "yes", "yeah", "yep", "haan", "han", "haa", "ha", "हाँ", "हां", "हा",
-            "ji", "jee", "जी", "no", "nope", "nahi", "nahin", "नहीं", "नही",
-            "hello", "helo", "hallo", "hi", "हेलो", "हैलो", "हलो", "sir", "madam",
-            "mam", "सर", "मैडम", "ok", "okay", "theek", "thik", "ठीक", "hai", "है",
-            "sunai", "sunayi", "sun", "raha", "rahi", "rahe", "de", "deta", "deti",
-            "aawaz", "awaz", "awaaz", "aa", "aata", "aati", "hear", "hearing",
-            "can", "you", "i", "me", "am", "able", "to", "here", "there", "on", "line",
-            "speak", "speaking", "listening", "sunta", "sunti", "pa", "sakta", "sakti",
-            "hoon", "hun", "hain", "hu", "boliye", "bolie", "bol", "bolo", "please",
-            "सुन", "सुनाई", "दे", "रहा", "रही", "रहे", "हैं", "हूँ", "हूं", "आवाज़",
-            "आवाज", "आ", "बोलिए", "बोलिये", "सकता", "सकती", "न", "not", "cannot",
-            "now", "ab", "abhi", "mujhe", "aapki", "aap", "main", "your", "voice",
-            "bilkul", "clearly", "clear", "audible", "आपकी", "आप", "मुझे", "अब", "अभी",
-        }
-        return bool(words and len(words) <= 12 and set(words) <= vocabulary)
+        return presence_reply_only(text)
 
     async def _answer_hearing_probe(self, text: str, audio_started_at: float | None) -> None:
         probe, self._hearing_probe_pending = self._hearing_probe_pending, None
@@ -7306,12 +7268,8 @@ class ConversationBrain(FrameProcessor):
 
     @staticmethod
     def _pickup_hello_only(text: str) -> bool:
-        """A pickup salutation only; never an affirmation or business answer."""
-        words = [word for word in re.split(r"[\s.,!?？।॥…:;]+", (text or "").casefold()) if word]
-        salutations = {"hello", "helo", "hallo", "hi", "हेलो", "हैलो", "हलो", "नमस्ते", "नमस्कार"}
-        courtesy = {"ji", "jee", "sir", "madam", "mam", "जी", "सर", "मैडम"}
-        return bool(words and len(words) <= 4 and set(words) <= salutations | courtesy
-                    and any(word in salutations for word in words))
+        """A pickup salutation only, never an affirmation or business answer."""
+        return pickup_salutation_only(text)
 
     def _pickup_hello_pending(self, text: str) -> bool:
         if not (

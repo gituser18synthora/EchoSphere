@@ -12,6 +12,13 @@ PACK = LanguagePack(
     attention_words=frozenset({
         "ஆஹா", "கேளுங்க", "சொல்லு", "சொல்லுங்க", "சொல்லுங்கள்", "ம்", "ம்ம்", "வணக்கம்", "ஹலோ",
     }),
+    hello_words=frozenset({"ஹலோ", "ஹெலோ"}),
+    greeting_words=frozenset({"வணக்கம்"}),
+    presence_words=frozenset({
+        "இப்போ", "இருக்கேன்", "உங்க", "உங்கள்", "எனக்கு", "குரல்", "கேக்குது", "கேட்கிறது",
+        "கேட்குது", "நல்லா", "லைன்ல",
+        "ஓகே", "சரி", "சரிங்க",
+    }),
     contact_words=frozenset({"கேளுங்க", "ஹலோ"}),
     thanks_words=frozenset({"தேங்க்யூ", "தேங்க்ஸ்", "நன்றி"}),
     farewell_words=frozenset({"டாட்டா", "பை", "வரேன்", "வைக்கிறேன்"}),

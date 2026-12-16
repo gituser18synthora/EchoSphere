@@ -47,6 +47,9 @@ class LanguagePack:
     # caller may cut the bot's speech with one such word. "boliye", a hum or
     # a returned greeting never does (they invite the bot to go on).
     contact_words: frozenset[str] = frozenset()
+    hello_words: frozenset[str] = frozenset()       # hello spellings for a contact check or pickup
+    greeting_words: frozenset[str] = frozenset()    # other salutations at pickup
+    presence_words: frozenset[str] = frozenset()    # words of a reply to a hearing check
     thanks_words: frozenset[str] = frozenset()      # thank you / dhanyavaad / welcome
     farewell_words: frozenset[str] = frozenset()    # bye / tata / alvida
     intensifier_words: frozenset[str] = frozenset()  # "bilkul": strengthens a yes OR a no

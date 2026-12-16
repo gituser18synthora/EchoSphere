@@ -283,6 +283,16 @@ PACK = LanguagePack(
         "kahiye", "kahie", "kaho", "कहिए", "कहिये", "कहो",
         "hmm", "hm", "hmmm", "hmmmm", "mm", "mhm", "हम्म", "हम्", "हम्म्म", "हम्मम", "हमम", "हूँ", "हूं", "हुं", "हुँ", "ऊँ", "उम्म",
     }),
+    hello_words=frozenset({"हेलो", "हैलो", "हलो"}),
+    greeting_words=frozenset({"नमस्ते", "नमस्कार"}),
+    presence_words=frozenset({
+        "sunai", "sunayi", "sun", "raha", "rahi", "rahe", "de", "deta", "deti", "aawaz", "awaz",
+        "awaaz", "aa", "aata", "aati", "sunta", "sunti", "pa", "sakta", "sakti", "hoon", "hun", "hu",
+        "boliye", "bolie", "bol", "bolo", "सुन", "सुनाई", "दे", "रहा", "रही", "रहे", "हूँ", "हूं",
+        "आवाज़", "आवाज", "आ", "बोलिए", "बोलिये", "सकता", "सकती", "न", "ab", "abhi", "mujhe", "aapki",
+        "aap", "main", "आपकी", "आप", "मुझे", "अब", "अभी",
+        "theek", "thik", "ठीक", "ठिक", "ओके", "ओक",
+    }),
     contact_words=frozenset({
         "hello", "helo", "hallo", "hullo", "halo", "hlo", "hey", "hi",
         "हेलो", "हैलो", "हलो", "हॅलो", "हल्लो", "हेल्लो", "हैल्लो", "हालो", "एलो", "अलो", "हाय",

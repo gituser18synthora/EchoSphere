@@ -11,6 +11,12 @@ PACK = LanguagePack(
     bare_no=frozenset({"ନା", "ନାଇଁ", "ନାହିଁ"}),
     agreement_words=frozenset({"ଓକେ", "ଠିକ", "ଠିକ୍", "ହଉ"}),
     attention_words=frozenset({"କୁହନ୍ତୁ", "ନମସ୍କାର", "ଶୁଣନ୍ତୁ", "ହେଲୋ"}),
+    hello_words=frozenset({"ହାଲୋ", "ହେଲୋ"}),
+    greeting_words=frozenset({"ନମସ୍କାର"}),
+    presence_words=frozenset({
+        "ଆପଣଙ୍କ", "ଏବେ", "କଥା", "ମୋତେ", "ଲାଇନ୍‌ରେ", "ଶୁଣାଯାଉଛି", "ଶୁଭୁଛି",
+        "ଓକେ", "ଠିକ", "ଠିକ୍", "ହଉ",
+    }),
     contact_words=frozenset({"ଶୁଣନ୍ତୁ", "ହେଲୋ"}),
     thanks_words=frozenset({"ଧନ୍ୟବାଦ"}),
     farewell_words=frozenset({"ବାଏ", "ରଖୁଛି"}),

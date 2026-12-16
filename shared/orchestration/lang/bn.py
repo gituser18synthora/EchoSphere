@@ -13,6 +13,13 @@ PACK = LanguagePack(
     bare_no=frozenset({"না", "নাহ", "নো"}),
     agreement_words=frozenset({"আচ্ছা", "ওকে", "ঠিক"}),
     attention_words=frozenset({"নমস্কার", "বলুন", "বলো", "শুনছেন", "শুনুন", "হুঁ", "হ্যালো"}),
+    hello_words=frozenset({"হেলো", "হ্যালো"}),
+    greeting_words=frozenset({"নমস্কার"}),
+    presence_words=frozenset({
+        "আওয়াজ", "আছি", "আপনার", "আমি", "এখন", "কথা", "পরিষ্কার", "পাচ্ছি", "যাচ্ছে", "লাইনে",
+        "শুনতে", "শোনা",
+        "আচ্ছা", "ওকে", "ঠিক",
+    }),
     contact_words=frozenset({"শুনছেন", "শুনুন", "হ্যালো"}),
     thanks_words=frozenset({"থ্যাংকস", "থ্যাঙ্কস", "ধন্যবাদ"}),
     farewell_words=frozenset({"আসছি", "টাটা", "বাই", "রাখছি"}),

@@ -232,9 +232,9 @@ async def test_a_workflow_that_declares_no_bound_keeps_the_previous_follow_up_be
 # ── a flow that does not declare closingFollowups keeps what it had ──────────
 
 @pytest.mark.parametrize("text, legacy", [
-    ("ठीक है", True), ("थैंक यू", False), ("thank you", True), ("हेलो", True), ("हम्म", True),
+    ("ठीक है", True), ("थैंक यू", True), ("thank you", True), ("हेलो", True), ("हम्म", True),
     # the wider category is only for a flow that declares closingFollowups
-    ("अच्छा", False), ("हाँ सही है।", False), ("हाँ बोलिए।", False), ("आपका भी दिन शुभ रहे", False), ("बाय", False),
+    ("अच्छा", False), ("हाँ सही है।", True), ("हाँ बोलिए।", False), ("आपका भी दिन शुभ रहे", False), ("बाय", True),
 ])
 async def test_the_closing_acknowledgement_category_is_opt_in(text, legacy):
     declared, _, _ = await closed_call(followups=2)

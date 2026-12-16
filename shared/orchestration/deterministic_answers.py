@@ -71,7 +71,8 @@ RESOLVER_REACTION = "reaction"
 # Signals a yes / no at a hub may take (the engine's compatible pairs).
 _YES_EDGE_SIGNALS = frozenset({"affirm", "payment_intent"})
 _NO_EDGE_SIGNALS = frozenset({"refusal"})
-_PHRASE_PUNCT = ".,!?;:\"'()[]-" + "।॥"
+_DANDA, _DOUBLE_DANDA = "।॥"
+_PHRASE_PUNCT = ".,!?;:\"'()[]-" + _DANDA + _DOUBLE_DANDA
 
 SIGNAL_YES = "affirm"
 SIGNAL_NO = "refusal"
@@ -202,6 +203,54 @@ def _reaction_tokens(text: str) -> list[str]:
     for pattern, word in _REACTION_PHRASES:
         folded = pattern.sub(word, folded)
     return _tokens(folded)
+
+
+# Only these four readers used the brain's extra punctuation separators.
+_REPLY_SPACES = str.maketrans({"…": " ", "？": " ", _DOUBLE_DANDA: " "})
+_HELLO_WORDS = _lang.union("hello_words")
+_SALUTATIONS = _HELLO_WORDS | _lang.union("greeting_words")
+_ADDRESS_WORDS = _COURTESY_WORDS | _POLITE_WORDS
+_AGREEMENT_AND_ADDRESS = _YES_WORDS | _AGREEMENT_WORDS | _COPULA_WORDS | _ADDRESS_WORDS
+# "Correct" can answer the pending question. Each pack lists the agreement
+# words that also serve as hearing replies (such as "okay") in presence_words.
+_PRESENCE_REPLY_WORDS = (
+    (_YES_WORDS - _AGREEMENT_WORDS) | _NO_WORDS | _HELLO_WORDS
+    | _ADDRESS_WORDS | _COPULA_WORDS | _lang.union("presence_words")
+)
+_CLOSING_ACK_WORDS = _AGREEMENT_AND_ADDRESS | _THANKS_WORDS | _FAREWELL_WORDS
+
+
+def _salutation_only(text: str, salutations: frozenset[str], limit: int) -> bool:
+    words = _tokens((text or "").casefold().translate(_REPLY_SPACES))
+    return (
+        0 < len(words) <= limit
+        and all(w in salutations or w in _ADDRESS_WORDS for w in words)
+        and any(w in salutations for w in words)
+    )
+
+
+def hello_only(text: str) -> bool:
+    """A contact check consisting of hello and optional forms of address."""
+    return _salutation_only(text, _HELLO_WORDS, 6)
+
+
+def pickup_salutation_only(text: str) -> bool:
+    """At pickup, a returned greeting also counts as a salutation."""
+    return _salutation_only(text, _SALUTATIONS, 4)
+
+
+def presence_reply_only(text: str) -> bool:
+    """A reply to a hearing check that leaves the business question pending."""
+    if is_bare_hmm(text):
+        return True
+    words = _reaction_tokens((text or "").casefold().translate(_REPLY_SPACES))
+    return 0 < len(words) <= 12 and all(w in _PRESENCE_REPLY_WORDS or is_bare_hmm(w) for w in words)
+
+
+def closing_acknowledgement_words(text: str) -> bool:
+    """Short acknowledgements for a flow without a closing follow-up policy."""
+    words = _reaction_tokens((text or "").casefold().translate(_REPLY_SPACES))
+    return 0 < len(words) <= 6 and all(w in _CLOSING_ACK_WORDS or is_bare_hmm(w) for w in words)
 
 
 def directed_stop_only(text: str) -> bool:
