@@ -3268,6 +3268,8 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
 1. **`shared/orchestration/decision_schema.py`:** `floor_request: bool = False` on the decision, true only for JSON true or the string "true".
 2. **`shared/orchestration/goal_engine.py`:** this decision rule, word for word, directly before the `- scope:` rule (after the `caller_request` rule):
 
+   (`tests/unit/test_caller_request.py::test_measured_request_lines_and_placement_in_both_layouts` pins the scope rule as the line right after the caller-request rule. Change that assertion to the three rules in a row, in this order: caller request, floor request, scope. Both wording hashes and all four layouts stay.)
+
    `- floor_request: add "floor_request":true only when the whole turn says no more than that the caller wants to ask, say or tell you something, or wants you to listen, and does NOT yet say what ('I have a question', 'I wanted to ask something', 'one minute, listen to me', 'ek baat poochni thi'), in any language or script. Omit it when the turn already contains the question, the request or the information itself, answers your last line, only asks you to wait, or invites YOU to speak ('yes, tell me'). A wait word in front of it does not change this: 'one minute, I want to ask something' and 'wait, listen to me' are floor_request (the caller wants to speak now), not signal hold and not caller_request wait.`
 3. **`shared/orchestration/caller_request.py`:** `floor_requested(decision)`, beside `read_caller_request`, is true when all of these hold:
    - `floor_request` is true;
@@ -8051,3 +8053,17 @@ env/bin/python -m pytest $(grep -rlE --include="test_*.py" "canned\(|resolve_phr
   - `tests/integration`: 1,080 passed, 26 skipped, 11 failed. Ten are on the known list. The eleventh, `test_post_call_memory.py::TestProcessing::test_analysis_persists_structured_memory`, found its row still `processing` (the race with the local job worker seen in Step L24b); its file passed three times out of three alone.
 
 **Next.** Step L21.
+
+### Step L21: report (Codex)
+
+**BLOCKED before coding** on `turn-ownership-audio-quality` at `1fdd8efe`.
+
+Item 2 requires the new `- floor_request:` rule between `- caller_request:` and `- scope:`. At handover, `shared/orchestration/goal_engine.py:1111–1148` places the scope rule immediately after the caller request. In `tests/unit/test_caller_request.py:186–196`, `test_measured_request_lines_and_placement_in_both_layouts` finds the caller request and asserts at line 194 that the very next line starts with `- scope: classify against`. The required insertion would fail this assertion for all four combinations of `fast` and `response`.
+
+Section 11 rule 5 protects existing tests. Item 6 authorizes the L25 key-count and draft-key update only. To unblock L21, authorize changing the placement assertion to check the three consecutive rules in order, keeping both existing wording hashes and all four parameter combinations.
+
+Verified with `git grep -n` and `git show` at `1fdd8efe`. Only this plan changed. No runtime, test or recording edits. No test or golden runs, staging or commits.
+
+### Step L21: unblock (Claude)
+
+**Authorized.** The placement assertion of `tests/unit/test_caller_request.py::test_measured_request_lines_and_placement_in_both_layouts` changes to the three rules in a row: `- caller_request:`, then `- floor_request:`, then `- scope: classify against`. The two wording hashes of Step L23 and the four combinations of `fast` and `response` stay as they are. Item 2 of the step text now says so. Nothing else in the step changes; the row is TODO again.
