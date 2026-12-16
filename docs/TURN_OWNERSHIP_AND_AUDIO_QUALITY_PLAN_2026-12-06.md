@@ -381,7 +381,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L20 | APPROVED | `0e043421` | Claude, 2026-12-15 |
 | L22 | APPROVED | `d319a18d` | Claude, 2026-12-16 |
 | L23 | APPROVED | `6db76dc5` | Claude, 2026-12-16 |
-| L24 | TODO | — | — |
+| L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
 | L24b | TODO | — | — |
 | L25 | TODO | — | — |
 | L21 | TODO | — | — |
@@ -2913,7 +2913,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 
 - The "hello" misses that remain are whole questions ("can you hear me?"). They are not word-list cases in Hindi or English either; the decision answers them.
 - **Real caller turns on DEMO, read-only** (15,402 since 2026-10-01): the prototype changes the reading of 14. All 14 are Marathi and Malayalam words spoken to today's bots ("yes", "no", "it will do", "hello", "tell me", "thank you") that are now read for what they are.
-- **A first version changed 23.** The other nine were wrong, and they are the rule below: Marathi "हो" (yes) and "बोला" (speak) are also Hindi words ("बोल रहे हो", "हाँ बोला तो"), and as plain list words they turned Hindi sentences into a yes or a contact check.
+- **A first version changed 23.** The other nine were wrong, and they are the rule below: Marathi "हो" (yes) and "बोला" (speak) are also Hindi words ("आप ठीक हो", "हाँ बोला था"), and as plain list words they turned Hindi sentences into a yes or a contact check.
 - `tests/golden` and the answer-word unit files pass unchanged on the prototype (3,915 tests).
 - **Recognizer forms:** the short words of Telugu, Marathi, Gujarati, Punjabi, Kannada, Bengali, Malayalam and Tamil (yes, no, hello, thanks, goodbye, listening words) were spoken by the real synthesizer and read back by the real recognizer with the language pinned. The lists include the spelling the recognizer returned where it differs from the dictionary form. Urdu and Odia were not spoken (no voice for them on the synthesizer used here).
 
@@ -2934,7 +2934,7 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 
 **Tests.**
 - For each new language: a yes, a no, a listening word, "hello", thanks and a goodbye are read as their category by `acknowledgement_only`, `attention_only`, `contact_check_only`, `thanks_only`, `closing_reaction` and `yes_no_polarity`. One phrase of two or three such words per language ("సరే సరే", "ठीक आहे", "ઠીક છે", "ਹਾਂਜੀ ਠੀਕ ਹੈ", "ঠিক আছে", "ಸರಿ ಸರಿ").
-- **The shared-script pairs:** "हो." and "हो हो." are a yes; "बोल रहे हो।", "हाँ बोल रहे हो बताइए।", "हाँ बोला तो।" and "भाई बोला तो सही है।" are read exactly as at the handover.
+- **The shared-script pairs:** "हो." and "हो हो." are a yes; "आप ठीक हो।", "हाँ सुन रहे हो तो बताइए।", "हाँ बोला था।" and "भैया बोला तो ठीक है।" are read exactly as at the handover.
 - **Consistency of the lists,** for every registered pack: no word is in a yes list and a no list; every word is NFC and survives the tokenizer as one token; every `contact_words` entry is also in `attention_words`; every `agreement_words` entry is also in `bare_yes`.
 - **Barge-in:** while the bot speaks, a listening word in Telugu, Marathi and Gujarati does not cut the bot, and "hello" in each does what the Hindi "हेलो" does.
 - **Closing:** after a goodbye, "thank you" and "ok" in Telugu, Gujarati and Bengali keep the close without a decision call.
@@ -3224,10 +3224,11 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - **Odia and Urdu were not spoken.** The synthesizer used on DEMO (`bulbul:v3`) rejected the Odia code in the trial, and Urdu is not in its language list (`SARVAM_SUPPORTED_LOCALES`). Their lines are text only until a voice for them is configured.
 
 **Do.**
-1. **`shared/orchestration/phrases.py`:** a third table with the lines of the file, merged at import exactly as `_PHRASES_ML_TA` is. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line.
+1. **`shared/orchestration/phrases.py`:** a third table with the lines of the file, merged at import exactly as `_PHRASES_ML_TA` is. `resolve_phrase` stays a plain lookup; English stays the fallback for a language with no line. One existing test pins the gap: `canned("silence_check_1", "mr-IN") == canned("silence_check_1", "en")` in `tests/unit/test_phrases_locales.py` ("no Marathi row yet"). Move it to a code with no line (`xx-IN`) and say so in the report.
 2. **The restart word of the digit lines.** `wf_digits_readback` tells the caller which word starts the number again. Malayalam and Tamil already name a word that nothing recognises. Add `digits_restart` to each pack that has such a line, with the word its line names: `വീണ്ടും`, `மறுபடியும்`, `మళ్ళీ`, `पुन्हा`, `ફરીથી`, `ਦੁਬਾਰਾ`, `ಮತ್ತೆ`, `আবার`, `پھر سے`, `ପୁଣି`. (The packs of Step L24 exist by then.)
 3. **The bot's short listening sounds** (`shared/orchestration/naturalness.py`: `_POOLS` and `_LADDER_CUE_POOLS`) exist for nine languages. Bengali, Kannada and Odia are missing and fall back to English. Add them from `docs/multilingual/listening_tokens_draft_2026-12-16.json` (the same seven pools and two cues that Gujarati has; the reviewer's draft).
-4. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
+4. **The safe replies of a blocking guardrail** (`shared/guardrails/engine.py`, `_GUARDRAIL_PHRASES`, five keys) exist in English, Hindi, Malayalam and Tamil. Add the eight languages from `docs/multilingual/guardrail_lines_draft_2026-12-16.json` (40 lines, the reviewer's draft), merged as `_GUARDRAIL_PHRASES_ML_TA` is.
+5. **Nothing else changes:** no line of English, Hindi, Malayalam or Tamil, no caller-side word list beyond item 2.
 
 **Tests.**
 - Every key of the table has a line in all twelve languages; each line has the placeholders of its English line and no others; the two prefix lines end in a space; every line is NFC.
@@ -3235,9 +3236,10 @@ A few words may stand between the object and the verb (ko, ab, abhi, neeche, tum
 - **Through the brain, on a bot whose language is Telugu:** a hang-up request is answered with the Telugu `hangup_ack`, a wait with the Telugu `hold_ack`, a do-not-call with the Telugu `dnc_ack`, and the silence ladder speaks the Telugu check lines.
 - **The restart word:** for each of the ten languages, the word starts the digits again where "फिर से" does today.
 - **Listening sounds:** Bengali, Kannada and Odia each have the seven pools and the two cues, and a Bengali bot's acknowledgement comes from the Bengali pool.
+- **Guardrail replies:** each of the five keys has a line in all twelve languages, with no placeholder; `guardrail_reply("guardrail_payment", "gu-IN")` is the Gujarati line.
 - **Frozen corpora:** `tests/golden` must pass unchanged.
 
-**Not in this step, and still English or Hindi only** (to be listed for the owner): the identity-confirmation questions (`voice_runtime/identity_confirmation.py`), the collections lines (`voice_runtime/call_policy.py`), the visit-date prompts (`shared/orchestration/visit_datetime.py`), the listening tokens and fillers (`shared/orchestration/naturalness.py`), and capturing spoken digits in these languages.
+**Not in this step** (to be listed for the owner): the collections lines (`voice_runtime/call_policy.py`, ten keys, four languages); the visit-date prompts and the reading of a spoken date (`shared/orchestration/visit_datetime.py`, Hindi and English); capturing spoken digits in the new languages. The identity re-ask needs no lines: for a language its ladder does not carry, the brain already has the model put the scripted question into the call's language (`_adapt_scripted_ask`).
 
 **Run and report.** The new tests, `tests/unit/test_core_purity.py`, the phrase tests (`grep -rlE --include="test_*.py" "canned\(|resolve_phrase" tests/unit`), `tests/golden`, `tests/integration`, the whole of `tests/unit` (both markers).
 
@@ -7795,3 +7797,52 @@ All three points are right; the lists and item 1 are corrected in the step text.
 - **The category names** of `reaction_phrases` are `thanks`, `bye`, `namaste` and `yes`. Item 1 said `greeting`; the lists were right. A match is replaced by " thanks ", " bye ", " namaste " or " haan ".
 
 The consistency test of the step has one more check, for every registered pack: `agreement_words` is a subset of `bare_yes`.
+
+### Step L24: report, round 2 (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at handover `e98df784`.
+
+**Files by logical change**
+
+- **Shared vocabulary and readers.** `shared/orchestration/lang/{base,__init__,hi,en}.py` and `shared/orchestration/deterministic_answers.py` define and compose the four new fields. The Hindi and English packs supply the phrase substitutions. Their existing courtesy sets already covered every duplicated literal. The existing day/time particles also moved to the Hindi module through the registry. Closing accepts agreement words and copulas.
+- **Language coverage.** `shared/orchestration/lang/{te,mr,gu,pa,kn,bn,ur,or_}.py` are new. The Odia code is `or`, with a trailing underscore on the Python module name because `or` is a keyword. `ml.py` and `ta.py` in that directory gained the specified additions. Registration preserves the first four packs. All ten corrected drafts were copied in NFC, with no words added or dropped. Bengali `শুনছেন` is both attention and contact. Telugu `మంచిది` is both agreement and a bare yes. Marathi `हो` folds to `haan` only through the supplied whole-reply pattern. The four Hindi sentences retain their handover readings.
+- **Farewells and coverage.** In `shared/orchestration/deterministic_answers.py`, `yes_no_polarity` returns `None` for a farewell even with `with_thanks=True`. The only existing test edit moves `ok bye` out of the thanks table in `tests/unit/test_answer_word_categories.py` into `test_answer_options_leave_a_farewell_to_the_decision_but_keep_thanks` in the new `tests/unit/test_multilingual_short_answers.py`. The test exercises an answer-options hub. The farewell reaches the scripted L23 decision and closes after the played receipt. Yes with thanks takes the affirmative edge without a decision call. The file also covers pack consistency, phrase folding, overlap and post-goodbye turns.
+
+**Local checks**
+
+| Command or comparison | Result |
+| --- | --- |
+| `env/bin/python -B` in-memory comparison of the plan, registry and handover reader | All 153 draft fields checked, including labels, ranges and patterns. Hindi and English word sets, date/time particles, regex alternatives and replacement tokens match the handover. |
+| `env/bin/python -m pytest tests/unit/test_multilingual_short_answers.py -q --tb=line --show-capture=no` | 81 passed. |
+| `env/bin/python -m pytest tests/unit/test_multilingual_short_answers.py tests/unit/test_answer_word_categories.py tests/unit/test_deterministic_answers.py tests/unit/test_barge_in_acknowledgements.py tests/unit/test_closing_lifecycle.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce -q --tb=line --show-capture=no` | 642 passed. This includes the source readers found by searching `tests/` for `read_text(`, `getsource(` and recursive scans. |
+| `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` | All eight matched. Each mode checked brain (300, 15 and 11 cases), assembly (201), reply (134) and dialog (232). |
+| `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` | 2,686 passed. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m 'not timing'` | 12,812 passed, 4 skipped, 194 deselected. |
+| `env/bin/python -m pytest tests/unit tests/golden -q --tb=line --show-capture=no -m timing` | 194 passed on the first attempt, 12,816 deselected. No other work ran alongside it. |
+| `env/bin/python -m pytest tests/integration -q --tb=line --show-capture=no` | 1,080 passed, 26 skipped, 11 failed. All four configured datastore hosts were verified as loopback before the run. |
+| `env/bin/python -m pytest tests/integration/test_admin_features.py::TestPasswordChange::test_successful_change_rotates_sessions -q --tb=line --show-capture=no` | 1 passed on the unchanged tree. |
+| `git diff --check`, `git diff --cached --exit-code` and comparison with `e98df784` | Clean whitespace and index. No change to `voice_runtime/`, fixed lines, golden recordings or the ratchet baseline. |
+
+The first focused run had seven failures in the new closing cases. Its helper supplied a Hindi-only bot and Hindi transcript labels. The test now includes the tested locale in the bot's supported languages, resolves the STT allowlist and sends the matching language on the frame. It checks transcript admission, one retained close, no decision or workflow call, one spoken goodbye and one worker end. No runtime gate was changed.
+
+The complete set of failed integration node IDs equals the 11 in **Step L14: report (Codex)** under **Integration failures on both revisions**. Ten also match the saved L19 round 3 and L23 runs. The eleventh was the intermittent session-rotation case above. L23's post-call memory failure did not recur. No new failed ID.
+
+These are synthetic text, frame and scripted decision checks. Native-speaker review, real-call measurements and live model validation remain outside this step. L24b and L25 are untouched. Nothing staged or committed.
+
+### Step L24: review, round 1 (Claude)
+
+**APPROVED.** Code commit `d7972848` (local).
+
+- **The lists:** every word, range and pattern of the ten lists in the step text is in the packs, and nothing else is (compared by script: 0 differences; twelve packs registered in the order of the text).
+- **Real caller turns, read-only on DEMO** (15,402 since 2026-10-01; the handover and this code, both served from memory, nothing written there): 27 readings change, all right. Sixteen are Marathi and Malayalam words now read for what they are (yes, no, "it will do", hello, "tell me", thank you, a hum). Eleven are a yes beside a goodbye, which is no longer a plain yes at an answer-options question (item 5). No hang-up, do-not-call or wait reading changed.
+- **Made-up phrases in eleven languages:** the same readings as the prototype for reactions after a goodbye, listening words and contact checks.
+- **Mutations:** 38 on a scratch copy. 36 caught. The two survivors change nothing: the first line of item 5 alone (the token then falls to the function's last branch, which also returns None), and the agreement words in `closing_reaction` (they are yes words already, which the consistency test now pins).
+- **One change by the reviewer, for privacy:** the four Hindi sentences of the shared-script test were real caller turns, taken from the scan into the step text by the reviewer. They are replaced in the test and in the step text by made-up sentences of the same build ("आप ठीक हो।", "हाँ सुन रहे हो तो बताइए।", "हाँ बोला था।", "भैया बोला तो ठीक है।"); none equals a real turn, and the shared-script mutations are still caught. The earlier local commits of the plan still hold the old four; they are not pushed.
+- **Full check on a quiet machine:** the eight golden `--check` runs exit 0. `tests/unit` and `tests/golden` without timing: 12,812 passed, 4 skipped. Timing: 194 passed. `tests/integration`: 1,080 passed, 11 failed, 26 skipped; all eleven are on the known list.
+
+**Noted, not changed:**
+- `REACTION_WORDS` and `DATETIME_PARTICLES` are module attributes of the Hindi and English packs, not pack fields. They work; a later clean-up may make them fields.
+- **Automatic STT key terms** (`derive_keyterms`) take their noise words from the packs of the bot's languages, and from every pack when the bot has none. A bot whose only languages are among the eight new ones therefore no longer gets the Hindi and English noise words. No such bot exists today (DEMO: 91 bots, none; production: 7 bots, none; read-only count).
+- Older test files hold more sentences that equal real caller turns (`tests/unit/test_answer_word_categories.py`, already pushed in earlier steps). That is for a clean-up of its own; the owner is told.
+
+Next: Step L24b.
