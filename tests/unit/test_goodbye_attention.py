@@ -130,7 +130,14 @@ async def test_policy_attention_uses_the_normal_reopened_turn():
 ])
 async def test_reactions_still_keep_the_close(kind, text):
     async with goodbye(kind) as (brain, flow, llm, before):
+        token = fence(brain).token
         await brain._handle_turn(text)
+        if kind == "do_not_call":
+            # The contact check takes precedence over a farewell reaction.
+            await check_invitation(brain, text, before, token)
+            assert events(brain, "closing_reopened") == [{"close": kind, "by": "attention"}]
+            assert not events(brain, "closing_retained") and not flow.calls and not llm.systems
+            return
         assert events(brain, "closing_retained") == [{"close": kind, "by": "reaction"}]
         assert not events(brain, "closing_reopened") and not flow.calls and not llm.systems
         brain._take_decision.assert_not_called()

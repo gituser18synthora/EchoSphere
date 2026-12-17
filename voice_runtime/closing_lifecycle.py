@@ -39,9 +39,15 @@ _ENDS = {
 }
 _GOODBYES = {"hangup": "hangup_ack", "do_not_call": "dnc_ack", "no_response": SILENCE_CLOSE_KEY}
 _DNC_INSTRUCTION = (
-    "The do-not-call request is recorded and stays in force. Give one short answer "
-    "only to what the caller asks about the request or this call. Do not make an "
-    "offer, persuade the caller, or continue the earlier conversation."
+    "# After the do-not-call request\n"
+    "The caller asked not to be called again. That request is recorded and stays in force, "
+    "and this is your FINAL reply: the call ends right after it. In one or two short "
+    "sentences answer only what the caller asks about the request or this call, or "
+    "acknowledge what they say. Do not ask any question. Do not make, repeat or hint at an "
+    "offer, do not offer to arrange, book, check, note or continue anything, do not "
+    "persuade, and do not continue the earlier conversation. If the caller wants help now, "
+    "say only that they are welcome to contact the company themselves. End with a short "
+    "goodbye."
 )
 
 
@@ -70,6 +76,8 @@ class CloseIntent:
     replayed: bool = False
     transport_played: bool = False
     request_start: RequestStart | None = None
+    invitation_line: str = ""
+    source_workflow: str | None = None
 
 
 @dataclass
@@ -93,6 +101,47 @@ def _reserve(brain, intent):
     brain._disarm_silence_timer()
     brain._recorder.add_event("closing_started", close=intent.kind)
     return pending
+
+
+def dnc_in_force(brain):
+    return brain._dnc and not brain._closing and not brain._transfer_requested
+
+
+def has_close(brain):
+    return brain._close_intent is not None or dnc_in_force(brain)
+
+
+def remember_flow_farewell(brain):
+    brain._workflow_farewell_text = brain._last_bot_reply
+    brain._farewell_cut_played = None
+    if brain._dnc and brain._dnc_intent is None:
+        # Keep the delivered wording, including any adaptation by the flow.
+        brain._dnc_intent = CloseIntent(
+            "do_not_call", "", brain._workflow_farewell_text, "", 0, source_workflow=brain._completed_workflow,
+        )
+
+
+def _intent_for_turn(brain):
+    """A wait, invitation or different pending goodbye cannot revoke a recorded request."""
+    brain._cancel_workflow_close("caller_turn")
+    intent = brain._close_intent
+    if dnc_in_force(brain) and (intent is None or intent.kind != "do_not_call"):
+        brain._end_hold("caller_turn")
+        brain._workflow_farewell_active = False
+        brain._farewell_cut_played = None
+        if brain._dnc_intent is None:
+            # Revocation was recorded before the flow could deliver its ending.
+            line = canned("dnc_ack", brain._conversation_language)
+            brain._dnc_intent = CloseIntent("do_not_call", "", line, "", 0)
+        brain._close_intent = brain._dnc_intent
+        brain._recorder.add_event("closing_resumed", close="do_not_call")
+    return brain._close_intent
+
+
+def note_played(brain):
+    intent = brain._close_intent or brain._dnc_intent
+    if intent is not None:
+        intent.transport_played = True
 
 
 @contextmanager
@@ -139,7 +188,11 @@ def cancelled(brain, pending, reason):
     intent = brain._close_intent
     if intent is None:
         brain._recorder.add_event("workflow_closing_cancelled", workflow=pending[1], reason=reason)
-        return
+        intent = brain._dnc_intent
+        if intent is None:
+            return
+    else:
+        brain._recorder.add_event("closing_cancelled", close=intent.kind, reason=reason)
     wait, intent.request_start = intent.request_start, None
     if wait and wait.continuation:
         wait.continuation.cancel()
@@ -150,7 +203,6 @@ def cancelled(brain, pending, reason):
             intent.cut_seconds = brain._reply_played_seconds()
         else:
             intent.cut_seconds = None
-    brain._recorder.add_event("closing_cancelled", close=intent.kind, reason=reason)
 
 
 def _clear_controls(brain, kind):
@@ -189,14 +241,23 @@ def _record_control(brain, intent):
         )
 
 
+def record_policy_disposition(brain):
+    recorder = brain._recorder
+    if brain._dnc:
+        recorder.disposition = "do_not_call"
+        recorder.call_state = {**(recorder.call_state or {}), "last_disposition": "do_not_call"}
+    else:
+        recorder.disposition = brain._policy.disposition() if brain._policy else None
+    return recorder.disposition
+
+
 def _record_completion(brain, intent, flush_policy):
     if intent.kind in ("no_response", "hangup"):
         _record_control(brain, intent)
     elif intent.kind == "policy":
-        disposition = brain._policy.disposition() if brain._policy else None
+        disposition = record_policy_disposition(brain)
         if brain._policy is not None:
             brain._policy.mark_closed()
-        brain._recorder.disposition = disposition
         return flush_policy(
             "call_completed_by_policy", disposition=disposition, completion_reason=intent.reason or None,
         )
@@ -212,8 +273,20 @@ def settle_on_shutdown(brain):
         brain._close_intent = None
 
 
-async def commit(brain, intent):
-    brain._close_intent = None
+async def commit(brain, pending):
+    intent, brain._close_intent = brain._close_intent, None
+    if intent is None or intent.source_workflow is not None:
+        # A resumed do-not-call intent owns the new fence. The flow that
+        # recorded the request still gets its single completion at playback.
+        workflow = pending[1] if intent is None else intent.source_workflow
+        disposition = record_policy_disposition(brain)
+        if brain._policy is not None:
+            brain._policy.mark_closed()
+        brain._recorder.flush_event_soon(
+            "call_completed_by_workflow", workflow=workflow, disposition=disposition,
+        )
+        await brain.push_frame(EndWorkerFrame(reason="workflow_completed"))
+        return
     if intent.kind in ("no_response", "hangup"):
         _clear_controls(brain, intent.kind)
     # Policy completion is flushed before the worker ends on the ordinary played path.
@@ -277,6 +350,7 @@ async def begin(brain, kind, *, reason="", text=None, request_start=None):
     if kind == "do_not_call":
         brain._dnc = True
         if not transfer:
+            brain._dnc_intent = intent
             _record_dnc(brain)
     if transfer or kind == "do_not_call":
         _clear_controls(brain, kind)
@@ -358,17 +432,20 @@ async def _speak_and_fence(brain, pending, farewell):
             raise
 
 
-async def retain(brain, intent, by):
+async def retain(brain, intent, by, *, repeat=False):
     brain._recorder.add_event("closing_retained", close=intent.kind, by=by)
     if brain._pending_workflow_close is not None:
         return
     cut, intent.cut_seconds = intent.cut_seconds, None
     replay = cut is not None and cut < 0.6 * len(intent.farewell or "") / 14 and not intent.replayed
-    if replay:
-        intent.replayed = True
+    fresh = repeat or bool(intent.invitation_line)
+    if fresh or replay:
+        # A fresh goodbye after yielding the floor has its own early-cut allowance.
+        intent.replayed = not fresh
+        intent.invitation_line = ""
         brain._begin_reply_tracking()
     pending = _reserve(brain, intent)
-    if replay:
+    if fresh or replay:
         await _speak_and_fence(brain, pending, intent.farewell)
     else:
         await _deliver(brain, pending, None)
@@ -428,10 +505,10 @@ async def _do_not_call(brain, text, started):
     await begin(brain, "do_not_call", text=text)
 
 
-async def _keep_close(brain, intent, text, audio_start, by):
+async def _keep_close(brain, intent, text, audio_start, by, *, repeat=False):
     brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
                                         route="closing_acknowledgement"))
-    await retain(brain, intent, by)
+    await retain(brain, intent, by, repeat=repeat)
     return ClosingTurn(handled=True)
 
 
@@ -450,7 +527,7 @@ async def _record_followup(brain, text, audio_start, turn_at, route):
     await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
 
 
-async def _invite_attention(brain, text, audio_start, turn_at):
+async def _invite_attention(brain, text, audio_start, turn_at, *, wait=False):
     start_serial = brain._speech_start_serial
     brain._silence_prompts = 0
     brain._interrupted_reply = None
@@ -460,11 +537,16 @@ async def _invite_attention(brain, text, audio_start, turn_at):
     await _record_followup(brain, text, audio_start, turn_at, RouteKind.CALL_CONTROL.value)
     if not brain._closing and brain._close_intent is None and start_serial == brain._speech_start_serial:
         brain._begin_reply_tracking()
-        await brain._say(canned("invite_speak", brain._conversation_language))
+        if wait:
+            await brain._acknowledge_hold(RouteDecision(kind=RouteKind.CALL_CONTROL, action="hold"))
+        else:
+            await brain._say(canned("invite_speak", brain._conversation_language))
+        if brain._dnc_intent is not None:
+            brain._dnc_intent.invitation_line = brain._last_bot_reply
 
 
 def at_farewell(brain):
-    return (brain._workflow_farewell_active and brain._completed_workflow is not None
+    return (not dnc_in_force(brain) and brain._workflow_farewell_active and brain._completed_workflow is not None
             and brain._active_workflow is None)
 
 
@@ -506,12 +588,16 @@ async def keep_farewell(brain, turn, result, reanswer):
 
 
 async def read_turn(brain, text, started, audio_start, turn_at, end_instruction):
-    intent = brain._close_intent
-    brain._cancel_workflow_close("caller_turn")
+    intent = _intent_for_turn(brain)
     brain._interrupted_reply = None
     brain._silence_prompts = 0
-    contact = intent.kind in ("hangup", "decision", "policy") and contact_check_only(text)
+    recorded = intent.kind == "do_not_call"
+    if recorded:
+        brain._hearing_probe_pending = None
+    contact = intent.kind != "no_response" and contact_check_only(text)
     if contact and intent.kind != "policy":
+        if recorded and intent.invitation_line and intent.invitation_line == brain._last_bot_reply:
+            return await _keep_close(brain, intent, text, audio_start, "recorded", repeat=True)
         brain._recorder.add_event("closing_reopened", close=intent.kind, by="attention")
         brain._close_intent = None
         await _invite_attention(brain, text, audio_start, turn_at)
@@ -520,9 +606,13 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
         if is_filler_only(text) or closing_reaction(text):
             return await _keep_close(brain, intent, text, audio_start, "reaction")
         if detect_hangup(text):
+            if recorded:
+                return await _keep_close(brain, intent, text, audio_start, "caller_request")
             await begin(brain, "hangup", text=text)
             return ClosingTurn(handled=True)
         if detect_do_not_call(text):
+            if recorded:
+                return await _keep_close(brain, intent, text, audio_start, "recorded", repeat=True)
             await _do_not_call(brain, text, started)
             return ClosingTurn(handled=True)
     if intent.kind in ("policy", "no_response"):
@@ -558,10 +648,18 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
 
     requests = read_turn_requests(decision, text, brain._recorder.add_event, after_goodbye=True)
     if requests.action == "do_not_call":
+        if recorded:
+            return await _keep_close(brain, intent, text, audio_start, "recorded", repeat=True)
         await _do_not_call(brain, text, started)
         return ClosingTurn(handled=True)
     if requests.action in ("hold", "invite"):
         brain._hearing_probe_pending = None
+        if recorded:
+            # Yield the floor without sending the turn back through policy, tools or the flow.
+            brain._recorder.add_event("closing_reopened", close=intent.kind)
+            brain._close_intent = None
+            await _invite_attention(brain, text, audio_start, turn_at, wait=requests.waiting)
+            return ClosingTurn(handled=True)
         return _reopen(brain, intent, decision, requests)
     if requests.action == "hangup":
         return await _keep_close(brain, intent, text, audio_start, "caller_request")
@@ -572,7 +670,9 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
         intent.kind != "decision" or (decision.confidence >= 0.6 and decision.signal in _SILENT_CLOSE_SIGNALS)
     ):
         return await _keep_close(brain, intent, text, audio_start, "decision")
-    restricted_reply = intent.kind == "do_not_call" or (
+    if recorded and (decision is None or decision.signal != "question"):
+        return await _keep_close(brain, intent, text, audio_start, "recorded", repeat=True)
+    restricted_reply = recorded or (
         intent.kind == "decision" and decision is not None and (end or decision.scope != SCOPE_IN)
     )
     if not restricted_reply and not check:
@@ -592,7 +692,7 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
         return ClosingTurn(handled=True)
     brain._begin_reply_tracking()
     route = RouteDecision(kind=RouteKind.CHAT, reason=f"{intent.kind}_followup")
-    instruction = _DNC_INSTRUCTION if intent.kind == "do_not_call" else end_instruction
+    instruction = _DNC_INSTRUCTION if recorded else end_instruction
     try:
         await brain._generate_reply(text, route, started, extra_system=instruction)
     except Exception as exc:
@@ -601,7 +701,9 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
             await brain._say(canned("error", brain._conversation_language))
     if brain._closing or brain._close_intent is not intent or start_serial != brain._speech_start_serial:
         return ClosingTurn(handled=True)
-    intent.farewell = brain._last_bot_reply
+    if not recorded:
+        intent.farewell = brain._last_bot_reply
+    intent.invitation_line = ""
     intent.cut_seconds = None
     intent.replayed = False
     pending = _reserve(brain, intent)

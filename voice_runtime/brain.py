@@ -1634,6 +1634,7 @@ class ConversationBrain(FrameProcessor):
         # Consent revoked this call: the do_not_call disposition/state is
         # authoritative and must survive the policy's own finalization.
         self._dnc = False
+        self._dnc_intent: closing_lifecycle.CloseIntent | None = None
         # Workflow name -> the node at which that flow answers "do not call me
         # again" with its own closing (engine ``doNotCallNode``), None when it
         # declares none; looked up once per call, on the first such request.
@@ -1871,8 +1872,7 @@ class ConversationBrain(FrameProcessor):
         pending = self._pending_workflow_close
         if pending is not None and frame.token == pending[0] and not self._closing:
             if self._workflow_close_task is None:
-                if self._close_intent is not None:
-                    self._close_intent.transport_played = True
+                closing_lifecycle.note_played(self)
                 self._workflow_close_task = self.create_task(
                     self._finish_workflow_close(pending)
                 )
@@ -3477,19 +3477,19 @@ class ConversationBrain(FrameProcessor):
             # language (see _maybe_switch_language).
             self._pending_language = getattr(raw, "value", str(raw))
         provenance = self._final_provenance(frame)
-        # Hang-up is the highest-priority intent: act on the segment itself —
-        # never buffer it behind end-of-turn, a workflow rung or the LLM.
-        reaction = self._close_intent is not None and self._close_intent.kind != "no_response" and (
-            is_filler_only(text) or closing_reaction(text)
+        # A recorded request owns later controls, even between goodbye fences.
+        defer_control = closing_lifecycle.dnc_in_force(self) or (
+            self._close_intent is not None and self._close_intent.kind != "no_response"
+            and (is_filler_only(text) or closing_reaction(text))
         )
-        if not reaction and detect_hangup(text):
+        if not defer_control and detect_hangup(text):
             with closing_lifecycle.request_start(self, frame) as wait:
                 self._append_segment(text, provenance)
                 await self._begin_hangup(" ".join(self._pending_segments).strip(), request_start=wait)
             return
         # Consent revocation is equally deterministic and immediate: the
         # caller must never hear another pitch after "don't call me again".
-        if not reaction and detect_do_not_call(text) and self._known_do_not_call_flow() is None:
+        if not defer_control and detect_do_not_call(text) and self._known_do_not_call_flow() is None:
             with closing_lifecycle.request_start(self, frame) as wait:
                 self._append_segment(text, provenance)
                 await self._begin_do_not_call(" ".join(self._pending_segments).strip(), request_start=wait)
@@ -4259,7 +4259,7 @@ class ConversationBrain(FrameProcessor):
         the likely-final transcript before any final was buffered, and the
         decision overlaps the provider's own confirmation window.
         """
-        if self._closing or self._close_intent is not None:
+        if self._closing or closing_lifecycle.has_close(self):
             return
         if self._smart_turn_active and text_override is None:
             # With Smart Turn a confident verdict dispatches the final within
@@ -4917,7 +4917,8 @@ class ConversationBrain(FrameProcessor):
         ):
             return
         opening = self._opening_greeting
-        if (self._pickup_hello_pending(text) and not opening["interrupted"]
+        recorded = closing_lifecycle.dnc_in_force(self)
+        if (not recorded and self._pickup_hello_pending(text) and not opening["interrupted"]
                 and not opening["failed"] and not opening["heard"]):
             # No confirmed interruption: keep the original opening task and
             # delivery markers intact, including a client-notification await
@@ -4931,7 +4932,9 @@ class ConversationBrain(FrameProcessor):
         # answered, not re-spoken.
         self._interrupted_reply = None
         clarify = self._clarify_rollback
-        after_goodbye = self._close_intent is not None and self._close_intent.kind not in ("policy", "no_response")
+        after_goodbye = recorded or (
+            self._close_intent is not None and self._close_intent.kind not in ("policy", "no_response")
+        )
         merged = text if after_goodbye else await self._merge_clarified_fragment(text)
         if merged != text and clarify is not None:
             fragment_start = getattr(clarify[1], "audio_started_at", None)
@@ -6122,8 +6125,7 @@ class ConversationBrain(FrameProcessor):
         self._workflow_farewell_active = True
         self._close_intent = None
         token, _ = closing_lifecycle.reserve_fence(self, workflow_name)
-        self._workflow_farewell_text = self._last_bot_reply
-        self._farewell_cut_played = None
+        closing_lifecycle.remember_flow_farewell(self)
         if (self._closing_followup_limit is not None
                 and not self._terminal_farewell_tail and not self._closing_followups):
             sentences = [
@@ -6520,19 +6522,7 @@ class ConversationBrain(FrameProcessor):
         self._workflow_close_task = None
         self._closing = True
         self._disarm_silence_timer()
-        if self._close_intent is not None:
-            await closing_lifecycle.commit(self, self._close_intent)
-            return
-        disposition = "do_not_call" if self._dnc else (self._policy.disposition() if self._policy else None)
-        if self._policy is not None:
-            self._policy.mark_closed()
-        self._recorder.disposition = disposition
-        self._recorder.flush_event_soon(
-            "call_completed_by_workflow",
-            workflow=pending[1],
-            disposition=disposition,
-        )
-        await self.push_frame(EndWorkerFrame(reason="workflow_completed"))
+        await closing_lifecycle.commit(self, pending)
 
     async def _close_call_by_decision(self, reason: str) -> None:
         await closing_lifecycle.begin(self, "decision", reason=reason)
@@ -7428,7 +7418,7 @@ class ConversationBrain(FrameProcessor):
         turn_timestamp = time.time()
         audio_started_at = self._turn_audio_start.get()
         close_turn = None
-        if self._close_intent is not None:
+        if closing_lifecycle.has_close(self):
             close_turn = await closing_lifecycle.read_turn(
                 self, text, started, audio_started_at, turn_time_iso(turn_timestamp), _END_CALL_INSTRUCTION)
             if close_turn.handled:
@@ -7651,7 +7641,7 @@ class ConversationBrain(FrameProcessor):
             plan = self._policy.plan_turn(
                 text, signal, workflow_active=workflow_owns_turn
             )
-            self._recorder.disposition = self._policy.disposition()
+            closing_lifecycle.record_policy_disposition(self)
         elif self._goal_session is not None and orchestrated is not None:
             # Generic bots: guarded goal-state transitions (identity, slots,
             # scope counters) move ONLY through the validated decision.

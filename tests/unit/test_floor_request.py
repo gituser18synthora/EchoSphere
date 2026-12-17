@@ -399,8 +399,7 @@ async def test_stop_calling_outranks_floor_and_sets_the_disposition(kind):
         assert not events(brain, "closing_reopened") and not flow.calls and not llm.systems
         assert brain._dnc and brain._recorder.disposition == "do_not_call"
         assert brain._recorder.call_state["last_disposition"] == "do_not_call"
-        expected = [] if kind == "do_not_call" else [canned("dnc_ack", brain._conversation_language)]
-        assert spoken(brain)[before:] == expected
+        assert spoken(brain)[before:] == [canned("dnc_ack", brain._conversation_language)]
         await finish_playback(brain)
         assert [end.reason for end in endings(brain)] == [REASONS["do_not_call"]]
 
@@ -489,8 +488,14 @@ async def test_restricted_reply_still_runs_for_an_unaccepted_floor(kind, action)
         brain, flow, llm, before = case
         await finish_turn(brain, UNCLEAR)
         assert_floor_event(brain, "low_confidence")
-        assert len(llm.systems) == 1 and not flow.calls
-        assert spoken(brain)[before:] == [llm.reply]
+        assert not flow.calls
+        if kind == "do_not_call":
+            assert not llm.systems
+            assert events(brain, "closing_retained") == [{"close": kind, "by": "recorded"}]
+            assert spoken(brain)[before:] == [canned("dnc_ack", brain._conversation_language)]
+        else:
+            assert len(llm.systems) == 1
+            assert spoken(brain)[before:] == [llm.reply]
         assert brain._close_intent.kind == kind
         await finish_playback(brain)
         assert [end.reason for end in endings(brain)] == [REASONS[kind]]

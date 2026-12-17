@@ -556,6 +556,7 @@ async def test_substantive_turn_reopens_with_original_context(kind, phase):
         policy.wrong_party = True
         policy.mark_closed = Mock(wraps=policy.mark_closed)
         policy.plan_turn = Mock(wraps=policy.plan_turn)
+    if kind in ("policy", "do_not_call"):
         brain._take_decision = AsyncMock(return_value=ConversationDecision(
             next_action="answer", signal="question", confidence=1))
     try:
@@ -573,7 +574,7 @@ async def test_substantive_turn_reopens_with_original_context(kind, phase):
             assert brain._recorder.disposition == "do_not_call"
             assert brain._recorder.call_state["last_disposition"] == "do_not_call"
             assert "request is recorded and stays" in llm.systems[-1]
-            assert "Do not make an offer" in llm.systems[-1]
+            assert "Do not make, repeat or hint at an offer" in llm.systems[-1]
             assert brain._pending_workflow_close is not None
             await finish_playback(brain)
             assert len(events(brain, "call_control")) == 1
@@ -1201,11 +1202,12 @@ async def test_restricted_dnc_answer_omits_normal_turn_instructions():
     brain, _, llm = call()
     try:
         await begin(brain, "do_not_call")
+        brain._take_decision.return_value = ConversationDecision(signal="question", confidence=1)
         brain._identity_reply_note = Mock(return_value="Return to the sample questionnaire.")
         await brain._handle_turn(QUESTION_TURN)
         assert len(llm.systems) == 1
         assert brain._static_system in llm.systems[0]
-        assert "do-not-call request is recorded" in llm.systems[0]
+        assert "# After the do-not-call request\nThe caller asked not to be called again." in llm.systems[0]
         assert "Return to the sample questionnaire" not in llm.systems[0]
         brain._identity_reply_note.assert_not_called()
     finally:
