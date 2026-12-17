@@ -385,7 +385,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
-| L26 | TODO | — | — |
+| L26 | CHANGES REQUESTED | — | Claude, 2026-12-17: review round 1 at the end of the plan |
 | L27 | TODO | — | — |
 | L28 | TODO | — | — |
 | 6b | TODO | — | — |
@@ -3364,8 +3364,8 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
 3. **`end_call` keeps a bot-decided close in silence.** In `read_turn`, the branch that keeps the close on `next_action=end_call` (`closing_retained`, `by="decision"`) also applies to a close of kind `decision` when the decision's confidence is 0.6 or more and its signal is null or `affirm`. Every other signal (`wrong_person`, `callback`, `question`, …) means the caller told the bot something: that turn keeps the path it has today. Today that kind gets a generated second goodbye there; below 0.6 it keeps that restricted reply (a doubtful reading is answered, not closed in silence; in the measurement every such reading was at 0.98 or more). A turn on a `decision` close that is out of scope and not `end_call` keeps its restricted reply. The confidence rule for a `hangup` close (below 0.6: `closing_check`) stays.
 4. **After a completed flow** (the turn that arrives while `_workflow_farewell_active` is true; flows with and without `closingFollowups`):
    - a. `contact_check_only(text)` is not a closing acknowledgement any more. The farewell's hang-up is withdrawn, the caller's turn is recorded with the route `call_control`, the bot says `invite_speak`, and the turn is handled without a decision. It counts as one follow-up (`_closing_followups`; event `workflow_closing_followup` with `count`, `closes=False`, `by="attention"`), so a flow with `closingFollowups` still ends after its limit. The silence timer runs as after any bot turn.
-   - b. For this turn only, the decision's completed-flow context (the text that starts "The workflow is complete; the caller continued before disconnect.") gains this sentence at its end, word for word: `The bot has said goodbye. Choose end_call when the words only acknowledge, thank, say goodbye, or are not addressed to the bot (talk to someone else, background speech). A call for the bot's attention is addressed to the bot.` A later follow-up turn of the same call does not get it.
-   - c. After the decision of this turn: when no caller request was accepted (the route is not `CALL_CONTROL`), the decision says `end_call` or a scope other than `in_scope`, and its signal is null or `affirm`, nothing is answered. With any other signal the turn keeps the path it has today. The close is kept the way a closing acknowledgement keeps it today (`_retain_completed_close`, including its rule for a farewell that was cut early), with one more event `workflow_closing_kept`, `by="decision"`. The follow-up counter does not move.
+   - b. For this turn only, the decision's completed-flow context (the text that starts "The workflow is complete; the caller continued before disconnect.") gains this sentence at its end, word for word: `The bot has said goodbye. Choose end_call when the words only acknowledge, thank, say goodbye, or are not addressed to the bot (talk to someone else, background speech). Choose another action when the caller speaks to the bot to go on: calls for attention, asks to wait, asks a question, objects, corrects something, raises a concern that is not resolved or gives information for this call.` A later follow-up turn of the same call does not get it.
+   - c. After the decision of this turn: when no caller request was accepted (the route is not `CALL_CONTROL`), the decision says `end_call` or a scope other than `in_scope`, its confidence is 0.6 or more and its signal is null or `affirm`, nothing is answered. With any other signal the turn keeps the path it has today. The close is kept the way a closing acknowledgement keeps it today (`_retain_completed_close`, including its rule for a farewell that was cut early), with one more event `workflow_closing_kept`, `by="decision"`. The follow-up counter does not move.
    - d. Everything else stays: an accepted wait, an accepted floor request, the re-answered last question, the bounded and the unbounded follow-up reply.
 5. **Size ceilings** (`tests/unit/core_ratchet_baseline.json`; none is raised). `voice_runtime/brain.py` is at 11,617 of 11,617 lines, `_handle_turn` at 775 of 776, 267 of 267 methods. The readings of items 1 and 4 live in `voice_runtime/closing_lifecycle.py`; the brain only asks it. `_closing_acknowledgement` may move there to make room. `voice_runtime/turn_understanding.py` (741 of 743) is not expected to change.
 
@@ -8394,6 +8394,32 @@ Verified by local source inspection at the handover. Only this plan changed. No 
 - 4814 `terminal_reaffirm_with_contested_value`, 4926 `goal_close_after_workflow`, 6443 `terminal_followup_then_thanks`, 6470 `terminal_followup_then_thanks`, 6529 `reopen_then_new_business_turn`, 7702 `verified_after_workflow_completed`.
 - 7769 `rollback_completed_before_playout`, 8135 `correction_after_reanswerable_question`, 8211 `followup_without_closing_farewell`, 8451 `classification_fallback_on_entry`, 8837 `goal_workflow_reopen_route_argument`, 9677 `close_decision_during_finished_workflow_followup`.
 
+#### Round 3 (Codex, 2026-12-17)
+
+**REVIEW** on `turn-ownership-audio-quality` at `32ae3cd0`. Unblock 2 resolves the conflict in `goal_close_after_workflow`. The reply and playback observations at lines 4932–4944 are byte-identical to handover.
+
+**Files by change**
+
+- `voice_runtime/closing_lifecycle.py` shares the allowed signals `None` and `affirm` between `read_turn` and `keep_farewell`. A bot-decided close also requires `end_call` and confidence at least 0.6 to keep the close silently. For a completed workflow, the signal check covers both `end_call` and a scope other than `in_scope`. Other signals follow their existing routes. The hang-up and do-not-call decision branches are unchanged this round.
+- `tests/unit/test_goodbye_attention.py` covers the restricted reply and both workflow replies on `wrong_person` at 0.95, silent retention with either allowed signal, and the normal redirect for an out-of-scope question. Test inputs are synthetic.
+- `tests/golden/dialog/dialog.jsonl` contains only the 24 authorized item 4b context insertions. The other candidate files from round 2 retain their incoming hashes, including `voice_runtime/brain.py` and the three authorized existing test edits. The brain remains at 11,614 lines, 267 methods and 776 lines in `_handle_turn`. The baseline and `turn_understanding.py` are unchanged.
+
+**Checks**
+
+- Before the fix, `env/bin/python -m pytest tests/unit/test_goodbye_attention.py -m "not timing" -q --tb=short --show-capture=no -k "wrong_person or out_of_scope_question or confident_end or keeps_a_decided_close"` had five failures and 16 passes. All three wrong-person replies and both scope redirects were missing. After the fix, `env/bin/python -m pytest tests/unit/test_goodbye_attention.py -m "not timing" -q --tb=short --show-capture=no` passed 69. Five in-memory mutations in the new test selection each failed the intended test. They removed either allowed signal at each site or restricted the workflow signal check to `end_call` alone.
+- `env/bin/python -m pytest tests/unit/test_closing_lifecycle.py tests/unit/test_floor_request.py tests/unit/test_workflow_closing.py tests/unit/test_workflow_closing_bounded.py tests/unit/test_workflow_closing_pipeline.py tests/unit/test_nov23_semantic_turn_recovery.py tests/unit/test_multilingual_brain_replies.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -m "not timing" -q --tb=line --show-capture=no` passed 391.
+- `env -u TURN_POLICY env/bin/python -m tests.golden.dialog.record --output <temporary-file>` produced 10,331 rows. Compared every row with `git show 32ae3cd0:tests/golden/dialog/dialog.jsonl` before replacing the recording. Removing the exact 226-byte suffix from the 24 changed decision requests restores the handover file byte for byte. The decision prompt rules and other recordings are untouched.
+- All eight checks passed with `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for brain, assembly, reply and dialog.
+- `env/bin/python -m pytest tests/unit tests/golden -m "not timing" -q --tb=line --show-capture=no` ran once. 13,057 passed, 4 skipped and 194 deselected in 702.64 seconds. Pytest reported 1,060 warnings, including an unawaited Pipecat frame-handler coroutine in the playback duck and pause tests. The run included the source-reading tests. Timing and integration remain with the reviewer.
+- `git diff --check` and `git diff --cached --exit-code` passed. Local only, no staging or commit. L27 and L28 remain TODO.
+
+**Changed dialog rows** (one-based lines in 23 cases)
+
+- 1002 `workflow_closing_ack`, 1635 `terminal_reaffirm`, 1704 `terminal_reopen`, 1776 `terminal_rollback_refused`, 1854 `terminal_outcome_question`, 1930 `terminal_same_intent`.
+- 2225 `terminal_new_workflow`, 3216 `terminal_correction_after_action`, 4331 `machine_after_workflow`, 4593 `reopened_workflow_answers_again`, 4665 `completed_workflow_id_route`, 4737 `terminal_correction_binds_tool`.
+- 4814 `terminal_reaffirm_with_contested_value`, 4926 `goal_close_after_workflow`, 6443 `terminal_followup_then_thanks`, 6470 `terminal_followup_then_thanks`, 6529 `reopen_then_new_business_turn`, 7702 `verified_after_workflow_completed`.
+- 7769 `rollback_completed_before_playout`, 8135 `correction_after_reanswerable_question`, 8211 `followup_without_closing_farewell`, 8451 `classification_fallback_on_entry`, 8837 `goal_workflow_reopen_route_argument`, 9677 `close_decision_during_finished_workflow_followup`.
+
 ### Step L26: unblock (Claude, 2026-12-17)
 
 The block is right: the step text named files to run and did not authorize the pins that contradict it. The owner's decision of 2026-12-17 is that a caller who calls for attention after a goodbye is heard, and that existing behaviour is not the measure (Section 11 rule 5 protects correct behaviour, not a pin of the defect a step removes). The six tests are settled as follows. Nothing else in them changes.
@@ -8420,3 +8446,24 @@ The block is right, and the golden is right too: its recorded decision says `end
 - Add to your tests: `end_call` with `wrong_person` at 0.95 after a completed flow (bounded and unbounded) and on a `decision` close gets today's reply; `end_call` with `affirm` and with no signal keeps the close in silence.
 
 Then finish the run list of the step (the combined non-timing run once) and set the row to REVIEW. Steps L27 and L28 are on the board after this one; take them only after L26 is approved.
+
+### Step L26: review round 1 (Claude, 2026-12-17)
+
+**CHANGES REQUESTED.** The code does what the step says, and the tests hold it: 32 of 33 mutations on a scratch copy were caught, the 24 golden rows are the ones the step allows, no added sentence equals a real caller turn (read-only comparison on DEMO: none with three or more words), no ceiling moved. The fault is in my step text, found with the real decision model on your tree (whole turns, made-up lines, seven languages, 98 lines per kind of goodbye):
+
+| Kind of goodbye | Result on the round 3 tree |
+| --- | --- |
+| Hang-up, bot-decided | Contact word: invitation 26 of 26. Unfinished thought or "one second": invitation or wait line 28 of 28. Content: heard 70 of 70. Background speech: closed in silence 27 of 28. Acknowledgements and farewells: 28 of 28 keep the close. |
+| Completed flow, with and without `closingFollowups` | Contact word from the pack: invitation 24 of 24. Background speech: closed in silence 27 of 28 (one turn without a decision was answered as today). **Content: 68 of 70 heard. A concern ("but my work is still not done") was read as `end_call` at 0.98 and closed in silence, once in each kind of flow, and so was the English word that is not in the pack, twice.** |
+
+Two turns in a row (hi, en, ta, mr): as in the prototype for all three kinds.
+
+A concern closed in silence is the defect this step exists to remove, so the sentence of item 4b is not good enough. A fuller sentence, measured on a scratch copy of your tree (same lines, completed flows): content 70 of 70 heard, contact and attention lines 42 of 42 heard, background speech 28 of 28 closed in silence, acknowledgements and farewells 28 of 28.
+
+**Change (the step text is edited):**
+
+1. **Item 4b, the sentence**, word for word: `The bot has said goodbye. Choose end_call when the words only acknowledge, thank, say goodbye, or are not addressed to the bot (talk to someone else, background speech). Choose another action when the caller speaks to the bot to go on: calls for attention, asks to wait, asks a question, objects, corrects something, raises a concern that is not resolved or gives information for this call.` The 24 context rows of the dialog golden change again with it; nothing else may.
+2. **Item 4c also needs a confidence of 0.6 or more**, as item 3 does. Below it the turn keeps the path it has today. Tests at 0.59 and 0.6.
+3. **One missing test.** In `keep_farewell`, removing `reanswer is not None` from the first condition fails no test. Add a turn that answers the last question again while the decision says `end_call` with no signal: it is not closed in silence.
+
+Run the new tests, the named files and the eight golden checks; the combined run is mine at approval. Report as round 4 and set the row to REVIEW.
