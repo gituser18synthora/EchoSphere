@@ -386,7 +386,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
 | L26 | APPROVED | `4beef574` | Claude, 2026-12-17 |
-| L27 | TODO | — | — |
+| L27 | CHANGES REQUESTED | — | Claude, 2026-12-17: review round 1 at the end of the plan (three guards without a test) |
 | L28 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -8506,3 +8506,55 @@ Run the new tests, the named files and the eight golden checks; the combined run
 - **Ceilings:** `voice_runtime/brain.py` 11,614 of 11,617 lines, `_handle_turn` 776 of 776, 267 methods; baseline untouched.
 
 **Known limits, for the owner's report:** a bot with the decision engine off gets the contact-word invitation and nothing else of this step (M6); a turn without a decision (time-out) after a completed flow is answered as before, so background speech can still get a reply on that turn (M7); the do-not-call goodbye is Step L27.
+
+### Step L27: report (Codex)
+
+**REVIEW** · LOCAL on `turn-ownership-audio-quality`, based on `cfbfd6e7`. No staging or commit. L28 remains TODO.
+
+**Files by logical change**
+
+1. `voice_runtime/closing_lifecycle.py` and `voice_runtime/brain.py` keep the recorded request on the call. The segment and prefetch checks defer to the same closing path. `_intent_for_turn` withdraws the old fence, ends a hold and restores the do-not-call intent before another route can consume the turn. `read_turn` handles contact, reactions, repeated controls, guarded input, waits, floor requests and end decisions in the specified order. Only a remaining `question` signal reaches generation. The original goodbye survives a question, a language switch and an invitation. If the flow has recorded the request but has yet to deliver an ending, the fallback is `dnc_ack`. An owed goodbye is delivered on the next retained close, with the existing one-replay limit for an early cut. Policy bookkeeping preserves both disposition fields.
+2. `tests/unit/test_recorded_do_not_call.py` exercises both entries with synthetic Hindi, English, Telugu, Marathi and Tamil input. It covers the item 3 choices and sequences, decision failures and the disabled engine, stale and current playback receipts, interruption of an owed goodbye, changing a flow placeholder after delivery, silence and collections policy. The tests check the spoken output, events, unchanged flow calls and absence of tool execution. The three existing files in the table update only expectations directly removed by L27.
+
+**Playback and completion**
+
+The first targeted run had 940 passes and one failure in `tests/unit/test_transcript_text.py::test_declared_workflow_dnc_survives_its_played_fence[True]`. The first implementation lost the workflow completion event on a question. The resumed intent and its new fence are `do_not_call`. The original flow name travels with that intent so `commit` preserves the single `call_completed_by_workflow` record and `workflow_completed` worker reason after playback, without running the flow again. A platform request still ends with `do_not_call_request`, including after an unrelated completed flow. The existing transcript test is unchanged and passes.
+
+**Existing pins changed** (paths under `tests/unit/`)
+
+| Test and affected case | At handover | L27 |
+| --- | --- | --- |
+| `test_goodbye_attention.py::test_reactions_still_keep_the_close`, do-not-call contact parameter | Silent retention by reaction | One `invite_speak`, `closing_reopened` by attention, no decision, old receipt inert (3a) |
+| `test_floor_request.py::test_stop_calling_outranks_floor_and_sets_the_disposition[do_not_call]` | Repeated accepted request silent | One more `dnc_ack` and the same close (3c) |
+| `test_floor_request.py::test_restricted_reply_still_runs_for_an_unaccepted_floor[do_not_call-answer]` | Rejected floor without a question generated a reply | No generation, `dnc_ack` and `closing_retained` by recorded (3g) |
+| `test_closing_lifecycle.py::test_substantive_turn_reopens_with_original_context`, do-not-call during audio and grace | Unsignalled decision generated a reply with the previous offer restriction | The stub supplies `question` to exercise the answer path and the assertion checks the new offer restriction (3f, 4) |
+| `test_closing_lifecycle.py::test_restricted_dnc_answer_omits_normal_turn_instructions` | Unsignalled decision and old instruction opening | Explicit `question`, new heading and opening, normal turn instructions still absent (3f, 4) |
+
+**Checks on the final candidate**
+
+- `env/bin/python -m pytest tests/unit/test_recorded_do_not_call.py -m "not timing" -q --tb=short --show-capture=no` — 64 passed.
+- `env/bin/python -m pytest tests/unit/test_{closing_lifecycle,floor_request,goodbye_attention,do_not_call_statements,flow_do_not_call_closing,hold_wait_handling,identifier_hold_runtime,unheard_guard_reask_and_wait,brain_silence_policy,brain_hybrid_intents,caller_request,caller_request_runtime,decision_runtime_guards,workflow_closing,brain_goal_end_call,brain_workflow_routing,turn_router,answer_word_categories,deterministic_fast_paths,platform_commands,core_ratchet,core_purity,turn_recovery_delegation,turn_enforce,transcript_text}.py -m "not timing" -q --tb=short --show-capture=no` — 1,401 passed. The section 11 search for `read_text(` and `getsource(` identified source checks covered here and in the combined run.
+- `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` for each of `brain`, `assembly`, `reply` and `dialog` — all eight passed. Both settings matched the recordings for 300 + 15 + 11 brain cases, 201 assembly, 134 reply and 232 dialog. No golden changed.
+- `env/bin/python -m pytest tests/unit tests/golden -m "not timing" -q --tb=line --show-capture=no` — 13,143 passed, 4 skipped, 194 deselected, 1,060 warnings in 727.12 seconds. Run once. Pytest reported an unawaited Pipecat frame-handler coroutine during the passing `test_playback_pause_transport.py::TestDuckDrivesTheTransport::test_interruption_leaves_the_resume_to_the_transport_handler`. Its cause was not investigated in L27.
+- AST comparison against item 4 matched the heading and all 586 characters of the instruction body. `brain.py` is 11,604/11,617 lines, `_handle_turn` 776/776, `process_frame` 79/79 and 267/267 methods. The ratchet baseline is unchanged. `git diff --check` and `git diff --cached --exit-code` passed.
+
+**Limits**
+
+Decisions and generated answers were stubbed. These checks establish routing and the exact instruction supplied to the model. They do not measure real model compliance or live playback. Timing and integration remain with the reviewer.
+
+### Step L27: review round 1 (Claude, 2026-12-17)
+
+**CHANGES REQUESTED: three tests, no behaviour change.** Everything else is ready for approval.
+
+- **Real decision model on your tree** (whole turns, made-up lines, seven languages, 98 lines for each way into the close): the disposition stayed `do_not_call` on 196 of 196 lines and the flow ran on none. A contact word got the invitation 26 of 26; an unfinished thought or "one second" got the invitation or the wait line 27 of 28 (the one turn without a decision got the goodbye again, as item 3g says); background speech, acknowledgements and farewells closed in silence 56 of 56; the 56 content lines all got the call's goodbye again (`dnc_ack` on the platform path, the flow's own ending line on the flow's path); the 27 generated answers held no question and no offer. Two turns in a row (hi, en, ta, mr, nine sequences each, both ways in): 72 of 72 end in the do-not-call close, the flow never ran, also after "one minute" then "yes, tell me", after a contact word twice, and after hang-up words. Steps L26 behaviour re-checked on a hang-up goodbye and a completed flow: unchanged.
+- **Mutations** (scratch copy, 32, each alone): 29 caught.
+- **Privacy:** no added sentence with three or more words equals a real caller turn (read-only comparison on DEMO).
+- **The five changed pins** are the ones the step removes; accepted as listed.
+
+**The three mutations that no test catches.** Each is a guard you added. For each: add a test that fails without it, or remove the guard if no reachable state needs it and say so in the report.
+
+1. `voice_runtime/closing_lifecycle.py`, `_intent_for_turn`: the fallback line when the request is recorded and no goodbye was delivered yet (`line = canned("dnc_ack", …)`). With `line = ""` every test passes. Wanted: a caller turn that arrives after the flow recorded the request and before its ending line was remembered gets `dnc_ack` on the next kept close.
+2. `voice_runtime/brain.py`, the pending-turn path: `after_goodbye = recorded or (…)`. Without `recorded` every test passes. Wanted: with the request in force and no close intent open (after an invitation), a turn is not merged with an earlier clarified fragment.
+3. `voice_runtime/brain.py`, same path: `not recorded and self._pickup_hello_pending(text)`. Without `not recorded` every test passes. Wanted: with the request in force a pickup hello does not take the opening path.
+
+Run the new tests and the files named in the step; no combined run (it is mine at approval). Report as round 2 under the L27 report heading and set the row to REVIEW.
