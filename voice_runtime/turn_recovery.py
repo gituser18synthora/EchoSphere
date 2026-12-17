@@ -7,6 +7,7 @@ from shared.orchestration.deterministic_answers import (
 )
 from shared.orchestration.phrases import entry_question
 from shared.orchestration.spoken_numbers import meaningful_language_words
+from voice_runtime import language_follow
 
 
 # Queue to first audio, 7,045 replies (2026-11-20 to 2026-12-11):
@@ -180,7 +181,9 @@ async def resume_missing_stt_final(brain) -> bool:
         action="reask_pending_question" if brain._missing_stt_pending_question()
         else "ask_repeat",
     )
-    await brain._say(brain._missing_stt_repeat_prompt())
+    await brain._say(brain._missing_stt_repeat_prompt(
+        await language_follow.in_call_language(brain, brain._missing_stt_pending_question())
+    ))
     return True
 
 

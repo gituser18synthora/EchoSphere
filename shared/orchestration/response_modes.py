@@ -48,6 +48,18 @@ def language_label(locale: str | None) -> str:
         return ""
     return _LANGUAGE_LABELS.get(locale.split("-")[0].lower(), locale)
 
+
+def language_code(name: str | None) -> str:
+    """Base code of a language given by its English name or by a code
+    ("Tamil", "ta", "ta-IN" → "ta"); "" when it is not a known language."""
+    value = (name or "").strip().lower()
+    for code, label in _LANGUAGE_LABELS.items():
+        if value == label.lower():
+            return code
+    base = value.replace("_", "-").split("-")[0]
+    return base if base in _LANGUAGE_LABELS else ""
+
+
 # Output that looks like UI formatting rather than speech. Voice replies are
 # plain sentences: any line-start bullet/heading/numbered-list marker or
 # markdown emphasis fails validation and the authored text is spoken instead.

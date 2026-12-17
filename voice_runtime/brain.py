@@ -195,13 +195,12 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import closing_lifecycle, overlap_speech, turn_recovery
+from voice_runtime import closing_lifecycle, language_follow, overlap_speech, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
     qualifies_for_baseline,
 )
-from voice_runtime.language_evidence import content_words
 from shared.bot_config import ResolvedBotConfig
 from shared.customer_context import CustomerContextSnapshot
 from shared.runtime_context import (
@@ -263,7 +262,6 @@ from voice_runtime.transcript_gate import (
     indic_script_family,
     language_family,
     resolve_allowed_languages,
-    romanized_language_leaning,
     script_supports_language,  # noqa: F401 — re-exported (tests, language following)
     segment_quality,
 )
@@ -633,26 +631,8 @@ _VOICE_STYLE_INSTRUCTION = (
     "ask one short clarifying question instead of guessing."
 )
 
-# ── conversation-language following ─────────────────────────────────────────
-# The conversation follows the caller's CURRENT language, per meaningful
-# utterance and IMMEDIATELY: one confidently-detected turn in a supported
-# language changes the very next reply (a caller answering a Hindi greeting
-# with "Yes, I am speaking." gets English back, not two turns later).
-#
-# Immediacy is safe because a switch needs three independent agreements, not a
-# repeat count: the utterance must be meaningful (≥ _MIN_SWITCH_WORDS), the
-# STT's own language verdict must be consistent with the utterance's dominant
-# script, and for romanized (all-Latin) text the utterance's dominant LEXICON
-# must not contradict the label — so "मैं अभी payment नहीं कर सकता" stays
-# Hindi, "haan I can pay tomorrow" stays English, and one borrowed word can
-# never oscillate the call's language.
-_MIN_SWITCH_WORDS = 2
-# Language-switch evidence: fillers and bare acknowledgements ("hmm hmm try
-# ya") carry no language of their own, and Sarvam's auto-detector labels them
-# essentially at random. A switch on fewer than this many CONTENT words
-# (voice_runtime.language_evidence) needs the same language detected on two
-# consecutive finals instead (the existing candidate counter).
-_MIN_SWITCH_CONTENT_WORDS = 3
+# ── conversation-language following (voice_runtime.language_follow) ─────────
+_MIN_SWITCH_WORDS = language_follow.MIN_SWITCH_WORDS
 # "A for Apple" / "B as in boy" / "A is for Apple": a letter being spelled.
 # The recognizer often garbles the word ("A for S one"), so the marker is the
 # single letter plus the connective, not the word that follows.
@@ -808,6 +788,9 @@ class _BrainUnderstandingPorts:
     @property
     def last_turn_detected_language(self) -> str | None:
         return self._brain._last_turn_detected_language
+
+    async def follow_language_request(self, decision) -> None:
+        await language_follow.follow_request(self._brain, decision)
 
     @property
     def pending_context_clarification(self) -> dict | None:
@@ -1326,6 +1309,7 @@ class ConversationBrain(FrameProcessor):
         # STT-detected language of the most recently dispatched turn (platform
         # form), stamped onto the turn's ConversationDecision as userLanguage.
         self._last_turn_detected_language: str | None = None
+        self._language_follow = language_follow.FollowState()
         self._language_candidate: str | None = None
         self._language_candidate_count = 0
         self._notified_unsupported_languages: set[str] = set()
@@ -3292,6 +3276,7 @@ class ConversationBrain(FrameProcessor):
         while (self._turn_active or self._physical_speech_active) and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.15)                  # a straggler final lands first
+        spoken = await language_follow.in_call_language(self, question)
         asked = self._quiet_reask
         if (
             self._closing or self._bot_speaking or self._turn_active or self._pending_segments
@@ -3303,8 +3288,8 @@ class ConversationBrain(FrameProcessor):
             return
         self._disarm_silence_timer()
         self._begin_reply_tracking()
-        self._reply_text = question
-        await self._say(question)
+        self._reply_text = spoken
+        await self._say(spoken)
 
     async def _on_transcription(self, frame: TranscriptionFrame) -> None:
         text = (frame.text or "").strip()
@@ -3392,6 +3377,7 @@ class ConversationBrain(FrameProcessor):
         """The rest of :meth:`_on_transcription` once the optional re-read is
         known: ``outcome`` is its ``(text, quality, verdict)`` or None."""
         rescued_from: str | None = None
+        first_text: str | None = None
         if not verdict.accepted:
             if outcome is None:
                 await self._reject_segment(text, quality, verdict)
@@ -3399,7 +3385,7 @@ class ConversationBrain(FrameProcessor):
             rescued_from = base_language(quality.language)
             text, quality, verdict = outcome
         elif outcome is not None:
-            text, quality, verdict = outcome
+            first_text, (text, quality, verdict) = text, outcome
         if verdict.reason == "digit_payload" and verdict.normalized_text:
             # A high-quality digit word the auto-detector labelled as an
             # unsupported language/script (Gujarati "સાત" while an order id
@@ -3475,7 +3461,9 @@ class ConversationBrain(FrameProcessor):
             # A rescued digit payload carries a misdetected label by
             # definition; numeric payloads never steer the conversation
             # language (see _maybe_switch_language).
-            self._pending_language = getattr(raw, "value", str(raw))
+            self._pending_language = language_follow.heard(
+                self._pending_language, getattr(raw, "value", str(raw)), text, first_text,
+            )
         provenance = self._final_provenance(frame)
         # A recorded request owns later controls, even between goodbye fences.
         defer_control = closing_lifecycle.dnc_in_force(self) or (
@@ -3905,6 +3893,8 @@ class ConversationBrain(FrameProcessor):
             if len(meaningful) > _SHORT_MISLABEL_MAX_WORDS:
                 return None
             if not script_supports_language(" ".join(meaningful) or text, detected):
+                return None
+            if language_follow.keeps_heard(self, detected, text):
                 return None
         if (
             self._batch_transcriber is None
@@ -5036,227 +5026,9 @@ class ConversationBrain(FrameProcessor):
         return confirmation_answer(text) is not None
 
     async def _maybe_switch_language(self, text: str, raw: str | None) -> None:
-        """Follow the caller's CURRENT language, immediately but stably.
-
-        ``raw`` is the STT-reported language of the newest segment. A switch
-        to a SUPPORTED language happens on this very turn — the next reply is
-        already in the caller's language — when three independent signals
-        agree:
-
-        1. the utterance is meaningful (≥ ``_MIN_SWITCH_WORDS`` words);
-        2. its dominant script is consistent with the STT label
-           (``script_supports_language``);
-        3. for romanized all-Latin text, the utterance's dominant lexicon does
-           not CONTRADICT the label (``romanized_language_leaning``) — so a
-           Hinglish sentence carrying English business terms ("मैं अभी payment
-           नहीं कर सकता", "payment nahi kar sakta") never flips the call to
-           English, and "haan I can pay tomorrow" never flips it to Hindi.
-
-        An UNSUPPORTED language still needs two consecutive detections before
-        the client is warned — a single mislabel must not surface a false
-        notice. Conversation history, intent state and the session itself are
-        untouched by a switch.
-        """
-        self._last_turn_detected_language = None
-        if self._identifier_payload(text):
-            self._reset_language_candidate()
-            self._recorder.add_event(
-                "language_switch_blocked", reason="identifier_dictation",
-                current=self._conversation_language,
-            )
-            return
-        if self._identifier_attempt(text):
-            # A dictation the recognizer garbled is still a dictation: "A
-            # for S one" (said: A for Apple) and "Yes 0701014 One is for
-            # Apple" failed validation, so the guard above did not apply and
-            # a Hindi call was re-prompted in English twice (DEMO
-            # cv_d0e7a288dfa3 2026-11-17).
-            self._reset_language_candidate()
-            self._recorder.add_event(
-                "language_switch_blocked", reason="identifier_attempt",
-                current=self._conversation_language,
-            )
-            return
-        if not raw:
-            self._reset_language_candidate()
-            return
-        detected = to_platform_language(self._config.stt.get("provider", ""), raw)
-        if not detected:
-            self._reset_language_candidate()
-            return
-        self._last_turn_detected_language = detected
-        text = (text or "").strip()
-        # Number-language and conversation-language are separate concepts: a
-        # caller reading out a UTR/OTP/amount in English digit words ("nine
-        # nine zero one two three"), or naming code-switched business terms
-        # ("UTR", "payment"), has NOT switched languages. Only the residual
-        # meaningful words may vote; a turn that is (almost) all numeric/
-        # technical payload keeps the established conversation language.
-        meaningful = meaningful_language_words(text)
-        if len(meaningful) < _MIN_SWITCH_WORDS:
-            detected_base = detected.split("-")[0].lower()
-            current_base = self._conversation_language.split("-")[0].lower()
-            if detected_base != current_base:
-                # Name the actual reason: a one-word answer ("yes", "haan",
-                # "അതെ") is simply too short to vote; only when digit words /
-                # business terms were stripped is it a numeric or technical
-                # payload.
-                total_tokens = len(text.split())
-                self._recorder.add_event(
-                    "language_switch_blocked",
-                    detected=detected,
-                    reason=(
-                        "numeric_or_technical_payload"
-                        if total_tokens > len(meaningful) else "too_few_words"
-                    ),
-                    words=len(meaningful),
-                    current=self._conversation_language,
-                )
-            self._reset_language_candidate()
-            return
-        if self._active_workflow is not None and len(meaningful) <= _MIN_SWITCH_WORDS:
-            # Inside a flow a one/two-word utterance is an ANSWER to the pending
-            # question — a name ("रोहन जी"), a yes/no, a place — not a change
-            # of language. cv_c98e4edcc350: an English caller's Devanagari
-            # guard name flipped the call to Hindi for the next question.
-            detected_base = detected.split("-")[0].lower()
-            current_base = self._conversation_language.split("-")[0].lower()
-            if detected_base != current_base:
-                self._recorder.add_event(
-                    "language_switch_blocked",
-                    detected=detected,
-                    reason="short_answer_in_workflow",
-                    current=self._conversation_language,
-                )
-            self._reset_language_candidate()
-            return
-        residual = " ".join(meaningful)
-        if not script_supports_language(residual, detected):
-            self._reset_language_candidate()
-            return
-        # Romanized text carries no script evidence, so the label needs the
-        # lexicon on its side: a leaning that contradicts it blocks the
-        # switch (one borrowed word must never oscillate the language).
-        leaning = romanized_language_leaning(residual)
-        detected_base = detected.split("-")[0].lower()
-        if (
-            leaning is not None
-            and detected_base in ("hi", "en")
-            and leaning != detected_base
-        ):
-            self._recorder.add_event(
-                "language_switch_blocked",
-                detected=detected,
-                leaning=leaning,
-                current=self._conversation_language,
-            )
-            self._reset_language_candidate()
-            return
-
-        if (
-            detected_base == "en"
-            and self._conversation_language.split("-")[0].lower() != "en"
-            and len(meaningful) <= _MIN_SWITCH_WORDS
-            and self._unrecognized_latin_fragment(text)
-        ):
-            # Sarvam writes a short Malayalam/Tamil answer as an English
-            # look-alike now and then ("ഇല്ല" → "In law", "യുപിഐ വഴി" →
-            # "UPA Mulam"). Two Latin tokens that read as no known reply
-            # never flip an Indic call to English; a real English switch is
-            # either longer or a recognizable reply ("yes speaking").
-            self._recorder.add_event(
-                "language_switch_blocked",
-                detected=detected,
-                reason="short_unrecognized_english",
-                current=self._conversation_language,
-            )
-            self._reset_language_candidate()
-            return
-
-        target = self._match_supported(detected)
-        if target == self._conversation_language:
-            if len(meaningful) > _MIN_SWITCH_WORDS:
-                # A multi-word turn in the current language: the CALLER has
-                # now established it (the greeting default was only a guess).
-                self._caller_language_confirmed = True
-            self._reset_language_candidate()
-            return
-
-        if target is None:
-            # Only a repeated, script-consistent unsupported language deserves
-            # a warning. Suppress duplicates for the rest of this call.
-            if not self._observe_language_candidate(detected):
-                self._recorder.add_event(
-                    "language_candidate",
-                    language=detected,
-                    current=self._conversation_language,
-                    confirmations=self._language_candidate_count,
-                )
-                return
-            self._reset_language_candidate()
-            if detected in self._notified_unsupported_languages:
-                return
-            self._notified_unsupported_languages.add(detected)
-            self._recorder.add_event(
-                "language_unsupported",
-                language=detected,
-                current=self._conversation_language,
-            )
-            await self._notify_client({
-                "type": "event",
-                "name": "language_unsupported",
-                "language": detected,
-            })
-            await self._speak_unsupported_language_notice(detected)
-            return
-
-        content = content_words(meaningful)
-        if len(content) < _MIN_SWITCH_CONTENT_WORDS:
-            # Low-content evidence ("Hmm hmm try ya", "ok ok sir"): fillers
-            # and bare acknowledgements do not identify a language, and the
-            # auto-detector's label on them is a coin toss. Such a turn only
-            # NOMINATES the language. A turn with one content word or none
-            # never switches by itself; a two-content-word turn switches only
-            # when it reads as a known reply ("yes speaking") or the previous
-            # final already nominated the same language (the caller keeps
-            # speaking it). Real content switches at once.
-            confirmed = self._observe_language_candidate(target)
-            recognizable = (
-                len(content) >= _MIN_SWITCH_CONTENT_WORDS - 1
-                and self._recognizable_reply(text)
-            )
-            if len(content) < _MIN_SWITCH_CONTENT_WORDS - 1 or not (confirmed or recognizable):
-                self._recorder.add_event(
-                    "language_switch_blocked",
-                    detected=detected,
-                    reason="low_content",
-                    words=len(meaningful),
-                    content_words=len(content),
-                    confirmations=self._language_candidate_count,
-                    current=self._conversation_language,
-                )
-                return
-        # Supported language, confidently detected: switch NOW. The reply to
-        # THIS utterance is generated in the caller's language.
-        self._reset_language_candidate()
-        self._recorder.add_event(
-            "language_detected",
-            language=target,
-            previous=self._conversation_language,
-        )
-        self._conversation_language = target
-        self._caller_language_confirmed = True
-        self._voice_context = voice_context_values(
-            active_voice_identity(self._config.tts, target)
-        )
-        if self._policy is not None:
-            # Domain-policy canned phrases and spoken-number verbalization
-            # must follow the caller too, not the greeting language.
-            self._policy.language = target
-        # Session-state mirror: exports/summaries report the call's language.
-        self._recorder.language = target
-        await self.push_frame(SwitchVoiceLanguageFrame(language=target))
-        await self._notify_client({"type": "language", "language": target})
+        """Follow the caller's language: continuity first, a move on sustained
+        use or on request (voice_runtime.language_follow)."""
+        await language_follow.follow(self, text, raw)
 
     def _observe_language_candidate(self, language: str) -> bool:
         """True once the same unsupported language has repeated enough."""
@@ -5356,7 +5128,7 @@ class ConversationBrain(FrameProcessor):
             return self._pending_workflow_question
         return ""
 
-    def _missing_stt_repeat_prompt(self) -> str:
+    def _missing_stt_repeat_prompt(self, question: str | None = None) -> str:
         """What to say when the caller's speech produced no transcript.
 
         A paused workflow step is re-asked: the generic ``clarify`` phrase
@@ -5365,7 +5137,7 @@ class ConversationBrain(FrameProcessor):
         repeat — nothing is known about what they said.
         """
         language = self._conversation_language
-        question = self._missing_stt_pending_question()
+        question = self._missing_stt_pending_question() if question is None else question
         if question:
             return canned("wf_retry_prefix", language) + question
         return canned("wf_repeat", language)
@@ -7866,11 +7638,11 @@ class ConversationBrain(FrameProcessor):
                 # The graph did not transition. A generated clarification
                 # must not ask another business question: its next "yes"
                 # would still be consumed at the old checkpoint.
-                await self._say(
+                await self._say(await language_follow.in_call_language(self, (
                     self._pending_workflow_question
                     or self._pending_ask().question
                     or canned("clarify", self._conversation_language)
-                )
+                )))
             elif plan is not None and plan.scripted_reply and (
                 plan.scripted_final or not tool_instruction
             ):
@@ -9584,6 +9356,7 @@ class ConversationBrain(FrameProcessor):
             str(result.get("nodeResumePrompt") or result.get("nodePrompt") or "")
             if not result["done"] else ""
         )
+        self._language_follow.verbatim = result.get("responseMode") == RESPONSE_MODE_EXACT
         shape = result.get("awaitingAsk")
         self._pending_ask_shape = (
             dict(shape) if isinstance(shape, dict) and not result["done"] else None
@@ -10683,6 +10456,7 @@ class ConversationBrain(FrameProcessor):
             clarify_context_question=clarify_context_question,
         )
         if lock_workflow_question:
+            language_follow.prepare_call_language(self, pending_question)
             system += (
                 "\n\n# Workflow question ownership\n"
                 "The workflow did not advance. Answer or acknowledge the caller "
@@ -10927,21 +10701,17 @@ class ConversationBrain(FrameProcessor):
 
         if lock_workflow_question and pending_question and not self._closing:
             self._recorder.add_event("pending_question_resumed", source="workflow", constrained=True)
-            await self._say(pending_question)
+            await self._say(await language_follow.in_call_language(self, pending_question))
         elif (reply and turn_instruction and pending_question and not clarify_context_question
                 and not any(mark in reply for mark in ("?", "？", "؟"))
                 and not self._closing):
             # A factual answer alone must not strand a waiting workflow.
             # Speak its authored question if generation omitted it; no graph
             # invocation, slot capture or step advancement occurs here.
-            question = pending_question
-            if (self._conversation_language != self._config.language
-                    or self._conversation_uses_other_indic_script()):
-                question = await self._adapt_scripted_ask(question) or question
             self._recorder.add_event(
                 "pending_question_resumed", source="workflow" if self._active_workflow else "opening",
             )
-            await self._say(question)
+            await self._say(await language_follow.in_call_language(self, pending_question))
 
     def _record_llm_usage(self, reply: str) -> None:
         """Fold one LLM generation into the call's usage counters.

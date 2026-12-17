@@ -208,6 +208,8 @@ class ConversationDecision(BaseModel):
     caller_request: CallerRequest | None = Field(default=None, exclude_if=lambda value: value is None)
     floor_request: bool = Field(default=False, exclude_if=lambda value: not value)
     floor_kind: str = Field(default="", exclude_if=lambda value: not value)
+    # The language the caller asked to continue in, by its English name.
+    language_request: str = Field(default="", exclude_if=lambda value: not value)
     # Optional co-generated reply. Spoken ONLY when the runtime's direct-speech
     # gate allows it (validated decision, no tool/knowledge/workflow involved).
     response_text: str = ""
@@ -261,6 +263,11 @@ class ConversationDecision(BaseModel):
     @classmethod
     def _structured_request_only(cls, value):
         return value if isinstance(value, (dict, CallerRequest)) else None
+
+    @field_validator("language_request", mode="before")
+    @classmethod
+    def _language_name_only(cls, value):
+        return value.strip()[:40] if isinstance(value, str) else ""
 
     @model_validator(mode="before")
     @classmethod
