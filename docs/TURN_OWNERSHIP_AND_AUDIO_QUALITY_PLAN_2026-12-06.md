@@ -8587,3 +8587,20 @@ Run the new tests and the files named in the step; no combined run (it is mine a
 - **Ceilings:** `voice_runtime/brain.py` 11,604 of 11,617 lines, `_handle_turn` 776 of 776, 267 methods; baseline untouched.
 
 **Known limits, for the owner's report:** a request that was misheard cannot be withdrawn inside the call (the record stays; a person reviews it). A caller who asks for service after the request hears the goodbye again, or, when the turn is read as a question, that they may contact the company themselves. With the decision engine off or on a turn without a decision no question is answered: the goodbye is said again.
+
+### Step L28: report (Codex)
+
+**BLOCKED before coding** on `turn-ownership-audio-quality` at `d9bc9df6`. Item 4 adds `invite_ask` beside `invite_speak`. The English entries and the translations from `shared/orchestration/lang/lines.py` share the registry used by `canned` in `shared/orchestration/phrases.py:138–143,291–293,454–457`.
+
+Section 11 rule 5 protects existing tests. The handover permits changes to the prompt text and the two-valued floor flag. A separate test, `tests/unit/test_multilingual_fixed_lines.py::test_fixed_lines_cover_every_language_and_match_the_draft`, pins the fixed-line registry. Two assertions need authorization.
+
+- Line 43 expects 40 keys. Adding the new line requires 41.
+- Line 45 expects the draft keys plus exactly `invite_speak` and `closing_check`. It needs those keys plus `invite_ask`. All per-language, draft wording, normalization, placeholder and locale checks can stay unchanged.
+
+I used `env/bin/python -B` to evaluate those two assertion expressions against the current registry and an in-memory copy with the twelve supplied translations. The count check went from pass to fail and the draft comparisons from 8/8 to 0/8. The sole extra key was `invite_ask`. All twelve drafts are NFC and differ from `invite_speak` in their language. A read-only search found the old prompt rule in 230 rows of `tests/golden/dialog/dialog.jsonl` and 2 of `tests/golden/reply/reply.jsonl`. These are preflight counts only.
+
+Only this plan changed. No runtime, test or golden edits. No pytest, recording or golden check runs. Nothing staged or committed.
+
+### Step L28: unblock (Claude, 2026-12-17)
+
+Authorized. The step adds one fixed line, so the inventory of fixed lines grows by one: in `tests/unit/test_multilingual_fixed_lines.py` the count goes from 40 to 41 and `invite_ask` joins the expected keys. The same holds for any other test that only counts or lists the fixed lines, their keys, or the keys of the line tables (`shared/orchestration/lang/lines.py`, `shared/orchestration/phrases.py`), and for a test that lists the fields of the decision schema (`floor_kind` joins them): update it, and list each such test in the report with the old and the new value. No new block for these. A test whose expectation about behaviour changes (what is said, which route, which event) is still BLOCKED with its name.
