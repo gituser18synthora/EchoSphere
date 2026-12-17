@@ -323,7 +323,7 @@ async def begin(brain, kind, *, reason="", text=None, request_start=None):
     if not transfer and previous and previous.kind == kind:
         if text is not None:
             brain._pending_segments.clear()
-            brain._last_buffered_final = None
+            brain._pending_language = brain._last_buffered_final = None
         if brain._pending_workflow_close is None:
             await retain(brain, previous, "reaction")
         return
@@ -355,7 +355,7 @@ async def begin(brain, kind, *, reason="", text=None, request_start=None):
     if transfer or kind == "do_not_call":
         _clear_controls(brain, kind)
     brain._pending_segments.clear()
-    brain._last_buffered_final = None
+    brain._pending_language = brain._last_buffered_final = None
     if kind != "do_not_call":
         brain._held_multiword.clear()
         brain._cancel_held_continuation_timer()

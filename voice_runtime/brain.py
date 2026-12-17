@@ -2867,6 +2867,7 @@ class ConversationBrain(FrameProcessor):
                 self._transcript_timing.pending_start = None
             for entry in same:
                 self._pending_segments.append(entry["text"])
+                language_follow.reclaimed(self, entry)
                 self._transcript_timing.include(entry.get("audio_started_at"))
             confirmed = self._final_provenance(None)
             # Confirmation supplies the current local episode identity;
@@ -3457,6 +3458,14 @@ class ConversationBrain(FrameProcessor):
             return
         self._collect_speaker_segment(text, quality, verdict)
         provenance = self._final_provenance(frame)
+        # A rescued digit payload carries a misdetected label by definition;
+        # numeric payloads never steer the conversation language (see
+        # _maybe_switch_language).
+        raw = getattr(frame, "language", None)
+        label = (
+            getattr(raw, "value", str(raw))
+            if raw is not None and verdict.reason != "digit_payload" else None
+        )
         # A recorded request owns later controls, even between goodbye fences.
         defer_control = closing_lifecycle.dnc_in_force(self) or (
             self._close_intent is not None and self._close_intent.kind != "no_response"
@@ -3485,6 +3494,7 @@ class ConversationBrain(FrameProcessor):
             # the reply happened to end.
             if self._should_hold_multiword(text, provenance):
                 await self._hold_multiword_segment(text, provenance)
+                language_follow.held(self._held_multiword[-1], label, text, first_text)
                 return
             await self._supersede_held_multiword()
         if not self._turn_active:
@@ -3502,15 +3512,12 @@ class ConversationBrain(FrameProcessor):
                     self._recorder.session_id, late_by, text[:80],
                 )
                 return
-        raw = getattr(frame, "language", None)
-        if raw is not None and verdict.reason != "digit_payload":
-            # The label belongs to a final that reaches the turn (one that
-            # is held or dropped as late says nothing about other words). A
-            # rescued digit payload carries a misdetected label by
-            # definition; numeric payloads never steer the conversation
-            # language (see _maybe_switch_language).
+        if label:
+            # The label belongs to a final that reaches the turn: one that is
+            # held keeps it for the turn it may join, one dropped as late
+            # says nothing about other words.
             self._pending_language = language_follow.heard(
-                self._pending_language, getattr(raw, "value", str(raw)), text, first_text,
+                self._pending_language, label, text, first_text,
             )
         self._append_segment(text, provenance)
         live_signal = classify_user_signal(" ".join(self._pending_segments).strip())
@@ -4888,6 +4895,7 @@ class ConversationBrain(FrameProcessor):
                 "recording_announcement_ignored", text=text[:200], merged_segments=True,
             )
             if not remainder:
+                self._pending_language = None
                 self._pending_level_samples.clear()
                 self._announcement_in_turn = False
                 await self._maybe_resume_interrupted_reply()

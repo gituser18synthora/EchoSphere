@@ -43,10 +43,10 @@ are kept as they were.
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass, field
 
-from shared.orchestration.phrases import canned, entry_question_retry
+from shared.orchestration.phrases import canned, entry_question
+from shared.orchestration.placeholders import resolve_placeholders
 from shared.orchestration.response_modes import language_code
 from shared.orchestration.spoken_numbers import meaningful_language_words
 from shared.orchestration.voice_identity import active_voice_identity, voice_context_values
@@ -215,13 +215,27 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
         language = to_platform_language(provider, raw) if raw else ""
         return ([(language, text)] if language else []), language or ""
     settled = brain._language_follow.settled
-    remaining, kept = text, []
+    words, kept = text.split(), []
+    end = len(words)
     for label, said, first in reversed(segments):
-        # Whole words only: "plant" is not in "planter".
-        found = list(re.finditer(rf"(?<!\w){re.escape(said)}(?!\w)", remaining)) if said else []
-        if found:
-            remaining = remaining[:found[-1].start()]
-            kept.append((to_platform_language(provider, label), said, first))
+        # Whole words, as they stand in the turn: "plant" is not "planter".
+        # When the turn keeps only the end of a segment (what came before
+        # was taken out of it as a recording notice or an answered prefix),
+        # the label counts for the words that are left.
+        run = said.split()
+        for size in range(len(run), min(len(run), 2) - 1, -1):
+            part = run[len(run) - size:]
+            at = next((
+                start for start in range(end - size, -1, -1) if words[start:start + size] == part
+            ), -1) if part else -1
+            if at >= 0:
+                end = at
+                whole = size == len(run)
+                kept.append((
+                    to_platform_language(provider, label),
+                    said if whole else " ".join(part), first if whole else None,
+                ))
+                break
     spoken: dict[str, list[str]] = {}
     for language, said, first in reversed(kept):
         if language:
@@ -251,7 +265,7 @@ async def follow(brain, text: str, raw) -> None:
         brain._caller_language_confirmed,
     )
     state.moved_in_turn, state.request_alone = "", False
-    if requested and (text or "").startswith(requested):
+    if requested and f"{text or ''} ".startswith(f"{requested} "):
         # The same utterance, continued: its request still stands.
         brain._last_turn_detected_language = None
         state.moved_in_turn = "request"
@@ -638,6 +652,7 @@ def close(brain) -> None:
     """The call is over: no rewrite is started, awaited or spoken after it."""
     state = brain._language_follow
     state.closed = True
+    brain._pending_language = None
     for task in state.rewrites.values():
         if not task.done():
             task.cancel()
@@ -690,14 +705,34 @@ async def in_call_language(brain, question: str) -> str:
     return rewritten
 
 
+def held(entry: dict, label: str | None, text: str, first_text: str | None) -> None:
+    """A final that is held back keeps its label for the turn it may join."""
+    if label:
+        entry["heard"] = (label, text, first_text)
+
+
+def reclaimed(brain, entry: dict) -> None:
+    """A held final joins the turn being collected, with its label."""
+    if entry.get("heard"):
+        brain._pending_language = heard(brain._pending_language, *entry["heard"])
+
+
 async def opening_again(brain) -> str:
-    """The greeting's question after a turn that did not answer it: in the
-    language of the call, and without the apology for not having understood
-    when the turn only asked for that language."""
+    """The greeting's question after a turn that did not answer it. In the
+    bot's own language it is the authored question, with the apology for
+    not having understood, as it always was. In another language of the
+    call it is asked in that language, and without the apology when the
+    turn only asked for that language."""
     language = brain._conversation_language
-    question = brain._pending_opening_question()
+    question = entry_question(brain._config.greeting)
     if not question:
-        return entry_question_retry(brain._config.greeting, language)
-    question = await in_call_language(brain, question)
-    alone = brain._language_follow.request_alone
-    return question if alone or not question else canned("entry_retry_prefix", language) + question
+        return canned("clarify", language)
+    if language != brain._config.language:
+        # The question is taken from the authored greeting first: a value
+        # filled into it ("2.5", "Dr. Rao") must not end a sentence.
+        question = await in_call_language(
+            brain, resolve_placeholders(question, brain._placeholder_values()),
+        )
+        if brain._language_follow.request_alone or not question:
+            return question
+    return canned("entry_retry_prefix", language) + question

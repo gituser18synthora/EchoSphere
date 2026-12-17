@@ -594,37 +594,34 @@ def _exact_prompt(node: dict | None) -> bool:
 def _prompt_by_language(node: dict | None, given: str | None, language: str) -> dict[str, str]:
     """The waiting step's question as it is authored for each language it
     has a text of its own for, and under "" for any other: what this engine
-    would give for that language. Empty when ``given`` is not the step's own
-    question for ``language`` (a read-back confirmation stands in for it)."""
+    would give for that language. A language whose own text the engine does
+    not give (a short form of the bot's language stands in for it, or the
+    key cannot be reached) is not listed. Empty when ``given`` is not the
+    step's own question for ``language`` (a read-back confirmation, or a
+    short form standing in for it)."""
     if not node:
         return {}
     config = _node_config(node)
-    locales = {
-        locale for key in ("textByLanguage", "resumePromptByLanguage")
-        if isinstance(config.get(key), dict)
-        for locale, text in config[key].items()
-        if isinstance(locale, str) and isinstance(text, str) and text.strip()
-    }
-    prompts = {
-        locale: _localized_resume_prompt(node, locale, _localized_node_prompt(node, locale)) or ""
-        for locale in locales if locale == locale.split("-")[0].lower()
-    }
-    prompts[""] = _localized_resume_prompt(node, "zxx", _localized_node_prompt(node, "zxx")) or ""
+    prompts = {"": _localized_resume_prompt(node, "zxx", _localized_node_prompt(node, "zxx")) or ""}
+    for key in ("textByLanguage", "resumePromptByLanguage"):
+        for locale, own in (config.get(key) if isinstance(config.get(key), dict) else {}).items():
+            if not isinstance(locale, str) or not isinstance(own, str):
+                continue
+            text = _localized_resume_prompt(node, locale, _localized_node_prompt(node, locale))
+            if own.strip() and text == own.strip():
+                prompts[locale] = text
     own = prompts.get((language or "en").split("-")[0].lower()) or prompts[""]
     return {locale: text for locale, text in prompts.items() if text} if own == given else {}
 
 
 def _localized_resume_prompt(node: dict, language: str, fallback: str | None) -> str | None:
-    """The pending question to ask again: the authored short form for the
-    language, else the step's own text for that language, else the authored
-    short form of the bot's language; initial speech remains unchanged."""
+    """An authored short pending question; initial speech remains unchanged."""
     config = _node_config(node)
+    translations = config.get("resumePromptByLanguage")
     locale = (language or "en").split("-")[0].lower()
-    for key in ("resumePromptByLanguage", "textByLanguage"):
-        translations = config.get(key)
-        translated = translations.get(locale) if isinstance(translations, dict) else None
-        if isinstance(translated, str) and translated.strip():
-            return translated.strip()
+    translated = translations.get(locale) if isinstance(translations, dict) else None
+    if isinstance(translated, str) and translated.strip():
+        return translated.strip()
     authored = config.get("resumePrompt")
     return authored.strip() if isinstance(authored, str) and authored.strip() else fallback
 
@@ -3117,7 +3114,7 @@ class WorkflowEngine:
                 previous.get("awaiting_prompt") if confirming
                 else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt")
             )
-            resume = prompt if confirming else _localized_resume_prompt(pending, language, prompt)
+            resume = _localized_resume_prompt(pending, language, prompt)
             return {
                 "reply": "", "done": False,
                 "status": previous.get("status", "collecting"),
@@ -3129,7 +3126,7 @@ class WorkflowEngine:
                 "nodePrompt": prompt,
                 "nodeResumePrompt": resume,
                 "nodePromptExact": _exact_prompt(pending),
-                "nodePromptByLanguage": _prompt_by_language(pending, resume, language),
+                "nodePromptByLanguage": _prompt_by_language(None if confirming else pending, resume, language),
                 "awaitingIdentifier": previous.get("awaiting_identifier"),
                 "awaitingKind": "ask" if confirming else pending.get("kind"), "signal": signal,
                 "awaitingAsk": ({"kind": "yes_no", "options": ["yes", "no"]}
@@ -3310,13 +3307,14 @@ class WorkflowEngine:
             "pinMissing": (definition or {}).get("pinMissing"),
             "contextResponse": bool(state.get("context_response")),
             "nodePrompt": state.get("awaiting_prompt"),
-            "nodeResumePrompt": (resume := (
-                state.get("awaiting_prompt")
-                if state.get("awaiting") in (state.get("pending_identifier_confirmations") or {})
-                else _localized_resume_prompt(awaiting_node or {}, language, state.get("awaiting_prompt"))
+            "nodeResumePrompt": (resume := _localized_resume_prompt(
+                awaiting_node or {}, language, state.get("awaiting_prompt"),
             )),
             "nodePromptExact": _exact_prompt(awaiting_node),
-            "nodePromptByLanguage": _prompt_by_language(awaiting_node, resume, language),
+            "nodePromptByLanguage": _prompt_by_language(
+                None if state.get("awaiting") in (state.get("pending_identifier_confirmations") or {})
+                else awaiting_node, resume, language,
+            ),
             # Set while the flow is paused at an ask collecting a numeric
             # identifier: {node, variable, entity, held_digits}. Drives the
             # brain's identifier-collection mode; held digit VALUES stay

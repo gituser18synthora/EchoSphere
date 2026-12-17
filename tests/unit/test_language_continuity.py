@@ -172,8 +172,9 @@ class TestWhatCountsAsATurn:
             await turn(brain, said, ("en-IN", more))
             assert (brain._conversation_language, state.settled_turns, state.nominee) == ("te-IN", 2, None)
         assert len(events(brain, "language_detected")) == 1
-        # The words of another turn are read as usual.
-        await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+        # The words of another turn are read as usual, also one that begins like the request.
+        language_follow.rewound(brain, said)
+        await turn(brain, f"{said}? {ENGLISH[0]}", ("en-IN", f"{said}? {ENGLISH[0]}"))
         assert state.nominee == "en-IN"
 
     async def test_a_request_for_the_language_the_call_is_in_settles_it(self):
@@ -231,6 +232,39 @@ class TestWhatCountsAsATurn:
         # Its words never reached the turn; the words that did carry no label.
         await brain._maybe_switch_language(ENGLISH[1], heard(None, "en-IN", ENGLISH[0]))
         assert brain._conversation_language == "hi-IN"
+        assert brain._last_turn_detected_language is None
+
+    async def test_a_final_that_was_held_brings_its_label_when_it_joins_the_turn(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        entry, unlabelled = {"text": ENGLISH[0]}, {"text": "ok"}
+        language_follow.held(entry, "en-IN", ENGLISH[0], None)
+        language_follow.held(unlabelled, None, "ok", None)
+        assert brain._pending_language is None           # held: nothing is collected yet
+        for joined in (entry, unlabelled):
+            language_follow.reclaimed(brain, joined)
+        await turn(brain, f"{ENGLISH[0]} ok")
+        assert brain._conversation_language == "en-IN"
+
+    async def test_a_label_counts_with_whole_words_in_any_script(self):
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        # The turn's last word only begins like the word heard under the label.
+        raw = heard(None, "hi-IN", "मुझे अपने ऑर्डर के बारे में जान")
+        await brain._maybe_switch_language("मुझे अपने ऑर्डर के बारे में जाना है", raw)   # a vowel sign more
+        assert brain._last_turn_detected_language is None
+        raw = heard(None, "hi-IN", "मेरा सामान अभी तक नहीं आया")
+        await brain._maybe_switch_language("मेरा सामान अभी तक नहीं आयी", raw)
+        assert brain._last_turn_detected_language is None
+
+    async def test_the_end_of_a_segment_that_is_left_in_the_turn_keeps_its_label(self):
+        # A recording notice heard across two finals is taken out of the turn.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        raw = heard(heard(None, "en-IN", "This call may be"), "en-IN", f"monitored. {ENGLISH[0]}")
+        await brain._maybe_switch_language(ENGLISH[0], raw)
+        assert brain._last_turn_detected_language == "en-IN"
+        # One word that happens to end both is not the segment.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        last = ENGLISH[0].split()[-1]
+        await brain._maybe_switch_language(f"हाँ जी {last}", heard(None, "en-IN", ENGLISH[0]))
         assert brain._last_turn_detected_language is None
 
     async def test_a_label_counts_with_whole_words_only(self):
@@ -369,9 +403,9 @@ class TestTheCallerAsksForALanguage:
         ):
             await brain._maybe_switch_language(HINDI[0], "hi-IN")
             assert not brain._language_follow.request_alone            # each turn starts without it
-            turn = ConversationDecision(
-                confidence=0.9, language_request="Tamil", language_only=True, **answered,
-            )
+            turn = parse_decision({
+                "confidence": 0.9, "language_request": "Tamil", "language_only": True, **answered,
+            })
             await language_follow.follow_request(brain, turn)
             assert not language_follow.pauses_workflow(brain, None), answered
 
@@ -423,10 +457,12 @@ class TestTheCallerAsksForALanguage:
     def test_a_request_that_is_all_the_turn_says_states_nothing_else(self):
         alone = {"language_request": "Tamil", "language_only": True, "confidence": 0.9}
 
-        def parse_decision(fields):
-            return ConversationDecision(**fields)
+        def parsed(fields):
+            return parse_decision(
+                fields, allowed_intents={"planter_label"}, allowed_signals=("affirm", "wrong_person", "other"),
+            )
 
-        stated = parse_decision({**alone, "intent": "planter_label", "decision": "confirmed", "option": None})
+        stated = parsed({**alone, "intent": "planter_label", "decision": "confirmed", "option": None})
         assert stated.language_only and stated.intent is None and stated.decision == "unrelated"
         for answer in (
             {"signal": "affirm"}, {"option": "yes"}, {"needs_clarification": True},
@@ -434,10 +470,20 @@ class TestTheCallerAsksForALanguage:
             {"slots": {"planter": {"status": "refused"}}}, {"tool_request": {"name": "lookup"}},
             {"confidence": 0.4}, {"language_request": "blue pots"},
         ):
-            kept = parse_decision({**alone, "intent": "planter_label", **answer})
+            kept = parsed({**alone, "intent": "planter_label", **answer})
             assert not kept.language_only and kept.intent == "planter_label", answer
         # An identity verdict with nothing that answers is not an answer.
-        assert parse_decision({**alone, "decision": "denied"}).decision == "unrelated"
+        assert parsed({**alone, "decision": "denied"}).decision == "unrelated"
+        # A signal the model wrote where the intent goes is still the signal.
+        wrong = parsed({**alone, "intent": "wrong_person", "decision": "denied"})
+        assert (wrong.signal, wrong.decision, wrong.language_only) == ("wrong_person", "denied", False)
+        # A turn rejected as an injection attempt changes no language.
+        rejected = parsed({**alone, "scope": "injection_attempt"})
+        assert (rejected.language_request, rejected.language_only) == ("", False)
+        # A request alone is a decision only with a confidence the model really gave.
+        for confidence in (True, "NaN", "Infinity", None):
+            assert parse_decision({"language_request": "Tamil", "language_only": True, "confidence": confidence}) is None
+        assert parse_decision({"language_request": "Tamil", "confidence": "0.9"}) is not None
 
     def test_names_and_codes(self):
         names = ("Tamil", "hindi", "ta-IN", "en_IN", "Indian English", "No Tamil", "Klingon", "ta-blue-pot", "", None)
@@ -762,14 +808,12 @@ class TestAPausedStepIsTheSameStep:
         from tests.unit import test_identifier_confirmation as ids
 
         doc = ids.definition()
-        doc["nodes"][1]["config"].update(
-            resumePrompt="What is the ID again?", resumePromptByLanguage={"te": "మీ ఐడి మళ్ళీ చెప్పండి."},
-        )
+        doc["nodes"][1]["config"].update(textByLanguage={"te": "మీ ఐడి చెప్పండి."})
         wf = ids.engine(monkeypatch, doc)
         await ids.turn(wf, "hello", reset=True)
         pending = await ids.turn(wf, "1132986A")
         assert pending["awaitingIdentifierConfirmation"]
-        # The question is the confirmation, not the step's way of asking for the ID again.
+        # The question is the confirmation: the step's texts for asking the ID are not its texts.
         assert pending["nodeResumePrompt"] == pending["nodePrompt"] and not pending["nodePromptByLanguage"]
         paused = await wf.handle_turn_detailed(
             session_id="one", tenant_id="tenant", bot_id="bot", workflow_name="confirm",
@@ -796,21 +840,21 @@ class TestAPausedStepIsTheSameStep:
             key: first.get(key) for key in WAITING_STEP_KEYS
         }
 
-    def test_the_text_to_ask_again_is_the_one_for_the_language(self):
-        from shared.orchestration.workflow_engine import _localized_resume_prompt, _prompt_by_language
+    def test_only_a_text_the_engine_gives_for_a_language_is_listed_for_it(self):
+        from shared.orchestration.workflow_engine import _prompt_by_language
 
-        node = garden(resumePrompt="Which planter?")["nodes"][1]
-        # A short form authored for the bot's language does not hide the step's own Telugu text.
-        assert _localized_resume_prompt(node, "te-IN", None) == GARDEN["te"]
-        assert _localized_resume_prompt(node, "ta-IN", "fallback") == "Which planter?"
+        node = garden()["nodes"][1]
+        assert _prompt_by_language(node, GARDEN["te"], "te-IN") == GARDEN
+        # A short form of the bot's language stands in for every language without its own.
+        node["config"]["resumePrompt"] = "Which planter?"
+        assert _prompt_by_language(node, "Which planter?", "te-IN") == {"": "Which planter?"}
         node["config"]["resumePromptByLanguage"] = {"te": "ఏ కుండీ?"}
-        assert _localized_resume_prompt(node, "te-IN", None) == "ఏ కుండీ?"
-        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN") == {
-            "": "Which planter?", "hi": GARDEN["hi"], "te": "ఏ కుండీ?",
-        }
-        # A key the engine cannot reach is not given as a text for that language.
-        node["config"]["textByLanguage"] = {"hi-IN": GARDEN["hi"]}
-        assert _prompt_by_language(node, "Which planter?", "hi-IN") == {"": "Which planter?", "te": "ఏ కుండీ?"}
+        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN") == {"": "Which planter?", "te": "ఏ కుండీ?"}
+        # A key the engine cannot reach is not listed either.
+        node["config"]["resumePromptByLanguage"] = {"te-IN": "ఏ కుండీ?"}
+        assert _prompt_by_language(node, "Which planter?", "te-IN") == {"": "Which planter?"}
+        # Nor anything when the question given is not the step's own.
+        assert _prompt_by_language(node, "Is that ID right?", "te-IN") == {}
 
     async def test_a_text_authored_for_the_language_is_spoken_as_written(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
@@ -842,29 +886,43 @@ class TestAPausedStepIsTheSameStep:
 
 
 class TestTheGreetingQuestionAskedAgain:
-    def brain(self, language):
+    GREETING = "Hello {name}. Would you like the {size} inch planter?"
+
+    def brain(self, language, **values):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
-        calls = TestAQuestionAskedAgain().adapted(brain, result="నేను రవి గారితో మాట్లాడుతున్నానా?")
-        brain._pending_opening_question = lambda: "Am I speaking with Ravi?"
+        calls = TestAQuestionAskedAgain().adapted(brain, result="మీకు ఆ కుండీ కావాలా?")
+        brain._config.greeting = self.GREETING
+        brain._placeholder_values = lambda: {"name": "Dr. Fern", "size": "2.5", **values}
         brain._conversation_language = language
         return brain, calls
 
     async def test_after_a_request_for_a_language_it_is_asked_in_that_language(self):
         brain, calls = self.brain("te-IN")
         brain._language_follow.request_alone = True
-        assert await language_follow.opening_again(brain) == "నేను రవి గారితో మాట్లాడుతున్నానా?"
-        assert calls == ["Am I speaking with Ravi?"]
+        assert await language_follow.opening_again(brain) == "మీకు ఆ కుండీ కావాలా?"
+        # The question is taken from the authored greeting first: a value does not end a sentence.
+        assert calls == ["Would you like the 2.5 inch planter?"]
 
     async def test_after_words_that_were_not_understood_it_says_so_first(self):
-        brain, calls = self.brain("te-IN")
-        again = await language_follow.opening_again(brain)
-        assert again.endswith("నేను రవి గారితో మాట్లాడుతున్నానా?") and again != "నేను రవి గారితో మాట్లాడుతున్నానా?"
-
-    async def test_in_the_bots_own_language_it_is_the_authored_question(self):
         from shared.orchestration.phrases import canned
 
-        brain, calls = self.brain("en-IN")
+        brain, calls = self.brain("te-IN")
         assert await language_follow.opening_again(brain) == (
-            canned("entry_retry_prefix", "en-IN") + "Am I speaking with Ravi?"
+            canned("entry_retry_prefix", "te-IN") + "మీకు ఆ కుండీ కావాలా?"
         )
+
+    @pytest.mark.parametrize("greeting", [GREETING, "Namaste. Tamne {size} inch nu kundu joie chhe?"])
+    async def test_in_the_bots_own_language_it_is_what_it_always_was(self, greeting):
+        from shared.orchestration.phrases import entry_question_retry
+
+        brain, calls = self.brain("en-IN")
+        brain._config.greeting = greeting
+        assert await language_follow.opening_again(brain) == entry_question_retry(greeting, "en-IN")
         assert calls == []
+
+    async def test_a_greeting_without_a_question(self):
+        from shared.orchestration.phrases import entry_question_retry
+
+        brain, calls = self.brain("te-IN")
+        brain._config.greeting = "Hello and welcome."
+        assert await language_follow.opening_again(brain) == entry_question_retry("Hello and welcome.", "te-IN")

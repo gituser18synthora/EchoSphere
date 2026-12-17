@@ -22,6 +22,7 @@ Hard rules the schema itself enforces (so no caller can forget them):
   path instead of acting on noise.
 """
 
+import math
 import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
@@ -372,20 +373,6 @@ class ConversationDecision(BaseModel):
             # collections policy marked the caller verified before its own
             # wrong-party handling ran. Resolved here, before any consumer.
             self.decision = "denied"
-        # "The request for a language is all the turn says" holds only for a
-        # decision that states nothing else. With an answer of any kind the
-        # answer stands and the claim falls; without one the claim stands,
-        # and such a turn names no intent and settles no pending gate.
-        self.language_only = bool(
-            self.language_only and self.language_request and self.confidence >= 0.6
-            and (self.signal or "other") == "other" and self.option is None
-            and not self.tool_request and not self.needs_clarification
-            and self.decision not in ("ambiguous", "needs_clarification")
-            and all(slot.status == "unclear" for slot in self.slots.values())
-        )
-        if self.language_only:
-            self.intent = None
-            self.decision = "unrelated" if self.decision is not None else None
         self.context_question = bool(
             self.context_question and self.scope == SCOPE_IN
             and self.signal == "question" and self.confidence >= 0.6
@@ -476,6 +463,16 @@ def _language_name(value: object) -> str:
     return value if _LANGUAGE_NAME.fullmatch(value) else ""
 
 
+def _stated_confidence(value: object) -> bool:
+    """A confidence the model really gave: a finite number, not a flag."""
+    if isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
 _MEANINGFUL_KEYS = (
     "intent", "signal", "decision", "option", "scope", "next_action", "nextAction",
     "slots", "entities", "response_text", "responseText", "needs_clarification",
@@ -500,7 +497,10 @@ def parse_decision(
         return None
     if (
         not any(key in raw for key in _MEANINGFUL_KEYS) and not _floor_flag(raw.get("floor_request"))
-        and not language_code(_language_name(raw.get("language_request")))
+        and not (
+            language_code(_language_name(raw.get("language_request")))
+            and _stated_confidence(raw.get("confidence"))
+        )
     ):
         # A named request can stand alone even when signal was omitted.
         # A malformed optional field alone must still fall back.
@@ -560,4 +560,28 @@ def parse_decision(
         decision.intent = None
     if decision.signal and signals and decision.signal not in signals:
         decision.signal = None
+    _settle_language_request(decision)
     return decision
+
+
+def _settle_language_request(decision: ConversationDecision) -> None:
+    """What a decision says about the language of the call, made coherent
+    with the rest of it once its signal is known.
+
+    A turn the model rejects as an injection attempt changes nothing. "The
+    request for a language is all the turn says" holds only for a decision
+    that states nothing else: with an answer of any kind the answer stands
+    and the claim falls; without one the claim stands, and such a turn names
+    no intent and settles no pending gate."""
+    if decision.scope == SCOPE_INJECTION:
+        decision.language_request, decision.language_only = "", False
+    decision.language_only = bool(
+        decision.language_only and decision.language_request and decision.confidence >= 0.6
+        and (decision.signal or "other") == "other" and decision.option is None
+        and not decision.tool_request and not decision.needs_clarification
+        and decision.decision not in ("ambiguous", "needs_clarification")
+        and all(slot.status == "unclear" for slot in decision.slots.values())
+    )
+    if decision.language_only:
+        decision.intent = None
+        decision.decision = "unrelated" if decision.decision is not None else None
