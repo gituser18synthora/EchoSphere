@@ -26,14 +26,13 @@ the words and the label it was first heard with, once the current language is
 settled.
 
 A turn is counted once: one that is dispatched and taken back counts with
-the words that replace it, a final that never reached a turn counts for
-nothing, and hesitation sounds settle nothing.
+the words that replace it, a label counts only with words that are in the
+turn, and hesitation sounds settle nothing.
 
 A question the bot asks again is asked in the language of the call
-(:func:`in_call_language`) when the text the workflow last gave for it is
-not: the workflow gives the text for the language the call was in then, and
-is not asked again on every re-ask. A step that must be spoken exactly as
-authored is.
+(:func:`in_call_language`): as its workflow step authored it for that
+language when it did, else in a constrained rewrite. A step that must be
+spoken exactly as authored is never rewritten.
 
 The rules that decide whether an utterance carries enough of a language
 (word counts, script against label, borrowed words, dictated identifiers)
@@ -92,6 +91,29 @@ def heard(pending, label: str, text: str, first_text: str | None = None) -> Hear
     return value
 
 
+class PendingQuestion(str):
+    """The question a workflow step is waiting on, with what the step says
+    about it: whether it must be spoken exactly as authored, and its text as
+    authored per language (``""``: for a language it has no text for). The
+    value is a plain question to everything else, and what belongs to the
+    step is restored with it when a turn is taken back."""
+
+    exact: bool = False
+    prompts: dict = {}
+
+
+def asked(question: str, *, exact: bool = False, prompts: object = None) -> PendingQuestion:
+    """``question`` as the workflow gave it, with its step's own rules."""
+    pending = PendingQuestion(question or "")
+    pending.exact = bool(exact)
+    if isinstance(prompts, dict):
+        pending.prompts = {
+            str(language): text for language, text in prompts.items()
+            if isinstance(text, str) and text
+        }
+    return pending
+
+
 @dataclass
 class FollowState:
     """What the caller's turns have said about language so far."""
@@ -100,17 +122,17 @@ class FollowState:
     nominee: str | None = None
     nominee_turns: int = 0
     nominee_gap: int = 0
-    # Whether the turn being handled moved the call.
-    moved_in_turn: bool = False
-    # The last turn read: (text, segments, counters before it, whether it
-    # moved the call); and the segments of a turn that was taken back, to be
-    # read once with the words that replace it.
+    # What moved the call in the turn being handled ("" when nothing did),
+    # and whether that turn asked for a language and answered nothing.
+    moved_in_turn: str = ""
+    request_alone: bool = False
+    # The last turn read: (text, segments, what was counted before it).
     judged: tuple | None = None
+    # Of a turn that was taken back: its segments, to be read once with the
+    # words that replace it; or its text, when its request already settled
+    # the language of those words.
     carried: tuple = ()
-    # Pending workflow questions that must be spoken exactly as authored, and
-    # the call language each pending question was last given for.
-    exact: set = field(default_factory=set)
-    asked_in: dict = field(default_factory=dict)
+    requested: str = ""
     # Authored questions put into the language of the call: (language, text)
     # → the task that rewrites it. Kept for the call; ``closed`` once it ends.
     rewrites: dict = field(default_factory=dict)
@@ -176,29 +198,33 @@ def _real_content(brain, text: str, detected: str) -> str | None:
     return brain._match_supported(detected)
 
 
-def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> list[tuple[str, str]]:
-    """``(language, words)`` for each label of the turn, in the order heard.
+def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str]:
+    """``(language, words)`` for each label of the turn in the order heard,
+    and the language of the newest one ("" when the turn has none).
 
     Segments that share a label are one utterance. A segment counts only
-    with words that are in the turn: a final that was dropped, held and
-    discarded, or replaced by a longer reading of the same speech left its
-    label behind but none of its words. Without segments the turn text
-    stands under its label.
+    with words that are in the turn, each word once and in the order heard:
+    a final that was dropped, held and discarded, or replaced by a longer
+    reading of the same speech left its label behind but none of its words,
+    and such a label says nothing about the words of another segment.
+    Without segments the turn text stands under its label.
     """
+    if not segments:
+        language = to_platform_language(provider, raw) if raw else ""
+        return ([(language, text)] if language else []), language or ""
     settled = brain._language_follow.settled
     remaining, kept = text, []
     for label, said, first in reversed(segments):
-        if said and said in remaining:
-            remaining = remaining.replace(said, "", 1)
-            kept.append((label, said, first))
+        at = remaining.rfind(said) if said else -1
+        if at >= 0:
+            remaining = remaining[:at]
+            kept.append((to_platform_language(provider, label), said, first))
     spoken: dict[str, list[str]] = {}
-    for label, said, first in reversed(kept):
-        language = to_platform_language(provider, label)
+    for language, said, first in reversed(kept):
         if language:
             spoken.setdefault(language, []).append(first if first and settled else said)
-    if not spoken:
-        return [(to_platform_language(provider, raw), text)]
-    return [(language, " ".join(part for part in parts if part)) for language, parts in spoken.items()]
+    newest = next((language for language, _, _ in kept if language), "")
+    return [(language, " ".join(parts)) for language, parts in spoken.items()], newest
 
 
 def keeps_heard(brain, detected: str, text: str) -> bool:
@@ -216,20 +242,37 @@ async def follow(brain, text: str, raw) -> None:
     """Read one caller turn for language; move the call when it must."""
     state = brain._language_follow
     segments, state.carried = (*state.carried, *getattr(raw, "segments", ())), ()
-    before, state.moved_in_turn = state.counters(), False
-    await _follow(brain, state, text, raw or (segments[-1][0] if segments else raw), segments)
-    state.judged = (text, segments, before, state.moved_in_turn)
+    requested, state.requested = state.requested, ""
+    before = (state.counters(), brain._language_candidate, brain._language_candidate_count)
+    state.moved_in_turn, state.request_alone = "", False
+    if requested and requested in (text or ""):
+        brain._last_turn_detected_language = None
+    else:
+        await _follow(brain, state, text, raw, segments)
+    state.judged = (text, segments, before)
 
 
 def rewound(brain, text: str) -> None:
     """The turn ``text`` was dispatched and is taken back, to run again with
     the words that followed it: what it said about language is counted once,
-    with the turn that replaces it. A turn that moved the call stays counted
-    (the call stays where it is)."""
+    with the turn that replaces it.
+
+    A call the turn moved stays where it is (the caller has been answered
+    there, or is about to be): only the turn's own count is given back. A
+    turn whose request moved the call has settled the language of the
+    utterance it is part of."""
     state = brain._language_follow
     judged, state.judged = state.judged, None
-    if judged is not None and judged[0] == text and not judged[3]:
-        state.restore(judged[2])
+    if judged is None or judged[0] != text:
+        return
+    if state.moved_in_turn == "request":
+        state.requested = text
+    elif state.moved_in_turn:
+        state.settled_turns = max(0, state.settled_turns - 1)
+        state.carried = judged[1]
+    else:
+        counters, brain._language_candidate, brain._language_candidate_count = judged[2]
+        state.restore(counters)
         state.carried = judged[1]
 
 
@@ -250,16 +293,13 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             current=brain._conversation_language,
         )
         return state.pass_turn()
-    if not raw:
-        brain._reset_language_candidate()
-        return state.pass_turn()
     provider = brain._config.stt.get("provider", "")
-    detected = to_platform_language(provider, raw)
-    if not detected:
+    spoken, detected = _spoken(brain, provider, raw, (text or "").strip(), segments)
+    if not spoken:
+        # No label, or none whose words are in this turn.
         brain._reset_language_candidate()
         return state.pass_turn()
     brain._last_turn_detected_language = detected
-    spoken = _spoken(brain, provider, raw, (text or "").strip(), segments)
     decisive = spoken[-1]
     if len(spoken) > 1:
         carried = {language: _real_content(brain, said, language) for language, said in spoken}
@@ -349,11 +389,11 @@ async def _follow_one(brain, state: FollowState, text: str, detected: str) -> bo
         brain._reset_language_candidate()
         if len(meaningful) <= MIN_SWITCH_WORDS:
             return False
-        # A multi-word turn in the current language: the CALLER is using it
-        # (the greeting default was only a guess).
-        brain._caller_language_confirmed = True
         if len(content_words(meaningful)) < MIN_SWITCH_CONTENT_WORDS:
             return False                 # hesitation sounds settle nothing
+        # A turn of real content in the current language: the CALLER is
+        # using it (the greeting default was only a guess).
+        brain._caller_language_confirmed = True
         state.settled_turns += 1
         state.drop_nominee()
         return True
@@ -434,7 +474,7 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
     brain._conversation_language = target
     brain._caller_language_confirmed = True
     brain._language_follow.moved(turns)
-    brain._language_follow.moved_in_turn = True
+    brain._language_follow.moved_in_turn = by
     brain._voice_context = voice_context_values(active_voice_identity(brain._config.tts, target))
     if brain._policy is not None:
         # Domain-policy canned phrases and spoken-number verbalization must
@@ -448,7 +488,10 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
 
 async def follow_request(brain, decision) -> bool:
     """The caller asked to continue in a language (the turn decision read the
-    request): do so now when the bot speaks it. True when the call moved."""
+    request): do so now when the bot speaks it. True when the call moved.
+
+    The decision itself is left as the model gave it, but for a reply that
+    was written for another language than the call is in now."""
     state = brain._language_follow
     if state.moved_in_turn:
         # A reply written with the decision was written for the language the
@@ -458,16 +501,26 @@ async def follow_request(brain, decision) -> bool:
     requested = (getattr(decision, "language_request", "") or "").strip()
     if not requested or decision.confidence < REQUEST_MIN_CONFIDENCE:
         return False
-    if (decision.signal or "other") == "other" and not decision.slots:
-        # The turn asks for a language and answers nothing: a workflow step
-        # that is waiting keeps waiting, and asks again after the reply.
-        decision.context_question = True
+    # The turn asks for a language and, as the decision read it, says
+    # nothing else (and the decision states no signal, value, option or
+    # tool, and leaves nothing unclear): a workflow step that is waiting
+    # keeps waiting, see :func:`pauses_workflow`. Measured on 2026-12-17,
+    # the other fields of a decision do not tell such a turn from one that
+    # answers in free words: both come without a signal and without slots.
+    state.request_alone = (
+        decision.language_only and (decision.signal or "other") == "other"
+        and all(slot.status == "unclear" for slot in decision.slots.values())
+        and not decision.option_stated
+        and not decision.tool_request and not decision.needs_clarification
+        and decision.decision not in ("ambiguous", "needs_clarification")
+    )
     code = language_code(requested)
     target = brain._match_supported(code) if code else None
     if target == brain._conversation_language:
         if state.moved_in_turn:
             # Asked for, and already moved to by this turn's own words.
             state.settled_turns = max(state.settled_turns, SETTLED_TURNS)
+            state.moved_in_turn = "request"
         return False
     decision.response_text = ""
     if target is None:
@@ -481,54 +534,81 @@ async def follow_request(brain, decision) -> bool:
     return True
 
 
-def asked(brain, question: str, *, exact: bool) -> None:
-    """The workflow is waiting on ``question``, given for the language the
-    call is in now; ``exact`` when it must be spoken as authored."""
-    state = brain._language_follow
-    if question:
-        state.asked_in[question] = brain._conversation_language
-        (state.exact.add if exact else state.exact.discard)(question)
+def pauses_workflow(brain, answered: object) -> bool:
+    """Whether this turn only asked for a language: nothing of it answers the
+    step the workflow is waiting on (the words of the request are not a
+    value, a missing answer is not a retry), and nothing else read an answer
+    from it either (``answered``: an option, a signal, a call control). The
+    step is asked again after the reply."""
+    return brain._language_follow.request_alone and not answered
+
+
+def _authored(brain, question: str) -> tuple[str, bool]:
+    """``question`` as its workflow step authored it for the language the
+    call is in now, and whether it must be spoken exactly so. A question
+    that is not the one a step is waiting on stands as given."""
+    pending = question if isinstance(question, PendingQuestion) else brain._pending_workflow_question
+    if not isinstance(pending, PendingQuestion) or pending != question:
+        return question, False
+    prompts = pending.prompts
+    text = prompts.get(_base(brain._conversation_language)) or prompts.get("") or question
+    return text, pending.exact
 
 
 def _rewrite_key(brain, question: str) -> tuple[str, str] | None:
     """The key of an authored question that is not in the language of the
     call and may be rewritten; None when it is spoken as written."""
-    state = brain._language_follow
     language = brain._conversation_language
-    if not question or not language or state.closed or question in state.exact:
+    if not question or not language or brain._language_follow.closed:
         return None
     if "{{wording:" in question.replace(" ", ""):
         return None
     # The rule a workflow step is first spoken by: in the bot's own language
-    # the authored text is the text, whatever it is written in. A question
-    # given for another language of the call is not that text.
-    if (
-        state.asked_in.get(question, language) == language
-        and language == brain._config.language
-        and not brain._conversation_uses_other_indic_script()
-    ):
+    # the authored text is the text, whatever it is written in.
+    if language == brain._config.language and not brain._conversation_uses_other_indic_script():
         return None
     return None if script_supports_language(question, language) else (language, question)
+
+
+def _in_call(brain, question: str) -> tuple[str, tuple[str, str] | None]:
+    """The authored text for the language of the call, and the key of its
+    rewrite when that text is in another language and may be rewritten."""
+    text, exact = _authored(brain, question)
+    return text, None if exact else _rewrite_key(brain, text)
 
 
 async def _rewrite(brain, key: tuple[str, str]) -> str | None:
     """The question of ``key`` in the language of ``key``; None when the
     call is in another language before or after the rewrite is made (the
-    rewrite itself reads the language of the call)."""
+    rewrite itself reads the language of the call), or is over."""
     language, question = key
     if brain._conversation_language != language:
         return None
     rewritten = await brain._adapt_scripted_ask(question)
-    return rewritten if brain._conversation_language == language else None
+    usable = brain._conversation_language == language and not brain._language_follow.closed
+    return rewritten if usable else None
+
+
+def _usable(task) -> bool:
+    return task.done() and not task.cancelled() and task.exception() is None and bool(task.result())
+
+
+def _prepare(brain, key: tuple[str, str]):
+    """The rewrite of ``key``: the one being made or already made, else a
+    new one. One that failed is not kept: the next asking tries again."""
+    rewrites = brain._language_follow.rewrites
+    task = rewrites.get(key)
+    if task is None or (task.done() and not _usable(task)):
+        task = rewrites[key] = brain.create_task(_rewrite(brain, key))
+    return task
 
 
 def prepare_call_language(brain, question: str) -> None:
     """Start putting an authored question into the language of the call, so
     that it is ready by the time the question is asked again."""
-    key = _rewrite_key(brain, question)
-    rewrites = brain._language_follow.rewrites
-    if key is not None and key not in rewrites:
-        rewrites[key] = brain.create_task(_rewrite(brain, key))
+    _, key = _in_call(brain, question)
+    if key is not None:
+        _prepare(brain, key)
 
 
 def remember(brain, question: str, rewritten: str) -> None:
@@ -536,13 +616,14 @@ def remember(brain, question: str, rewritten: str) -> None:
     the call: asking it again needs no second rewrite."""
     state = brain._language_follow
     key = (brain._conversation_language, question)
-    if rewritten and not state.closed and key not in state.rewrites:
+    known = state.rewrites.get(key)
+    if rewritten and not state.closed and (known is None or (known.done() and not _usable(known))):
         state.rewrites[key] = asyncio.get_running_loop().create_future()
         state.rewrites[key].set_result(rewritten)
 
 
 def close(brain) -> None:
-    """The call is over: no rewrite outlives it."""
+    """The call is over: no rewrite is started, awaited or spoken after it."""
     state = brain._language_follow
     state.closed = True
     for task in state.rewrites.values():
@@ -555,31 +636,28 @@ def ready_in_call_language(brain, question: str) -> str:
     """:func:`in_call_language` for a prompt that must not wait: the rewrite
     when it is ready, else the authored question while the rewrite is
     prepared for the next time it is needed."""
-    key = _rewrite_key(brain, question)
+    text, key = _in_call(brain, question)
     if key is None:
-        return question
-    prepare_call_language(brain, question)
-    task = brain._language_follow.rewrites[key]
-    if task.done() and not task.cancelled() and task.exception() is None and task.result():
-        return task.result()
-    return question
+        return text
+    task = _prepare(brain, key)
+    return task.result() if _usable(task) else text
 
 
 async def in_call_language(brain, question: str) -> str:
     """An authored question in the language of the call.
 
-    Spoken as written when it already is in that language, when it must be
+    As its workflow step authored it for that language when it did. Else
+    spoken as written when it already is in that language, when it must be
     spoken exactly as authored, or when the constrained rewrite fails (a
     question in another language still keeps the call answerable). A rewrite
     is made once per call and language, and is used only if the call is
-    still in that language when it is ready.
+    still in that language when it is ready. Nothing is spoken for a call
+    that ended meanwhile.
     """
-    key = _rewrite_key(brain, question)
+    text, key = _in_call(brain, question)
     if key is None:
-        return question
-    prepare_call_language(brain, question)
-    rewrites = brain._language_follow.rewrites
-    task = rewrites[key]
+        return text
+    task = _prepare(brain, key)
     try:
         rewritten = await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -588,12 +666,10 @@ async def in_call_language(brain, question: str) -> str:
         rewritten = None             # the rewrite itself was (the call is ending)
     except Exception:  # noqa: BLE001 — the authored question stands
         rewritten = None
-    if not rewritten:
-        if rewrites.get(key) is task:
-            del rewrites[key]
-        return question
-    if _rewrite_key(brain, question) != key:
-        return question              # the call moved on while it was made
+    if brain._language_follow.closed:
+        return ""
+    if not rewritten or _in_call(brain, question) != (text, key):
+        return _in_call(brain, question)[0]      # failed, or the call moved on meanwhile
     brain._recorder.add_event(
         "pending_question_language_adapted", language=key[0],
     )

@@ -3279,6 +3279,7 @@ class ConversationBrain(FrameProcessor):
         asked = self._quiet_reask
         if (
             self._closing or self._bot_speaking or self._turn_active or self._pending_segments
+            or self._physical_speech_active
             or self._generation_in_flight() or asked is None or asked["question"] != question
             or self._quiet_answer_question() != question
         ):
@@ -4773,6 +4774,7 @@ class ConversationBrain(FrameProcessor):
         if turns and turns[-1] is user_record:
             turns.pop()
         self._recorder.add_event("clarify_fragment_merged", fragment=fragment)
+        language_follow.rewound(self, fragment)
         # Retract the rewound exchange from the client's live transcript too —
         # the merged turn is about to re-display the fragment's words.
         await self._notify_client({
@@ -9220,8 +9222,9 @@ class ConversationBrain(FrameProcessor):
             heard_nodes=list(self._heard_nodes),
             llm=self._llm,
             history=self._history,
-            **({"pause_for_context": True} if classification is not None
-               and classification.context_question else {}),
+            **({"pause_for_context": True} if (
+                classification is not None and classification.context_question
+            ) or language_follow.pauses_workflow(self, answer_option or call_control or signal) else {}),
             **({"extraction_ahead": extraction_ahead} if extraction_ahead is not None else {}),
         )
         self._open_turn.workflow_committed = True
@@ -9353,12 +9356,11 @@ class ConversationBrain(FrameProcessor):
                 key for key in result.get("terminalSetSlots") or []
                 if isinstance(key, str) and key in self._recorder.workflow_slots
             }
-        self._pending_workflow_question = (
+        self._pending_workflow_question = language_follow.asked(
             str(result.get("nodeResumePrompt") or result.get("nodePrompt") or "")
-            if not result["done"] else ""
-        )
-        language_follow.asked(
-            self, self._pending_workflow_question, exact=bool(result.get("nodePromptExact")),
+            if not result["done"] else "",
+            exact=result.get("nodePromptExact"),
+            prompts=result.get("nodePromptByLanguage"),
         )
         shape = result.get("awaitingAsk")
         self._pending_ask_shape = (

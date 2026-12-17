@@ -96,6 +96,13 @@ class TestWhatCountsAsATurn:
         await brain._maybe_switch_language(TELUGU[0], "te-IN")
         assert brain._conversation_language == "te-IN"
 
+    async def test_hesitation_sounds_do_not_make_the_language_the_callers(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await brain._maybe_switch_language("अच्छा हाँ जी", "hi-IN")
+        assert not brain._caller_language_confirmed      # a short segment is not read again yet
+        await brain._maybe_switch_language(HINDI[0], "hi-IN")
+        assert brain._caller_language_confirmed
+
     async def test_hesitation_sounds_do_not_erase_a_nomination(self):
         brain = await settled()
         await brain._maybe_switch_language(TELUGU[0], "te-IN")
@@ -127,6 +134,61 @@ class TestWhatCountsAsATurn:
         assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn"
         assert brain._language_follow.nominee is None
 
+    async def test_a_turn_that_moved_the_call_and_is_taken_back_is_counted_once(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await brain._maybe_switch_language(ENGLISH[0], heard(None, "en-IN", ENGLISH[0]))
+        assert brain._conversation_language == "en-IN"            # moved by use
+        language_follow.rewound(brain, ENGLISH[0])
+        merged = f"{ENGLISH[0]} {ENGLISH[1]}"
+        await brain._maybe_switch_language(merged, heard(None, "en-IN", ENGLISH[1]))
+        assert brain._conversation_language == "en-IN"
+        assert brain._language_follow.settled_turns == 1          # as when collected before dispatch
+        assert len(events(brain, "language_detected")) == 1
+
+    async def test_taken_back_and_continued_in_the_language_it_left_it_does_not_move_twice(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await brain._maybe_switch_language(ENGLISH[0], heard(None, "en-IN", ENGLISH[0]))
+        language_follow.rewound(brain, ENGLISH[0])
+        await brain._maybe_switch_language(f"{ENGLISH[0]} {HINDI[0]}", heard(None, "hi-IN", HINDI[0]))
+        assert brain._conversation_language == "en-IN"
+        assert len(events(brain, "language_detected")) == 1
+
+    async def test_a_request_that_moved_the_call_stays_settled_when_its_turn_is_taken_back(self):
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        asking = "Please continue this call in Telugu"
+        await brain._maybe_switch_language(asking, heard(None, "en-IN", asking))
+        await language_follow.follow_request(brain, decision(language_request="Telugu"))
+        language_follow.rewound(brain, asking)
+        merged = f"{asking} {ENGLISH[1]}"
+        await brain._maybe_switch_language(merged, heard(None, "en-IN", ENGLISH[1]))
+        state = brain._language_follow
+        assert (brain._conversation_language, state.settled_turns, state.nominee) == ("te-IN", 2, None)
+        assert len(events(brain, "language_detected")) == 1
+        # The words of another turn are read as usual.
+        await brain._maybe_switch_language(ENGLISH[0], heard(None, "en-IN", ENGLISH[0]))
+        assert state.nominee == "en-IN"
+
+    async def test_taking_a_turn_back_gives_back_its_short_nomination_too(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        short = "hmm orchid bloom ok"                    # two content words: a nomination only
+        await brain._maybe_switch_language(short, heard(None, "en-IN", short))
+        assert brain._language_candidate_count == 1
+        language_follow.rewound(brain, short)
+        assert brain._language_candidate_count == 0
+        await brain._maybe_switch_language(f"{short} hmm", None)
+        assert brain._conversation_language == "hi-IN"   # not confirmed by its own second reading
+        assert brain._language_candidate_count == 1
+
+    async def test_words_that_replace_nothing_get_no_label_from_a_turn_taken_back(self):
+        brain = await settled()
+        await brain._maybe_switch_language(ENGLISH[0], heard(None, "en-IN", ENGLISH[0]))
+        language_follow.rewound(brain, ENGLISH[0])
+        # The words put back were dropped; another turn arrives without a label.
+        await brain._maybe_switch_language(ENGLISH[1], None)
+        state = brain._language_follow
+        assert (brain._conversation_language, state.nominee) == ("hi-IN", None)
+        assert brain._last_turn_detected_language is None
+
     async def test_another_turn_is_not_the_one_taken_back(self):
         brain = await settled()
         await brain._maybe_switch_language(ENGLISH[0], "en-IN")
@@ -139,6 +201,23 @@ class TestWhatCountsAsATurn:
         raw = heard(heard(None, "en-IN", ENGLISH[0]), "hi-IN", "लाल")
         await brain._maybe_switch_language("लाल", raw)
         assert brain._conversation_language == "hi-IN"
+
+    async def test_a_dropped_final_lends_its_label_to_no_other_words(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        # Its words never reached the turn; the words that did carry no label.
+        await brain._maybe_switch_language(ENGLISH[1], heard(None, "en-IN", ENGLISH[0]))
+        assert brain._conversation_language == "hi-IN"
+        assert brain._last_turn_detected_language is None
+
+    async def test_a_word_said_twice_takes_nothing_from_the_segment_before(self):
+        split = make_brain(language="hi-IN", languages=LANGUAGES)
+        first, again = "The balcony needs another violet planter", "violet"
+        await split._maybe_switch_language(
+            f"{first} {again}", heard(heard(None, "en-IN", first), "en-IN", again),
+        )
+        whole = make_brain(language="hi-IN", languages=LANGUAGES)
+        await whole._maybe_switch_language(f"{first} {again}", "en-IN")
+        assert split._conversation_language == whole._conversation_language == "en-IN"
 
     async def test_a_longer_reading_of_the_same_speech_is_counted_once(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
@@ -240,12 +319,29 @@ class TestTheCallerAsksForALanguage:
 
     async def test_a_turn_that_only_asks_for_a_language_answers_nothing(self):
         brain = await settled()
-        alone = decision(language_request="Telugu")
+        alone = decision(language_request="Telugu", language_only=True)
+        before = alone.model_dump()
         await language_follow.follow_request(brain, alone)
-        assert alone.context_question                # a waiting workflow step keeps waiting
-        answer = ConversationDecision(signal="affirm", confidence=0.9, language_request="Tamil")
-        await language_follow.follow_request(brain, answer)
-        assert not answer.context_question
+        assert alone.model_dump() == before          # the decision is the model's
+        assert language_follow.pauses_workflow(brain, None)
+        assert not language_follow.pauses_workflow(brain, "yes")       # an option was read from it
+        # A turn that says more answers in its own words: the workflow reads them.
+        await brain._maybe_switch_language(HINDI[0], "hi-IN")
+        await language_follow.follow_request(brain, decision(language_request="Tamil"))
+        assert not language_follow.pauses_workflow(brain, None)
+        for answered in (
+            {"signal": "affirm"}, {"option": "yes"}, {"needs_clarification": True},
+            {"decision": "ambiguous"}, {"slots": {"planter": {"status": "provided", "value": "violet"}}},
+            {"slots": {"planter": {"status": "refused"}}},
+            {"tool_request": {"name": "lookup"}},
+        ):
+            await brain._maybe_switch_language(HINDI[0], "hi-IN")
+            assert not brain._language_follow.request_alone            # each turn starts without it
+            turn = ConversationDecision(
+                confidence=0.9, language_request="Tamil", language_only=True, **answered,
+            )
+            await language_follow.follow_request(brain, turn)
+            assert not language_follow.pauses_workflow(brain, None), answered
 
     async def test_the_language_of_the_call_changes_nothing(self):
         brain = await settled()
@@ -276,15 +372,22 @@ class TestTheCallerAsksForALanguage:
         assert parse_decision({"signal": "other", "language_request": " Tamil "}).language_request == "Tamil"
         assert parse_decision({"signal": "other", "language_request": True}).language_request == ""
         assert "language_request" not in parse_decision({"signal": "other"}).model_dump()
+        assert "language_only" not in parse_decision({"signal": "other", "language_only": "yes"}).model_dump()
+        assert parse_decision({"signal": "other", "language_only": True}).language_only
         for other_text in ("ta-blue-pot", "Talk about the blue pot", "x", "Tamil 2"):
             assert parse_decision({"signal": "other", "language_request": other_text}).language_request == ""
         # The request can be all the model returned.
         assert parse_decision({"language_request": "Gujarati", "confidence": 0.9}).language_request == "Gujarati"
         assert parse_decision({"language_request": "blue pot 2", "confidence": 0.9}) is None
+        # Words that name no language of the platform are not a decision.
+        assert parse_decision({"language_request": "blue pots", "confidence": 0.9}) is None
+        for code in ("gu_IN", "ta-IN", "en_IN"):
+            assert parse_decision({"signal": "other", "language_request": code}).language_request
+            assert parse_decision({"language_request": code, "confidence": 0.9}) is not None
 
     def test_names_and_codes(self):
-        names = ("Tamil", "hindi", "ta-IN", "en_IN", "Klingon", "ta-blue-pot", "", None)
-        assert [language_code(name) for name in names] == ["ta", "hi", "ta", "en", "", "", "", ""]
+        names = ("Tamil", "hindi", "ta-IN", "en_IN", "Indian English", "Klingon", "ta-blue-pot", "", None)
+        assert [language_code(name) for name in names] == ["ta", "hi", "ta", "en", "en", "", "", "", ""]
 
 
 async def _collect(into, value):
@@ -333,22 +436,35 @@ class TestAQuestionAskedAgain:
     async def test_a_question_that_must_be_spoken_exactly_is(self):
         brain = make_brain(language="te-IN", languages=LANGUAGES)
         calls = self.adapted(brain)
-        language_follow.asked(brain, QUESTION, exact=True)
+        exact = brain._pending_workflow_question = language_follow.asked(QUESTION, exact=True)
         assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
         assert language_follow.ready_in_call_language(brain, QUESTION) == QUESTION
         assert calls == []
-        # The step's own rule, each time the workflow gives the question.
-        language_follow.asked(brain, QUESTION, exact=False)
+        # The rule is the step's: another step with the same words has its own,
+        # and a turn taken back restores the question with the rule it had.
+        brain._pending_workflow_question = language_follow.asked(QUESTION, exact=False)
         assert await language_follow.in_call_language(brain, QUESTION) != QUESTION
+        brain._pending_workflow_question = exact
+        assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
 
-    async def test_a_question_given_for_another_language_is_not_the_bots_own_text(self):
+    async def test_the_text_its_step_authored_for_the_language_comes_first(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
-        calls = self.adapted(brain, result="What is your order number, please?")
+        calls = self.adapted(brain)
+        telugu, hindi = "మీ ఆర్డర్ నంబర్ ఏమిటి?", "आपका ऑर्डर नंबर क्या है?"
         brain._conversation_language = "te-IN"
-        language_follow.asked(brain, "మీ ఆర్డర్ నంబర్ ఏమిటి?", exact=False)
+        brain._pending_workflow_question = language_follow.asked(
+            telugu, exact=True, prompts={"": QUESTION, "te": telugu, "hi": hindi},
+        )
+        assert language_follow.ready_in_call_language(brain, telugu) == telugu
+        brain._conversation_language = "hi-IN"               # the call moved on
+        assert language_follow.ready_in_call_language(brain, telugu) == hindi
+        assert await language_follow.in_call_language(brain, telugu) == hindi
         brain._conversation_language = "en-IN"               # back in the bot's own language
-        assert await language_follow.in_call_language(brain, "మీ ఆర్డర్ నంబర్ ఏమిటి?") == "What is your order number, please?"
-        assert calls == ["మీ ఆర్డర్ నంబర్ ఏమిటి?"]
+        assert await language_follow.in_call_language(brain, telugu) == QUESTION
+        assert calls == []                                   # no model was asked
+        brain._conversation_language = "ta-IN"               # no text for it: the usual rule
+        assert language_follow.ready_in_call_language(brain, telugu) == QUESTION
+        assert calls == []                                   # exact: never rewritten
 
     async def test_a_rewrite_for_a_language_the_call_has_left_is_not_spoken(self):
         brain = make_brain(language="te-IN", languages=LANGUAGES)
@@ -366,7 +482,12 @@ class TestAQuestionAskedAgain:
         brain._conversation_language = "ta-IN"
         release.set()
         assert await waiting == QUESTION
-        assert ("te-IN", QUESTION) not in brain._language_follow.rewrites      # tried again when needed
+        brain._conversation_language = "te-IN"               # back: made again when needed
+        release.clear()
+        assert language_follow.ready_in_call_language(brain, QUESTION) == QUESTION
+        release.set()
+        await brain._language_follow.rewrites[("te-IN", QUESTION)]
+        assert language_follow.ready_in_call_language(brain, QUESTION) == "மீ ఆర్డర్"
 
     async def test_what_was_just_spoken_needs_no_second_rewrite(self):
         brain = make_brain(language="te-IN", languages=LANGUAGES)
@@ -392,6 +513,32 @@ class TestAQuestionAskedAgain:
         assert task.cancelled() and not brain._language_follow.rewrites
         assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
         assert not brain._language_follow.rewrites
+
+    async def test_a_reply_waiting_for_a_rewrite_says_nothing_once_the_call_is_over(self):
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+
+        async def adapt(script):
+            await asyncio.Event().wait()
+
+        brain._adapt_scripted_ask = adapt
+        brain.create_task = lambda coroutine, name=None: asyncio.get_running_loop().create_task(coroutine)
+        waiting = asyncio.create_task(language_follow.in_call_language(brain, QUESTION))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        language_follow.close(brain)
+        assert await waiting == ""
+
+    async def test_a_prompt_that_does_not_wait_tries_a_failed_rewrite_again(self):
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+        calls = self.adapted(brain, result=None)
+        for attempt in (1, 2):
+            assert language_follow.ready_in_call_language(brain, QUESTION) == QUESTION
+            await brain._language_follow.rewrites[("te-IN", QUESTION)]
+            assert len(calls) == attempt
+        # What a first asking spoke replaces a rewrite that failed.
+        language_follow.remember(brain, QUESTION, "మీ ఆర్డర్ నంబర్ చెప్పండి.")
+        assert language_follow.ready_in_call_language(brain, QUESTION) == "మీ ఆర్డర్ నంబర్ చెప్పండి."
+        assert len(calls) == 2
 
     async def test_a_failed_rewrite_leaves_the_authored_question_and_is_tried_again(self):
         brain = make_brain(language="te-IN", languages=LANGUAGES)
@@ -435,3 +582,113 @@ class TestAQuestionAskedAgain:
         await asyncio.sleep(0)
         assert brain._missing_stt_repeat_prompt().endswith("మీ ఆర్డర్ నంబర్ ఏమిటి?")
         assert calls == [QUESTION]
+
+
+GARDEN = {"": "Which planter would you like?", "hi": "आपको कौन सा गमला चाहिए?", "te": "మీకు ఏ కుండీ కావాలి?"}
+
+
+def garden(**config):
+    """A workflow that waits on one free-text question, authored in three languages."""
+    return {"id": "wf", "version": 1, "name": "garden", "nodes": [
+        {"id": "start", "kind": "start"},
+        {"id": "planter", "kind": "ask", "config": {
+            "question": GARDEN[""], "variable": "planter", "entityType": "text",
+            "textByLanguage": {"hi": GARDEN["hi"], "te": GARDEN["te"]}, **config,
+        }},
+        {"id": "finish", "kind": "end", "config": {"text": "Done."}},
+    ], "edges": [{"from": "start", "to": "planter"}, {"from": "planter", "to": "finish"}]}
+
+
+class TestTheWaitingWorkflowStep:
+    @pytest.fixture
+    def engine(self, monkeypatch):
+        from langgraph.checkpoint.memory import MemorySaver
+
+        import shared.orchestration.workflow_engine as wfe
+
+        self.definition = garden()
+        monkeypatch.setattr(wfe, "load_workflow_definition", lambda *args: self.definition)
+        engine = wfe.WorkflowEngine()
+        engine._checkpointer = MemorySaver()
+        return engine
+
+    async def slots(self, engine, session):
+        graph = await engine._get_definition_graph(self.definition)
+        state = await graph.aget_state({"configurable": {"thread_id": f"{session}:garden"}})
+        return state.values.get("awaiting"), state.values.get("slots")
+
+    async def call(self, engine, *decisions):
+        from tests.unit.test_agentic_orchestration import _AgenticLLMStub, make_agentic_brain
+
+        llm = _AgenticLLMStub([{"confidence": 0.95, **fields} for fields in decisions])
+        brain = make_agentic_brain(llm=llm, goal_policy={"role": "Garden desk"}, workflows=engine)
+        brain._config.languages = ["hi-IN", "te-IN", "en-IN"]
+        brain._active_workflow = "garden"
+        brain._workflow_ever_routed = True
+        return brain
+
+    async def turn(self, brain, line):
+        await brain._maybe_switch_language(line, None)
+        await brain._handle_turn(line)
+
+    def said(self, brain):
+        from pipecat.frames.frames import TextFrame
+
+        return [frame.text for frame in brain._pushed if isinstance(frame, TextFrame)]
+
+    async def test_the_engine_gives_the_question_as_authored_for_each_language(self, engine):
+        args = dict(tenant_id="t", bot_id="b", session_id="s", workflow_name="garden")
+        first = await engine.handle_turn_detailed(**args, user_text="start", language="hi-IN")
+        assert first["nodeResumePrompt"] == GARDEN["hi"]
+        assert first["nodePromptByLanguage"] == GARDEN and first["nodePromptExact"] is False
+        paused = await engine.handle_turn_detailed(
+            **args, user_text="a side remark", language="te-IN", pause_for_context=True,
+        )
+        assert paused["nodeResumePrompt"] == GARDEN["te"]
+        assert paused["nodePromptByLanguage"] == GARDEN
+
+    @pytest.mark.parametrize("request_only", [
+        {"next_action": "answer"}, {"next_action": "continue_workflow"},
+        {"next_action": "answer", "signal": "other"},
+    ])
+    async def test_a_turn_that_only_asks_for_a_language_is_not_its_answer(self, engine, request_only):
+        brain = await self.call(
+            engine, {"next_action": "continue_workflow"},
+            {"language_request": "Telugu", "language_only": True, **request_only},
+            {"next_action": "continue_workflow"},
+        )
+        session = brain._recorder.session_id
+        await self.turn(brain, "मुझे बगीचे के लिए एक गमला चाहिए")
+        assert brain._pending_workflow_question == GARDEN["hi"]
+        await self.turn(brain, "Please use Telugu for the garden tour")
+        assert brain._conversation_language == "te-IN"
+        assert await self.slots(engine, session) == ("planter", {})        # nothing was saved
+        assert self.said(brain)[-1] == GARDEN["te"]                        # asked again, as authored
+        assert not brain._language_follow.rewrites                         # no model rewrote it
+        await self.turn(brain, "the violet one with the wide rim")
+        assert await self.slots(engine, session) == (None, {"planter": "the violet one with the wide rim"})
+
+    @pytest.mark.parametrize("also", [{}, {"signal": "affirm", "language_only": True}])
+    async def test_an_answer_that_also_asks_for_a_language_is_still_an_answer(self, engine, also):
+        brain = await self.call(
+            engine, {"next_action": "continue_workflow"},
+            {"next_action": "continue_workflow", "language_request": "Telugu", **also},
+        )
+        await self.turn(brain, "मुझे बगीचे के लिए एक गमला चाहिए")
+        await self.turn(brain, "The violet one, and please use Telugu")
+        awaiting, slots = await self.slots(engine, brain._recorder.session_id)
+        assert awaiting is None and "planter" in slots
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_request_does_not_settle_an_answer_the_decision_left_unclear(self, engine):
+        brain = await self.call(
+            engine, {"next_action": "continue_workflow"},
+            {"next_action": "clarify", "language_request": "Telugu", "language_only": True,
+             "needs_clarification": True, "decision": "ambiguous"},
+        )
+        session = brain._recorder.session_id
+        await self.turn(brain, "मुझे बगीचे के लिए एक गमला चाहिए")
+        await self.turn(brain, "Maybe that one, in Telugu please")
+        assert events(brain, "workflow_answer_needs_clarification")
+        assert await self.slots(engine, session) == ("planter", {})
+        assert self.said(brain)[-1] == GARDEN["te"]

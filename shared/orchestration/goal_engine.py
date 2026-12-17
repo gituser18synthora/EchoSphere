@@ -1173,7 +1173,9 @@ class GoalEngine:
             "Tamil', 'Hindi mein baat kijiye', 'I do not know English, talk to me in "
             "Kannada'), in any language or script. Omit it when the caller merely "
             "speaks or mixes in another language, names a language for any other "
-            "reason, or asks for the language the conversation is already in.",
+            "reason, or asks for the language the conversation is already in. With it "
+            "add \"language_only\":true when that request is all the turn says: it "
+            "answers no question of yours, gives no information and asks for nothing else.",
             "- " + CONTEXT_QUESTION_CLASSIFICATION,
             "- For context_question=true, use next_action=answer, no slots or "
             "tool request"

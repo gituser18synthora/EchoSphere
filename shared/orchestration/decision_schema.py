@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
+from shared.orchestration.response_modes import language_code
+
 if TYPE_CHECKING:
     from .caller_request import TurnRequests
 
@@ -211,6 +213,8 @@ class ConversationDecision(BaseModel):
     floor_kind: str = Field(default="", exclude_if=lambda value: not value)
     # The language the caller asked to continue in, by its English name.
     language_request: str = Field(default="", exclude_if=lambda value: not value)
+    # That request is all the turn said: it answers nothing.
+    language_only: bool = Field(default=False, exclude_if=lambda value: not value)
     # Optional co-generated reply. Spoken ONLY when the runtime's direct-speech
     # gate allows it (validated decision, no tool/knowledge/workflow involved).
     response_text: str = ""
@@ -269,6 +273,11 @@ class ConversationDecision(BaseModel):
     @classmethod
     def _language_name_only(cls, value):
         return _language_name(value)
+
+    @field_validator("language_only", mode="before")
+    @classmethod
+    def _stated_only(cls, value):
+        return value is True or value == "true"
 
     @model_validator(mode="before")
     @classmethod
@@ -448,7 +457,7 @@ _LANGUAGE_NAME = re.compile(r"[^\W\d_]{2,20}(?:[ -][^\W\d_]{2,20})?")
 def _language_name(value: object) -> str:
     """A language name or code as the model may give it ("Tamil", "ta-IN");
     "" for anything else, so that no other text travels as a language."""
-    value = value.strip() if isinstance(value, str) else ""
+    value = value.strip().replace("_", "-") if isinstance(value, str) else ""
     return value if _LANGUAGE_NAME.fullmatch(value) else ""
 
 
@@ -476,7 +485,7 @@ def parse_decision(
         return None
     if (
         not any(key in raw for key in _MEANINGFUL_KEYS) and not _floor_flag(raw.get("floor_request"))
-        and not _language_name(raw.get("language_request"))
+        and not language_code(_language_name(raw.get("language_request")))
     ):
         # A named request can stand alone even when signal was omitted.
         # A malformed optional field alone must still fall back.

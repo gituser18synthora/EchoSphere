@@ -52,12 +52,13 @@ def language_label(locale: str | None) -> str:
 def language_code(name: str | None) -> str:
     """Base code of a language given by its English name or by a code
     ("Tamil", "ta", "ta-IN" → "ta"); "" when it is not a known language."""
-    value = (name or "").strip().lower()
-    for code, label in _LANGUAGE_LABELS.items():
-        if value == label.lower():
-            return code
-    code = re.fullmatch(r"([a-z]{2,3})(?:-[a-z]{2})?", value.replace("_", "-"))
-    return code.group(1) if code and code.group(1) in _LANGUAGE_LABELS else ""
+    value = (name or "").strip().lower().replace("_", "-")
+    code = re.fullmatch(r"([a-z]{2,3})(?:-[a-z]{2})?", value)
+    if code:
+        return code.group(1) if code.group(1) in _LANGUAGE_LABELS else ""
+    # A name can come with a qualifier ("Indian English").
+    names = {label.lower(): code for code, label in _LANGUAGE_LABELS.items()}
+    return next((names[word] for word in (value, *value.split()) if word in names), "")
 
 
 # Output that looks like UI formatting rather than speech. Voice replies are

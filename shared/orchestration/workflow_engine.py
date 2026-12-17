@@ -591,6 +591,28 @@ def _exact_prompt(node: dict | None) -> bool:
     return str(mode or "").strip().lower() == RESPONSE_MODE_EXACT
 
 
+def _prompt_by_language(node: dict | None, given: str | None, language: str) -> dict[str, str]:
+    """The waiting step's question as it is authored for each language it
+    has a text for, and under "" for any other: what this engine would give
+    for that language. Empty when ``given`` is not the step's own question
+    for ``language`` (a read-back confirmation stands in for it)."""
+    if not node:
+        return {}
+    config = _node_config(node)
+    locales = {""}
+    for key in ("textByLanguage", "resumePromptByLanguage"):
+        if isinstance(config.get(key), dict):
+            locales.update(str(locale).lower() for locale in config[key])
+    prompts = {
+        locale: _localized_resume_prompt(
+            node, locale or "zxx", _localized_node_prompt(node, locale or "zxx"),
+        ) or ""
+        for locale in locales
+    }
+    own = prompts.get((language or "en").split("-")[0].lower()) or prompts[""]
+    return {locale: text for locale, text in prompts.items() if text} if own == given else {}
+
+
 def _localized_resume_prompt(node: dict, language: str, fallback: str | None) -> str | None:
     """An authored short pending question; initial speech remains unchanged."""
     config = _node_config(node)
@@ -3080,12 +3102,13 @@ class WorkflowEngine:
                     if previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
                     else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt")
                 ),
-                "nodeResumePrompt": _localized_resume_prompt(
+                "nodeResumePrompt": (resume := _localized_resume_prompt(
                     pending, language, previous.get("awaiting_prompt")
                     if previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
                     else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt"),
-                ),
+                )),
                 "nodePromptExact": _exact_prompt(pending),
+                "nodePromptByLanguage": _prompt_by_language(pending, resume, language),
                 "awaitingIdentifier": previous.get("awaiting_identifier"),
                 "awaitingKind": pending.get("kind"), "signal": signal,
                 "awaitingAsk": _awaiting_ask_shape(pending),
@@ -3263,10 +3286,11 @@ class WorkflowEngine:
             "pinMissing": (definition or {}).get("pinMissing"),
             "contextResponse": bool(state.get("context_response")),
             "nodePrompt": state.get("awaiting_prompt"),
-            "nodeResumePrompt": _localized_resume_prompt(
+            "nodeResumePrompt": (resume := _localized_resume_prompt(
                 awaiting_node or {}, language, state.get("awaiting_prompt"),
-            ),
+            )),
             "nodePromptExact": _exact_prompt(awaiting_node),
+            "nodePromptByLanguage": _prompt_by_language(awaiting_node, resume, language),
             # Set while the flow is paused at an ask collecting a numeric
             # identifier: {node, variable, entity, held_digits}. Drives the
             # brain's identifier-collection mode; held digit VALUES stay
