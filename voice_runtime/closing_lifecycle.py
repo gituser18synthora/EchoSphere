@@ -4,6 +4,7 @@ import asyncio
 import logging
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from pipecat.frames.frames import EndWorkerFrame, InterruptionFrame
@@ -11,7 +12,7 @@ from pipecat.frames.frames import EndWorkerFrame, InterruptionFrame
 from shared.guardrails import guardrail_reply
 from shared.orchestration.caller_request import read_turn_requests
 from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
-from shared.orchestration.deterministic_answers import closing_reaction
+from shared.orchestration.deterministic_answers import closing_reaction, contact_check_only
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind, detect_do_not_call, detect_hangup
 from voice_runtime import turn_recovery
@@ -25,6 +26,9 @@ from voice_runtime.turn_understanding import _HISTORY_MAX_TURNS
 logger = logging.getLogger(__name__)
 
 _REQUEST_START_BOUND_S = 0.300
+_farewell_reader = ContextVar("farewell_reader", default=None)
+# After a bot goodbye, any other signal carries something to answer.
+_SILENT_CLOSE_SIGNALS = (None, "affirm")
 
 _ENDS = {
     "hangup": "caller_hangup_request",
@@ -370,6 +374,19 @@ async def retain(brain, intent, by):
         await _deliver(brain, pending, None)
 
 
+@contextmanager
+def farewell_context(brain, farewell):
+    """Only the decision for the turn that took over the farewell sees it."""
+    if not farewell:
+        yield
+        return
+    token = _farewell_reader.set(brain)
+    try:
+        yield
+    finally:
+        _farewell_reader.reset(token)
+
+
 def decorate_state(brain, state):
     intent = brain._close_intent
     if intent is not None:
@@ -378,12 +395,29 @@ def decorate_state(brain, state):
         state.update(
             call_connected=True, closing_interrupted=True,
             pending_question=(
-                f"{who} and the bot has said goodbye; the line is still open. Choose end_call "
-                "when the words acknowledge, thank, say goodbye, or are not addressed to the bot. "
-                "Choose another action only when the caller clearly speaks to the bot to go on: "
-                "asks to wait or not to disconnect, asks a question, corrects something or gives "
-                f"information for this call. The question pending before the goodbye: {intent.question}"
+                f"{who} and the bot has said goodbye; the line is still open. "
+                "Choose end_call when the words acknowledge, thank, say goodbye, or are not addressed "
+                "to the bot (talk to someone else, background speech). Choose another action when the "
+                "caller speaks to the bot to go on: calls for attention, hesitates or starts a thought "
+                "without finishing it, asks to wait or not to disconnect, asks a question, objects, "
+                "corrects something, raises a concern that is not resolved or gives information for "
+                "this call. When the caller only calls for attention, or starts a thought and stops "
+                "before saying it, add floor_request true; never when the turn already holds the "
+                "question, objection, correction or information itself. "
+                f"The question pending before the goodbye: {intent.question}"
             ),
+        )
+    elif brain._completed_workflow is not None and brain._active_workflow is None and (
+        brain._workflow_farewell_active or _farewell_reader.get() is brain
+    ):
+        # Prefetch sees the live farewell. At dispatch the caller already owns
+        # the floor, so a fresh decision uses the turn's captured context.
+        state["pending_question"] += (
+            " The bot has said goodbye. Choose end_call when the words only acknowledge, thank, "
+            "say goodbye, or are not addressed to the bot (talk to someone else, background "
+            "speech). Choose another action when the caller speaks to the bot to go on: calls for "
+            "attention, asks to wait, asks a question, objects, corrects something, raises a "
+            "concern that is not resolved or gives information for this call."
         )
     return state
 
@@ -407,12 +441,82 @@ def _reopen(brain, intent, decision, requests):
     return ClosingTurn(decided=True, decision=requests.for_reopening(decision))
 
 
+async def _record_followup(brain, text, audio_start, turn_at, route):
+    brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start, route=route))
+    brain._turn_counter += 1
+    brain._latency.turn_id = brain._turn_counter
+    brain._history.append({"role": "user", "content": text})
+    del brain._history[:-_HISTORY_MAX_TURNS]
+    await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
+
+
+async def _invite_attention(brain, text, audio_start, turn_at):
+    start_serial = brain._speech_start_serial
+    brain._silence_prompts = 0
+    brain._interrupted_reply = None
+    brain._unheard_reply = None
+    brain._discard_decision_prefetch("closing_attention")
+    brain._naturalness.set_turn_criticality(True, "call_control")
+    await _record_followup(brain, text, audio_start, turn_at, RouteKind.CALL_CONTROL.value)
+    if not brain._closing and brain._close_intent is None and start_serial == brain._speech_start_serial:
+        brain._begin_reply_tracking()
+        await brain._say(canned("invite_speak", brain._conversation_language))
+
+
+def at_farewell(brain):
+    return (brain._workflow_farewell_active and brain._completed_workflow is not None
+            and brain._active_workflow is None)
+
+
+def farewell_contact(brain, text):
+    return at_farewell(brain) and contact_check_only(text)
+
+
+async def read_farewell(brain, text, audio_start, turn_at):
+    """Read a contact check before testing for a farewell acknowledgement."""
+    if contact_check_only(text):
+        brain._workflow_farewell_active = False
+        brain._farewell_cut_played = None
+        await brain._cancel_generation("closing_attention")
+        brain._pending_language = None
+        brain._closing_followups += 1
+        brain._recorder.add_event(
+            "workflow_closing_followup", workflow=brain._completed_workflow,
+            count=brain._closing_followups, closes=False, by="attention",
+        )
+        await _invite_attention(brain, text, audio_start, turn_at)
+    elif brain._closing_acknowledgement(text):
+        await brain._retain_completed_close(text, audio_start)
+    else:
+        return False
+    return True
+
+
+async def keep_farewell(brain, turn, result, reanswer):
+    decision = result.orchestrated
+    if reanswer is not None or result.caller_request_accepted or result.decision.kind == RouteKind.CALL_CONTROL:
+        return False
+    if decision is None or decision.confidence < 0.6 or decision.signal not in _SILENT_CLOSE_SIGNALS:
+        return False
+    if decision.next_action != "end_call" and decision.scope == SCOPE_IN:
+        return False
+    brain._recorder.add_event("workflow_closing_kept", workflow=brain._completed_workflow, by="decision")
+    await brain._retain_completed_close(turn.text, turn.audio_started_at)
+    return True
+
+
 async def read_turn(brain, text, started, audio_start, turn_at, end_instruction):
     intent = brain._close_intent
     brain._cancel_workflow_close("caller_turn")
     brain._interrupted_reply = None
     brain._silence_prompts = 0
-    if intent.kind != "no_response":
+    contact = intent.kind in ("hangup", "decision", "policy") and contact_check_only(text)
+    if contact and intent.kind != "policy":
+        brain._recorder.add_event("closing_reopened", close=intent.kind, by="attention")
+        brain._close_intent = None
+        await _invite_attention(brain, text, audio_start, turn_at)
+        return ClosingTurn(handled=True)
+    if intent.kind != "no_response" and not contact:
         if is_filler_only(text) or closing_reaction(text):
             return await _keep_close(brain, intent, text, audio_start, "reaction")
         if detect_hangup(text):
@@ -464,7 +568,9 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
 
     end = decision is not None and decision.next_action == "end_call"
     check = end and intent.kind == "hangup" and decision.confidence < 0.6
-    if end and not check and intent.kind != "decision":
+    if end and not check and (
+        intent.kind != "decision" or (decision.confidence >= 0.6 and decision.signal in _SILENT_CLOSE_SIGNALS)
+    ):
         return await _keep_close(brain, intent, text, audio_start, "decision")
     restricted_reply = intent.kind == "do_not_call" or (
         intent.kind == "decision" and decision is not None and (end or decision.scope != SCOPE_IN)
@@ -478,13 +584,7 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
     if check:
         brain._close_intent = None
         brain._hearing_probe_pending = None
-    brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
-                                        route="closing_followup"))
-    brain._turn_counter += 1
-    brain._latency.turn_id = brain._turn_counter
-    brain._history.append({"role": "user", "content": text})
-    del brain._history[:-_HISTORY_MAX_TURNS]
-    await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
+    await _record_followup(brain, text, audio_start, turn_at, "closing_followup")
     if check:
         if not brain._closing and brain._close_intent is None and start_serial == brain._speech_start_serial:
             brain._begin_reply_tracking()

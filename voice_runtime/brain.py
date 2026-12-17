@@ -4292,7 +4292,7 @@ class ConversationBrain(FrameProcessor):
             # open turn — prefetching against a moving target buys nothing.
             return
         text = (text_override or " ".join(self._pending_segments)).strip()
-        if not text:
+        if not text or closing_lifecycle.farewell_contact(self, text):
             return
         if self._pickup_hello_pending(text):
             return
@@ -4314,9 +4314,11 @@ class ConversationBrain(FrameProcessor):
                 if prefetch[0] == text and self._prefetch_reusable(prefetch[1]):
                     return  # running, or already answered, for exactly this text
                 prefetch[1].cancel()
-            self._decision_prefetch = (
-                text, self.create_task(self._decide_turn(text, mark=False)),
-            )
+            # A queued prefetch may first run after dispatch took the farewell.
+            with closing_lifecycle.farewell_context(self, closing_lifecycle.at_farewell(self)):
+                self._decision_prefetch = (
+                    text, self.create_task(self._decide_turn(text, mark=False)),
+                )
             return
         if self._policy is not None and self._policy.preempts_turn(text):
             # Dispatch answers this turn from the policy's own deterministic
@@ -4910,15 +4912,9 @@ class ConversationBrain(FrameProcessor):
         self._pending_turn_audio.clear()
         if not text:
             return
-        if (
-            self._completed_workflow is not None and self._active_workflow is None
-            and self._workflow_farewell_active
-            and self._closing_acknowledgement(text)
+        if closing_lifecycle.at_farewell(self) and await closing_lifecycle.read_farewell(
+            self, text, audio_started_at, turn_time_iso(time.time()),
         ):
-            # A confirmed interruption cancelled the old playback fence.
-            # Restore a fresh fence without generating another question or
-            # re-entering a completed workflow for "hello", "hmm", "thanks".
-            await self._retain_completed_close(text, audio_started_at)
             return
         opening = self._opening_greeting
         if (self._pickup_hello_pending(text) and not opening["interrupted"]
@@ -7453,12 +7449,11 @@ class ConversationBrain(FrameProcessor):
         # hello in a workflow can never resurrect the initial introduction.
         turn_recovery.retire_opening_greeting(self, audio_started_at)
         completed_followup = self._completed_workflow is not None and self._active_workflow is None
-        if completed_followup and self._workflow_farewell_active and self._closing_acknowledgement(text):
-            await self._retain_completed_close(text, audio_started_at)
-            return
-        if completed_followup:
-            # A substantive accepted follow-up owns subsequent short answers
-            # even while its decision/reply is still being generated.
+        farewell = closing_lifecycle.at_farewell(self)
+        if farewell:
+            if await closing_lifecycle.read_farewell(self, text, audio_started_at, turn_time_iso(turn_timestamp)):
+                return
+            # The new turn owns subsequent short answers even while deciding.
             self._workflow_farewell_active = False
         if (
             not self._workflow_ever_routed and self._active_workflow is None
@@ -7487,12 +7482,12 @@ class ConversationBrain(FrameProcessor):
             gate.clear_retained_audio()
         understanding_input = UnderstandingInput(
             text=text, turn_timestamp=turn_timestamp, audio_started_at=audio_started_at,
-            completed_followup=completed_followup,
-            hold_trust_decision=self._hold_trust_decision,
+            completed_followup=completed_followup, hold_trust_decision=self._hold_trust_decision,
             time_context_enabled=self._time_context_enabled,
         )
         understanding_ports = _BrainUnderstandingPorts(self, close_turn)
-        understanding_result = await TurnUnderstanding().run(understanding_input, understanding_ports)
+        with closing_lifecycle.farewell_context(self, farewell):
+            understanding_result = await TurnUnderstanding().run(understanding_input, understanding_ports)
         if understanding_result.handled:
             return
         decision = understanding_result.decision
@@ -7502,6 +7497,8 @@ class ConversationBrain(FrameProcessor):
         fast_path = understanding_result.fast_path
         context_clarification_reply = understanding_result.context_clarification_reply
         reanswer = self._closing_reanswer_option(orchestrated) if completed_followup else None
+        if farewell and await closing_lifecycle.keep_farewell(self, understanding_input, understanding_result, reanswer):
+            return
         if reanswer is not None and reanswer != (self._terminal_turn or {}).get("option"):
             # The caller answered the last question again, differently
             # ("नहीं नहीं, cancel मत करो", "अरे कर दो ना"): the flow goes back

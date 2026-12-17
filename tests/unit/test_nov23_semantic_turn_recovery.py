@@ -87,7 +87,7 @@ def test_attention_detector_never_swallows_real_content(text):
     assert not ConversationBrain._attention_only_turn(text)
 
 
-@pytest.mark.parametrize("text", ["Hello", "हाँ जी", "hmm", "Thank you", "ठीक है", "haan thanks"])
+@pytest.mark.parametrize("text", ["हाँ जी", "hmm", "Thank you", "ठीक है", "haan thanks"])
 async def test_confirmed_closing_ack_finishes_without_another_llm_or_workflow_turn(monkeypatch, text):
     monkeypatch.setattr("voice_runtime.brain._WORKFLOW_CLOSE_GRACE_S", 0.01)
     brain, workflow, llm = await closing_brain()

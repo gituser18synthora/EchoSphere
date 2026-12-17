@@ -634,7 +634,7 @@ async def test_wrong_person_followup_uses_decision_once(kind, action):
         await finish_turn(brain, "Aa okay.")
         brain._take_decision.assert_awaited_once()
         assert not events(brain, "scope_redirect")
-        if kind == "hangup":
+        if action == "end_call":
             assert len(llm.systems) == original
             assert events(brain, "closing_retained")[-1]["by"] == "decision"
         elif action == "continue_workflow":

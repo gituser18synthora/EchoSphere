@@ -65,7 +65,7 @@ async def test_the_terminal_turn_is_remembered_with_its_question_and_answer():
         await cleanup(brain)
 
 
-@pytest.mark.parametrize("text", ["ठीक है", "ठीक। हाँ।", "अच्छा", "ok ji", "थैंक यू", "धन्यवाद मैडम", "बाय", "हम्म", "हेलो", "आपका भी दिन शुभ रहे"])
+@pytest.mark.parametrize("text", ["ठीक है", "ठीक। हाँ।", "अच्छा", "ok ji", "थैंक यू", "धन्यवाद मैडम", "बाय", "हम्म", "आपका भी दिन शुभ रहे"])
 async def test_a_reaction_to_the_farewell_closes_without_a_model_turn(text):
     brain, workflow, llm = await closed_call()
     try:
