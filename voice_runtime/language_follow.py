@@ -43,8 +43,6 @@ are kept as they were.
 from __future__ import annotations
 
 import asyncio
-import unicodedata
-from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 
 from shared.orchestration.phrases import canned, entry_question
@@ -102,24 +100,27 @@ def heard(pending, label: str, text: str, first_text: str | None = None) -> Hear
 
 class PendingQuestion(str):
     """The question a workflow step is waiting on, with what the step says
-    about it: whether it must be spoken exactly as authored, and its text as
-    authored per language (``""``: for a language it has no text for). The
+    about it: whether it must be spoken exactly as authored, and its forms
+    as authored per language: ``short`` (asked again) and ``text`` (asked
+    in full), each with ``""`` for a language the step has nothing for. The
     value is a plain question to everything else, and what belongs to the
     step is restored with it when a turn is taken back."""
 
     exact: bool = False
-    prompts: dict = {}
+    short: dict = {}
+    text: dict = {}
 
 
 def asked(question: str, *, exact: bool = False, prompts: object = None) -> PendingQuestion:
     """``question`` as the workflow gave it, with its step's own rules."""
     pending = PendingQuestion(question or "")
     pending.exact = bool(exact)
-    if isinstance(prompts, dict):
-        pending.prompts = {
-            str(language): text for language, text in prompts.items()
+    for form in ("short", "text"):
+        given = prompts.get(form) if isinstance(prompts, dict) else None
+        setattr(pending, form, {
+            str(language): text for language, text in (given if isinstance(given, dict) else {}).items()
             if isinstance(text, str) and text
-        }
+        })
     return pending
 
 
@@ -218,38 +219,19 @@ def _placed(words: list[str], segments: tuple) -> list[tuple[tuple, int]]:
     return found[::-1]
 
 
-def _bare(word: str) -> str:
-    """A word without the punctuation around it, for comparing two readings."""
-    start, end = 0, len(word)
-    while start < end and unicodedata.category(word[start])[0] == "P":
-        start += 1
-    while end > start and unicodedata.category(word[end - 1])[0] == "P":
-        end -= 1
-    return word[start:end].casefold()
-
-
-def taken_out(brain, text: str, remainder: str) -> None:
-    """Words were taken out of the turn being collected (a recording notice
-    heard across its segments): each label stays with the words of its own
-    segment that are left, and goes with a segment none of whose words are."""
-    raw = brain._pending_language
-    segments = getattr(raw, "segments", ())
-    if not segments:
-        return
-    words, left = text.split(), remainder.split()
-    stays: dict[int, str] = {}
-    same = SequenceMatcher(None, [_bare(w) for w in words], [_bare(w) for w in left], autojunk=False)
-    for block in same.get_matching_blocks():
-        stays.update((block.a + offset, left[block.b + offset]) for offset in range(block.size))
-    back = []
-    for (label, said, first), start in _placed(words, segments):
-        size = len(said.split())
-        kept = [stays[at] for at in range(start, start + size) if at in stays]
-        if kept:
-            back.append((label, " ".join(kept), first if len(kept) == size else None))
-    value = HeardLanguage(back[-1][0] if back else "")
-    value.segments, value.requested = tuple(back), raw.requested
-    brain._pending_language = value if back or value.requested else None
+def replaced(pending, text: str):
+    """A longer reading of the same speech replaced what was collected:
+    what the shorter readings were labelled goes with them, and only the
+    label the longer one came with (if any) is left."""
+    segments = tuple(
+        segment for segment in getattr(pending, "segments", ())[-1:] if segment[1] == text
+    )
+    requested = getattr(pending, "requested", "")
+    if not segments and not requested:
+        return None
+    value = HeardLanguage(segments[-1][0] if segments else "")
+    value.segments, value.requested = segments, requested
+    return value
 
 
 def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str]:
@@ -258,9 +240,11 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
 
     Segments that share a label are one utterance. A segment counts only
     with words that are in the turn, each word once and in the order heard:
-    a final that was dropped, held and discarded, or replaced by a longer
-    reading of the same speech left its label behind but none of its words,
-    and such a label says nothing about the words of another segment.
+    a final that was dropped, or held and discarded, left its label behind
+    but none of its words, and such a label says nothing about the words of
+    another segment. So does a segment a recording notice was cut out of:
+    which of its words are left is not known here, and a turn without that
+    label only waits for the next one.
     Without segments the turn text stands under its label.
     """
     if not segments:
@@ -306,7 +290,8 @@ async def follow(brain, text: str, raw) -> None:
         state.moved_in_turn = "request"
     else:
         await _follow(brain, state, text, raw, segments)
-    state.judged = (text, segments, before)
+    if not state.closed:
+        state.judged = (text, segments, before)
 
 
 def rewound(brain, text: str) -> None:
@@ -610,15 +595,17 @@ def _authored(brain, question: str) -> tuple[str, bool]:
     pending = question if isinstance(question, PendingQuestion) else brain._pending_workflow_question
     if not isinstance(pending, PendingQuestion) or pending != question:
         return question, False
-    prompts = pending.prompts
     language = _base(brain._conversation_language)
-    if language == _base(brain._config.language) and question == prompts.get(""):
-        # The step's own form in the bot's language (a short one, when it
-        # has one) is what the bot's language is asked in.
-        return question, pending.exact
-    own = prompts.get(language)
-    # A text authored for this language is the text, in whatever letters.
-    return (own, True) if own else (prompts.get("") or question, pending.exact)
+    # A form authored for this language is the text, in whatever letters:
+    # its short form, else its full text. In the bot's own language the
+    # step's general short form stands before the full text, as the
+    # workflow itself asks it again.
+    own = pending.short.get(language)
+    if not own and not (language == _base(brain._config.language) and pending.short.get("")):
+        own = pending.text.get(language)
+    if own:
+        return own, True
+    return pending.short.get("") or pending.text.get("") or question, pending.exact
 
 
 def _rewrite_key(brain, question: str) -> tuple[str, str] | None:

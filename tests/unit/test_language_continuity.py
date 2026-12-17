@@ -255,33 +255,43 @@ class TestWhatCountsAsATurn:
         await brain._maybe_switch_language("मेरा सामान अभी तक नहीं आयी", raw)
         assert brain._last_turn_detected_language is None
 
-    async def test_words_taken_out_of_the_turn_take_their_label_with_them(self):
+    async def test_a_notice_cut_out_of_the_turn_moves_no_language(self):
         hindi = HINDI[0] + " violet garden planter"
         notice, tail = "This call may be", "monitored for the violet garden planter"
 
         async def after(left, *finals):
             brain = make_brain(language="hi-IN", languages=LANGUAGES)
             for label, said in finals:
-                brain._pending_language = heard(brain._pending_language, label, said)
-            language_follow.taken_out(brain, " ".join(said for _, said in finals), left)
+                if label:
+                    brain._pending_language = heard(brain._pending_language, label, said)
             raw, brain._pending_language = brain._pending_language, None
             await brain._maybe_switch_language(left, raw)
             return brain
 
-        # A notice heard after the caller's words ends in words the caller said too.
-        brain = await after(hindi, ("hi-IN", hindi), ("en-IN", notice), ("en-IN", tail))
-        assert (brain._conversation_language, brain._last_turn_detected_language) == ("hi-IN", "hi-IN")
-        # What is left of a segment keeps its label: its end, its beginning, without its full stop.
-        for left, finals in (
-            (ENGLISH[0], (("en-IN", notice), ("en-IN", f"monitored. {ENGLISH[0]}."))),
-            (ENGLISH[0], (("en-IN", f"{ENGLISH[0]} this call may be"), ("en-IN", "monitored."))),
+        # The notice ends in words the caller said too, before it or after it, labelled or not.
+        for finals in (
+            (("hi-IN", hindi), ("en-IN", notice), ("en-IN", tail)),
+            (("mr-IN", notice), ("mr-IN", f"recorded {hindi}"), ("hi-IN", hindi)),
+            (("hi-IN", hindi), (None, notice), (None, f"recorded {hindi}")),
         ):
-            assert (await after(left, *finals))._last_turn_detected_language == "en-IN"
-        # A turn that was only the notice keeps nothing.
+            brain = await after(hindi, *finals)
+            assert (brain._conversation_language, brain._last_turn_detected_language) == ("hi-IN", "hi-IN")
+        # A segment the notice was cut out of says nothing in this turn: the next one does.
+        brain = await after(ENGLISH[0], ("en-IN", notice), ("en-IN", f"monitored. {ENGLISH[0]}"))
+        assert brain._last_turn_detected_language is None
+
+    async def test_a_longer_reading_retires_what_the_shorter_one_was_labelled(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
-        brain._pending_language = heard(None, "en-IN", notice)
-        language_follow.taken_out(brain, notice, "")
-        assert brain._pending_language is None
+        short, longer = "violet garden planter", f"violet garden planter {HINDI[0]}"
+        pending = heard(None, "en-IN", short)
+        # The longer reading came without a label: the three words of the shorter one are not the turn.
+        assert language_follow.replaced(pending, longer) is None
+        # With its own label, that label is all there is.
+        kept = language_follow.replaced(heard(pending, "hi-IN", longer), longer)
+        assert kept.segments == (("hi-IN", longer, None),) and kept == "hi-IN"
+        # A request taken back with the turn stays with it.
+        pending.requested = short
+        assert language_follow.replaced(pending, longer).requested == short
 
     async def test_the_end_of_another_segment_is_not_the_segment(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
@@ -579,7 +589,7 @@ class TestAQuestionAskedAgain:
         telugu, hindi = "మీ ఆర్డర్ నంబర్ ఏమిటి?", "आपका ऑर्डर नंबर क्या है?"
         brain._conversation_language = "te-IN"
         brain._pending_workflow_question = language_follow.asked(
-            telugu, exact=True, prompts={"": QUESTION, "te": telugu, "hi": hindi},
+            telugu, exact=True, prompts={"text": {"": QUESTION, "te": telugu, "hi": hindi}},
         )
         assert language_follow.ready_in_call_language(brain, telugu) == telugu
         brain._conversation_language = "hi-IN"               # the call moved on
@@ -711,6 +721,7 @@ class TestAQuestionAskedAgain:
 
 
 GARDEN = {"": "Which planter would you like?", "hi": "आपको कौन सा गमला चाहिए?", "te": "మీకు ఏ కుండీ కావాలి?"}
+FORMS = {"short": {}, "text": GARDEN}        # what the step has per language: nothing short, its texts
 
 
 def garden(**config):
@@ -766,12 +777,12 @@ class TestTheWaitingWorkflowStep:
         args = dict(tenant_id="t", bot_id="b", session_id="s", workflow_name="garden")
         first = await engine.handle_turn_detailed(**args, user_text="start", language="hi-IN")
         assert first["nodeResumePrompt"] == GARDEN["hi"]
-        assert first["nodePromptByLanguage"] == GARDEN and first["nodePromptExact"] is False
+        assert first["nodePromptByLanguage"] == FORMS and first["nodePromptExact"] is False
         paused = await engine.handle_turn_detailed(
             **args, user_text="a side remark", language="te-IN", pause_for_context=True,
         )
         assert paused["nodeResumePrompt"] == GARDEN["te"]
-        assert paused["nodePromptByLanguage"] == GARDEN
+        assert paused["nodePromptByLanguage"] == FORMS
 
     @pytest.mark.parametrize("request_only", [
         {"next_action": "answer"}, {"next_action": "continue_workflow"},
@@ -834,13 +845,19 @@ class TestAPausedStepIsTheSameStep:
         from tests.unit import test_identifier_confirmation as ids
 
         doc = ids.definition()
-        doc["nodes"][1]["config"].update(textByLanguage={"te": "మీ ఐడి చెప్పండి."})
+        doc["nodes"][1]["config"].update(
+            textByLanguage={"te": "మీ ఐడి చెప్పండి."}, resumePromptByLanguage={"te": "ఈ ఐడి సరైనదేనా?"},
+        )
         wf = ids.engine(monkeypatch, doc)
         await ids.turn(wf, "hello", reset=True)
         pending = await ids.turn(wf, "1132986A")
         assert pending["awaitingIdentifierConfirmation"]
-        # The question is the confirmation: the step's texts for asking the ID are not its texts.
-        assert pending["nodeResumePrompt"] == pending["nodePrompt"] and not pending["nodePromptByLanguage"]
+        # The question is the confirmation: the step's texts for asking the ID are not its texts,
+        # the short forms it is asked again in are.
+        assert pending["nodeResumePrompt"] == pending["nodePrompt"]
+        assert pending["nodePromptByLanguage"] == {
+            "short": {"te": "ఈ ఐడి సరైనదేనా?"}, "text": {"": pending["nodePrompt"]},
+        }
         paused = await wf.handle_turn_detailed(
             session_id="one", tenant_id="tenant", bot_id="bot", workflow_name="confirm",
             user_text="a remark", language="en-IN", pause_for_context=True,
@@ -866,35 +883,60 @@ class TestAPausedStepIsTheSameStep:
             key: first.get(key) for key in WAITING_STEP_KEYS
         }
 
-    def test_the_texts_a_step_has_for_each_language(self):
+    def test_the_forms_a_step_has_for_each_language(self):
         from shared.orchestration.workflow_engine import _prompt_by_language
 
         node = garden()["nodes"][1]
-        assert _prompt_by_language(node, GARDEN["te"], "te-IN") == GARDEN
-        # A short form of the bot's language is what the engine asks again in every language without its own.
-        node["config"]["resumePrompt"] = "Which planter?"
-        assert _prompt_by_language(node, "Which planter?", "te-IN") == {**GARDEN, "": "Which planter?"}
-        # A short form for the language goes before its text; a key the engine cannot reach is not listed.
-        node["config"]["resumePromptByLanguage"] = {"te": "ఏ కుండీ?", "hi-IN": "कौन सा?"}
-        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN") == {
-            **GARDEN, "": "Which planter?", "te": "ఏ కుండీ?",
-        }
-        # Nothing when the question given is not the step's own.
+        assert _prompt_by_language(node, GARDEN["te"], "te-IN") == FORMS
+        # Its general short form, and one for a language; a key the engine cannot reach is not listed.
+        node["config"].update(
+            resumePrompt="Which planter?", resumePromptByLanguage={"te": "ఏ కుండీ?", "hi-IN": "कौन सा?"},
+        )
+        forms = {"short": {"": "Which planter?", "te": "ఏ కుండీ?"}, "text": GARDEN}
+        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN") == forms
+        assert _prompt_by_language(node, "Which planter?", "hi-IN") == forms
+        # Nothing when the question given is not the step's own for the language.
         assert _prompt_by_language(node, "Is that ID right?", "te-IN") == {}
-        # While a value is confirmed, only a short form for the language that is the question.
-        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN", True) == {"te": "ఏ కుండీ?"}
-        assert _prompt_by_language(node, "Is that ID right?", "te-IN", True) == {}
-        assert _prompt_by_language(node, "Which planter?", "gu-IN", True) == {}
+        assert _prompt_by_language(node, GARDEN["te"], "te-IN") == {}
+        # While a value is confirmed, that question stands for the step's texts.
+        confirming = {"short": forms["short"], "text": {"": "Is that ID right?"}}
+        assert _prompt_by_language(node, "ఏ కుండీ?", "te-IN", "Is that ID right?") == confirming
+        assert _prompt_by_language(node, "Which planter?", "gu-IN", "Is that ID right?") == confirming
+        del node["config"]["resumePrompt"]
+        assert _prompt_by_language(node, "Is that ID right?", "gu-IN", "Is that ID right?") == {
+            "short": {"te": "ఏ కుండీ?"}, "text": {"": "Is that ID right?"},
+        }
 
-    async def test_a_short_form_in_the_bots_language_stands_only_in_that_language(self):
-        short = "Which planter?"
+    @pytest.mark.parametrize("language, short, expected", [
+        # S general short form, e/g short forms for English and Telugu, E/G full texts.
+        ("en-IN", {"": "S", "en": "e", "te": "g"}, "e"),
+        ("en-IN", {"": "S", "te": "g"}, "S"),             # the bot's language: the short form, not E
+        ("en-IN", {"te": "g"}, "E"),
+        ("te-IN", {"": "S", "en": "e", "te": "g"}, "g"),
+        ("te-IN", {"": "S", "en": "e"}, "G"),             # another language: its own text, not S put into it
+        ("te-IN", {"": "G"}, "G"),                        # equal to the general form, still authored for it
+    ])
+    async def test_what_is_asked_again_depends_on_the_step_and_the_language_only(self, language, short, expected):
+        for was in ("S", "e", "g", "E", "G"):             # whatever was asked before the language changed
+            brain = make_brain(language="en-IN", languages=LANGUAGES)
+            calls = TestAQuestionAskedAgain().adapted(brain)
+            brain._conversation_language = language
+            brain._pending_workflow_question = language_follow.asked(
+                was, prompts={"short": short, "text": {"": "D", "en": "E", "te": "G"}},
+            )
+            assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == expected
+            assert calls == [], was
+
+    async def test_a_confirmation_follows_the_call_back_to_the_bots_language(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
         calls = TestAQuestionAskedAgain().adapted(brain)
-        brain._pending_workflow_question = language_follow.asked(short, prompts={**GARDEN, "": short, "en": "Tell me the planter you want."})
-        assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == short
-        # In another language the text authored for it is asked, not the short form put into it.
         brain._conversation_language = "te-IN"
-        assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == GARDEN["te"]
+        brain._pending_workflow_question = language_follow.asked(
+            "c", prompts={"short": {"en": "C", "te": "c"}, "text": {"": "Is that ID right?"}},
+        )
+        assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == "c"
+        brain._conversation_language = "en-IN"               # no workflow visit in between
+        assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == "C"
         assert calls == []
 
     async def test_a_text_authored_for_the_language_is_spoken_as_written(self):
@@ -903,7 +945,7 @@ class TestAPausedStepIsTheSameStep:
         romanized = "Meeku e kundi kavali?"                  # Telugu, written in Latin letters
         brain._conversation_language = "te-IN"
         brain._pending_workflow_question = language_follow.asked(
-            GARDEN[""], prompts={"": GARDEN[""], "te": romanized},
+            GARDEN[""], prompts={"text": {"": GARDEN[""], "te": romanized}},
         )
         assert await language_follow.in_call_language(brain, GARDEN[""]) == romanized
         assert calls == []

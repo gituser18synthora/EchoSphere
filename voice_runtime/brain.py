@@ -2553,6 +2553,7 @@ class ConversationBrain(FrameProcessor):
             if looks_cumulative:
                 if self._proven_cumulative(provenance):
                     self._pending_segments = [text]
+                    self._pending_language = language_follow.replaced(self._pending_language, text)
                     self._last_buffered_final = provenance
                     self._recorder.add_event(
                         "stt_cumulative_final_merged", text=text[:200]
@@ -4904,7 +4905,6 @@ class ConversationBrain(FrameProcessor):
                 "recording_announcement_stripped",
                 original=text[:160], remainder=remainder[:160],
             )
-            language_follow.taken_out(self, text, remainder)
             text = remainder
         # Level samples of the segments in THIS turn travel with it, so a
         # trusted signal raised while handling the turn can seed the caller
