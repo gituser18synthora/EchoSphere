@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unicodedata
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 from .decision_schema import CALLER_REQUEST_KINDS, SCOPE_INJECTION, ConversationDecision
 from .hold_intent import hold_counter_evidence
@@ -13,6 +13,33 @@ class RequestReading(NamedTuple):
     kind: str
     accepted: bool
     reason: str
+
+
+class TurnRequests(NamedTuple):
+    caller: RequestReading
+    action: str | None
+    reason: str
+
+    @property
+    def waiting(self) -> bool:
+        return self.action == "hold"
+
+    def signal_for(self, signal: str | None) -> str | None:
+        if self.waiting:
+            return "hold"
+        return None if self.action == "invite" else signal
+
+    def for_reopening(self, decision: ConversationDecision | None) -> ConversationDecision | None:
+        """Keep the post-goodbye choice local to this turn and out of model JSON."""
+        if decision is None:
+            return None
+        reopened = decision.model_copy()
+        reopened._closing_requests = self
+        return reopened
+
+
+def call_control_phrase(action: str | None) -> str:
+    return "invite_speak" if action == "invite" else "ack"
 
 
 def _comparable(text: str) -> str:
@@ -63,3 +90,52 @@ def read_caller_request(decision: ConversationDecision | None, text: str) -> Req
     elif not_now_call_request(text):
         return RequestReading(kind, False, "not_now")
     return RequestReading(kind, True, "accepted")
+
+
+def floor_requested(decision: ConversationDecision | None, *, add_event: Callable | None = None) -> bool:
+    """An announcement yields the floor only if there is no question to answer."""
+    if decision is None:
+        return False
+    if not decision.floor_request:
+        reason = "not_requested"
+    elif decision.signal == "question":
+        reason = "question_signal"
+    elif decision.next_action == "answer_from_knowledge":
+        reason = "answer_from_knowledge"
+    elif decision.scope == SCOPE_INJECTION:
+        reason = "injection_attempt"
+    elif decision.needs_clarification:
+        reason = "needs_clarification"
+    elif decision.confidence < 0.6:
+        reason = "low_confidence"
+    else:
+        reason = "accepted"
+    accepted = reason == "accepted"
+    if add_event is not None and "floor_request" in decision.model_fields_set:
+        add_event("floor_request", accepted=accepted, reason=reason)
+    return accepted
+
+
+def read_turn_requests(
+    decision: ConversationDecision | None, text: str, add_event: Callable, *, after_goodbye: bool = False,
+) -> TurnRequests:
+    """Read and record both proposals once, even when a close reopens."""
+    if decision is not None and decision._closing_requests is not None:
+        return decision._closing_requests
+    caller = read_caller_request(decision, text)
+    if caller.kind:
+        add_event("caller_request", request=caller.kind, accepted=caller.accepted,
+                  reason=caller.reason, signal=decision.signal)
+    floor = floor_requested(decision, add_event=add_event)
+    kind = caller.kind if caller.accepted else None
+    if kind == "stop_calling":
+        return TurnRequests(caller, "do_not_call", "caller_request_stop_calling")
+    # After a goodbye the caller gets to speak even if the model also
+    # proposed ending the call. In ordinary conversation an explicit end wins.
+    if floor and (after_goodbye or kind != "end_call"):
+        return TurnRequests(caller, "invite", "floor_request")
+    if kind == "end_call":
+        return TurnRequests(caller, "hangup", "caller_request_end_call")
+    if kind == "wait":
+        return TurnRequests(caller, "hold", "caller_request_wait")
+    return TurnRequests(caller, None, "")

@@ -22,7 +22,12 @@ Hard rules the schema itself enforces (so no caller can forget them):
   path instead of acting on noise.
 """
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+
+if TYPE_CHECKING:
+    from .caller_request import TurnRequests
 
 # Identity/confirmation outcomes a decision may report for a pending question.
 DECISION_OUTCOMES = (
@@ -158,6 +163,10 @@ class CallerRequest(BaseModel):
         return value.strip()[:180] if isinstance(value, str) else ""
 
 
+def _floor_flag(value: object) -> bool:
+    return value is True or value == "true"
+
+
 class ConversationDecision(BaseModel):
     """One validated Stage-A decision for one completed caller turn."""
 
@@ -196,6 +205,7 @@ class ConversationDecision(BaseModel):
     correction: CallerCorrection | None = None
     # Preserve the shape of ordinary turns when the model omits the request.
     caller_request: CallerRequest | None = Field(default=None, exclude_if=lambda value: value is None)
+    floor_request: bool = Field(default=False, exclude_if=lambda value: not value)
     # Optional co-generated reply. Spoken ONLY when the runtime's direct-speech
     # gate allows it (validated decision, no tool/knowledge/workflow involved).
     response_text: str = ""
@@ -208,6 +218,8 @@ class ConversationDecision(BaseModel):
     response_language: str = ""
 
     # Runtime bookkeeping (never model-supplied).
+    # A reopened turn carries the already resolved post-goodbye priority.
+    _closing_requests: "TurnRequests | None" = PrivateAttr(default=None)
     source: str = "llm"          # llm | fallback
     latency_ms: float = 0.0
     # The model's OWN next_action, kept before the guardrails below rewrite
@@ -247,6 +259,11 @@ class ConversationDecision(BaseModel):
     @classmethod
     def _structured_request_only(cls, value):
         return value if isinstance(value, (dict, CallerRequest)) else None
+
+    @field_validator("floor_request", mode="before")
+    @classmethod
+    def _strict_floor_request(cls, value):
+        return _floor_flag(value)
 
     @field_validator("decision", mode="before")
     @classmethod
@@ -427,7 +444,7 @@ def parse_decision(
     """
     if not isinstance(raw, dict):
         return None
-    if not any(key in raw for key in _MEANINGFUL_KEYS):
+    if not any(key in raw for key in _MEANINGFUL_KEYS) and not _floor_flag(raw.get("floor_request")):
         # A named request can stand alone even when signal was omitted.
         # A malformed optional field alone must still fall back.
         request = raw.get("caller_request")

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pipecat.frames.frames import EndWorkerFrame, InterruptionFrame
 
 from shared.guardrails import guardrail_reply
+from shared.orchestration.caller_request import read_turn_requests
 from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
 from shared.orchestration.deterministic_answers import closing_reaction
 from shared.orchestration.phrases import canned
@@ -387,91 +388,122 @@ def decorate_state(brain, state):
     return state
 
 
+async def _do_not_call(brain, text, started):
+    if not brain._dnc and await brain._close_with_flow_do_not_call(text, started):
+        return
+    await begin(brain, "do_not_call", text=text)
+
+
+async def _keep_close(brain, intent, text, audio_start, by):
+    brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
+                                        route="closing_acknowledgement"))
+    await retain(brain, intent, by)
+    return ClosingTurn(handled=True)
+
+
+def _reopen(brain, intent, decision, requests):
+    brain._recorder.add_event("closing_reopened", close=intent.kind)
+    brain._close_intent = None
+    return ClosingTurn(decided=True, decision=requests.for_reopening(decision))
+
+
 async def read_turn(brain, text, started, audio_start, turn_at, end_instruction):
     intent = brain._close_intent
     brain._cancel_workflow_close("caller_turn")
     brain._interrupted_reply = None
     brain._silence_prompts = 0
-    outcome = ClosingTurn()
     if intent.kind != "no_response":
         if is_filler_only(text) or closing_reaction(text):
-            brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
-                                                route="closing_acknowledgement"))
-            await retain(brain, intent, "reaction")
-            return ClosingTurn(handled=True)
+            return await _keep_close(brain, intent, text, audio_start, "reaction")
         if detect_hangup(text):
             await begin(brain, "hangup", text=text)
             return ClosingTurn(handled=True)
         if detect_do_not_call(text):
-            if not brain._dnc and await brain._close_with_flow_do_not_call(text, started):
-                return ClosingTurn(handled=True)
-            await begin(brain, "do_not_call", text=text)
+            await _do_not_call(brain, text, started)
             return ClosingTurn(handled=True)
-    start_serial = brain._speech_start_serial
-    restricted_reply = False
-    if intent.kind in ("hangup", "decision", "do_not_call"):
-        # The goal decision also sees user input. Apply the same input guard
-        # before sending a post-goodbye utterance to either model.
-        brain._guardrails.begin_turn()
-        guarded = brain._guardrails.check_user_input(text)
-        if guarded.blocked:
-            brain._recorder.add_event("closing_reopened", close=intent.kind)
-            if intent.kind != "do_not_call":
-                brain._close_intent = None
-                return ClosingTurn(decided=True)  # Normal turn guard supplies the safe reply.
-            safe = brain._guardrails.redact_for_persistence(text, record=False)
-            brain._recorder.add_turn(TurnRecord(role="user", text=safe, audio_started_at=audio_start,
-                                                route="guardrail"))
-            await brain._say(guardrail_reply(guarded.reply_key, brain._conversation_language),
-                             guardrail_exempt=True)
-            if not brain._closing and brain._close_intent is intent and start_serial == brain._speech_start_serial:
-                await _deliver(brain, _reserve(brain, intent), None)
-            return ClosingTurn(handled=True)
-        try:
-            decision = await brain._take_decision(text)
-        except Exception as exc:
-            logger.warning("Closing decision unavailable (%s)", type(exc).__name__)
-            decision = None
-        if brain._closing or brain._close_intent is not intent or start_serial != brain._speech_start_serial:
-            return ClosingTurn(handled=True)
-        outcome = ClosingTurn(decided=True, decision=decision)
-        end = decision is not None and decision.next_action == "end_call"
-        if end and intent.kind != "decision":
-            brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
-                                                route="closing_acknowledgement"))
-            await retain(brain, intent, "decision")
-            return ClosingTurn(handled=True)
-        restricted_reply = intent.kind == "do_not_call" or (
-            intent.kind == "decision" and decision is not None and (end or decision.scope != SCOPE_IN)
-        )
-        if end:
-            brain._recorder.add_event("closing_retained", close=intent.kind, by="decision")
-    if not (outcome.decision and outcome.decision.next_action == "end_call"):
+    if intent.kind in ("policy", "no_response"):
+        # Let the normal turn guard and decide against the pending question.
         brain._recorder.add_event("closing_reopened", close=intent.kind)
-    if restricted_reply:
-        brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
-                                            route="closing_followup"))
-        brain._turn_counter += 1
-        brain._latency.turn_id = brain._turn_counter
-        brain._history.append({"role": "user", "content": text})
-        del brain._history[:-_HISTORY_MAX_TURNS]
-        await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
-        brain._begin_reply_tracking()
-        route = RouteDecision(kind=RouteKind.CHAT, reason=f"{intent.kind}_followup")
-        instruction = _DNC_INSTRUCTION if intent.kind == "do_not_call" else end_instruction
-        try:
-            await brain._generate_reply(text, route, started, extra_system=instruction)
-        except Exception as exc:
-            logger.warning("Closing reply unavailable (%s)", type(exc).__name__)
-            if not brain._closing and brain._close_intent is intent and start_serial == brain._speech_start_serial:
-                await brain._say(canned("error", brain._conversation_language))
-        if brain._closing or brain._close_intent is not intent or start_serial != brain._speech_start_serial:
-            return ClosingTurn(handled=True)
-        intent.farewell = brain._last_bot_reply
-        intent.cut_seconds = None
-        intent.replayed = False
-        pending = _reserve(brain, intent)
-        await _deliver(brain, pending, None)
+        brain._close_intent = None
+        return ClosingTurn()
+    start_serial = brain._speech_start_serial
+    # The goal decision also sees user input. Apply the same input guard
+    # before sending a post-goodbye utterance to either model.
+    brain._guardrails.begin_turn()
+    guarded = brain._guardrails.check_user_input(text)
+    if guarded.blocked:
+        brain._recorder.add_event("closing_reopened", close=intent.kind)
+        if intent.kind != "do_not_call":
+            brain._close_intent = None
+            return ClosingTurn(decided=True)  # Normal turn guard supplies the safe reply.
+        safe = brain._guardrails.redact_for_persistence(text, record=False)
+        brain._recorder.add_turn(TurnRecord(role="user", text=safe, audio_started_at=audio_start,
+                                            route="guardrail"))
+        await brain._say(guardrail_reply(guarded.reply_key, brain._conversation_language),
+                         guardrail_exempt=True)
+        if not brain._closing and brain._close_intent is intent and start_serial == brain._speech_start_serial:
+            await _deliver(brain, _reserve(brain, intent), None)
         return ClosingTurn(handled=True)
-    brain._close_intent = None
-    return outcome
+    try:
+        decision = await brain._take_decision(text)
+    except Exception as exc:
+        logger.warning("Closing decision unavailable (%s)", type(exc).__name__)
+        decision = None
+    if brain._closing or brain._close_intent is not intent or start_serial != brain._speech_start_serial:
+        return ClosingTurn(handled=True)
+
+    requests = read_turn_requests(decision, text, brain._recorder.add_event, after_goodbye=True)
+    if requests.action == "do_not_call":
+        await _do_not_call(brain, text, started)
+        return ClosingTurn(handled=True)
+    if requests.action in ("hold", "invite"):
+        brain._hearing_probe_pending = None
+        return _reopen(brain, intent, decision, requests)
+    if requests.action == "hangup":
+        return await _keep_close(brain, intent, text, audio_start, "caller_request")
+
+    end = decision is not None and decision.next_action == "end_call"
+    check = end and intent.kind == "hangup" and decision.confidence < 0.6
+    if end and not check and intent.kind != "decision":
+        return await _keep_close(brain, intent, text, audio_start, "decision")
+    restricted_reply = intent.kind == "do_not_call" or (
+        intent.kind == "decision" and decision is not None and (end or decision.scope != SCOPE_IN)
+    )
+    if not restricted_reply and not check:
+        return _reopen(brain, intent, decision, requests)
+    if end and not check:
+        brain._recorder.add_event("closing_retained", close=intent.kind, by="decision")
+    else:
+        brain._recorder.add_event("closing_reopened", close=intent.kind)
+    if check:
+        brain._close_intent = None
+        brain._hearing_probe_pending = None
+    brain._recorder.add_turn(TurnRecord(role="user", text=text, audio_started_at=audio_start,
+                                        route="closing_followup"))
+    brain._turn_counter += 1
+    brain._latency.turn_id = brain._turn_counter
+    brain._history.append({"role": "user", "content": text})
+    del brain._history[:-_HISTORY_MAX_TURNS]
+    await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
+    if check:
+        if not brain._closing and brain._close_intent is None and start_serial == brain._speech_start_serial:
+            brain._begin_reply_tracking()
+            await brain._say(canned("closing_check", brain._conversation_language))
+        return ClosingTurn(handled=True)
+    brain._begin_reply_tracking()
+    route = RouteDecision(kind=RouteKind.CHAT, reason=f"{intent.kind}_followup")
+    instruction = _DNC_INSTRUCTION if intent.kind == "do_not_call" else end_instruction
+    try:
+        await brain._generate_reply(text, route, started, extra_system=instruction)
+    except Exception as exc:
+        logger.warning("Closing reply unavailable (%s)", type(exc).__name__)
+        if not brain._closing and brain._close_intent is intent and start_serial == brain._speech_start_serial:
+            await brain._say(canned("error", brain._conversation_language))
+    if brain._closing or brain._close_intent is not intent or start_serial != brain._speech_start_serial:
+        return ClosingTurn(handled=True)
+    intent.farewell = brain._last_bot_reply
+    intent.cut_seconds = None
+    intent.replayed = False
+    pending = _reserve(brain, intent)
+    await _deliver(brain, pending, None)
+    return ClosingTurn(handled=True)

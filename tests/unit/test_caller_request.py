@@ -191,6 +191,7 @@ def test_measured_request_lines_and_placement_in_both_layouts(fast, response):
     output, = [line for line in lines if line.startswith("Only when the caller explicitly asks")]
     rule, = [line for line in lines if line.startswith("- caller_request:")]
     assert lines[lines.index(output) - 1].startswith("Only for an explicit correction,")
-    assert lines[lines.index(rule) + 1].startswith("- scope: classify against")
+    assert lines[lines.index(rule) + 1].startswith("- floor_request:")
+    assert lines[lines.index(rule) + 2].startswith("- scope: classify against")
     assert sha256(output.encode()).hexdigest() == "f7fe2529cee42dbc365136e0cffe51ad2ffcad2cb7274047bf245b7fa8fa5bc7"
     assert sha256(rule.encode()).hexdigest() == "3dffd84a31d4f77d2b221b20875ce1b33d59e2ebd3541ecdc66c1aa849e9ff16"

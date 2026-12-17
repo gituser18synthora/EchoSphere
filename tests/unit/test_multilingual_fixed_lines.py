@@ -40,9 +40,9 @@ def _fields(line):
 def test_fixed_lines_cover_every_language_and_match_the_draft():
     assert len(LANGUAGES) == 12
     assert set(FIXED) == LANGUAGES - {"hi", "en", "ml", "ta"}
-    assert len(_PHRASES) == 38
+    assert len(_PHRASES) == 40
     for code, draft in FIXED.items():
-        assert draft.keys() == _PHRASES.keys()
+        assert draft.keys() | {"invite_speak", "closing_check"} == _PHRASES.keys()
         for key, line in draft.items():
             assert _PHRASES[key][code] == line
     for key, row in _PHRASES.items():

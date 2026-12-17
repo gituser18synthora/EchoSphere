@@ -128,10 +128,8 @@ from shared.orchestration.placeholders import (
     resolve_placeholders,
     sanitize_spoken_text,
 )
-from shared.orchestration.decision_schema import (
-    SCOPE_IN,
-    ConversationDecision,
-)
+from shared.orchestration.caller_request import call_control_phrase
+from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
 from shared.orchestration.identity_confirmation import (
     decision_prompt_rule,
     resolve_identity_confirmation_mode,
@@ -9300,7 +9298,9 @@ class ConversationBrain(FrameProcessor):
             self._recorder.flush_event_soon("call_control", action="slower")
             await self._say(canned("slower_ack", self._conversation_language))
         else:
-            await self._say(canned("ack", self._conversation_language))
+            await self._say(
+                canned(call_control_phrase(decision.action), self._conversation_language)
+            )
 
     async def _handle_handoff(self, decision: RouteDecision) -> None:
         if self._transfer_requested:

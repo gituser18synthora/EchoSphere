@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from shared.guardrails import GuardrailEngine, guardrail_reply
-from shared.orchestration.caller_request import read_caller_request
+from shared.orchestration.caller_request import read_turn_requests
 from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
 from shared.orchestration.deterministic_answers import ASK_KIND_HUB, DeterministicAnswer
 from shared.orchestration.goal_engine import GoalEngine
@@ -537,23 +537,23 @@ class TurnUnderstanding:
                 "upstream_label" if upstream else "wording_signal" if signal else "no_signal",
             )
 
-        kind, accepted, reason = read_caller_request(orchestrated, text)
-        if kind:
-            ports.add_event(
-                "caller_request", request=kind, accepted=accepted, reason=reason, signal=orchestrated.signal,
-            )
+        requests = read_turn_requests(orchestrated, text, ports.add_event)
+        if requests.caller.kind:
             # Same decision stage. The event carries the specific guard result.
+            accepted = requests.caller.accepted
             trace.add("decision_engine", accepted, "caller_request", "decision" if accepted else "unchanged")
-        if accepted and decision.kind not in (RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY):
-            if kind == "wait":
-                signal = "hold"
+        if requests.action and decision.kind not in (
+            RouteKind.CALL_CONTROL, RouteKind.HANDOFF, RouteKind.SAFETY,
+        ):
+            signal = requests.signal_for(signal)
+            if requests.waiting:
                 ports.add_event("hold_label_corroborated", source="decision", evidence="caller_request")
             else:
                 before = decision
                 decision = RouteDecision(
                     kind=RouteKind.CALL_CONTROL, confidence=orchestrated.confidence,
-                    action="hangup" if kind == "end_call" else "do_not_call",
-                    reason=f"caller_request_{kind}",
+                    action=requests.action,
+                    reason=requests.reason,
                 )
                 trace.route_change(before, decision, "decision_engine")
             # Like a fast-path control, this turn runs no classified intent tool.
@@ -629,7 +629,7 @@ class TurnUnderstanding:
         # Opening fallback must see the semantic understanding, even when
         # classification found no configured business intent to upgrade.
         decision = replace(decision, signal=signal)
-        return decision, classification, signal, accepted
+        return decision, classification, signal, requests.action is not None
 
     def _resolve_clarification(
         self, turn: UnderstandingInput, ports: UnderstandingPorts,

@@ -135,6 +135,12 @@ _PHRASES: dict[str, dict[str, str]] = {
         "en": "Of course, I'll slow down. What would you like to know?",
         "hi": "ठीक है, अब धीरे बताते हैं। बताइए, आपको क्या जानना है?",
     },
+    "invite_speak": {
+        "en": "Yes, please go ahead.",
+    },
+    "closing_check": {
+        "en": "Sorry, did you want to say something?",
+    },
     "ack": {
         "en": "Alright.",
         "hi": "ठीक है।",
