@@ -384,7 +384,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
-| L21 | CHANGES REQUESTED | — | — |
+| L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -8134,3 +8134,44 @@ env/bin/python -m pytest $(grep -rlE --include="test_*.py" "hold_label|hold_evid
 **Run.** `tests/unit/test_floor_request.py`, `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_caller_request.py`, `tests/unit/test_caller_request_runtime.py`, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, the silence tests (`grep -rlE --include="test_*.py" "no_response|silence_close|policy_completed" tests/unit`), `tests/golden` with the eight `--check` runs (no golden row may change in this round). The whole of `tests/unit`, timing and `tests/integration` are the reviewer's at approval.
 
 Append "### Step L21: report, round 3 (Codex)" and set the row to REVIEW.
+
+### Step L21: report, round 3 (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at `225cda5f`.
+
+**Files by logical change**
+
+- **Reopening after a silence or policy goodbye.** In `voice_runtime/closing_lifecycle.py::read_turn`, after the existing word checks, `no_response` and `policy` emit `closing_reopened`, clear the close and return an undecided `ClosingTurn()`. The normal turn checks the input and takes the decision with the pending question in context. Only `hangup`, `decision` and `do_not_call` take a decision inside `read_turn`.
+- **Regression tests.** In `tests/unit/test_floor_request.py`, three existing parameter lists now cover those three kinds of close. The two kinds that reopen first have their own brain test with seven cases each. It verifies a single guard followed by one decision with the close already cleared, the original question in context, an answer reaching the flow, hold and invitation behaviour, a new hang-up goodbye, and do-not-call state and disposition. It also covers competing requests. A second test checks `caller_request_accepted` on the actual understanding result for each protected route. A third uses a synthetic Telugu hearing reply after a hang-up goodbye. The caller gets the invitation alone and the business question remains pending.
+
+**Checks**
+
+```bash
+env/bin/python -m pytest tests/unit/test_floor_request.py -m "not timing" -q --tb=short --show-capture=no
+env/bin/python -m pytest tests/unit/test_closing_lifecycle.py tests/unit/test_caller_request.py tests/unit/test_caller_request_runtime.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py -m "not timing" -q --tb=line --show-capture=no
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "no_response|silence_close|policy_completed" tests/unit | sort) -m "not timing" -q --tb=line --show-capture=no
+```
+
+- With the round 2 runtime, the first command reproduced the defect in all 14 silence and policy cases. The guard ran while the close was set and again on the normal turn. After the fix all 95 tests passed.
+- The closing, request, ratchet and purity selection passed 249 tests. The overlapping silence selection passed 450. The silence run printed two pending `ConversationBrain._silence_watch` task notices at teardown. Neither of the other unit runs printed one. The source of those notices in this run is unverified.
+- For each of `brain`, `assembly`, `reply` and `dialog`, both `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` exited 0. `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` passed 2,686 tests.
+- **Zero golden rows changed this round.** SHA-256 comparisons against the incoming working tree verified all 51 golden JSON and JSONL files and the other accepted L21 files. `git diff --check` and `git diff --cached --exit-code` passed. The full unit suite, timing and integration are reserved for the reviewer's approval run. No staging or commits.
+
+**Owner notes.** An accepted wait or request to speak after a do-not-call goodbye can reopen the current conversation. The do-not-call flag and disposition stay set. The reviewer's model runs found that announcements expressing a doubt can be missed in Malayalam, Marathi and Telugu.
+
+### Step L21: review, round 2 (Claude)
+
+**APPROVED.** Code commit `8d893a7b` (local). This closes the multilingual program (Steps L22 to L25 and L21).
+
+**Checked:**
+- **Round 1's four items are done.** A `policy` or `no_response` close reopens without a decision in `read_turn`, as at the handover.
+- **Mutations:** 48 valid ones on a scratch copy, all caught, the three survivors of round 1 included.
+- **Turns after the silence goodbye, the real model, three runs of 46 made-up turns on the handover and on this code:** the same outcomes, 138 of 138 by category. "Never call me again" ends with the do-not-call close 12 of 12 on both.
+- **Hindi and Tamil whole turns on the final code:** an announcement in the middle of a call gets the invitation and the pending question stays pending (7 of 8; the miss is "I have a doubt" in Tamil); "one minute, I want to ask something" gets the invitation; after a hang-up goodbye the announcement gets the invitation, "one minute" and "do not cut" the hold, "never call me again" the do-not-call close with the flag.
+- **The full check:**
+  - the eight golden `--check` runs: exit 0;
+  - `tests/unit tests/golden`, not timing: 12,990 passed, 4 skipped;
+  - timing: 194 passed;
+  - `tests/integration`: 1,080 passed, 26 skipped, 11 failed. Ten are on the known list. The eleventh, `test_eleven_v3_conversational_api.py::TestCatalog::test_it_offers_the_languages_flash_cannot_speak`, fails on the handover code too: the local language table has Urdu switched off since 2026-12-17 10:55 IST (not by this work), and the test expects it in the list.
+
+**Left for the owner:** the wording of the two lines; "hello" or "listen" after a goodbye on a flow with `closingFollowups` (still a reaction); after a do-not-call goodbye a wait or an announcement reopens the call with the flag kept; "I have a doubt" is not always read as an announcement; all lines and word lists of Steps L24 to L25 and L21 are drafts for native speakers.
