@@ -213,7 +213,9 @@ _SAARAS_V4_SCHEMA = {
         "type": "boolean", "default": True, "advanced": True,
         "label": "Automatic key terms",
         "help": "With no key terms entered, bias recognition toward the bot's own "
-                "vocabulary (workflow options, synonyms, slot names, intent samples).",
+                "vocabulary (workflow options, synonyms, slot names, intent samples). "
+                "Not applied to a bot whose languages use more than one script: there "
+                "the list pulls recognition toward the language the content was written in.",
     },
     "keyterms_auto_yes_no": {
         "type": "boolean", "default": False, "advanced": True,

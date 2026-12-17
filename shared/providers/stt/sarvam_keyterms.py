@@ -137,6 +137,29 @@ KEYTERMS_AUTO_SETTING = "keyterms_auto"
 #: "हाँ" / "जी हाँ" / "Yes." finals per pass on hums, "तो" and line noise
 #: (3 without it, 1–2 on saaras:v3) — a false yes confirms a yes/no question.
 KEYTERMS_AUTO_YES_NO_SETTING = "keyterms_auto_yes_no"
+
+
+def auto_keyterms_fit(languages: Iterable[str]) -> bool:
+    """Whether an automatic list may be sent for a bot of these languages.
+
+    The list is made of the words the bot's content is written with, so it
+    holds the words of the languages the content was authored in. The
+    recognizer leans toward the listed words, and with them toward their
+    language: measured on 2026-12-17 on 177 caller segments of a bot of seven
+    languages whose content was authored in two of them, the list moved the
+    language label of 30 segments to the authoring language and of none away
+    from it (the words written in Latin letters alone moved 20 of the 30).
+    Where the recognizer has to tell languages of more than one script apart,
+    no automatic list is sent; a list the operator wrote always is.
+    """
+    from shared.orchestration import lang as language_packs
+
+    codes = [str(code) for code in languages or ()]
+    if not codes:
+        return True
+    return len({pack.letters for pack in language_packs.packs(codes) if pack.letters}) < 2
+
+
 #: Edge labels that are routing words, not something a caller says.
 _ROUTING_LABELS = frozenset({"else", "true", "false", "default", "fallback", "otherwise"})
 #: Alternatives inside one authored label ("haan/haan ji/yes").

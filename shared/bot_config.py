@@ -701,7 +701,8 @@ def _derived_stt_keyterms(
 
     Only for a model that accepts key terms (saaras:v4); an operator list in
     ``stt_settings.keyterms`` always wins, and ``stt_settings.keyterms_auto =
-    false`` switches the derivation off. Sources: the bot's workflow option
+    false`` switches the derivation off. A bot that answers in languages of
+    more than one script gets none (``auto_keyterms_fit``). Sources: the bot's workflow option
     labels and entity synonyms, its slot names and its intents' sample
     phrases (shared.providers.stt.sarvam_keyterms.derive_keyterms). Never
     raises — key terms are a recognition hint, not a call requirement.
@@ -710,6 +711,7 @@ def _derived_stt_keyterms(
         KEYTERMS_AUTO_SETTING,
         KEYTERMS_AUTO_YES_NO_SETTING,
         KEYTERMS_SETTING,
+        auto_keyterms_fit,
         derive_keyterms,
         normalize_keyterms,
         supports_keyterms,
@@ -719,6 +721,8 @@ def _derived_stt_keyterms(
     if not supports_keyterms(stt_model) or normalize_keyterms(settings.get(KEYTERMS_SETTING)):
         return []
     if settings.get(KEYTERMS_AUTO_SETTING) is False:
+        return []
+    if not auto_keyterms_fit(languages):
         return []
     try:
         rows = session.execute(

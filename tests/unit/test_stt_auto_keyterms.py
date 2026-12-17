@@ -18,11 +18,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from shared.bot_config import ResolvedBotConfig, _derived_stt_keyterms
 from shared.config import Settings
 from shared.providers.stt.sarvam_keyterms import (
     MAX_KEYTERM_CHARS,
     MAX_KEYTERMS,
+    auto_keyterms_fit,
     derive_keyterms,
 )
 from voice_runtime import pipeline as pipeline_mod
@@ -103,6 +106,17 @@ class TestConfigResolution:
                                       goal_policy={"slots": [{"name": "order_id"}]}, languages=["hi-IN"])
         assert "technician" in terms and "order" in terms
 
+    def test_a_bot_of_more_than_one_script_gets_none(self):
+        # The words of the authoring language pull the language label of
+        # short utterances toward it (sarvam_keyterms.auto_keyterms_fit).
+        session = _Session([(WORKFLOW["nodes"], WORKFLOW["edges"])])
+        policy = {"slots": [{"name": "order_id"}]}
+        assert _derived_stt_keyterms(session, BOT, stt_model="saaras:v4", stt_settings={}, intents=[],
+                                     goal_policy=policy, languages=["hi-IN", "ta-IN", "en-IN"]) == []
+        assert session.queries == 0
+        assert _derived_stt_keyterms(session, BOT, stt_model="saaras:v4", stt_settings={}, intents=[],
+                                     goal_policy=policy, languages=["hi-IN", "mr-IN", "en-IN"])
+
     def test_operator_terms_switch_or_v3_mean_no_derivation(self):
         session = _Session([(WORKFLOW["nodes"], WORKFLOW["edges"])])
         for model, settings in (("saaras:v4", {"keyterms": ["Zepto"]}), ("saaras:v4", {"keyterms_auto": False}),
@@ -164,3 +178,16 @@ class TestDefault:
         # default is what a fresh deployment and a bot without a model get.
         monkeypatch.delenv("STT_MODEL", raising=False)
         assert Settings(_env_file=None).stt_model == "saaras:v4"
+
+
+class TestAutomaticListFitsTheBotsLanguages:
+    @pytest.mark.parametrize("languages, fit", [
+        (["hi-IN", "en-IN"], True),
+        (["en-IN"], True),
+        (["hi-IN", "mr-IN", "en-IN"], True),      # one script
+        (["hi-IN", "ta-IN"], False),
+        (["en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "ta-IN", "te-IN"], False),
+        ([], True),
+    ])
+    def test_only_for_a_bot_of_one_script(self, languages, fit):
+        assert auto_keyterms_fit(languages) is fit
