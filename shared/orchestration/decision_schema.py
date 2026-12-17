@@ -372,6 +372,20 @@ class ConversationDecision(BaseModel):
             # collections policy marked the caller verified before its own
             # wrong-party handling ran. Resolved here, before any consumer.
             self.decision = "denied"
+        # "The request for a language is all the turn says" holds only for a
+        # decision that states nothing else. With an answer of any kind the
+        # answer stands and the claim falls; without one the claim stands,
+        # and such a turn names no intent and settles no pending gate.
+        self.language_only = bool(
+            self.language_only and self.language_request and self.confidence >= 0.6
+            and (self.signal or "other") == "other" and self.option is None
+            and not self.tool_request and not self.needs_clarification
+            and self.decision not in ("ambiguous", "needs_clarification")
+            and all(slot.status == "unclear" for slot in self.slots.values())
+        )
+        if self.language_only:
+            self.intent = None
+            self.decision = "unrelated" if self.decision is not None else None
         self.context_question = bool(
             self.context_question and self.scope == SCOPE_IN
             and self.signal == "question" and self.confidence >= 0.6
@@ -451,12 +465,13 @@ class ConversationDecision(BaseModel):
 
 
 # Keys that make a raw model payload recognizable as a decision at all.
-_LANGUAGE_NAME = re.compile(r"[^\W\d_]{2,20}(?:[ -][^\W\d_]{2,20})?")
+_LANGUAGE_NAME = re.compile(r"[^\W\d_]{2,20}(?:-[^\W\d_]{2,4})?")
 
 
 def _language_name(value: object) -> str:
-    """A language name or code as the model may give it ("Tamil", "ta-IN");
-    "" for anything else, so that no other text travels as a language."""
+    """A language name or code as the model may give it ("Tamil", "ta-IN"):
+    one word. "" for anything else, so that no other text travels as a
+    language and no qualifier ("not Tamil") is read as one."""
     value = value.strip().replace("_", "-") if isinstance(value, str) else ""
     return value if _LANGUAGE_NAME.fullmatch(value) else ""
 

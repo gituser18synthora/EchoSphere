@@ -3456,14 +3456,6 @@ class ConversationBrain(FrameProcessor):
         if await self._apply_caller_level(text, quality, verdict) == "held":
             return
         self._collect_speaker_segment(text, quality, verdict)
-        raw = getattr(frame, "language", None)
-        if raw is not None and verdict.reason != "digit_payload":
-            # A rescued digit payload carries a misdetected label by
-            # definition; numeric payloads never steer the conversation
-            # language (see _maybe_switch_language).
-            self._pending_language = language_follow.heard(
-                self._pending_language, getattr(raw, "value", str(raw)), text, first_text,
-            )
         provenance = self._final_provenance(frame)
         # A recorded request owns later controls, even between goodbye fences.
         defer_control = closing_lifecycle.dnc_in_force(self) or (
@@ -3510,6 +3502,16 @@ class ConversationBrain(FrameProcessor):
                     self._recorder.session_id, late_by, text[:80],
                 )
                 return
+        raw = getattr(frame, "language", None)
+        if raw is not None and verdict.reason != "digit_payload":
+            # The label belongs to a final that reaches the turn (one that
+            # is held or dropped as late says nothing about other words). A
+            # rescued digit payload carries a misdetected label by
+            # definition; numeric payloads never steer the conversation
+            # language (see _maybe_switch_language).
+            self._pending_language = language_follow.heard(
+                self._pending_language, getattr(raw, "value", str(raw)), text, first_text,
+            )
         self._append_segment(text, provenance)
         live_signal = classify_user_signal(" ".join(self._pending_segments).strip())
         if is_serious_caller_state(live_signal):
@@ -7752,11 +7754,7 @@ class ConversationBrain(FrameProcessor):
                     **await self._answer_option_inputs(text, orchestrated),
                 )
             elif decision.reason == "entry_reprompt":
-                from shared.orchestration.phrases import entry_question_retry
-
-                await self._say(entry_question_retry(
-                    self._config.greeting, self._conversation_language,
-                ))
+                await self._say(await language_follow.opening_again(self))
             elif decision.reason == "entry_resume":
                 question = self._pending_opening_question()
                 if self._conversation_language != self._config.language:

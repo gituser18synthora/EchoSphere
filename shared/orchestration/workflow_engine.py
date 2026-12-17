@@ -593,36 +593,53 @@ def _exact_prompt(node: dict | None) -> bool:
 
 def _prompt_by_language(node: dict | None, given: str | None, language: str) -> dict[str, str]:
     """The waiting step's question as it is authored for each language it
-    has a text for, and under "" for any other: what this engine would give
-    for that language. Empty when ``given`` is not the step's own question
-    for ``language`` (a read-back confirmation stands in for it)."""
+    has a text of its own for, and under "" for any other: what this engine
+    would give for that language. Empty when ``given`` is not the step's own
+    question for ``language`` (a read-back confirmation stands in for it)."""
     if not node:
         return {}
     config = _node_config(node)
-    locales = {""}
-    for key in ("textByLanguage", "resumePromptByLanguage"):
-        if isinstance(config.get(key), dict):
-            locales.update(str(locale).lower() for locale in config[key])
-    prompts = {
-        locale: _localized_resume_prompt(
-            node, locale or "zxx", _localized_node_prompt(node, locale or "zxx"),
-        ) or ""
-        for locale in locales
+    locales = {
+        locale for key in ("textByLanguage", "resumePromptByLanguage")
+        if isinstance(config.get(key), dict)
+        for locale, text in config[key].items()
+        if isinstance(locale, str) and isinstance(text, str) and text.strip()
     }
+    prompts = {
+        locale: _localized_resume_prompt(node, locale, _localized_node_prompt(node, locale)) or ""
+        for locale in locales if locale == locale.split("-")[0].lower()
+    }
+    prompts[""] = _localized_resume_prompt(node, "zxx", _localized_node_prompt(node, "zxx")) or ""
     own = prompts.get((language or "en").split("-")[0].lower()) or prompts[""]
     return {locale: text for locale, text in prompts.items() if text} if own == given else {}
 
 
 def _localized_resume_prompt(node: dict, language: str, fallback: str | None) -> str | None:
-    """An authored short pending question; initial speech remains unchanged."""
+    """The pending question to ask again: the authored short form for the
+    language, else the step's own text for that language, else the authored
+    short form of the bot's language; initial speech remains unchanged."""
     config = _node_config(node)
-    translations = config.get("resumePromptByLanguage")
     locale = (language or "en").split("-")[0].lower()
-    translated = translations.get(locale) if isinstance(translations, dict) else None
-    if isinstance(translated, str) and translated.strip():
-        return translated.strip()
+    for key in ("resumePromptByLanguage", "textByLanguage"):
+        translations = config.get(key)
+        translated = translations.get(locale) if isinstance(translations, dict) else None
+        if isinstance(translated, str) and translated.strip():
+            return translated.strip()
     authored = config.get("resumePrompt")
     return authored.strip() if isinstance(authored, str) and authored.strip() else fallback
+
+
+def _drop_extraction_ahead(ahead: "asyncio.Future | None") -> None:
+    """An extraction started ahead for a turn the graph will not read."""
+    if ahead is None:
+        return
+
+    def cancel_prepared(task: asyncio.Future) -> None:
+        if not task.cancelled() and task.exception() is None and task.result() is not None:
+            task.result().task.cancel()
+
+    ahead.add_done_callback(cancel_prepared)
+    ahead.cancel()
 
 
 def _edge_tokens(label: str) -> list[str]:
@@ -3089,6 +3106,18 @@ class WorkflowEngine:
             # Read the pending step without invoking or updating its graph.
             pending = next((n for n in (definition or {}).get("nodes") or []
                             if n.get("id") == previous["awaiting"]), {})
+            _drop_extraction_ahead(extraction_ahead)
+            # While an identifier that was read back waits to be confirmed,
+            # that confirmation is the question, with its yes/no answer.
+            confirming = previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
+            identifier_confirmation = bool(
+                confirming or _node_config(pending).get("confirmsIdentifier")
+            )
+            prompt = (
+                previous.get("awaiting_prompt") if confirming
+                else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt")
+            )
+            resume = prompt if confirming else _localized_resume_prompt(pending, language, prompt)
             return {
                 "reply": "", "done": False,
                 "status": previous.get("status", "collecting"),
@@ -3097,25 +3126,20 @@ class WorkflowEngine:
                 "slots": dict(previous.get("slots") or {}),
                 "handoffQueue": None, "offScript": True,
                 "contextResponse": False, "contextQuestion": True,
-                "nodePrompt": (
-                    previous.get("awaiting_prompt")
-                    if previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
-                    else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt")
-                ),
-                "nodeResumePrompt": (resume := _localized_resume_prompt(
-                    pending, language, previous.get("awaiting_prompt")
-                    if previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
-                    else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt"),
-                )),
+                "nodePrompt": prompt,
+                "nodeResumePrompt": resume,
                 "nodePromptExact": _exact_prompt(pending),
                 "nodePromptByLanguage": _prompt_by_language(pending, resume, language),
                 "awaitingIdentifier": previous.get("awaiting_identifier"),
-                "awaitingKind": pending.get("kind"), "signal": signal,
-                "awaitingAsk": _awaiting_ask_shape(pending),
+                "awaitingKind": "ask" if confirming else pending.get("kind"), "signal": signal,
+                "awaitingAsk": ({"kind": "yes_no", "options": ["yes", "no"]}
+                                if identifier_confirmation else _awaiting_ask_shape(pending)),
+                "awaitingIdentifierConfirmation": identifier_confirmation,
                 "awaitingSignals": _awaiting_edge_signals(definition, pending),
                 "awaitingEdges": _awaiting_edges(definition, pending),
                 "awaitingOptions": _awaiting_options(definition, pending),
                 "awaitingPlainYes": _awaiting_plain_yes(definition, pending),
+                "awaitingExactAhead": _exact_wording_ahead(definition, pending),
                 "spokenNodes": [],
                 "identityGateEncountered": _node_config(pending).get("confirmationRole") == "identity",
                 "capturedAsks": [],
@@ -3286,8 +3310,10 @@ class WorkflowEngine:
             "pinMissing": (definition or {}).get("pinMissing"),
             "contextResponse": bool(state.get("context_response")),
             "nodePrompt": state.get("awaiting_prompt"),
-            "nodeResumePrompt": (resume := _localized_resume_prompt(
-                awaiting_node or {}, language, state.get("awaiting_prompt"),
+            "nodeResumePrompt": (resume := (
+                state.get("awaiting_prompt")
+                if state.get("awaiting") in (state.get("pending_identifier_confirmations") or {})
+                else _localized_resume_prompt(awaiting_node or {}, language, state.get("awaiting_prompt"))
             )),
             "nodePromptExact": _exact_prompt(awaiting_node),
             "nodePromptByLanguage": _prompt_by_language(awaiting_node, resume, language),
