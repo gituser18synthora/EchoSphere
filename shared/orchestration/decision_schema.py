@@ -22,6 +22,7 @@ Hard rules the schema itself enforces (so no caller can forget them):
   path instead of acting on noise.
 """
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -164,7 +165,7 @@ class CallerRequest(BaseModel):
 
 
 def _floor_flag(value: object) -> bool:
-    return value is True or value == "true"
+    return value is True or value in ("true", "ask", "say")
 
 
 class ConversationDecision(BaseModel):
@@ -206,6 +207,7 @@ class ConversationDecision(BaseModel):
     # Preserve the shape of ordinary turns when the model omits the request.
     caller_request: CallerRequest | None = Field(default=None, exclude_if=lambda value: value is None)
     floor_request: bool = Field(default=False, exclude_if=lambda value: not value)
+    floor_kind: str = Field(default="", exclude_if=lambda value: not value)
     # Optional co-generated reply. Spoken ONLY when the runtime's direct-speech
     # gate allows it (validated decision, no tool/knowledge/workflow involved).
     response_text: str = ""
@@ -260,10 +262,20 @@ class ConversationDecision(BaseModel):
     def _structured_request_only(cls, value):
         return value if isinstance(value, (dict, CallerRequest)) else None
 
-    @field_validator("floor_request", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def _strict_floor_request(cls, value):
-        return _floor_flag(value)
+    def _read_floor_request(cls, data):
+        """Derive the invitation from the raw flag before reducing it to a boolean."""
+        if not isinstance(data, Mapping) or ("floor_request" not in data and "floor_kind" not in data):
+            return data
+        data = dict(data)
+        data.pop("floor_kind", None)  # The model cannot supply it independently.
+        if "floor_request" in data:
+            value = data["floor_request"]
+            data["floor_request"] = _floor_flag(value)
+            if value == "ask":
+                data["floor_kind"] = "ask"
+        return data
 
     @field_validator("decision", mode="before")
     @classmethod

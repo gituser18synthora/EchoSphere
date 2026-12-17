@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from pipecat.frames.frames import EndWorkerFrame, InterruptionFrame
 
 from shared.guardrails import guardrail_reply
-from shared.orchestration.caller_request import read_turn_requests
-from shared.orchestration.decision_schema import SCOPE_IN, ConversationDecision
+from shared.orchestration.caller_request import call_control_phrase, read_turn_requests
+from shared.orchestration.decision_schema import SCOPE_IN, SCOPE_INJECTION, ConversationDecision
 from shared.orchestration.deterministic_answers import closing_reaction, contact_check_only
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind, detect_do_not_call, detect_hangup
@@ -527,7 +527,7 @@ async def _record_followup(brain, text, audio_start, turn_at, route):
     await brain._notify_client({"type": "transcript", "text": text, "at": turn_at})
 
 
-async def _invite_attention(brain, text, audio_start, turn_at, *, wait=False):
+async def _invite_attention(brain, text, audio_start, turn_at, *, wait=False, floor_kind=""):
     start_serial = brain._speech_start_serial
     brain._silence_prompts = 0
     brain._interrupted_reply = None
@@ -540,7 +540,7 @@ async def _invite_attention(brain, text, audio_start, turn_at, *, wait=False):
         if wait:
             await brain._acknowledge_hold(RouteDecision(kind=RouteKind.CALL_CONTROL, action="hold"))
         else:
-            await brain._say(canned("invite_speak", brain._conversation_language))
+            await brain._say(canned(call_control_phrase("invite", floor_kind), brain._conversation_language))
         if brain._dnc_intent is not None:
             brain._dnc_intent.invitation_line = brain._last_bot_reply
 
@@ -652,13 +652,27 @@ async def read_turn(brain, text, started, audio_start, turn_at, end_instruction)
             return await _keep_close(brain, intent, text, audio_start, "recorded", repeat=True)
         await _do_not_call(brain, text, started)
         return ClosingTurn(handled=True)
-    if requests.action in ("hold", "invite"):
+    # A do-not-call answer ends the call. Give the caller a chance to ask
+    # when the model marked both an announcement and a question.
+    announced_question = (
+        recorded and requests.action is None
+        and decision is not None and decision.floor_request and decision.signal == "question"
+        and decision.next_action != "answer_from_knowledge"
+        and decision.confidence >= 0.6 and not decision.needs_clarification
+        and decision.scope != SCOPE_INJECTION
+        and not (intent.invitation_line and intent.invitation_line == brain._last_bot_reply)
+    )
+    if requests.action in ("hold", "invite") or announced_question:
         brain._hearing_probe_pending = None
         if recorded:
             # Yield the floor without sending the turn back through policy, tools or the flow.
-            brain._recorder.add_event("closing_reopened", close=intent.kind)
+            detail = {"by": "announced_question"} if announced_question else {}
+            brain._recorder.add_event("closing_reopened", close=intent.kind, **detail)
             brain._close_intent = None
-            await _invite_attention(brain, text, audio_start, turn_at, wait=requests.waiting)
+            await _invite_attention(
+                brain, text, audio_start, turn_at, wait=requests.waiting,
+                floor_kind="ask" if announced_question else decision.floor_kind,
+            )
             return ClosingTurn(handled=True)
         return _reopen(brain, intent, decision, requests)
     if requests.action == "hangup":

@@ -7797,7 +7797,7 @@ class ConversationBrain(FrameProcessor):
             if decision.kind == RouteKind.CALL_CONTROL:
                 if not (decision.action == "do_not_call"
                         and await self._close_with_flow_do_not_call(text, started)):
-                    await self._handle_call_control(decision)
+                    await self._handle_call_control(decision, orchestrated.floor_kind if orchestrated else "")
             elif decision.kind == RouteKind.HANDOFF:
                 await self._handle_handoff(decision)
             elif hold_ack_reply:
@@ -9267,7 +9267,7 @@ class ConversationBrain(FrameProcessor):
             "and never contradict them."
         )
 
-    async def _handle_call_control(self, decision: RouteDecision) -> None:
+    async def _handle_call_control(self, decision: RouteDecision, floor_kind: str = "") -> None:
         if decision.action == "hangup":
             # Router/intent-detected hang-up (the turn is already recorded).
             await self._begin_hangup(None)
@@ -9286,7 +9286,7 @@ class ConversationBrain(FrameProcessor):
             await self._say(canned("slower_ack", self._conversation_language))
         else:
             await self._say(
-                canned(call_control_phrase(decision.action), self._conversation_language)
+                canned(call_control_phrase(decision.action, floor_kind), self._conversation_language)
             )
 
     async def _handle_handoff(self, decision: RouteDecision) -> None:

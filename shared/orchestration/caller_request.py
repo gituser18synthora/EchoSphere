@@ -38,8 +38,10 @@ class TurnRequests(NamedTuple):
         return reopened
 
 
-def call_control_phrase(action: str | None) -> str:
-    return "invite_speak" if action == "invite" else "ack"
+def call_control_phrase(action: str | None, floor_kind: str = "") -> str:
+    if action == "invite":
+        return "invite_ask" if floor_kind == "ask" else "invite_speak"
+    return "ack"
 
 
 def _comparable(text: str) -> str:

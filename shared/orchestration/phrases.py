@@ -138,6 +138,9 @@ _PHRASES: dict[str, dict[str, str]] = {
     "invite_speak": {
         "en": "Yes, please go ahead.",
     },
+    "invite_ask": {
+        "en": "Yes, please ask.",
+    },
     "closing_check": {
         "en": "Sorry, did you want to say something?",
     },

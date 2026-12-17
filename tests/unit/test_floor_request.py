@@ -94,7 +94,7 @@ def test_floor_conditions_and_first_failure(fields, reason):
 def test_measured_floor_rule(fast, response):
     lines = GoalEngine(fast_output=fast, include_response_text=response)._build_system().splitlines()
     rule, = [line for line in lines if line.startswith("- floor_request:")]
-    assert sha256(rule.encode()).hexdigest() == "c7f03ab9db4cee09732865d9a6f8d1267ec15fbae23cf966f5fe927105a82b13"
+    assert sha256(rule.encode()).hexdigest() == "52df971eaa445644d5a7844a9fac66d0ae58f982bcb47681a5ac4c79caf3aaf8"
 
 
 @pytest.mark.parametrize("language,invite,check", [
