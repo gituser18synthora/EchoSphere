@@ -1462,6 +1462,9 @@ def build_voice_pipeline(
                     sustained_s=round(sustained, 2) if sustained is not None else None,
                     **verdict.as_event(),
                 ),
+                on_unheard_transcript=lambda words, since: recorder.add_event(
+                    "barge_in_transcript_unheard", words=words, since_speech_s=round(since, 2),
+                ),
             )
             if barge_in_min_words > 0 or turn["barge_in_require_transcript"] >= 0.5 or turn["background_start_protection"] >= 0.5
             else VADUserTurnStartStrategy()

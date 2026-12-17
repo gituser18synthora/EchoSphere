@@ -208,7 +208,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         on_suppressed=None, require_transcript: bool = False,
         meaningful_words: int = 2, start_protection: bool = False,
         caller_reference_ready=None, short_final_context=None, on_contact_check=None,
-        reply_in_preparation=None, on_quiet_start=None, **kwargs
+        reply_in_preparation=None, on_quiet_start=None, on_unheard_transcript=None, **kwargs
     ):
         self._require_transcript = bool(require_transcript)
         self._meaningful_words = max(1, int(meaningful_words))
@@ -243,7 +243,12 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         self._speech_classifier = speech_classifier
         self._enforce_background = bool(enforce_background)
         self._on_suppressed = on_suppressed
+        self._on_unheard_transcript = on_unheard_transcript
         self._last_suppressed_at: float | None = None
+        # The last time local voice activity began or ended, in the whole call
+        # (see _unheard): None until the call's first one.
+        self._local_speech_at: float | None = None
+        self._local_speech_open = False
         # Leading words of the interim transcripts seen in the current VAD
         # speech episode, newest last (see _interim_confirms).
         self._interim_words: list[tuple[str, ...]] = []
@@ -380,6 +385,33 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
                 logger.debug("barge-in suppression hook failed", exc_info=True)
         return self._enforce_background
 
+    def _unheard(self, words: int = 0) -> bool:
+        """Whether words arrived for which nobody was heard speaking.
+
+        Recognized words stop the bot because the caller is speaking over it.
+        Words with no local voice activity now or in the last
+        ``_SHORT_FINAL_VAD_LOOKBACK_S`` are not that: the recognizer made them
+        out of sound the line's own voice detection did not take for speech
+        (measured on 2026-12-17: of 40 finals in which a second reading found
+        no words, 19 had no voice activity in the two seconds before them; of
+        173 finals with words, 2). They stay what they are for the turn that
+        follows; they do not cut the reply. A call in which no voice activity
+        was ever reported has no such evidence to ask for.
+        """
+        at = self._local_speech_at
+        if at is None or self._local_speech_open:
+            return False
+        since = time.monotonic() - at
+        if since <= _SHORT_FINAL_VAD_LOOKBACK_S:
+            return False
+        logger.info("barge-in transcript without local speech (%.1fs since voice activity)", since)
+        if self._on_unheard_transcript is not None:
+            try:
+                self._on_unheard_transcript(words, since)
+            except Exception:  # noqa: BLE001 — evidence must never block a turn
+                logger.debug("barge-in unheard-transcript hook failed", exc_info=True)
+        return True
+
     def _startup_hold(self) -> bool:
         if not self._start_protection:
             return False
@@ -481,6 +513,9 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         Returns:
             STOP when the user turn started, CONTINUE otherwise.
         """
+        if isinstance(frame, (VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame)):
+            self._local_speech_at = time.monotonic()
+            self._local_speech_open = isinstance(frame, VADUserStartedSpeakingFrame)
         result = await self._quiet_start(frame)
         if result is not None:
             return result
@@ -563,7 +598,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
                     self._non_substantive = False
                 why = self._interim_confirms(frame.text or "")
                 if why is not None:
-                    if self._background_suspect("transcript"):
+                    if self._unheard() or self._background_suspect("transcript"):
                         return ProcessFrameResult.CONTINUE
                     return await self._confirm(why)
         elif isinstance(frame, TranscriptionFrame):
@@ -578,7 +613,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
                 words = len(meaningful_speech_words(frame.text or ""))
                 threshold = self._meaningful_words if self._require_transcript else self._min_words
                 if words >= threshold:
-                    if self._background_suspect("transcript"):
+                    if self._unheard(words) or self._background_suspect("transcript"):
                         return ProcessFrameResult.CONTINUE
                     return await self._confirm(
                         f"transcript ({words} words >= {threshold})"
