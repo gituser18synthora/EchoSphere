@@ -154,10 +154,15 @@ def auto_keyterms_fit(languages: Iterable[str]) -> bool:
     """
     from shared.orchestration import lang as language_packs
 
-    codes = [str(code) for code in languages or ()]
-    if not codes:
-        return True
-    return len({pack.letters for pack in language_packs.packs(codes) if pack.letters}) < 2
+    scripts = set()
+    for code in languages or ():
+        pack = language_packs.get(str(code))
+        if pack is None:
+            scripts.add(str(code))      # not a language of the platform: its own script
+            continue
+        shared_with = language_packs.get(pack.script) if pack.script else None
+        scripts.add(pack.letters or (shared_with.letters if shared_with else ""))
+    return len(scripts - {""}) < 2
 
 
 #: Edge labels that are routing words, not something a caller says.

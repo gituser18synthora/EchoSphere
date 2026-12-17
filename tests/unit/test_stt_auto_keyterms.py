@@ -186,6 +186,10 @@ class TestAutomaticListFitsTheBotsLanguages:
         (["en-IN"], True),
         (["hi-IN", "mr-IN", "en-IN"], True),      # one script
         (["hi-IN", "ta-IN"], False),
+        (["mr-IN", "ta-IN"], False),              # Marathi is written in the script of Hindi
+        (["mr-IN", "en-IN"], True),
+        (["xx-XX", "ta-IN"], False),              # not a language of the platform: its own script
+        (["xx-XX", "en-IN"], True),
         (["en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "ta-IN", "te-IN"], False),
         ([], True),
     ])

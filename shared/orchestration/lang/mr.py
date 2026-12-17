@@ -6,6 +6,7 @@ _AFFIRM = ("होय", "बरं", "चालेल")
 PACK = LanguagePack(
     code="mr",
     label="Marathi",
+    script="hi",
     bare_yes=frozenset({"चालेल", "नक्की", "बरं", "बरे", "व्हय", "होय"}),
     bare_no=frozenset({"नको", "नाय", "नाही", "नाहीये"}),
     agreement_words=frozenset({"चालेल", "बरं", "बरे"}),

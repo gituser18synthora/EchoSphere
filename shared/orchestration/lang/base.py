@@ -24,6 +24,9 @@ class LanguagePack:
     # Regex character-class body of the script's letters and combining marks
     # ("" for Latin, where ``\\w`` already works).
     letters: str = ""
+    # Code of the language whose script this one is written in, when it has
+    # no letters of its own.
+    script: str = ""
     # Callers of this language often answer in short tokens: minimum token
     # length for a word to count as knowledge-topic vocabulary.
     short_token_floor: int = 3
