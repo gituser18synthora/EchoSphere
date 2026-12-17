@@ -385,6 +385,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
+| L26 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -3316,6 +3317,68 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
 **Not in this step:** the word lists (Steps L24, L24b), any other line (Step L25), the hold path itself.
 
 **Run and report.** The new tests, `tests/unit/test_closing_lifecycle.py`, the hold tests, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, `tests/golden` with the eight `--check` runs, `tests/integration`, the whole of `tests/unit` (both markers).
+
+### Step L26: text
+
+**Purpose (owner decision of 2026-12-17).** After a goodbye the line stays open for a moment. A caller who then shows that they want to go on is heard, in every language: a call for attention, a hesitation or an unfinished thought, a correction, an objection, a concern that is not resolved, more information, a new question. Background speech, an acknowledgement and a real farewell do not keep the call. The same holds after a flow has completed, with or without `closingFollowups`. The existing decision is reused. There is no new model call and no phrase list; the one path without the model uses a word category the language packs already hold in twelve languages (`contact_words`, read by `contact_check_only`).
+
+**Measured today** (2026-12-17; whole turns through the real decision model; the Haier DEMO flow; made-up lines in hi, en, ml, ta, te, mr, gu; rows marked * in hi, en, ta, mr):
+
+| After this goodbye | One contact word ("hello", "listen") | An unfinished thought, or "one second" | Background speech (said to someone in the room) |
+| --- | --- | --- | --- |
+| The caller asked to hang up (`hangup`) | 12 of 13 closed in silence | 3 of 14 closed in silence, 7 got the wait line | 12 of 14 closed in silence |
+| The bot ended the call (`decision`) * | 6 of 7 closed in silence | 1 of 8 answered with a goodbye and closed | 8 of 8 answered, then closed |
+| A flow completed, with `closingFollowups` | 12 of 13 closed in silence | 14 of 14 heard | 14 of 14 answered, then closed |
+| A flow completed, without it * | 4 of 7 closed in silence | 8 of 8 heard | 8 of 8 answered, then closed |
+
+- Lines with content (a correction, an objection, a concern, more information, a question) are heard today: 109 of 110 over the four kinds. Acknowledgements and farewells keep the close: 44 of 44. These stay as they are.
+- The answer to background speech names what was overheard and usually asks a business question, and then the call closes (19 of these 30 replies hold a question).
+- Real calls (DEMO since November, read-only): 44 of 2,033 calls had a caller turn after a goodbye, 47 turns in all. 8 of them were one or two contact words, in Hindi and English. All 8 were closed without a word.
+
+**The prototype of this step** (scratch copy, same lines, same languages, the four kinds of goodbye above):
+
+| Lines | Today | Prototype |
+| --- | --- | --- |
+| One contact word | 6 of 40 heard | 40 of 40 heard: 38 get the invitation; an English word that is not in the pack is answered by the decision after a completed flow (a first wording of item 4b closed on it; the last sentence of 4b fixed that) |
+| An unfinished thought or "one second", after a hang-up or a bot-decided goodbye | 18 of 22 heard | 22 of 22 get the invitation or the wait line |
+| Background speech | 12 of 44 closed in silence | 43 of 44 closed in silence |
+| Content lines | 109 of 110 heard | 109 of 110 heard (one English line with "one more thing" in front got the invitation) |
+| Acknowledgements and farewells | 44 of 44 keep the close | 44 of 44 keep the close |
+
+**Two turns, prototype** (hi, en, ta, mr; six sequences per language and kind of goodbye): after a hang-up goodbye, a contact word gets the invitation, and then "yes, go ahead" gets the pending question again, a question is answered and the flow goes on, and "all right, hang up" closes the call (24 of 24 as expected). After a completed flow, a contact word gets the invitation and the next turn is answered. On a flow with `closingFollowups` the call then closes (24 of 24); a flow without it closes or asks whether anything else is needed, as it does today.
+
+**Do.**
+
+1. **A contact check after a goodbye is a request for attention** (`voice_runtime/closing_lifecycle.py`, `read_turn`, before the reaction check). When `contact_check_only(text)` is true:
+   - Close of kind `hangup` or `decision`: the close reopens (event `closing_reopened` with `close` and `by="attention"`), the caller's turn is recorded with the route `call_control`, the bot says `canned("invite_speak", language)`, and the turn is handled. No decision is taken. The pending question stays pending and is not asked. After a `hangup` close the hearing check that `begin` armed stays armed, so a following "yes, go ahead" gets the question through the path that exists. The silence timer runs as after any bot turn.
+   - Close of kind `policy`: the turn is no longer a reaction; it takes the reopen path that every other turn takes there today.
+   - Closes of kind `do_not_call` and `no_response`: unchanged in this step (Step L27 covers `do_not_call`).
+   - "Go ahead" words, a hum and a returned greeting are not contact checks; they stay reactions.
+2. **The goodbye context of the decision** (`decorate_state`). Replace the text from "Choose end_call" up to the pending question by this, word for word:
+
+   `Choose end_call when the words acknowledge, thank, say goodbye, or are not addressed to the bot (talk to someone else, background speech). Choose another action when the caller speaks to the bot to go on: calls for attention, hesitates or starts a thought without finishing it, asks to wait or not to disconnect, asks a question, objects, corrects something, raises a concern that is not resolved or gives information for this call. When the caller only calls for attention, or starts a thought and stops before saying it, add floor_request true; never when the turn already holds the question, objection, correction or information itself.`
+
+   The first sentence ("… and the bot has said goodbye; the line is still open.") and the last ("The question pending before the goodbye: …") stay.
+3. **`end_call` keeps a bot-decided close in silence.** In `read_turn`, the branch that keeps the close on `next_action=end_call` (`closing_retained`, `by="decision"`) also applies to a close of kind `decision`. Today that kind gets a generated second goodbye there. A turn on a `decision` close that is out of scope and not `end_call` keeps its restricted reply. The confidence rule for a `hangup` close (below 0.6: `closing_check`) stays.
+4. **After a completed flow** (the turn that arrives while `_workflow_farewell_active` is true; flows with and without `closingFollowups`):
+   - a. `contact_check_only(text)` is not a closing acknowledgement any more. The farewell's hang-up is withdrawn, the caller's turn is recorded with the route `call_control`, the bot says `invite_speak`, and the turn is handled without a decision. It counts as one follow-up (`_closing_followups`; event `workflow_closing_followup` with `count`, `closes=False`, `by="attention"`), so a flow with `closingFollowups` still ends after its limit. The silence timer runs as after any bot turn.
+   - b. For this turn only, the decision's completed-flow context (the text that starts "The workflow is complete; the caller continued before disconnect.") gains this sentence at its end, word for word: `The bot has said goodbye. Choose end_call when the words only acknowledge, thank, say goodbye, or are not addressed to the bot (talk to someone else, background speech). A call for the bot's attention is addressed to the bot.` A later follow-up turn of the same call does not get it.
+   - c. After the decision of this turn: when no caller request was accepted (the route is not `CALL_CONTROL`) and the decision says `end_call` or a scope other than `in_scope`, nothing is answered. The close is kept the way a closing acknowledgement keeps it today (`_retain_completed_close`, including its rule for a farewell that was cut early), with one more event `workflow_closing_kept`, `by="decision"`. The follow-up counter does not move.
+   - d. Everything else stays: an accepted wait, an accepted floor request, the re-answered last question, the bounded and the unbounded follow-up reply.
+5. **Size ceilings** (`tests/unit/core_ratchet_baseline.json`; none is raised). `voice_runtime/brain.py` is at 11,617 of 11,617 lines, `_handle_turn` at 775 of 776, 267 of 267 methods. The readings of items 1 and 4 live in `voice_runtime/closing_lifecycle.py`; the brain only asks it. `_closing_acknowledgement` may move there to make room. `voice_runtime/turn_understanding.py` (741 of 743) is not expected to change.
+
+**Tests** (stubbed decisions; caller lines made up, in at least Telugu, Marathi and one of Tamil or Bengali besides Hindi and English; no sentence from a real call).
+- Item 1: after a `hangup` close and after a `decision` close a contact word gets the invitation, no decision is requested, the close intent is gone, the pending question is unchanged, the hearing check is still armed after `hangup`; the next turn "yes, go ahead" gets the question again; a `policy` close reopens on a contact word; a `do_not_call` close keeps today's result; "go ahead" words and a hum are still reactions.
+- Item 2: the context holds the new text for each of the three kinds, and the pending question.
+- Item 3: `end_call` on a `decision` close keeps the close and nothing is generated; an out-of-scope turn that is not `end_call` still gets the restricted reply; `end_call` at 0.42 on a `hangup` close still gets `closing_check`.
+- Item 4, each for a flow with `closingFollowups` and for one without: a contact word gets the invitation, the hang-up is withdrawn, the counter moves by one; with the limit 1 the next follow-up closes; `end_call` keeps the close in silence and the counter does not move; an out-of-scope decision the same; an accepted wait with `next_action=end_call` gets the wait line; an in-scope question is answered as today; the context sentence is in the farewell turn's state and not in the next turn's; without a decision (engine off, time-out) the turn is answered as today.
+- A mutation check on your own tests is welcome: each branch above removed must fail a test.
+
+**Goldens.** The decision prompt's rules do not change. In `tests/golden/dialog` only rows whose state holds the goodbye context or the completed-flow context may change; name them in the report. Any other changed row: BLOCKED.
+
+**Not in this step:** the `do_not_call` close (Step L27), the wording of the invitation (Step L28), the word lists, the `no_response` close, bots with the decision engine off (tracked as M6 in `docs/multilingual/open_items_2026-12-17.md`).
+
+**Run and report.** The new tests, `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_floor_request.py`, the closing follow-up tests, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, the eight golden `--check` runs, and `tests/unit tests/golden -m "not timing"` once. The timing run and `tests/integration` are the reviewer's at approval.
 
 ### Step 6a: split, revised (Claude, 2026-12-14)
 
