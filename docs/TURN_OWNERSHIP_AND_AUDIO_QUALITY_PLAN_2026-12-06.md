@@ -3466,7 +3466,7 @@ Decision time: 1,302 ms against 1,358 ms on average (inside the run-to-run sprea
 
 1. **The decision can say what is announced** (`shared/orchestration/decision_schema.py`). `floor_request` accepts `true`, `"true"`, `"ask"` and `"say"`; all four mean an announcement. A new field `floor_kind` holds `"ask"` when the model wrote `"ask"`, and is empty otherwise. Everything that reads `floor_request` today keeps its result.
 2. **The prompt rule** (`shared/orchestration/goal_engine.py`, the `floor_request` rule) gains this sentence at its end, word for word: `Write "floor_request":"ask" instead of true when what the caller announces is a question or a doubt.`
-3. **The line.** Where an accepted floor request gets `invite_speak` today (`call_control_phrase` and its callers, during the call, after a goodbye and after a completed flow), it gets `invite_ask` when `floor_kind` is `ask`. A contact check (Steps L26 and L27, no decision) keeps `invite_speak`. A rejected floor request changes nothing.
+3. **The line.** Where an accepted floor request gets `invite_speak` today (`call_control_phrase` and its callers, during the call, after a goodbye and after a completed flow), it gets `invite_ask` when `floor_kind` is `ask`. This includes the do-not-call path of Step L27, where an accepted floor request is answered through `_invite_attention`. A contact check (Steps L26 and L27, no decision) keeps `invite_speak`. The rule "one invitation in a row" of Step L27 holds for both lines. A rejected floor request changes nothing.
 4. **The line `invite_ask`** in the twelve languages, next to `invite_speak`. Drafts for native review (tracked as M1):
 
    | hi | en | ml | ta | te | mr |
