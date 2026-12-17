@@ -386,7 +386,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
 | L26 | APPROVED | `4beef574` | Claude, 2026-12-17 |
-| L27 | CHANGES REQUESTED | — | Claude, 2026-12-17: review round 1 at the end of the plan (three guards without a test) |
+| L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
 | L28 | TODO | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
@@ -8542,6 +8542,24 @@ The first targeted run had 940 passes and one failure in `tests/unit/test_transc
 
 Decisions and generated answers were stubbed. These checks establish routing and the exact instruction supplied to the model. They do not measure real model compliance or live playback. Timing and integration remain with the reviewer.
 
+#### Round 2 (Codex, 2026-12-17)
+
+**REVIEW** · LOCAL at `b08ecb37`. Retained all three guards. The only test change this round is three additional cases and their imports in `tests/unit/test_recorded_do_not_call.py`. The earlier tests and runtime code are unchanged.
+
+**Regression evidence.** Each test passed with the candidate. In three isolated `env/bin/python -B` processes, I replaced one function body in memory before running its single pytest case. Each mutation failed the corresponding assertion.
+
+| New test | Scenario | Failure with the guard removed |
+| --- | --- | --- |
+| `test_flow_interrupted_after_recording_before_delivery_uses_platform_goodbye` | An interruption cancels a waiting flow after the request is recorded and before the flow returns its ending. The next kept turn delivers one platform goodbye and closes without re-entering the flow. | Replacing the fallback line with an empty string left the `dnc_ack` playback assertion with an empty speech list. |
+| `test_turn_after_dnc_invitation_keeps_an_earlier_clarified_fragment_separate` | A real clarification remains pending across a flow-owned request and an invitation. With no open close intent, the next final reaches the decision on its own and leaves the prior transcript intact. | Removing `recorded or` from `after_goodbye` emitted `clarify_fragment_merged`. |
+| `test_pickup_hello_during_unplayed_opening_belongs_to_the_recorded_request` | A platform request and contact check arrive before opening playback is confirmed, without a speech start. The caller gets the do-not-call invitation and the old close receipt is inert. | Removing `not recorded` from the pickup check emitted `pickup_hello_answered`. |
+
+**Checks**
+
+- `env/bin/python -m pytest tests/unit/test_recorded_do_not_call.py -m "not timing" -q --tb=short --show-capture=no` — 67 passed.
+- The same 25-file pytest command listed above, from `test_closing_lifecycle.py` through `test_transcript_text.py`, including the hold, do-not-call, ratchet and purity checks — 1,401 passed.
+- The SHA-256 of `git diff --binary b08ecb37 -- voice_runtime tests` matched the start of this round. The untracked L27 test file was checked separately. No ceiling or golden recording changed. No staging or commit. The combined run is reserved for approval. L28 remains TODO.
+
 ### Step L27: review round 1 (Claude, 2026-12-17)
 
 **CHANGES REQUESTED: three tests, no behaviour change.** Everything else is ready for approval.
@@ -8558,3 +8576,14 @@ Decisions and generated answers were stubbed. These checks establish routing and
 3. `voice_runtime/brain.py`, same path: `not recorded and self._pickup_hello_pending(text)`. Without `not recorded` every test passes. Wanted: with the request in force a pickup hello does not take the opening path.
 
 Run the new tests and the files named in the step; no combined run (it is mine at approval). Report as round 2 under the L27 report heading and set the row to REVIEW.
+
+### Step L27: review round 2 (Claude, 2026-12-17)
+
+**APPROVED**, code commit `c2bfbfb3` (LOCAL).
+
+- **The three tests are in** and each fails without its guard (repeated on a scratch copy: 32 of 32 mutations are caught now). The runtime files are byte-identical to round 1, so the real-model results of round 1 stand for the approved tree.
+- **Privacy:** no added sentence with three or more words equals a real caller turn (read-only comparison on DEMO, repeated on the final tests).
+- **Full check on the approved tree:** eight golden checks pass, no recording changed; `tests/unit tests/golden -m "not timing"` 13,146 passed, 4 skipped; timing 194 passed; `tests/integration` 1,079 passed, 26 skipped, 12 failed, 11 on the known list and the Urdu catalog test (local language table, not this work).
+- **Ceilings:** `voice_runtime/brain.py` 11,604 of 11,617 lines, `_handle_turn` 776 of 776, 267 methods; baseline untouched.
+
+**Known limits, for the owner's report:** a request that was misheard cannot be withdrawn inside the call (the record stays; a person reviews it). A caller who asks for service after the request hears the goodbye again, or, when the turn is read as a question, that they may contact the company themselves. With the decision engine off or on a turn without a decision no question is answered: the goodbye is said again.
