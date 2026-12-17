@@ -57,6 +57,28 @@ _CHAT_PHRASES: dict[str, dict[str, str]] = {
         "ta": ("மன்னிக்கவும், இப்போது உரைச் செய்திகளை மட்டுமே படிக்க முடியும். "
                "தயவுசெய்து உங்கள் செய்தியைத் தட்டச்சு செய்து அனுப்பவும்."),
     },
+    # The person has not answered the bot's last message for a while: one
+    # reminder, which points back to that message so a "yes" is not read as
+    # the answer to a question the person has not seen again.
+    "no_reply_reminder": {
+        "en": "Are you still there? Whenever you are ready, just reply to my last message.",
+        "hi": "क्या आप अभी भी चैट पर हैं? जब आप तैयार हों, मेरे पिछले मैसेज का जवाब भेज दीजिए।",
+        "ml": ("നിങ്ങൾ ഇപ്പോഴും ചാറ്റിൽ ഉണ്ടോ? തയ്യാറാകുമ്പോൾ എന്റെ അവസാന "
+               "സന്ദേശത്തിന് മറുപടി അയയ്ക്കുക."),
+        "ta": ("நீங்கள் இன்னும் அரட்டையில் இருக்கிறீர்களா? தயாரானதும் என் கடைசி "
+               "செய்திக்கு பதில் அனுப்புங்கள்."),
+    },
+    # Still no answer after the reminder: the chat is closed.
+    "no_reply_close": {
+        "en": ("We have not heard back from you, so I am closing this chat for now. "
+               "You can message us here anytime to start again. Thank you!"),
+        "hi": ("आपका जवाब नहीं मिला, इसलिए यह चैट अभी बंद की जा रही है। आप कभी भी "
+               "यहाँ दोबारा मैसेज करके शुरू कर सकते हैं। धन्यवाद!"),
+        "ml": ("നിങ്ങളിൽ നിന്ന് മറുപടി ലഭിക്കാത്തതിനാൽ ഈ ചാറ്റ് ഇപ്പോൾ അവസാനിപ്പിക്കുന്നു. "
+               "വീണ്ടും തുടങ്ങാൻ എപ്പോൾ വേണമെങ്കിലും ഇവിടെ സന്ദേശം അയയ്ക്കാം. നന്ദി!"),
+        "ta": ("உங்களிடமிருந்து பதில் வராததால் இந்த அரட்டையை இப்போது முடிக்கிறோம். "
+               "மீண்டும் தொடங்க எப்போது வேண்டுமானாலும் இங்கே செய்தி அனுப்பலாம். நன்றி!"),
+    },
 }
 
 # Hindi in Latin letters, for a person who types Hinglish: most people in
@@ -71,6 +93,10 @@ _ROMAN_HINDI: dict[str, str] = {
     "text_only": "Maaf kijiye, abhi sirf text message padhe ja sakte hain. Kripya apna message type karke bhejiye.",
     "clarify": "Maaf kijiye, thoda aur bataiye ki aapko kya chahiye?",
     "kb_miss": "Maaf kijiye, iski jaankari abhi mere paas nahi hai.",
+    "no_reply_reminder": ("Kya aap abhi bhi chat par hain? Jab aap ready hon, mere pichhle "
+                          "message ka jawab bhej dijiye."),
+    "no_reply_close": ("Aapka jawab nahi mila, isliye yeh chat abhi band ki ja rahi hai. "
+                       "Aap kabhi bhi yahan dobara message karke shuru kar sakte hain. Dhanyavaad!"),
 }
 
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")

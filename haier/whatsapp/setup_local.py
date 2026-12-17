@@ -50,6 +50,10 @@ WHATSAPP_CHANNEL = {
     "phoneNumberId": "822615140946099",
     "apiKeyReference": "env:WHATSAPP_API_KEY",
     "webhookSecretReference": "env:WHATSAPP_WEBHOOK_SECRET",
+    # No answer from the customer: one reminder after 3 minutes, then a
+    # goodbye and the chat closed 2 minutes after the reminder.
+    "noReplyReminderSeconds": 180,
+    "noReplyCloseSeconds": 120,
 }
 
 

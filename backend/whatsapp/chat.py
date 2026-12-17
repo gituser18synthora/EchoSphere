@@ -12,7 +12,17 @@ module then, per message:
    number — what a live call runs), replying in written-chat style,
 5. sends the reply through Pinbot,
 6. records the chat as a conversation (channel ``whatsapp``) with its
-   transcript, so it shows on the Conversations page like a call.
+   transcript, so it shows on the Conversations page like a call,
+7. when the channel asks for it (``noReplyReminderSeconds``), sets when the
+   person is reminded if they do not answer.
+
+No reply: the person gets ONE reminder ``noReplyReminderSeconds`` after the
+bot's last message, and ``noReplyCloseSeconds`` after the reminder the chat
+is closed with a goodbye (disposition ``no_response``). Any message from the
+person resets this. Nothing is sent once the chat is concluded (closing or
+handover sent, do-not-contact) or when the bot's last reply was not
+delivered. The due steps are kept in Redis and sent by
+backend.workers.whatsapp_no_reply.
 
 Every failure is contained per message: one bad message never stops the
 next, and the webhook has already answered Pinbot.
@@ -26,6 +36,7 @@ import logging
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -73,6 +84,39 @@ def withhold_digits(text: str) -> str:
     return _DIGIT_RUN_RE.sub("[withheld]", text or "")
 
 
+# ── no reply: settings ───────────────────────────────────────────────────────
+
+# Chats waiting for the person's answer, as "{channel_id}|{sender}" scored by
+# when their next no-reply step is due.
+_NO_REPLY_KEY = "wachat:noreply"
+# A workflow in one of these states has finished: the chat is concluded
+# (closing or handover sent, or the flow failed) and nobody is reminded.
+_FLOW_FINISHED_STATUSES = frozenset({"done", "handoff", "error"})
+# A due step whose person has a message being answered is looked at again
+# after this long; that answer normally sets the next step itself.
+_NO_REPLY_BUSY_RETRY_SECONDS = 5.0
+# A step overdue by more than this (the API was down) is not sent: a reminder
+# or goodbye that late reads as a mistake. The chat is closed without one.
+_NO_REPLY_STALE_SECONDS = 600
+_NO_REPLY_BATCH = 50
+NO_RESPONSE = "no_response"
+
+
+def no_reply_timers(config: dict) -> tuple[int, int]:
+    """A channel's (reminder after, close after the reminder), in seconds.
+
+    0 is off; there is no close without a reminder.
+    """
+    def seconds(key: str) -> int:
+        try:
+            return max(0, int((config or {}).get(key) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    reminder = seconds("noReplyReminderSeconds")
+    return reminder, seconds("noReplyCloseSeconds") if reminder else 0
+
+
 def _now() -> float:
     return time.time()
 
@@ -104,8 +148,24 @@ async def _first_sighting(channel_id: str, message_id: str) -> bool:
         return True
 
 
+def _lock_key(channel_id: str, sender: str) -> str:
+    return f"wachat:lock:{channel_id}:{sender}"
+
+
+async def _try_lock(channel_id: str, sender: str) -> tuple[str, str] | None:
+    """The per-person lock if it is free now, else None (no waiting)."""
+    key = _lock_key(channel_id, sender)
+    token = uuid.uuid4().hex
+    try:
+        if await get_redis().set(key, token, nx=True, ex=_LOCK_TTL_SECONDS):
+            return key, token
+    except Exception:  # noqa: BLE001
+        logger.warning("whatsapp chat lock unavailable")
+    return None
+
+
 async def _lock(channel_id: str, sender: str) -> tuple[str, str] | None:
-    key = f"wachat:lock:{channel_id}:{sender}"
+    key = _lock_key(channel_id, sender)
     token = uuid.uuid4().hex
     deadline = asyncio.get_running_loop().time() + _LOCK_WAIT_SECONDS
     try:
@@ -169,6 +229,19 @@ async def _end_state(channel_id: str, sender: str) -> None:
         pass
 
 
+async def _set_no_reply(channel_id: str, sender: str, plan: dict | None) -> None:
+    """Put the chat's next no-reply step on the due list, or take it off."""
+    member = f"{channel_id}|{sender}"
+    try:
+        redis = get_redis()
+        if plan:
+            await redis.zadd(_NO_REPLY_KEY, {member: float(plan["due"])})
+        else:
+            await redis.zrem(_NO_REPLY_KEY, member)
+    except Exception:  # noqa: BLE001
+        logger.warning("whatsapp no-reply schedule unavailable")
+
+
 async def _person_context(tenant_id: str, bot_id: str, sender: str) -> dict:
     """The runtime context a live call would load for this number.
 
@@ -218,8 +291,13 @@ def _new_state(message: InboundMessage, now: float) -> dict:
 
 def _save_conversation_row(
     db: Session, *, bot, state: dict, outcome: dict, sender: str,
+    end_reason: str | None = None,
 ) -> None:
-    """Create or update the chat's conversation row (Conversations page)."""
+    """Create or update the chat's conversation row (Conversations page).
+
+    ``end_reason`` no_response: the chat was closed for no answer; the row
+    says so unless an earlier turn already gave it a disposition.
+    """
     from shared.models import ConversationSession
 
     row = db.get(ConversationSession, state["conversation_id"])
@@ -244,17 +322,22 @@ def _save_conversation_row(
         row.escalation_reason = "human_handoff"
     if outcome.get("disposition"):
         row.disposition = outcome["disposition"]
+    if end_reason == NO_RESPONSE and not row.disposition:
+        row.disposition = NO_RESPONSE
     db.commit()
 
 
 async def _append_transcript(
     *, bot, state: dict, turns: list[dict], sender: str,
+    end_reason: str | None = None,
 ) -> None:
     now = datetime.now(timezone.utc)
+    ended = {"end_reason": end_reason} if end_reason else {}
     await Mongo.transcripts().update_one(
         {"session_id": state["conversation_id"]},
         {
             "$set": {
+                **ended,
                 "tenant_id": bot.tenant_id,
                 "bot_id": bot.id,
                 "channel": CHANNEL,
@@ -355,37 +438,84 @@ async def handle_message(channel_id: str, message: InboundMessage) -> None:
         await _unlock(held)
 
 
+@dataclass(frozen=True)
+class _LiveChannel:
+    config: dict
+    bot: object
+    api_key: str
+    phone_number_id: str
+
+
+def _live_channel(db: Session, channel_id: str, *, business_number: str = "") -> _LiveChannel | None:
+    """The channel and its bot when the bot may write on it now, else None.
+
+    ``business_number``: the number a message was sent to; a message for
+    another number is refused (answering would speak for the wrong business).
+    """
+    from shared.models import ChannelConfig, VoiceBot
+
+    row = db.get(ChannelConfig, channel_id)
+    if row is None or row.is_deleted or row.type != CHANNEL or not row.enabled:
+        logger.info("whatsapp chat on an unavailable channel dropped")
+        return None
+    config_values = row.config or {}
+    if config_values.get("provider") != "pinbot":
+        return None
+    expected_number = pinbot.digits(config_values.get("whatsappNumber"))
+    if business_number and expected_number and business_number != expected_number:
+        logger.warning("whatsapp message for another business number dropped")
+        return None
+    bot = db.get(VoiceBot, row.bot_id)
+    if bot is None or bot.is_deleted or bot.status != "published":
+        logger.info("whatsapp chat for an unpublished bot dropped")
+        return None
+    api_key = get_settings().resolve_secret(config_values.get("apiKeyReference", ""))
+    phone_number_id = str(config_values.get("phoneNumberId") or "")
+    if not api_key or not phone_number_id:
+        logger.error("whatsapp channel %s has no API key or phone number id", channel_id)
+        return None
+    return _LiveChannel(config=config_values, bot=bot, api_key=api_key,
+                        phone_number_id=phone_number_id)
+
+
+def _no_reply_plan(*, config_values: dict, state: dict, outcome: dict, result: dict,
+                   delivered: bool, sent_at: float, language: str | None,
+                   typed: str) -> dict | None:
+    """When to remind the person after this reply, or None for no reminder.
+
+    Records on ``state`` whether the workflow has finished: a concluded chat
+    (closing or handover sent) is not reminded until a flow is active again.
+    """
+    from backend.core.written_phrases import writes_in_latin
+
+    workflow_status = (result.get("workflow") or {}).get("status")
+    if outcome.get("handoff") or workflow_status in _FLOW_FINISHED_STATUSES:
+        state["flow_finished"] = True
+    elif workflow_status:
+        state["flow_finished"] = False
+    reminder_after, _ = no_reply_timers(config_values)
+    if outcome.get("end") or not reminder_after or state.get("flow_finished") or not delivered:
+        return None
+    return {
+        "stage": "reminder",
+        "due": sent_at + reminder_after,
+        # Worded like the chat so far: the person's language and script.
+        "language": language,
+        "latin": writes_in_latin(typed),
+    }
+
+
 async def _answer(channel_id: str, message: InboundMessage) -> None:
     from shared.bot_config import resolve_bot_config
-    from shared.models import ChannelConfig, VoiceBot
     from backend.core.written_phrases import chat_phrase, writes_in_latin
 
     db = get_sessionmaker()()
     try:
-        row = db.get(ChannelConfig, channel_id)
-        if row is None or row.is_deleted or row.type != CHANNEL or not row.enabled:
-            logger.info("whatsapp message for an unavailable channel dropped")
+        live = _live_channel(db, channel_id, business_number=message.business_number)
+        if live is None:
             return
-        config_values = row.config or {}
-        if config_values.get("provider") != "pinbot":
-            return
-        expected_number = pinbot.digits(config_values.get("whatsappNumber"))
-        if message.business_number and expected_number and (
-            message.business_number != expected_number
-        ):
-            # The channel's URL received another number's message: answering
-            # would speak for the wrong business.
-            logger.warning("whatsapp message for another business number dropped")
-            return
-        bot = db.get(VoiceBot, row.bot_id)
-        if bot is None or bot.is_deleted or bot.status != "published":
-            logger.info("whatsapp message for an unpublished bot dropped")
-            return
-        api_key = get_settings().resolve_secret(config_values.get("apiKeyReference", ""))
-        phone_number_id = str(config_values.get("phoneNumberId") or "")
-        if not api_key or not phone_number_id:
-            logger.error("whatsapp channel %s has no API key or phone number id", channel_id)
-            return
+        config_values, bot = live.config, live.bot
+        api_key, phone_number_id = live.api_key, live.phone_number_id
 
         try:
             bot_config = await resolve_bot_config(bot.id, require_published=True)
@@ -409,6 +539,8 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
         )
         started = time.perf_counter()
         result: dict = {}
+        # The person's latest typed words: the script later fixed phrases use.
+        typed = message.text
         if pinbot.is_readable(message):
             user_text = message.text
             try:
@@ -425,10 +557,10 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
         else:
             user_text = message.text or f"[{message.kind}]"
             # No text to judge the script by: the person's last typed message.
-            last_typed = next((item["content"] for item in reversed(state.get("history") or [])
-                               if item.get("role") == "user"), "")
+            typed = next((item["content"] for item in reversed(state.get("history") or [])
+                          if item.get("role") == "user"), "")
             reply = chat_phrase("text_only", state.get("language") or bot_config.language,
-                                latin=writes_in_latin(last_typed))
+                                latin=writes_in_latin(typed))
         latency_ms = round((time.perf_counter() - started) * 1000)
 
         delivery_error: str | None = None
@@ -444,6 +576,11 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
 
         sent_at = _now()
         outcome = _outcome(result)
+        state["no_reply"] = _no_reply_plan(
+            config_values=config_values, state=state, outcome=outcome, result=result,
+            delivered=delivery_error is None, sent_at=sent_at,
+            language=state.get("language") or bot_config.language, typed=typed,
+        )
         # A message the bot refused for sensitive data (an OTP, card number,
         # PIN) is kept only with its digits withheld: neither the stored
         # transcript nor a later reply's history may carry them.
@@ -494,6 +631,7 @@ async def _answer(channel_id: str, message: InboundMessage) -> None:
             await _end_state(channel_id, message.sender)
         else:
             await _save_state(channel_id, message.sender, state)
+        await _set_no_reply(channel_id, message.sender, state["no_reply"])
     finally:
         db.close()
 
@@ -502,3 +640,141 @@ async def handle_messages(channel_id: str, messages: list[InboundMessage]) -> No
     """Answer a webhook's messages in order (the webhook's background task)."""
     for message in messages:
         await handle_message(channel_id, message)
+
+
+# ── no reply: the reminder and the close ─────────────────────────────────────
+
+
+async def run_due_no_reply(now: float | None = None) -> int:
+    """Run every no-reply step that is due; returns how many were run."""
+    now = _now() if now is None else now
+    redis = get_redis()
+    members = await redis.zrangebyscore(_NO_REPLY_KEY, "-inf", now,
+                                        start=0, num=_NO_REPLY_BATCH)
+    ran = 0
+    for member in members:
+        # Taking the entry off claims it: of several API processes, one runs it.
+        if not await redis.zrem(_NO_REPLY_KEY, member):
+            continue
+        channel_id, _, sender = str(member).partition("|")
+        if channel_id and sender:
+            await process_no_reply(channel_id, sender, now)
+            ran += 1
+    return ran
+
+
+async def process_no_reply(channel_id: str, sender: str, now: float | None = None) -> None:
+    """Send the chat's due reminder or goodbye. Never raises."""
+    now = _now() if now is None else now
+    held = await _try_lock(channel_id, sender)
+    if held is None:
+        # A message of the person's is being answered: that answer sets the
+        # next step. Look again shortly in case it could not.
+        await _set_no_reply(channel_id, sender,
+                            {"due": now + _NO_REPLY_BUSY_RETRY_SECONDS})
+        return
+    try:
+        await _no_reply_step(channel_id, sender, now)
+    except Exception:  # noqa: BLE001 — one chat must not stop the others
+        logger.exception("whatsapp no-reply step failed (channel=%s)", channel_id)
+    finally:
+        await _unlock(held)
+
+
+async def _no_reply_step(channel_id: str, sender: str, now: float) -> None:
+    """Under the person's lock: the chat's state decides what is due."""
+    from backend.core.written_phrases import chat_phrase
+
+    state = await _load_state(channel_id, sender)
+    plan = (state or {}).get("no_reply")
+    if not state or not isinstance(plan, dict):
+        return  # answered, ended or expired since it was put on the list
+    due = float(plan.get("due") or 0)
+    if due > now:
+        await _set_no_reply(channel_id, sender, plan)  # a later step replaced it
+        return
+
+    db = get_sessionmaker()()
+    try:
+        live = _live_channel(db, channel_id)
+        reminder_after, close_after = no_reply_timers(live.config if live else {})
+        stage = plan.get("stage")
+        if live is None or not reminder_after or stage not in ("reminder", "close") or (
+            stage == "close" and not close_after
+        ):
+            # The channel stopped or its settings changed: nothing more is sent.
+            state["no_reply"] = None
+            await _save_state(channel_id, sender, state)
+            return
+        if now - due > _NO_REPLY_STALE_SECONDS:
+            logger.warning("whatsapp no-reply step overdue; chat closed without a message")
+            await _close_for_no_reply(db, channel_id, sender, state, live, turns=[])
+            return
+
+        key = "no_reply_reminder" if stage == "reminder" else "no_reply_close"
+        text = chat_phrase(key, plan.get("language"), latin=bool(plan.get("latin")))
+        turn = await _send_no_reply_message(live, sender, text, state, route=key)
+        if stage == "close":
+            await _close_for_no_reply(db, channel_id, sender, state, live, turns=[turn])
+            return
+
+        state["history"] = ((state.get("history") or [])
+                            + [{"role": "assistant", "content": text}])[-_HISTORY_LIMIT:]
+        state["no_reply"] = (
+            {**plan, "stage": "close", "due": state["last_at"] + close_after}
+            if close_after else None
+        )
+        try:
+            _save_conversation_row(db, bot=live.bot, state=state, outcome={}, sender=sender)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("whatsapp conversation row write failed")
+        try:
+            await _append_transcript(bot=live.bot, state=state, turns=[turn], sender=sender)
+        except Exception:  # noqa: BLE001
+            logger.exception("whatsapp transcript write failed")
+        await _save_state(channel_id, sender, state)
+        await _set_no_reply(channel_id, sender, state["no_reply"])
+    finally:
+        db.close()
+
+
+async def _send_no_reply_message(live: _LiveChannel, sender: str, text: str,
+                                 state: dict, *, route: str) -> dict:
+    """Send a no-reply message; returns its transcript turn."""
+    started = time.perf_counter()
+    turn: dict = {"speaker": "bot", "text": text, "route": route}
+    try:
+        message_id = await pinbot.send_text(
+            api_key=live.api_key, phone_number_id=live.phone_number_id,
+            to=sender, text=text,
+        )
+        if message_id:
+            turn["messageId"] = message_id
+    except pinbot.PinbotError as exc:
+        turn["deliveryError"] = str(exc)
+        logger.error("whatsapp %s not delivered: %s", route, exc)
+    sent_at = _now()
+    state["turns"] = int(state.get("turns") or 0) + 1
+    state["last_at"] = sent_at
+    turn.update({"turn": state["turns"], "at": _iso(sent_at),
+                 "latencyMs": round((time.perf_counter() - started) * 1000)})
+    return turn
+
+
+async def _close_for_no_reply(db: Session, channel_id: str, sender: str, state: dict,
+                              live: _LiveChannel, *, turns: list[dict]) -> None:
+    """End the chat for no answer: record it, then forget the chat."""
+    try:
+        _save_conversation_row(db, bot=live.bot, state=state, outcome={}, sender=sender,
+                               end_reason=NO_RESPONSE)
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.exception("whatsapp conversation row write failed")
+    try:
+        await _append_transcript(bot=live.bot, state=state, turns=turns, sender=sender,
+                                 end_reason=NO_RESPONSE)
+    except Exception:  # noqa: BLE001
+        logger.exception("whatsapp transcript write failed")
+    await _end_state(channel_id, sender)
+    await _set_no_reply(channel_id, sender, None)

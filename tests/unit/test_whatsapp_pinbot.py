@@ -386,3 +386,138 @@ def test_withheld_digits_hide_otps_and_card_numbers_only():
     assert withhold_digits("OTP 482913 hai, paani leak ho raha hai") == "OTP [withheld] hai, paani leak ho raha hai"
     assert withhold_digits("card 4111 1111 1111 1111") == "card [withheld]"
     assert withhold_digits("2 din se AC band hai") == "2 din se AC band hai"
+
+
+# ── no reply: one reminder, then the chat is closed ─────────────────────────
+
+
+_REMIND = {"noReplyReminderSeconds": 180, "noReplyCloseSeconds": 120}
+
+
+def _plan(config=_REMIND, *, state=None, result=None, outcome=None, delivered=True,
+          typed="mera fridge kharab hai"):
+    from backend.whatsapp.chat import _no_reply_plan
+
+    state = {} if state is None else state
+    result = result or {}
+    plan = _no_reply_plan(
+        config_values=config, state=state, outcome=outcome or _outcome(result),
+        result=result, delivered=delivered, sent_at=1000.0, language="hi-IN", typed=typed,
+    )
+    return plan, state
+
+
+@pytest.mark.parametrize("config, expected", [
+    ({}, (0, 0)),
+    ({"noReplyReminderSeconds": 180, "noReplyCloseSeconds": 120}, (180, 120)),
+    ({"noReplyReminderSeconds": 180}, (180, 0)),
+    # A close without a reminder never runs; junk reads as off.
+    ({"noReplyCloseSeconds": 120}, (0, 0)),
+    ({"noReplyReminderSeconds": "x", "noReplyCloseSeconds": -5}, (0, 0)),
+])
+def test_no_reply_timers(config, expected):
+    from backend.whatsapp.chat import no_reply_timers
+
+    assert no_reply_timers(config) == expected
+
+
+def test_a_delivered_reply_sets_one_reminder_in_the_persons_script():
+    plan, _ = _plan()
+    assert plan == {"stage": "reminder", "due": 1180.0, "language": "hi-IN", "latin": True}
+    devanagari, _ = _plan(typed="मेरा फ्रिज खराब है")
+    assert devanagari["latin"] is False
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"config": {}},                                                     # feature off
+    {"delivered": False},                                               # never seen
+    {"result": {"route": "call_control", "action": "do_not_call"}},     # do not contact
+    {"result": {"route": "call_control", "action": "hangup"}},          # goodbye said
+    {"result": {"route": "handoff"}},                                   # passed to team
+    {"result": {"route": "workflow", "workflow": {"status": "handoff"}}},
+    {"result": {"route": "workflow", "workflow": {"status": "done"}}},  # thanks sent
+    {"result": {"route": "workflow", "workflow": {"status": "error"}}},
+])
+def test_no_reminder_once_the_chat_is_concluded_or_the_reply_not_seen(kwargs):
+    plan, _ = _plan(**kwargs)
+    assert plan is None
+
+
+def test_a_finished_flow_stays_quiet_until_a_flow_is_active_again():
+    state: dict = {}
+    _plan(state=state, result={"route": "workflow", "workflow": {"status": "done"}})
+    assert state["flow_finished"] is True
+    # "thanks" after the closing: an ordinary reply, still concluded.
+    plan, _ = _plan(state=state, result={"route": "chat"})
+    assert plan is None
+    # A new request starts a flow again: the person is reminded again.
+    plan, _ = _plan(state=state, result={"route": "workflow",
+                                         "workflow": {"status": "collecting"}})
+    assert plan is not None and state["flow_finished"] is False
+
+
+def test_no_reply_phrases_in_english_hindi_and_roman_hinglish():
+    from backend.core.written_phrases import chat_phrase
+
+    for key in ("no_reply_reminder", "no_reply_close"):
+        roman = chat_phrase(key, "hi-IN", latin=True)
+        assert not any("ऀ" <= c <= "ॿ" for c in roman)
+        assert any("ऀ" <= c <= "ॿ" for c in chat_phrase(key, "hi-IN"))
+        # A language without a row reads English.
+        assert chat_phrase(key, "fr-FR") == chat_phrase(key, "en-IN")
+    assert "last message" in chat_phrase("no_reply_reminder", "en-IN")
+    close = chat_phrase("no_reply_close", "hi-IN", latin=True)
+    assert "dobara message" in close and "band" in close
+
+
+def _whatsapp_config(**extra):
+    from backend.routers.channels import WhatsAppChannelConfigModel
+
+    model = WhatsAppChannelConfigModel(**{
+        "whatsappNumber": "+917304609236", "provider": "pinbot",
+        "phoneNumberId": "822615140946099", "apiKeyReference": "env:WHATSAPP_API_KEY",
+        "webhookSecretReference": "env:WHATSAPP_WEBHOOK_SECRET", **extra,
+    })
+    model.check()
+    return model.model_dump(by_alias=True)
+
+
+def test_channel_no_reply_settings_are_validated():
+    from shared.errors import ApiError
+
+    saved = _whatsapp_config(noReplyReminderSeconds="180", noReplyCloseSeconds="120")
+    assert (saved["noReplyReminderSeconds"], saved["noReplyCloseSeconds"]) == (180, 120)
+    assert _whatsapp_config()["noReplyReminderSeconds"] == 0   # off by default
+    for bad in ({"noReplyCloseSeconds": 120},                          # close without reminder
+                {"noReplyReminderSeconds": 30},                        # too short
+                {"noReplyReminderSeconds": 180, "noReplyCloseSeconds": 30},
+                {"noReplyReminderSeconds": 1500, "noReplyCloseSeconds": 600},  # past the chat window
+                {"noReplyReminderSeconds": 180, "provider": "meta"}):  # Pinbot chats only
+        with pytest.raises(ApiError):
+            _whatsapp_config(**bad)
+    with pytest.raises(Exception):
+        _whatsapp_config(noReplyReminderSeconds="soon")
+
+
+def test_the_no_reply_worker_keeps_going_after_a_failure_and_stops_on_request(monkeypatch):
+    from backend.whatsapp import chat
+    from backend.workers import whatsapp_no_reply
+
+    passes: list[int] = []
+    stop = asyncio.Event()
+
+    async def fake_run_due(now=None):
+        passes.append(1)
+        if len(passes) == 1:
+            raise RuntimeError("redis down")
+        if len(passes) == 3:
+            stop.set()
+        return 0
+
+    monkeypatch.setattr(chat, "run_due_no_reply", fake_run_due)
+    monkeypatch.setattr(whatsapp_no_reply, "get_settings",
+                        lambda: SimpleNamespace(whatsapp_no_reply_poll_seconds=0))
+    monkeypatch.setattr(whatsapp_no_reply, "_MIN_POLL_SECONDS", 0.01)
+    asyncio.run(asyncio.wait_for(whatsapp_no_reply.run_worker(stop), timeout=5))
+    assert len(passes) == 3
+

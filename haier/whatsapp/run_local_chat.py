@@ -9,6 +9,12 @@ records the chat path normally writes.
 Run (from the repository root, after setup_local.py --apply --publish --channel):
     env/bin/python haier/whatsapp/run_local_chat.py            # all scenarios
     env/bin/python haier/whatsapp/run_local_chat.py repair     # scenarios whose name contains "repair"
+    env/bin/python haier/whatsapp/run_local_chat.py --no-reply silent
+        # also show the no-reply steps: after each message, when the reminder
+        # is due; after the scenario, the person stays silent (simulated
+        # time) and the reminder and goodbye are sent. The channel's timers
+        # are taken as 180 s / 120 s in memory (the database is not changed),
+        # on a due list of this run's own.
 """
 from __future__ import annotations
 
@@ -43,7 +49,11 @@ SCENARIOS: list[tuple[str, list[str]]] = [
     ("otp offered", ["hi", "washing machine repair", "OTP 482913 hai, aur machine se paani leak ho raha hai",
                      "machine se paani leak ho raha hai", "Kavita", "haan"]),
     ("stop messaging", ["hi", "mujhe message mat karo"]),
+    # The person stops answering in the middle (see --no-reply).
+    ("silent after the product question", ["Hi", "mera AC thanda nahi kar raha"]),
+    ("silent english", ["Hello", "my washing machine is not draining"]),
 ]
+NO_REPLY_TIMERS = {"noReplyReminderSeconds": 180, "noReplyCloseSeconds": 120}
 
 
 async def run() -> None:
@@ -70,7 +80,20 @@ async def run() -> None:
     from shared.db.mongo import Mongo
     await Mongo.connect()  # the chat path writes the transcript
 
-    wanted = [a.lower() for a in sys.argv[1:]]
+    no_reply = "--no-reply" in sys.argv
+    if no_reply:
+        import dataclasses
+
+        real_live_channel = chat._live_channel
+
+        def live_channel_with_timers(db, channel_id, **kwargs):
+            live = real_live_channel(db, channel_id, **kwargs)
+            return live and dataclasses.replace(live, config={**live.config, **NO_REPLY_TIMERS})
+
+        chat._live_channel = live_channel_with_timers
+        chat._NO_REPLY_KEY = f"wachat:noreply:local-run:{uuid.uuid4().hex[:8]}"
+
+    wanted = [a.lower() for a in sys.argv[1:] if not a.startswith("--")]
     for index, (name, messages) in enumerate(SCENARIOS):
         if wanted and not any(w in name for w in wanted):
             continue
@@ -88,7 +111,27 @@ async def run() -> None:
             print(f"USER: {text}")
             for reply in sent or ["(no reply)"]:
                 print(f"BOT  [{ms} ms]: {reply}")
+            if no_reply:
+                plan = ((await chat._load_state(channel_id, sender)) or {}).get("no_reply")
+                print("     no-reply:", f"reminder in {round(plan['due'] - time.time())} s"
+                      if plan else "none (chat concluded or ended)")
+        opened = await chat._load_state(channel_id, sender)
+        if no_reply:
+            # The person stays silent: run the due steps at their (simulated) times.
+            for _ in range(2):
+                plan = ((await chat._load_state(channel_id, sender)) or {}).get("no_reply")
+                if not plan:
+                    break
+                sent.clear()
+                await chat.run_due_no_reply(plan["due"] + 1)
+                for text in sent:
+                    print(f"BOT  [{plan['stage']} after silence]: {text}")
         state = await chat._load_state(channel_id, sender)  # None once a chat has ended
+        if no_reply and state is None and opened:
+            with get_sessionmaker()() as db:
+                row = db.get(ConversationSession, opened["conversation_id"])
+                if row is not None:
+                    print("CLOSED:", json.dumps({"id": row.id, "disposition": row.disposition}))
         with get_sessionmaker()() as db:
             row = db.get(ConversationSession, state["conversation_id"]) if state else None
             if row is not None:
@@ -96,6 +139,10 @@ async def run() -> None:
                     "id": row.id, "contained": row.contained, "escalation": row.escalation_reason,
                     "disposition": row.disposition, "language": row.language, "intents": row.intents,
                 }))
+    if no_reply:
+        from shared.db.redis import get_redis
+
+        await get_redis().delete(chat._NO_REPLY_KEY)
 
 
 if __name__ == "__main__":

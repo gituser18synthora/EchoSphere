@@ -50,6 +50,15 @@ const refField = (required: (f: Record<string, string>) => boolean) =>
     return ENV_REF.test(v.trim()) ? null : "Must be an environment reference like env:VAR_NAME — raw secrets are never stored.";
   };
 
+/** Empty (off) or whole seconds 60–3600; 0 also means off. */
+const noReplySeconds = (v: string) => {
+  const raw = v.trim();
+  if (!raw || raw === "0") return null;
+  if (!/^\d+$/.test(raw)) return "Whole seconds, e.g. 180.";
+  const n = Number(raw);
+  return n >= 60 && n <= 3600 ? null : "Use 60–3600 seconds, or leave empty for off.";
+};
+
 const FIELDS: Record<ChannelType, FieldDef[]> = {
   voice: [
     { key: "phoneNumber", label: "Phone number", kind: "text", placeholder: "+14155550119",
@@ -90,6 +99,17 @@ const FIELDS: Record<ChannelType, FieldDef[]> = {
       hint: "Meta: verifies webhook signatures and the subscribe handshake. Pinbot: the secret part of the webhook URL.",
       secretRef: true,
       validate: refField((f) => f.provider === "meta" || f.provider === "pinbot") },
+    { key: "noReplyReminderSeconds", label: "No-reply reminder (seconds)", kind: "text",
+      placeholder: "180 (empty = off)",
+      hint: "One reminder when the customer has not answered the bot's last message for this long.",
+      showIf: (f) => f.provider === "pinbot",
+      validate: (v) => noReplySeconds(v) },
+    { key: "noReplyCloseSeconds", label: "Close after reminder (seconds)", kind: "text",
+      placeholder: "120 (empty = keep the chat open)",
+      hint: "Goodbye and end the chat when there is still no answer this long after the reminder.",
+      showIf: (f) => f.provider === "pinbot",
+      validate: (v, f) => (v.trim() && !(f.noReplyReminderSeconds ?? "").trim()
+        ? "Set the reminder first." : noReplySeconds(v)) },
   ],
   web: [
     { key: "allowedOrigins", label: "Allowed origins", kind: "lines", placeholder: "https://www.example.com\nhttps://app.example.com",
@@ -140,6 +160,8 @@ function toForm(type: ChannelType, config: ChannelConfig["config"]): Record<stri
     const value = config?.[def.key];
     form[def.key] = Array.isArray(value) ? value.join("\n")
       : typeof value === "string" ? value
+      // Seconds settings: 0 is off and shows as empty.
+      : typeof value === "number" ? (value ? String(value) : "")
       : def.kind === "select" ? def.options![0] : "";
   }
   return form;

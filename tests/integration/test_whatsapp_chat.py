@@ -498,3 +498,246 @@ def test_a_workflow_handover_marks_the_chat_escalated(wa_bot, sent, monkeypatch)
     _run(chat.handle_message(wa_bot["channel_id"], _message(sender, "yes")))
     row = _conversation(_state(wa_bot["channel_id"], sender)["conversation_id"])
     assert row.contained is False and row.escalation_reason == "human_handoff"
+
+
+# ── no reply: one reminder, then the chat is closed ─────────────────────────
+
+
+
+@pytest.fixture()
+def no_reply(client, wa_bot, tenant_admin, monkeypatch):
+    """The channel with a 180 s reminder and a close 120 s after it, and a
+    due list of this test's own (the real one may hold other chats)."""
+    from backend.whatsapp import chat
+
+    monkeypatch.setattr(chat, "_NO_REPLY_KEY", f"wachat:noreply:test:{uuid.uuid4().hex}")
+    base = {"whatsappNumber": _BUSINESS, "provider": "pinbot", "phoneNumberId": "1234567890",
+            "apiKeyReference": f"env:{_KEY_ENV}", "webhookSecretReference": f"env:{_SECRET_ENV}"}
+
+    def configure(**extra):
+        _data(client.put(f"{API}/bots/{wa_bot['id']}/channels/whatsapp", headers=tenant_admin,
+                         json={"config": {**base, **extra}}))
+
+    configure(noReplyReminderSeconds=180, noReplyCloseSeconds=120)
+    yield configure
+    configure()
+    asyncio.run(_drop_key(chat._NO_REPLY_KEY))
+
+
+async def _drop_key(key: str) -> None:
+    from shared.db.redis import get_redis
+
+    await get_redis().delete(key)
+
+
+def _due(sender: str, channel_id: str) -> float | None:
+    from backend.whatsapp import chat
+    from shared.db.redis import get_redis
+
+    async def score():
+        return await get_redis().zscore(chat._NO_REPLY_KEY, f"{channel_id}|{sender}")
+
+    return asyncio.run(score())
+
+
+def _run_due(now: float) -> int:
+    from backend.whatsapp.chat import run_due_no_reply
+
+    return _run(run_due_no_reply(now))
+
+
+def test_no_answer_gets_one_reminder_then_a_goodbye_and_the_chat_closes(
+        wa_bot, sent, scripted_turns, no_reply):
+    from backend.core.written_phrases import chat_phrase
+    from backend.whatsapp.chat import handle_message
+
+    channel = wa_bot["channel_id"]
+    sender = _sender(50)
+    before = time.time()
+    _run(handle_message(channel, _message(sender, "where is my order")))
+    state = _state(channel, sender)
+    plan = state["no_reply"]
+    assert plan["stage"] == "reminder" and before + 180 <= plan["due"] <= time.time() + 180
+    assert _due(sender, channel) == pytest.approx(plan["due"])
+
+    # Not yet due: nothing is sent.
+    assert _run_due(plan["due"] - 1) == 0 and len(sent) == 1
+
+    assert _run_due(plan["due"] + 1) == 1
+    assert sent[1]["text"] == chat_phrase("no_reply_reminder", "en-IN")
+    assert sent[1]["to"] == sender
+    state = _state(channel, sender)
+    assert state["no_reply"]["stage"] == "close"
+    assert state["no_reply"]["due"] == pytest.approx(state["last_at"] + 120)
+    assert state["history"][-1] == {"role": "assistant", "content": sent[1]["text"]}
+    # One reminder only: until the close is due, nothing more is sent.
+    assert _run_due(state["no_reply"]["due"] - 1) == 0 and len(sent) == 2
+
+    assert _run_due(state["no_reply"]["due"] + 1) == 1
+    assert sent[2]["text"] == chat_phrase("no_reply_close", "en-IN")
+    conversation_id = state["conversation_id"]
+    assert _state(channel, sender) is None and _due(sender, channel) is None
+    row = _conversation(conversation_id)
+    assert row.disposition == "no_response" and row.contained is True
+    doc = _transcript(conversation_id)
+    assert doc["end_reason"] == "no_response"
+    assert [(t["speaker"], t.get("route")) for t in doc["turns"]] == [
+        ("user", None), ("bot", "chat"), ("bot", "no_reply_reminder"), ("bot", "no_reply_close"),
+    ]
+    assert [t["turn"] for t in doc["turns"]] == [1, 2, 3, 4]
+
+    # The next message starts a new chat.
+    _run(handle_message(channel, _message(sender, "hello again")))
+    assert _state(channel, sender)["conversation_id"] != conversation_id
+
+
+def test_an_answer_after_the_reminder_resets_the_wait(wa_bot, sent, scripted_turns, no_reply):
+    from backend.whatsapp.chat import handle_message
+
+    channel = wa_bot["channel_id"]
+    sender = _sender(51)
+    _run(handle_message(channel, _message(sender, "first")))
+    _run_due(_state(channel, sender)["no_reply"]["due"] + 1)          # the reminder
+    close_due = _state(channel, sender)["no_reply"]["due"]
+    _run(handle_message(channel, _message(sender, "yes, still here")))
+    state = _state(channel, sender)
+    assert state["no_reply"]["stage"] == "reminder" and state["no_reply"]["due"] > close_due
+    # The old close moment passes: nothing is sent, the chat stays open.
+    assert _run_due(close_due + 1) == 0
+    assert len(sent) == 3 and _state(channel, sender) is not None
+
+
+def test_a_reminder_without_a_close_leaves_the_chat_open(
+        wa_bot, sent, scripted_turns, no_reply):
+    from backend.whatsapp.chat import handle_message
+
+    no_reply(noReplyReminderSeconds=180)
+    channel = wa_bot["channel_id"]
+    sender = _sender(52)
+    _run(handle_message(channel, _message(sender, "hello")))
+    _run_due(_state(channel, sender)["no_reply"]["due"] + 1)
+    assert len(sent) == 2
+    state = _state(channel, sender)
+    assert state["no_reply"] is None and _due(sender, channel) is None
+    assert _run_due(time.time() + 3600) == 0 and len(sent) == 2
+
+
+def test_a_roman_hinglish_chat_is_reminded_in_roman_hinglish(
+        wa_bot, sent, monkeypatch, no_reply):
+    from backend.core.written_phrases import chat_phrase
+    from backend.whatsapp import chat
+
+    async def hindi_turn(db, bot, config, message, state):
+        return {"reply": "Kaunsa product hai?", "route": "workflow", "language": "hi-IN",
+                "workflow": {"status": "collecting"}}
+
+    monkeypatch.setattr(chat, "_bot_turn", hindi_turn)
+    channel = wa_bot["channel_id"]
+    sender = _sender(53)
+    _run(chat.handle_message(channel, _message(sender, "mera fridge kharab hai")))
+    _run_due(_state(channel, sender)["no_reply"]["due"] + 1)
+    assert sent[1]["text"] == chat_phrase("no_reply_reminder", "hi-IN", latin=True)
+
+
+@pytest.mark.parametrize("result", [
+    {"reply": "Thank you, our team will contact you.", "route": "workflow",
+     "language": "en-IN", "workflow": {"status": "handoff"}},
+    {"reply": "Thank you!", "route": "workflow", "language": "en-IN",
+     "workflow": {"status": "done"}},
+])
+def test_a_concluded_chat_gets_no_reminder(wa_bot, sent, monkeypatch, no_reply, result):
+    from backend.whatsapp import chat
+
+    async def closing_turn(db, bot, config, message, state):
+        return dict(result)
+
+    monkeypatch.setattr(chat, "_bot_turn", closing_turn)
+    channel = wa_bot["channel_id"]
+    sender = _sender(54 if result["workflow"]["status"] == "handoff" else 55)
+    _run(chat.handle_message(channel, _message(sender, "yes")))
+    assert _state(channel, sender)["no_reply"] is None
+    assert _due(sender, channel) is None
+    assert _run_due(time.time() + 3600) == 0 and len(sent) == 1
+
+
+def test_an_undelivered_reply_gets_no_reminder(wa_bot, monkeypatch, scripted_turns, no_reply):
+    from backend.whatsapp import chat
+
+    async def failing_send_text(**kwargs):
+        raise chat.pinbot.PinbotError("Pinbot send failed: HTTP 500")
+
+    monkeypatch.setattr(chat.pinbot, "send_text", failing_send_text)
+    channel = wa_bot["channel_id"]
+    sender = _sender(56)
+    _run(chat.handle_message(channel, _message(sender, "hello")))
+    assert _state(channel, sender)["no_reply"] is None and _due(sender, channel) is None
+
+
+def test_a_step_overdue_after_downtime_closes_without_a_message(
+        wa_bot, sent, scripted_turns, no_reply):
+    from backend.whatsapp.chat import handle_message
+
+    channel = wa_bot["channel_id"]
+    sender = _sender(57)
+    _run(handle_message(channel, _message(sender, "hello")))
+    state = _state(channel, sender)
+    assert _run_due(state["no_reply"]["due"] + 601) == 1
+    assert len(sent) == 1                     # no late "are you still there?"
+    assert _state(channel, sender) is None
+    assert _conversation(state["conversation_id"]).disposition == "no_response"
+
+
+def test_a_due_step_waits_while_a_message_is_being_answered(
+        wa_bot, sent, scripted_turns, no_reply):
+    from backend.whatsapp import chat
+
+    channel = wa_bot["channel_id"]
+    sender = _sender(58)
+    _run(chat.handle_message(channel, _message(sender, "hello")))
+    due = _state(channel, sender)["no_reply"]["due"]
+
+    async def busy_step():
+        held = await chat._lock(channel, sender)
+        try:
+            return await chat.run_due_no_reply(due + 1)
+        finally:
+            await chat._unlock(held)
+
+    assert _run(busy_step()) == 1
+    assert len(sent) == 1                                  # nothing sent while busy
+    assert _due(sender, channel) == pytest.approx(due + 1 + 5)   # looked at again shortly
+    assert _run_due(due + 7) == 1 and len(sent) == 2       # then the reminder goes
+
+
+def test_no_reply_settings_are_validated_by_the_api(client, wa_bot, tenant_admin):
+    base = {"whatsappNumber": _BUSINESS, "provider": "pinbot", "phoneNumberId": "1234567890",
+            "apiKeyReference": f"env:{_KEY_ENV}", "webhookSecretReference": f"env:{_SECRET_ENV}"}
+    url = f"{API}/bots/{wa_bot['id']}/channels/whatsapp"
+    for bad in ({"noReplyCloseSeconds": 120}, {"noReplyReminderSeconds": 20},
+                {"noReplyReminderSeconds": "soon"}):
+        r = client.put(url, headers=tenant_admin, json={"config": {**base, **bad}})
+        assert r.status_code == 422, (bad, r.text)
+    saved = _data(client.put(url, headers=tenant_admin, json={"config": {
+        **base, "noReplyReminderSeconds": "180", "noReplyCloseSeconds": "120"}}))
+    assert saved["config"]["noReplyReminderSeconds"] == 180
+    _data(client.put(url, headers=tenant_admin, json={"config": base}))
+
+
+def test_a_stale_due_entry_never_overrides_a_newer_step(wa_bot, sent, scripted_turns, no_reply):
+    """The due list was read before the person's answer moved the step: the
+    chat's state decides, nothing is sent and the newer step is kept."""
+    from backend.whatsapp import chat
+    from shared.db.redis import get_redis
+
+    channel = wa_bot["channel_id"]
+    sender = _sender(59)
+    _run(chat.handle_message(channel, _message(sender, "hello")))
+    due = _state(channel, sender)["no_reply"]["due"]
+
+    async def stale_entry():
+        await get_redis().zadd(chat._NO_REPLY_KEY, {f"{channel}|{sender}": due - 100})
+
+    _run(stale_entry())
+    assert _run_due(due - 50) == 1
+    assert len(sent) == 1
+    assert _due(sender, channel) == pytest.approx(due)

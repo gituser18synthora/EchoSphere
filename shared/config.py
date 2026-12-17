@@ -270,6 +270,12 @@ class Settings(BaseSettings):
     # A WhatsApp chat with no message for this long ends; the next message
     # starts a new conversation.
     whatsapp_chat_idle_seconds: int = 1800
+    # Sends a channel's no-reply reminder and closing message when they are
+    # due (channel fields noReplyReminderSeconds / noReplyCloseSeconds). Runs
+    # inside the API process; the due list is in Redis, so several API
+    # processes share it and a restart loses nothing.
+    whatsapp_no_reply_worker_embedded: bool = True
+    whatsapp_no_reply_poll_seconds: float = 10.0
 
     # ── Telephony ────────────────────────────────────────────────
     freeswitch_host: str = "127.0.0.1"

@@ -80,13 +80,21 @@ async def lifespan(app: FastAPI):
         monitor_stop = asyncio.Event()
         monitor_task = asyncio.create_task(run_monitor(monitor_stop))
         logger.info("Embedded monitoring collector started")
+    no_reply_task: asyncio.Task | None = None
+    no_reply_stop: asyncio.Event | None = None
+    if settings.whatsapp_no_reply_worker_embedded and not os.environ.get("ECHOSPHERE_TEST_NULLPOOL"):
+        from backend.workers.whatsapp_no_reply import run_worker as run_no_reply
+
+        no_reply_stop = asyncio.Event()
+        no_reply_task = asyncio.create_task(run_no_reply(no_reply_stop))
+        logger.info("Embedded WhatsApp no-reply worker started")
     try:
         yield
     finally:
-        for stop in (worker_stop, monitor_stop):
+        for stop in (worker_stop, monitor_stop, no_reply_stop):
             if stop:
                 stop.set()
-        for task in (worker_task, monitor_task):
+        for task in (worker_task, monitor_task, no_reply_task):
             if task:
                 try:
                     await asyncio.wait_for(task, timeout=30)

@@ -1717,7 +1717,7 @@ export interface ChannelBinding {
 }
 
 /** Provider-specific fields; secret fields hold env: references, never raw secrets. */
-export type ChannelProviderConfig = Record<string, string | string[] | undefined>;
+export type ChannelProviderConfig = Record<string, string | string[] | number | undefined>;
 
 export interface ChannelConfig {
   id: string | null; // null until the slot is configured

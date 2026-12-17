@@ -111,3 +111,33 @@ Prerequisite: the commit with the code changes above is pushed, pulled on DEMO a
 5. Send test messages; check the Conversations page (channel WhatsApp, escalated).
 
 No `.env` or Apache change is needed: the secrets and the `/echosphere-wa/` proxy already exist.
+
+## No-reply reminder and close (added 2026-12-17)
+
+When the customer does not answer the bot's last message:
+
+1. After **3 minutes** (`noReplyReminderSeconds: 180`) the bot sends ONE reminder, in the
+   customer's language and script ("Kya aap abhi bhi chat par hain? Jab aap ready hon, mere
+   pichhle message ka jawab bhej dijiye." / "Are you still there? Whenever you are ready, just
+   reply to my last message.").
+2. After **2 more minutes** (`noReplyCloseSeconds: 120`) it sends a goodbye ("…aap kabhi bhi yahan
+   dobara message karke shuru kar sakte hain…"), and the chat is closed: the conversation's
+   disposition is `no_response`, its transcript's `end_reason` is `no_response`, and the next message
+   starts a new chat.
+3. Any message from the customer resets the wait.
+4. Nothing is sent after the closing/handover message, after a do-not-contact request, or when
+   the bot's last reply was not delivered.
+
+These are WhatsApp channel settings (Studio → Channels → WhatsApp, Pinbot only; empty = off,
+60–3600 seconds, together under the 30-minute chat window). Every other channel keeps them off.
+The due steps are in Redis (`wachat:noreply`) and are sent by a loop inside the API process
+(`backend/workers/whatsapp_no_reply.py`, every 10 s; `WHATSAPP_NO_REPLY_WORKER_EMBEDDED=false`
+turns it off). A step overdue by more than 10 minutes (API down) closes the chat without a message.
+
+Local check with the real workflow and model (nothing sent to Pinbot, database settings unchanged):
+`env/bin/python haier/whatsapp/run_local_chat.py --no-reply silent "hinglish new repair"`.
+
+On DEMO, after the code is deployed (approval first): set the two fields on the WhatsApp
+channel of `bot_8d5fb44ff0fa` (`ch_1322ce439af2`) to 180 and 120, then run Test connection (a
+save marks the channel `configured` until tested). Saving does not change the channel id or the
+webhook URL, and messages keep flowing meanwhile (only `enabled` gates them).

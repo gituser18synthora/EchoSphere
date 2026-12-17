@@ -125,13 +125,42 @@ class WhatsAppChannelConfigModel(BaseModel):
     business_account_id: str = Field(default="", alias="businessAccountId", max_length=60)
     api_key_reference: str = Field(default="", alias="apiKeyReference", max_length=120)
     webhook_secret_reference: str = Field(default="", alias="webhookSecretReference", max_length=120)
+    # No reply from the person (Pinbot chats): one reminder this long after
+    # the bot's last message, then the chat is closed this long after the
+    # reminder. 0 is off (backend.whatsapp.chat).
+    no_reply_reminder_seconds: int = Field(default=0, alias="noReplyReminderSeconds", ge=0, le=3600)
+    no_reply_close_seconds: int = Field(default=0, alias="noReplyCloseSeconds", ge=0, le=3600)
 
     model_config = {"populate_by_name": True, "extra": "forbid"}
+
+    def _check_no_reply(self) -> None:
+        reminder, close = self.no_reply_reminder_seconds, self.no_reply_close_seconds
+        if not reminder and not close:
+            return
+
+        def refuse(field: str, message: str) -> None:
+            raise ApiError(message, 422, errors=[{"field": field, "message": message}])
+
+        if self.provider != "pinbot":
+            refuse("noReplyReminderSeconds",
+                   "No-reply reminders are available for Pinbot chats only.")
+        if close and not reminder:
+            refuse("noReplyCloseSeconds", "Closing after no reply needs a reminder first.")
+        for field, value in (("noReplyReminderSeconds", reminder),
+                             ("noReplyCloseSeconds", close)):
+            if value and value < 60:
+                refuse(field, "Use at least 60 seconds, or 0 for off.")
+        idle = get_settings().whatsapp_chat_idle_seconds
+        if reminder + close >= idle:
+            # The chat itself ends after this long without a message.
+            refuse("noReplyCloseSeconds",
+                   f"The reminder and the close must together take less than {idle} seconds.")
 
     def check(self) -> None:
         if not _E164_RE.match(_norm_phone(self.whatsapp_number)):
             raise ApiError("whatsappNumber must be an E.164 number.", 422,
                            errors=[{"field": "whatsappNumber", "message": "Invalid E.164 number."}])
+        self._check_no_reply()
         if self.provider in ("meta", "pinbot") and not self.phone_number_id.strip():
             label = "the Meta WhatsApp Cloud API" if self.provider == "meta" else "Pinbot"
             raise ApiError(f"phoneNumberId is required for {label}.", 422,
