@@ -22,6 +22,7 @@ Hard rules the schema itself enforces (so no caller can forget them):
   path instead of acting on noise.
 """
 
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -267,7 +268,7 @@ class ConversationDecision(BaseModel):
     @field_validator("language_request", mode="before")
     @classmethod
     def _language_name_only(cls, value):
-        return value.strip()[:40] if isinstance(value, str) else ""
+        return _language_name(value)
 
     @model_validator(mode="before")
     @classmethod
@@ -441,6 +442,16 @@ class ConversationDecision(BaseModel):
 
 
 # Keys that make a raw model payload recognizable as a decision at all.
+_LANGUAGE_NAME = re.compile(r"[^\W\d_]{2,20}(?:[ -][^\W\d_]{2,20})?")
+
+
+def _language_name(value: object) -> str:
+    """A language name or code as the model may give it ("Tamil", "ta-IN");
+    "" for anything else, so that no other text travels as a language."""
+    value = value.strip() if isinstance(value, str) else ""
+    return value if _LANGUAGE_NAME.fullmatch(value) else ""
+
+
 _MEANINGFUL_KEYS = (
     "intent", "signal", "decision", "option", "scope", "next_action", "nextAction",
     "slots", "entities", "response_text", "responseText", "needs_clarification",
@@ -463,7 +474,10 @@ def parse_decision(
     """
     if not isinstance(raw, dict):
         return None
-    if not any(key in raw for key in _MEANINGFUL_KEYS) and not _floor_flag(raw.get("floor_request")):
+    if (
+        not any(key in raw for key in _MEANINGFUL_KEYS) and not _floor_flag(raw.get("floor_request"))
+        and not _language_name(raw.get("language_request"))
+    ):
         # A named request can stand alone even when signal was omitted.
         # A malformed optional field alone must still fall back.
         request = raw.get("caller_request")

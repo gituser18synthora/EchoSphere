@@ -56,8 +56,8 @@ def language_code(name: str | None) -> str:
     for code, label in _LANGUAGE_LABELS.items():
         if value == label.lower():
             return code
-    base = value.replace("_", "-").split("-")[0]
-    return base if base in _LANGUAGE_LABELS else ""
+    code = re.fullmatch(r"([a-z]{2,3})(?:-[a-z]{2})?", value.replace("_", "-"))
+    return code.group(1) if code and code.group(1) in _LANGUAGE_LABELS else ""
 
 
 # Output that looks like UI formatting rather than speech. Voice replies are

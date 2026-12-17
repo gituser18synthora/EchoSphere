@@ -3276,7 +3276,6 @@ class ConversationBrain(FrameProcessor):
         while (self._turn_active or self._physical_speech_active) and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
         await asyncio.sleep(0.15)                  # a straggler final lands first
-        spoken = await language_follow.in_call_language(self, question)
         asked = self._quiet_reask
         if (
             self._closing or self._bot_speaking or self._turn_active or self._pending_segments
@@ -3288,8 +3287,8 @@ class ConversationBrain(FrameProcessor):
             return
         self._disarm_silence_timer()
         self._begin_reply_tracking()
-        self._reply_text = spoken
-        await self._say(spoken)
+        self._reply_text = question = language_follow.ready_in_call_language(self, question)
+        await self._say(question)
 
     async def _on_transcription(self, frame: TranscriptionFrame) -> None:
         text = (frame.text or "").strip()
@@ -4742,6 +4741,7 @@ class ConversationBrain(FrameProcessor):
                         )
                     break
         self._pending_segments.insert(0, text)
+        language_follow.rewound(self, text)
         self._transcript_timing.include(getattr(record, "audio_started_at", None) or audio_start)
         self._recorder.add_event("turn_merged_late_final", text=text)
         await self._notify_client({"type": "turn_rewound", "user_text": text})
@@ -5128,7 +5128,7 @@ class ConversationBrain(FrameProcessor):
             return self._pending_workflow_question
         return ""
 
-    def _missing_stt_repeat_prompt(self, question: str | None = None) -> str:
+    def _missing_stt_repeat_prompt(self) -> str:
         """What to say when the caller's speech produced no transcript.
 
         A paused workflow step is re-asked: the generic ``clarify`` phrase
@@ -5137,7 +5137,7 @@ class ConversationBrain(FrameProcessor):
         repeat — nothing is known about what they said.
         """
         language = self._conversation_language
-        question = self._missing_stt_pending_question() if question is None else question
+        question = language_follow.ready_in_call_language(self, self._missing_stt_pending_question())
         if question:
             return canned("wf_retry_prefix", language) + question
         return canned("wf_repeat", language)
@@ -6846,6 +6846,7 @@ class ConversationBrain(FrameProcessor):
         for task in list(self._detached_segment_tasks):
             task.cancel()
         await self._cancel_finalize()
+        language_follow.close(self)
         self._discard_speculation("cleanup")
         self._discard_extraction_ahead()
         for slot in ("_decision_prefetch", "_classify_prefetch"):
@@ -9356,7 +9357,9 @@ class ConversationBrain(FrameProcessor):
             str(result.get("nodeResumePrompt") or result.get("nodePrompt") or "")
             if not result["done"] else ""
         )
-        self._language_follow.verbatim = result.get("responseMode") == RESPONSE_MODE_EXACT
+        language_follow.asked(
+            self, self._pending_workflow_question, exact=bool(result.get("nodePromptExact")),
+        )
         shape = result.get("awaitingAsk")
         self._pending_ask_shape = (
             dict(shape) if isinstance(shape, dict) and not result["done"] else None
@@ -9532,6 +9535,7 @@ class ConversationBrain(FrameProcessor):
             # conversation answerable, filler does not.
             adapted = await self._adapt_scripted_ask(reply)
             if adapted:
+                language_follow.remember(self, reply, adapted)
                 self._recorder.add_event(
                     "workflow_reply_language_adapted",
                     workflow=workflow_name,

@@ -584,6 +584,13 @@ def _localized_node_prompt(node: dict, language: str) -> str | None:
     return _node_text(node, "question", "prompt", "text", fallback_label=False) or None
 
 
+def _exact_prompt(node: dict | None) -> bool:
+    """Whether the step itself must be spoken exactly as authored (the reply
+    of a turn can hold other steps, with other rules)."""
+    mode = _node_config(node or {}).get("responseMode")
+    return str(mode or "").strip().lower() == RESPONSE_MODE_EXACT
+
+
 def _localized_resume_prompt(node: dict, language: str, fallback: str | None) -> str | None:
     """An authored short pending question; initial speech remains unchanged."""
     config = _node_config(node)
@@ -3078,6 +3085,7 @@ class WorkflowEngine:
                     if previous["awaiting"] in (previous.get("pending_identifier_confirmations") or {})
                     else _localized_node_prompt(pending, language) or previous.get("awaiting_prompt"),
                 ),
+                "nodePromptExact": _exact_prompt(pending),
                 "awaitingIdentifier": previous.get("awaiting_identifier"),
                 "awaitingKind": pending.get("kind"), "signal": signal,
                 "awaitingAsk": _awaiting_ask_shape(pending),
@@ -3258,6 +3266,7 @@ class WorkflowEngine:
             "nodeResumePrompt": _localized_resume_prompt(
                 awaiting_node or {}, language, state.get("awaiting_prompt"),
             ),
+            "nodePromptExact": _exact_prompt(awaiting_node),
             # Set while the flow is paused at an ask collecting a numeric
             # identifier: {node, variable, entity, held_digits}. Drives the
             # brain's identifier-collection mode; held digit VALUES stay
