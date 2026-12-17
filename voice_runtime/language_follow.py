@@ -43,6 +43,8 @@ are kept as they were.
 from __future__ import annotations
 
 import asyncio
+import unicodedata
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 
 from shared.orchestration.phrases import canned, entry_question
@@ -200,6 +202,56 @@ def _real_content(brain, text: str, detected: str) -> str | None:
     return brain._match_supported(detected)
 
 
+def _placed(words: list[str], segments: tuple) -> list[tuple[tuple, int]]:
+    """Each segment that stands in ``words`` with where it starts, in the
+    order heard: whole words as they stand in the turn ("plant" is not
+    "planter"), each word once."""
+    end, found = len(words), []
+    for segment in reversed(segments):
+        run = segment[1].split()
+        at = next((
+            start for start in range(end - len(run), -1, -1) if words[start:start + len(run)] == run
+        ), -1) if run else -1
+        if at >= 0:
+            end = at
+            found.append((segment, at))
+    return found[::-1]
+
+
+def _bare(word: str) -> str:
+    """A word without the punctuation around it, for comparing two readings."""
+    start, end = 0, len(word)
+    while start < end and unicodedata.category(word[start])[0] == "P":
+        start += 1
+    while end > start and unicodedata.category(word[end - 1])[0] == "P":
+        end -= 1
+    return word[start:end].casefold()
+
+
+def taken_out(brain, text: str, remainder: str) -> None:
+    """Words were taken out of the turn being collected (a recording notice
+    heard across its segments): each label stays with the words of its own
+    segment that are left, and goes with a segment none of whose words are."""
+    raw = brain._pending_language
+    segments = getattr(raw, "segments", ())
+    if not segments:
+        return
+    words, left = text.split(), remainder.split()
+    stays: dict[int, str] = {}
+    same = SequenceMatcher(None, [_bare(w) for w in words], [_bare(w) for w in left], autojunk=False)
+    for block in same.get_matching_blocks():
+        stays.update((block.a + offset, left[block.b + offset]) for offset in range(block.size))
+    back = []
+    for (label, said, first), start in _placed(words, segments):
+        size = len(said.split())
+        kept = [stays[at] for at in range(start, start + size) if at in stays]
+        if kept:
+            back.append((label, " ".join(kept), first if len(kept) == size else None))
+    value = HeardLanguage(back[-1][0] if back else "")
+    value.segments, value.requested = tuple(back), raw.requested
+    brain._pending_language = value if back or value.requested else None
+
+
 def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str]:
     """``(language, words)`` for each label of the turn in the order heard,
     and the language of the newest one ("" when the turn has none).
@@ -215,27 +267,10 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
         language = to_platform_language(provider, raw) if raw else ""
         return ([(language, text)] if language else []), language or ""
     settled = brain._language_follow.settled
-    words, kept = text.split(), []
-    end = len(words)
-    for label, said, first in reversed(segments):
-        # Whole words, as they stand in the turn: "plant" is not "planter".
-        # When the turn keeps only the end of a segment (what came before
-        # was taken out of it as a recording notice or an answered prefix),
-        # the label counts for the words that are left.
-        run = said.split()
-        for size in range(len(run), min(len(run), 2) - 1, -1):
-            part = run[len(run) - size:]
-            at = next((
-                start for start in range(end - size, -1, -1) if words[start:start + size] == part
-            ), -1) if part else -1
-            if at >= 0:
-                end = at
-                whole = size == len(run)
-                kept.append((
-                    to_platform_language(provider, label),
-                    said if whole else " ".join(part), first if whole else None,
-                ))
-                break
+    kept = [
+        (to_platform_language(provider, label), said, first)
+        for (label, said, first), _ in reversed(_placed(text.split(), segments))
+    ]
     spoken: dict[str, list[str]] = {}
     for language, said, first in reversed(kept):
         if language:
@@ -576,7 +611,12 @@ def _authored(brain, question: str) -> tuple[str, bool]:
     if not isinstance(pending, PendingQuestion) or pending != question:
         return question, False
     prompts = pending.prompts
-    own = prompts.get(_base(brain._conversation_language))
+    language = _base(brain._conversation_language)
+    if language == _base(brain._config.language) and question == prompts.get(""):
+        # The step's own form in the bot's language (a short one, when it
+        # has one) is what the bot's language is asked in.
+        return question, pending.exact
+    own = prompts.get(language)
     # A text authored for this language is the text, in whatever letters.
     return (own, True) if own else (prompts.get("") or question, pending.exact)
 
@@ -651,8 +691,10 @@ def remember(brain, question: str, rewritten: str) -> None:
 def close(brain) -> None:
     """The call is over: no rewrite is started, awaited or spoken after it."""
     state = brain._language_follow
-    state.closed = True
+    state.closed, state.judged = True, None
     brain._pending_language = None
+    for entry in brain._held_multiword:
+        entry.pop("heard", None)
     for task in state.rewrites.values():
         if not task.done():
             task.cancel()

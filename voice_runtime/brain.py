@@ -4904,6 +4904,7 @@ class ConversationBrain(FrameProcessor):
                 "recording_announcement_stripped",
                 original=text[:160], remainder=remainder[:160],
             )
+            language_follow.taken_out(self, text, remainder)
             text = remainder
         # Level samples of the segments in THIS turn travel with it, so a
         # trusted signal raised while handling the turn can seed the caller

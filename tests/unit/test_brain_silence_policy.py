@@ -248,6 +248,22 @@ class TestRecordingAnnouncementInBrain:
         assert handled == []                                # no LLM/workflow turn
         assert brain._recorder.turns == []                  # no transcript entry
 
+    async def test_a_notice_taken_out_takes_its_language_label_with_it(self):
+        # The caller's words under one label, then a notice under another, heard in two finals.
+        brain = make_brain()
+        brain._config.languages = ["hi-IN", "en-IN"]
+        handled = stub_turn_handler(brain)
+        said = "मुझे अपने violet planter के बारे में जानना है"
+        for text, label in ((said, "hi-IN"), ("This call may be", "en-IN"), ("recorded.", "en-IN")):
+            frame = transcript(text)
+            frame.language = label
+            await brain.process_frame(frame, DOWN)
+        await wait(GRACE * 6)
+        assert handled == [said]
+        assert "recording_announcement_stripped" in brain._recorder.event_kinds()
+        assert brain._last_turn_detected_language == "hi-IN"
+        assert brain._conversation_language == "hi-IN"
+
     async def test_announcement_fused_with_speech_keeps_only_the_speech(self):
         brain = make_brain()
         handled = stub_turn_handler(brain)

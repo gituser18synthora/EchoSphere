@@ -469,7 +469,7 @@ def _stated_confidence(value: object) -> bool:
         return False
     try:
         return math.isfinite(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -560,20 +560,22 @@ def parse_decision(
         decision.intent = None
     if decision.signal and signals and decision.signal not in signals:
         decision.signal = None
-    _settle_language_request(decision)
+    _settle_language_request(decision, _stated_confidence(raw.get("confidence")))
     return decision
 
 
-def _settle_language_request(decision: ConversationDecision) -> None:
+def _settle_language_request(decision: ConversationDecision, stated: bool) -> None:
     """What a decision says about the language of the call, made coherent
     with the rest of it once its signal is known.
 
-    A turn the model rejects as an injection attempt changes nothing. "The
+    A turn the model rejects as an injection attempt changes nothing, and
+    neither does a decision whose confidence is not a number the model gave
+    (``stated``). "The
     request for a language is all the turn says" holds only for a decision
     that states nothing else: with an answer of any kind the answer stands
     and the claim falls; without one the claim stands, and such a turn names
     no intent and settles no pending gate."""
-    if decision.scope == SCOPE_INJECTION:
+    if decision.scope == SCOPE_INJECTION or not stated:
         decision.language_request, decision.language_only = "", False
     decision.language_only = bool(
         decision.language_only and decision.language_request and decision.confidence >= 0.6

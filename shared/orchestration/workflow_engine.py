@@ -591,27 +591,40 @@ def _exact_prompt(node: dict | None) -> bool:
     return str(mode or "").strip().lower() == RESPONSE_MODE_EXACT
 
 
-def _prompt_by_language(node: dict | None, given: str | None, language: str) -> dict[str, str]:
-    """The waiting step's question as it is authored for each language it
-    has a text of its own for, and under "" for any other: what this engine
-    would give for that language. A language whose own text the engine does
-    not give (a short form of the bot's language stands in for it, or the
-    key cannot be reached) is not listed. Empty when ``given`` is not the
-    step's own question for ``language`` (a read-back confirmation, or a
-    short form standing in for it)."""
+def _prompt_by_language(
+    node: dict | None, given: str | None, language: str, confirming: bool = False,
+) -> dict[str, str]:
+    """The waiting step's question as it is authored for each language: the
+    short form the step has for that language, else its text for it, and
+    under "" the form for a language it has nothing for. Empty when
+    ``given`` is not the step's own question for ``language``.
+
+    While a value read back is being confirmed (``confirming``) the step's
+    texts for asking it are not the question: only a short form authored for
+    ``language`` that is what is being asked is listed."""
     if not node:
         return {}
     config = _node_config(node)
+    short, full = (
+        value if isinstance(value, dict) else {}
+        for value in (config.get("resumePromptByLanguage"), config.get("textByLanguage"))
+    )
+    locale = (language or "en").split("-")[0].lower()
+    if confirming:
+        own = short.get(locale)
+        return {locale: given} if isinstance(own, str) and own.strip() and own.strip() == given else {}
+    if _localized_resume_prompt(node, language, _localized_node_prompt(node, language)) != given:
+        return {}
     prompts = {"": _localized_resume_prompt(node, "zxx", _localized_node_prompt(node, "zxx")) or ""}
-    for key in ("textByLanguage", "resumePromptByLanguage"):
-        for locale, own in (config.get(key) if isinstance(config.get(key), dict) else {}).items():
-            if not isinstance(locale, str) or not isinstance(own, str):
-                continue
-            text = _localized_resume_prompt(node, locale, _localized_node_prompt(node, locale))
-            if own.strip() and text == own.strip():
-                prompts[locale] = text
-    own = prompts.get((language or "en").split("-")[0].lower()) or prompts[""]
-    return {locale: text for locale, text in prompts.items() if text} if own == given else {}
+    for key in (*short, *full):
+        # A key the engine reaches is a bare lower-case language.
+        own = next((
+            text.strip() for text in (short.get(key), full.get(key))
+            if isinstance(text, str) and text.strip()
+        ), "")
+        if isinstance(key, str) and key.isalpha() and key.islower() and own:
+            prompts[key] = own
+    return {key: text for key, text in prompts.items() if text}
 
 
 def _localized_resume_prompt(node: dict, language: str, fallback: str | None) -> str | None:
@@ -3126,7 +3139,7 @@ class WorkflowEngine:
                 "nodePrompt": prompt,
                 "nodeResumePrompt": resume,
                 "nodePromptExact": _exact_prompt(pending),
-                "nodePromptByLanguage": _prompt_by_language(None if confirming else pending, resume, language),
+                "nodePromptByLanguage": _prompt_by_language(pending, resume, language, confirming),
                 "awaitingIdentifier": previous.get("awaiting_identifier"),
                 "awaitingKind": "ask" if confirming else pending.get("kind"), "signal": signal,
                 "awaitingAsk": ({"kind": "yes_no", "options": ["yes", "no"]}
@@ -3312,8 +3325,8 @@ class WorkflowEngine:
             )),
             "nodePromptExact": _exact_prompt(awaiting_node),
             "nodePromptByLanguage": _prompt_by_language(
-                None if state.get("awaiting") in (state.get("pending_identifier_confirmations") or {})
-                else awaiting_node, resume, language,
+                awaiting_node, resume, language,
+                state.get("awaiting") in (state.get("pending_identifier_confirmations") or {}),
             ),
             # Set while the flow is paused at an ask collecting a numeric
             # identifier: {node, variable, entity, held_digits}. Drives the
