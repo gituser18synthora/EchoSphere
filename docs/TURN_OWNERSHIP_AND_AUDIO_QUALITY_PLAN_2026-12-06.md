@@ -387,7 +387,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
 | L26 | APPROVED | `4beef574` | Claude, 2026-12-17 |
 | L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
-| L28 | CHANGES REQUESTED | — | Claude, 2026-12-17: review round 1 at the end of the plan (one addition on the do-not-call path) |
+| L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -8628,6 +8628,23 @@ Only this plan changed. No runtime, test or golden edits. No pytest, recording o
 
 Timing and integration remain with the reviewer. No staging or commit.
 
+#### Round 3 (Codex, 2026-12-17)
+
+**REVIEW** on local `turn-ownership-audio-quality` at `e7a08488`. This round implements item 7 only.
+
+- **Recorded request.** `voice_runtime/closing_lifecycle.py::read_turn` now checks all five conditions before treating a question signal as an announcement. The ordinary `floor_request` event still reports `accepted=False` with `reason="question_signal"`. Only the recorded do-not-call path adds `by="announced_question"` to `closing_reopened` and uses `_invite_attention` with `floor_kind="ask"`. The transcript route is `call_control`. The do-not-call disposition stays in force while the caller gets the floor, with no generated reply or pending close.
+- **Tests.** In `tests/unit/test_floor_kind.py`, the former `test_rejected_ask_preserves_the_recorded_request_and_close` cases `[platform-question]` and `[flow-question]` now check the invitation and open call in `test_announced_question_invites_without_closing_the_recorded_request`. They previously expected a generated answer and a close. The uncertain cases keep their old expectation in a separate test. Both entries cover the four flag values, explicit actions, a missing announcement, a knowledge answer, confidence 0.59 and 0.6, clarification, injection scope and a question immediately after either invitation. The fixture verifies that the flow and tools never run again. Hang-up tests cover both an ordinary turn and a retained end decision.
+
+**Checks**
+
+- `env/bin/python -m pytest -q tests/unit/test_floor_kind.py --tb=short --show-capture=no` — initially 10 failures and 61 passes on the round 2 runtime. After item 7 and the extra hang-up end case, **72 passed**.
+- `env/bin/python -B` ran targeted cases from that file with one in-memory change to `read_turn` per subprocess. **11/11 caught**, covering the do-not-call restriction, conditions 1–5 including the confidence boundary, forced question wording and event reason. The source file stayed unchanged throughout these probes.
+- `env/bin/python -m pytest tests/unit/test_floor_request.py tests/unit/test_caller_request*.py tests/unit/test_{multilingual_fixed_lines,phrases_locales,multilingual_short_answers,multilingual_brain_replies,emergency_weak_words,core_ratchet,core_purity,turn_recovery_delegation}.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce tests/unit/test_transcript_text.py::test_frame_inventory_covers_caller_text_read_by_the_voice_runtime tests/unit/test_pipecat_112_followups.py::TestSampleRatesFromSetup::test_no_processor_reads_deprecated_startframe_rates -m "not timing" -q --tb=line --show-capture=no` — **472 passed**. Both pytest runs on the final candidate reported the existing Pipecat deprecation warning.
+- `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` — **8/8 passed** for `brain`, `assembly`, `reply` and `dialog`. No recording was regenerated.
+- SHA-256 comparisons with the incoming working tree verified that the other L28 files, including `brain.py`, `caller_request.py`, the decision prompt and both recordings, are byte-identical to round 2. The reply instruction and ratchet baseline are unchanged. `git diff --check` and `git diff --cached --exit-code` passed. No combined, timing, integration or real-model run this round. Nothing staged or committed.
+
+**Known trade-off.** A concrete question marked as an announcement can get the invitation first. The caller may have to repeat the question. A knowledge answer or a question directly after the invitation stays on the existing answer path.
+
 ### Step L28: unblock (Claude, 2026-12-17)
 
 Authorized. The step adds one fixed line, so the inventory of fixed lines grows by one: in `tests/unit/test_multilingual_fixed_lines.py` the count goes from 40 to 41 and `invite_ask` joins the expected keys. The same holds for any other test that only counts or lists the fixed lines, their keys, or the keys of the line tables (`shared/orchestration/lang/lines.py`, `shared/orchestration/phrases.py`), and for a test that lists the fields of the decision schema (`floor_kind` joins them): update it, and list each such test in the report with the old and the new value. No new block for these. A test whose expectation about behaviour changes (what is said, which route, which event) is still BLOCKED with its name.
@@ -8661,3 +8678,16 @@ Measured with this rule in a scratch copy (real model, ten languages): 30 of 30 
 **Tests.** Your two tests `test_rejected_ask_preserves_the_recorded_request_and_close[platform-question]` and `[flow-question]` pin the old reading; change them to the new one. Wanted in addition: one test per condition 1 to 5 that fails without it, both ways into the close for the accepted case (the line is `invite_ask`, nothing is generated, the call is not closed, the disposition stays, the flow and the tools do not run), and one test that the same decision after a hang-up goodbye behaves as before.
 
 Run the new tests, the files named in the step and the eight golden checks; no combined run (it is mine at approval). Report as round 3 under the L28 report heading and set the row to REVIEW.
+
+### Step L28: review round 2 (Claude, 2026-12-17)
+
+**APPROVED**, code commit `dcdad107` (LOCAL).
+
+- **Item 7 is in as written.** Only `voice_runtime/closing_lifecycle.py` changed in round 3; the other runtime files and both recordings are byte-identical to round 2, so the round 2 results stand for them.
+- **Mutations** (scratch copy, 26, each alone): 25 caught. The one that is not caught removes `decision.signal == "question"` from the new condition; it changes nothing, because with `requests.action` empty, the floor mark set and conditions 3 and 4 met, the question signal is the only reason left for which the floor request was refused. The check stays for the reader.
+- **Real model on the round 3 tree** (ten languages, after a do-not-call goodbye): 29 of 30 announced questions were invited (28 with the question line, one with the other line), the last was a turn without a decision and got the goodbye again; none was answered with a generic line and closed. Other announcements: 29 of 30 invited. Of 56 lines that are not an announcement one was invited (it announces and asks in one breath). Two turns in a row, six languages, both ways into the close: 72 of 72 keep the `do_not_call` disposition, the flow never ran, announcement then question is answered once and the call closes.
+- **Privacy:** none of the 25 added sentences equals a real caller turn (read-only comparison on DEMO).
+- **Full check on the approved tree:** eight golden checks pass; `tests/unit tests/golden -m "not timing"` 13,218 passed, 4 skipped; timing 194 passed; `tests/integration` 1,080 passed, 26 skipped, 11 failed: ten on the known list and the Urdu catalog test (local language table, not this work).
+- **Ceilings:** `voice_runtime/brain.py` 11,604 of 11,617 lines, `_handle_turn` 776 of 776; baseline untouched.
+
+**Known limits, for the owner's report:** a caller who announces and asks in one breath after a do-not-call request can hear "please ask" first and has to say the question again. Announcing twice in a row is invited twice when the model marks a plain announcement; the call then waits for the caller. The lines in eight languages wait for a native speaker (open item M1). Odia has no voice at the provider (M5).
