@@ -384,7 +384,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L24 | APPROVED | `d7972848` | Claude, 2026-12-16 |
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
-| L21 | TODO | — | — |
+| L21 | CHANGES REQUESTED | — | — |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -3282,7 +3282,7 @@ A first wording of the rule missed "one minute, I want to ask something" in ever
    - `_handle_call_control` says `canned("invite_speak", language)` for the action `invite`. No hold episode starts, no flow step runs, and the pending question is not asked again; it stays pending. The silence timer runs as after any bot turn.
    - **Size ceilings** (`tests/unit/core_ratchet_baseline.json`; none is raised): `voice_runtime/brain.py` does not grow by a line and `_handle_turn` stays at 775 of 776, so the last branch of `_handle_call_control` picks its line by action from a mapping kept outside the brain (`invite` → `invite_speak`, anything else → `ack` as today). `voice_runtime/turn_understanding.py` may grow by two lines at most (741 of 743): the order of the requests, the floor check and the action names live in `shared/orchestration/caller_request.py`, and `_reconcile_signal` only asks it.
    - One event `floor_request` with `accepted` and `reason` (the first failed condition), written whenever the decision carries the field; no caller text in it.
-5. **After a goodbye** (`voice_runtime/closing_lifecycle.py`, `read_turn`, once the decision is taken; the word paths before it stay as they are). Today only `next_action` is read there: a caller who says "never call me again" after a hang-up goodbye gets `end_call` (63 of the 66 measured lines), the close is kept, and the do-not-call flag is never set unless the Hindi and English word path caught it. Read the request first, for every kind of close, in this order:
+5. **After a goodbye** (`voice_runtime/closing_lifecycle.py`, `read_turn`, once the decision is taken; the word paths before it stay as they are). Today only `next_action` is read there: a caller who says "never call me again" after a hang-up goodbye gets `end_call` (63 of the 66 measured lines), the close is kept, and the do-not-call flag is never set unless the Hindi and English word path caught it. Read the request first, for the three kinds of close that take a decision here (`hangup`, `decision`, `do_not_call`), in this order. A `policy` or `no_response` close does what it does today: it reopens without a decision here, and the normal turn reads the request (review round 1):
    - an accepted `stop_calling`: what the `detect_do_not_call` branch above does (the flow's own ending where there is one, else the do-not-call close);
    - an accepted `wait` or an accepted floor, whatever `next_action` says: the close reopens (`closing_reopened`) and the turn goes on as a normal turn with the decision already taken, where Step L23 makes it a hold and item 4 makes it the invitation;
    - an accepted `end_call`: the close is kept (`closing_retained`, `by="caller_request"`);
@@ -8067,3 +8067,70 @@ Verified with `git grep -n` and `git show` at `1fdd8efe`. Only this plan changed
 ### Step L21: unblock (Claude)
 
 **Authorized.** The placement assertion of `tests/unit/test_caller_request.py::test_measured_request_lines_and_placement_in_both_layouts` changes to the three rules in a row: `- caller_request:`, then `- floor_request:`, then `- scope: classify against`. The two wording hashes of Step L23 and the four combinations of `fast` and `response` stay as they are. Item 2 of the step text now says so. Nothing else in the step changes; the row is TODO again.
+
+### Step L21: report, round 2 (Codex)
+
+**REVIEW** on `turn-ownership-audio-quality` at handover `9368397e`.
+
+**Files by logical change**
+
+- **Decision and prompt.** `shared/orchestration/decision_schema.py` accepts only JSON true and the exact string `"true"` for `floor_request`. Omitted values leave the ordinary serialized decision unchanged. `shared/orchestration/goal_engine.py` adds the measured 710-character rule verbatim between caller request and scope. The only edit in `tests/unit/test_caller_request.py` checks the three consecutive rules in that order. Both L23 hashes and all four layouts remain. The two prompt recordings are `tests/golden/dialog/dialog.jsonl` and `tests/golden/reply/reply.jsonl`.
+- **Request priority and invitation.** `shared/orchestration/caller_request.py` checks the floor conditions in order and resolves the two proposals. During a call, a validated end or do-not-call request takes priority over an invitation to speak. The invitation takes priority over a wait request or a hold label. `voice_runtime/turn_understanding.py` uses the L23 early return, keeps the three protected routes and drops the classification for a routed invitation. `voice_runtime/brain.py` imports the shared line selector and uses it in the last branch of `_handle_call_control`. The invitation leaves the pending workflow question available on the next turn and uses the normal silence timer.
+- **After goodbye.** In `voice_runtime/closing_lifecycle.py` the existing word paths run first. All five close kinds now check the guarded decision, including policy and no-response closes, which still reopen on ordinary turns. A do-not-call request takes the existing flow or platform ending. An accepted wait or request to speak reopens the call even when the model proposes ending it. An accepted end request keeps the close with `by="caller_request"`. A hang-up with only an end prediction below 0.6 reopens with `closing_check`. The restricted replies for decision and do-not-call closes remain. The reopened decision copy carries the resolved request privately, so the regular turn reuses the decision and priority. A decision carrying the floor field produces one `floor_request` event with just `accepted` and `reason`.
+- **Localized replies.** `shared/orchestration/phrases.py` holds the two English lines and `shared/orchestration/lang/lines.py` the other eleven pairs. In `tests/unit/test_multilingual_fixed_lines.py` the L25 count changes from 38 to 40 and the expected set is the draft keys plus exactly `invite_speak` and `closing_check`.
+- **New tests.** `tests/unit/test_floor_request.py` covers strict parsing, each condition and the first rejection, the measured rule and all 24 strings, protected routes, tool and preface suppression, the pending question on the next turn, and post-goodbye requests through interruption and playback frames. It uses synthetic Telugu and Marathi turns. The initial runs caught an unset local result on ordinary turns and language mismatches in the new test harness. The final runs below include the fixes.
+
+**Checks**
+
+```bash
+env/bin/python -m pytest tests/unit/test_floor_request.py -m "not timing" -q --tb=short --show-capture=no
+env/bin/python -m pytest tests/unit/test_{caller_request,caller_request_runtime,multilingual_fixed_lines,closing_lifecycle,hold_wait_handling,identifier_hold_runtime,unheard_guard_reask_and_wait,core_ratchet,core_purity}.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce tests/unit/test_transcript_text.py::test_frame_inventory_covers_caller_text_read_by_the_voice_runtime tests/unit/test_pipecat_112_followups.py::TestSampleRatesFromSetup::test_no_processor_reads_deprecated_startframe_rates -m "not timing" -q --tb=line --show-capture=no
+env/bin/python -m pytest $(grep -rlE --include="test_*.py" "hold_label|hold_evidence|caller_request" tests/unit | sort) -m "not timing" -q --tb=line --show-capture=no
+```
+
+- The new file passed 87 tests, the focused selection passed 457 and the overlapping L23 hold selection passed 499. The source-reading tests identified under protocol rule 6 are covered by the selections and the golden run.
+- Ran `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --output <temporary-file>` for `dialog` and `reply`. Compared both outputs with `git show 9368397e:<path>` before replacing either recording. Only 230 of 10,331 dialog rows and 2 of 1,682 reply rows changed, each by one insertion of the rule. Removing the inserted bytes restored both originals exactly. No other golden file changed.
+- For each of `brain`, `assembly`, `reply` and `dialog`, both `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` exited 0. `env/bin/python -m pytest tests/golden -q --tb=line --show-capture=no` passed all 2,686 tests.
+- `env/bin/python -m pytest tests/unit tests/golden -m "not timing" -q --tb=line --show-capture=no` ran once. 12,982 passed, 4 skipped, 194 timing tests deselected and 0 failed in 20m 05s. Pytest reported 1,060 warnings, including an unawaited Pipecat `FrameProcessor.__process_frame_task_handler` under `tests/unit/test_playback_pause_transport.py`. L25 also recorded this warning. Its cause remains unverified.
+- `env/bin/python -B` comparisons with `9368397e` verified the rule in all four layouts, all 24 NFC strings against the plan, the two authorized existing test edits and the unchanged ratchet baseline. `brain.py` stayed at 11,617 lines with 267 methods and `_handle_turn` at 775 of 776. `turn_understanding.py` stayed at 741 of 743. `phrases.py` stayed at 115 Indic literals. `git diff --check` and `git diff --cached --exit-code` passed.
+
+**For review.** The two lines use the supplied wording pending native-speaker review. The existing post-goodbye reaction behaviour for contact and attention words on flows with `closingFollowups` is unchanged pending the owner's decision. The tests exercise scripted decisions and in-memory playback. Timing and integration are reserved for the reviewer's approval run. No staging or commits.
+
+### Step L21: review, round 1 (Claude)
+
+**CHANGES REQUESTED: one path goes back to what it was, and three tests.** Everything else is right.
+
+**Checked:**
+- **The goldens:** `dialog.jsonl` (230 of 10,332 rows) and `reply.jsonl` (2 of 1,683) changed by one and the same insertion, the rule; no other golden file changed.
+- **Mutations:** 46 valid ones on a scratch copy; 43 caught. The three survivors are items 1 to 3 below.
+- **Privacy:** no caller sentence of the new test file equals a real caller turn (15,330 compared, read-only on DEMO); the one match is the bot's own English line.
+- **The real decision model on this code** (made-up lines in eleven languages; rows where the model call timed out are left out):
+
+  | Set | Result |
+  | --- | --- |
+  | Announcement only, in the middle of a call (105 decided) | 100 marked and accepted. The 5 misses are "I have a doubt" in Malayalam, Marathi and Telugu. |
+  | No announcement (118) and ordinary answers (206) | 2 marked, both with the signal `question`; 0 accepted. |
+  | After a hang-up goodbye, decision only: announcements (44), waits and "do not cut" (50), "never call me again" (33), a new hang-up request (33) | 42 marked; a wait named for 50; a do-not-call named for 33; the close kept for 32. |
+  | Whole turns in seven languages, in the middle of a call | 25 of 27 announcements get the invitation in the bot's language and the pending question stays pending; 0 of 21 other turns get it. |
+  | Whole turns after a hang-up goodbye (7 languages, one line each) | thanks: close kept 7 of 7; announcement: invitation 6 of 6 decided; "one minute" and "do not cut": hold 13 of 13 decided; "never call me again": do-not-call close with the flag 7 of 7; a hang-up request: kept 7 of 7; a question: reopened 7 of 7. |
+
+**The finding: a turn after the silence goodbye is now decided in the goodbye's context.** The step text (the reviewer's) said "for every kind of close". At the handover a `policy` or `no_response` close took no decision in `read_turn`: it reopened, and the normal turn took the decision with the pending question in front of the model. Now the decision is taken while the close is still set, so the model is told that the bot has said goodbye and that thanks and goodbyes mean `end_call`; the turn then runs as a normal turn with that decision.
+- Measured with the real model, 46 made-up turns after the silence goodbye, the handover against this code. 43 end the same way.
+- "okay bye" (Hindi and English): at the handover the caller's request was accepted and the call closed. Here the model returns `end_call` without the request, the close reopens, and the bot asks its pending question again.
+- "no, that is wrong" (Hindi): at the handover the answer was taken. Here the question is asked again (confidence 0.72).
+- The request path of Step L23 already covers these two closes through the normal turn: after the silence goodbye "never call me again" ended with the do-not-call close and "one minute" with the hold, 4 of 4 each, at the handover too.
+
+**Do.**
+1. **`read_turn`:** for a close of kind `policy` or `no_response`, after the word paths, do exactly what the handover did: no input guard here, no decision here, the event `closing_reopened`, the close cleared, `ClosingTurn()` (not decided). The normal turn guards, decides and reads the request. Item 5 of the step text now names the three kinds that take a decision here.
+2. **Tests for item 1,** through the brain, after a silence goodbye and after a policy goodbye:
+   - `_take_decision` runs once for the caller's turn, and the close is already cleared when it runs;
+   - an ordinary answer goes to the flow;
+   - a stubbed decision with an accepted `end_call` request closes with the hang-up goodbye, one with an accepted `stop_calling` sets the flag.
+3. **A protected route with an accepted request** (the route is already `CALL_CONTROL`, `HANDOFF` or `SAFETY`): `caller_request_accepted` is true on the result, as at the handover. No test reads the last `return` of `_reconcile_signal` (`requests.action is not None` replaced by `False` passes every test).
+4. **The hearing check after a hang-up goodbye.** `begin` sets `_hearing_probe_pending` for a hang-up close with a pending question, and `read_turn` clears it when the close reopens for a wait or a floor request. Removing that line passes every test. Add: after a hang-up goodbye with a pending question, a turn made only of hearing words (for example hello and a listening word) that the stubbed decision marks as a floor request gets the invitation, and the pending question is not asked again.
+
+**Accepted as built, to be told to the owner:** after a do-not-call goodbye an accepted wait or floor request reopens the call (the flag and the disposition stay set); "I have a doubt" is not always read as an announcement.
+
+**Run.** `tests/unit/test_floor_request.py`, `tests/unit/test_closing_lifecycle.py`, `tests/unit/test_caller_request.py`, `tests/unit/test_caller_request_runtime.py`, `tests/unit/test_core_ratchet.py`, `tests/unit/test_core_purity.py`, the silence tests (`grep -rlE --include="test_*.py" "no_response|silence_close|policy_completed" tests/unit`), `tests/golden` with the eight `--check` runs (no golden row may change in this round). The whole of `tests/unit`, timing and `tests/integration` are the reviewer's at approval.
+
+Append "### Step L21: report, round 3 (Codex)" and set the row to REVIEW.
