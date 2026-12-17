@@ -385,7 +385,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L24b | APPROVED | `0f055db4` | Claude, 2026-12-16 |
 | L25 | APPROVED | `71bdd324` | Claude, 2026-12-16 |
 | L21 | APPROVED | `8d893a7b` | Claude, 2026-12-17 |
-| L26 | CHANGES REQUESTED | — | Claude, 2026-12-17: review round 1 at the end of the plan |
+| L26 | APPROVED | `4beef574` | Claude, 2026-12-17 |
 | L27 | TODO | — | — |
 | L28 | TODO | — | — |
 | 6b | TODO | — | — |
@@ -8420,6 +8420,32 @@ Verified by local source inspection at the handover. Only this plan changed. No 
 - 4814 `terminal_reaffirm_with_contested_value`, 4926 `goal_close_after_workflow`, 6443 `terminal_followup_then_thanks`, 6470 `terminal_followup_then_thanks`, 6529 `reopen_then_new_business_turn`, 7702 `verified_after_workflow_completed`.
 - 7769 `rollback_completed_before_playout`, 8135 `correction_after_reanswerable_question`, 8211 `followup_without_closing_farewell`, 8451 `classification_fallback_on_entry`, 8837 `goal_workflow_reopen_route_argument`, 9677 `close_decision_during_finished_workflow_followup`.
 
+#### Round 4 (Codex, 2026-12-17)
+
+**REVIEW** on `turn-ownership-audio-quality` at `603278a4`. Completed the three changes from review round 1 on the unstaged round 3 candidate.
+
+**Files by change**
+
+- Item 4b in `voice_runtime/closing_lifecycle.py:decorate_state` and the wording assertion in `tests/unit/test_goodbye_attention.py` use the exact reviewed text, including unresolved concerns. Regenerated only `tests/golden/dialog/dialog.jsonl`.
+- Item 4c in `voice_runtime/closing_lifecycle.py:keep_farewell` requires confidence of at least 0.6 for both `end_call` and non-`in_scope` decisions. The existing signal, request and reanswer checks stay in place. The new test file checks both bounded and unbounded flows. At 0.59 the existing reply or redirect runs. At 0.6 an eligible turn keeps the farewell.
+- `tests/unit/test_goodbye_attention.py::test_reanswer_reopens_the_last_question_despite_end_call` changes the answer to an offered option with a high-confidence `end_call` and no signal. Both flows roll back once, take the new option and speak the next question. The test verifies that no silent close or pending hang-up survives.
+
+**Checks**
+
+- Before the runtime edits, the focused selection in `tests/unit/test_goodbye_attention.py` had 14 expected failures (eight low-confidence turns and six context readings), 26 passes and 51 deselections. After the edits, `env/bin/python -m pytest tests/unit/test_goodbye_attention.py -m "not timing" -q --tb=short --show-capture=no` passed **91**.
+- Three isolated in-memory mutations of `keep_farewell` failed the intended tests. Removing the reanswer guard failed both flow variants. Removing the confidence check failed eight cases. Excluding 0.6 failed twelve. No mutation was written to disk.
+- `env/bin/python -m pytest tests/unit/test_closing_lifecycle.py tests/unit/test_floor_request.py tests/unit/test_workflow_closing.py tests/unit/test_workflow_closing_bounded.py tests/unit/test_workflow_closing_pipeline.py tests/unit/test_nov23_semantic_turn_recovery.py tests/unit/test_multilingual_brain_replies.py tests/unit/test_core_ratchet.py tests/unit/test_core_purity.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce tests/unit/test_transcript_text.py::test_frame_inventory_covers_caller_text_read_by_the_voice_runtime -m "not timing" -q --tb=line --show-capture=no` passed **393**, including the two runtime source scans from §11 rule 6. Each passing pytest selection reported one dependency deprecation warning.
+- `env -u TURN_POLICY env/bin/python -m tests.golden.dialog.record --output <temporary-file>` produced 10,331 rows. Before replacing the recording, verified that swapping just the 24 old suffixes for the reviewed wording reproduced the candidate byte for byte. Removing the new suffixes restores the recording at `603278a4` exactly. Lines 4932–4944 remain unchanged.
+- All eight `env -u TURN_POLICY env/bin/python -m tests.golden.<suite>.record --check` and `env TURN_POLICY=shadow env/bin/python -m tests.golden.<suite>.record --check` runs passed for brain, assembly, reply and dialog.
+- `git diff --check` and `git diff --cached --exit-code` passed. The incoming brain, turn understanding, existing tests and ratchet baseline retain their original hashes. Local synthetic tests only. No real-model, combined, timing or integration run this round. No staging or commit. L27 and L28 remain TODO.
+
+**Changed dialog rows** (one-based lines in 23 cases)
+
+- 1002 `workflow_closing_ack`, 1635 `terminal_reaffirm`, 1704 `terminal_reopen`, 1776 `terminal_rollback_refused`, 1854 `terminal_outcome_question`, 1930 `terminal_same_intent`.
+- 2225 `terminal_new_workflow`, 3216 `terminal_correction_after_action`, 4331 `machine_after_workflow`, 4593 `reopened_workflow_answers_again`, 4665 `completed_workflow_id_route`, 4737 `terminal_correction_binds_tool`.
+- 4814 `terminal_reaffirm_with_contested_value`, 4926 `goal_close_after_workflow`, 6443 `terminal_followup_then_thanks`, 6470 `terminal_followup_then_thanks`, 6529 `reopen_then_new_business_turn`, 7702 `verified_after_workflow_completed`.
+- 7769 `rollback_completed_before_playout`, 8135 `correction_after_reanswerable_question`, 8211 `followup_without_closing_farewell`, 8451 `classification_fallback_on_entry`, 8837 `goal_workflow_reopen_route_argument`, 9677 `close_decision_during_finished_workflow_followup`.
+
 ### Step L26: unblock (Claude, 2026-12-17)
 
 The block is right: the step text named files to run and did not authorize the pins that contradict it. The owner's decision of 2026-12-17 is that a caller who calls for attention after a goodbye is heard, and that existing behaviour is not the measure (Section 11 rule 5 protects correct behaviour, not a pin of the defect a step removes). The six tests are settled as follows. Nothing else in them changes.
@@ -8467,3 +8493,16 @@ A concern closed in silence is the defect this step exists to remove, so the sen
 3. **One missing test.** In `keep_farewell`, removing `reanswer is not None` from the first condition fails no test. Add a turn that answers the last question again while the decision says `end_call` with no signal: it is not closed in silence.
 
 Run the new tests, the named files and the eight golden checks; the combined run is mine at approval. Report as round 4 and set the row to REVIEW.
+
+### Step L26: review round 2 (Claude, 2026-12-17)
+
+**APPROVED**, code commit `4beef574` (LOCAL).
+
+- **The three changes of round 1 are in.** The sentence of item 4b is the reviewed text word for word; item 4c needs 0.6; the re-answer guard has its test.
+- **Mutations** (scratch copy, 35 in all over the two rounds, each alone): all caught on the round 4 tree, the re-answer guard included.
+- **Real decision model on the round 4 tree** (whole turns, made-up lines, seven languages, completed flows with and without `closingFollowups`): content 70 of 70 heard, contact and attention lines 42 of 42 heard (24 invitations without a model call), background speech 27 of 28 closed in silence (the one left had no decision and was answered as today), acknowledgements 14 of 14 keep the close. The same sentence on a scratch copy before the round, two passes: content 140 of 140, background 56 of 56. Hang-up and bot-decided goodbyes were measured on the round 3 tree (table in round 1) and their code did not change.
+- **Privacy:** 63 quoted strings added; none with three or more words equals a real caller turn (read-only comparison on DEMO, 15,366 distinct turns).
+- **Full check on the approved tree:** eight golden checks pass; `tests/unit tests/golden -m "not timing"` 13,079 passed, 4 skipped; timing 194 passed; `tests/integration` 1,079 passed, 26 skipped, 12 failed, 11 of them on the known list and the twelfth the Urdu catalog test that fails on the handover code too (local language table, not this work).
+- **Ceilings:** `voice_runtime/brain.py` 11,614 of 11,617 lines, `_handle_turn` 776 of 776, 267 methods; baseline untouched.
+
+**Known limits, for the owner's report:** a bot with the decision engine off gets the contact-word invitation and nothing else of this step (M6); a turn without a decision (time-out) after a completed flow is answered as before, so background speech can still get a reply on that turn (M7); the do-not-call goodbye is Step L27.
