@@ -308,8 +308,8 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
     """The turn in the order it was said, as ``(language, words)`` parts
     ("" for words that stand under no label); the language of the newest
     label ("" when the turn has none); whether every label of the turn is
-    in its place; and, for each part, the words of the last final in it
-    (finals under one label, one after the other, are one part).
+    in its place; and, for each part, the finals it is made of (finals
+    under one label, one after the other, are one part).
 
     A segment counts only with words that are in the turn, each word once
     and in the order heard: a final that was dropped, or held and
@@ -322,7 +322,7 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
     """
     if not segments:
         language = to_platform_language(provider, raw) if raw else ""
-        return ([(language, text)] if language else []), language or "", True, [text]
+        return ([(language, text)] if language else []), language or "", True, [[text]] if language else []
     settled = brain._language_follow.settled
     words = text.split()
     placed = _placed(words, segments)
@@ -332,18 +332,18 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
         language = to_platform_language(provider, label) or ""
         if at > upto:
             parts.append(("", " ".join(words[upto:at])))
-            ends.append(parts[-1][1])
+            ends.append([parts[-1][1]])
         said, upto = first if first and settled and language else said, at + len(said.split())
-        final = said
+        finals = [said]
         if parts and parts[-1][0] == language:
+            finals = ends.pop() + finals
             said = f"{parts.pop()[1]} {said}"     # finals under one label, one after the other
-            ends.pop()
         parts.append((language, said))
-        ends.append(final)
+        ends.append(finals)
         newest = language or newest
     if upto < len(words):
         parts.append(("", " ".join(words[upto:])))
-        ends.append(parts[-1][1])
+        ends.append([parts[-1][1]])
     return parts, newest, len(placed) == len(segments), ends
 
 
@@ -484,13 +484,16 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         """Whether the last words of the turn that say something are under
         the label; words under no label after them, or under a label their
         own script contradicts, must read in it."""
-        for (owner, said), final in zip(reversed(parts), reversed(ends)):
+        for (owner, said), finals in zip(reversed(parts), reversed(ends)):
             if not says(said):
                 continue
             if owner and not misread(said, owner):
                 return owner == language
-            if owner and says(final) and not misread(final, owner):
-                return owner == language        # its last final is its own, the one before was not
+            # Its last final that says something is its own, one before was
+            # not (a number in a final of its own after it changes nothing).
+            tip = next((final for final in reversed(finals) if says(final)), "")
+            if owner and tip and not misread(tip, owner):
+                return owner == language
             if misread(said, language):
                 return False
         return False
@@ -543,14 +546,22 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
                 return False
         return await _follow_one(brain, state, said, language)
 
-    if several:
+    if len(spoken) > 1:
         alone = [
             (index, owner, said) for index, (owner, said) in enumerate(parts)
             if owner and stands(owner, said)
         ]
         if len(alone) == 1:
             index, language, said = alone[0]
-            if _base(language) != _base(brain._conversation_language) and unopposed(index, language):
+            # With a label of a language the bot does not speak in the turn,
+            # only for a language that is already nominated.
+            known = several or (
+                brain._match_supported(language) and _base(state.nominee) == _base(language)
+            )
+            if (
+                known and _base(language) != _base(brain._conversation_language)
+                and unopposed(index, language)
+            ):
                 # One part stands on its own and the turn ends with it (a
                 # name before it is not a second language): it is the turn.
                 brain._last_turn_detected_language = language
@@ -592,9 +603,9 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             owner and _base(owner) != _base(language) and stands(owner, words)
             for owner, words in parts
         )
-        if rival and reads(language) and ends_in(language):
-            # No turn is counted, but the caller ended the turn in it: a
-            # short answer that follows may be read again in it.
+        if rival and detected == language and reads(language) and ends_in(language):
+            # No turn is counted, but the caller ended the turn in it, under
+            # its label: a short answer that follows may be read again in it.
             brain._caller_language_confirmed = True
         return reads(language) and (
             await _follow_one(brain, state, said, language)

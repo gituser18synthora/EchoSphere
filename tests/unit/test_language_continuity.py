@@ -491,6 +491,14 @@ class TestWordsUnderNoLabel:
         )
         assert parts == [("", "मुझे"), ("hi-IN", "गमला"), ("", "violet planter"), ("hi-IN", "चाहिए")]
         assert (newest, complete) == ("hi-IN", True)
+        # Every part has its finals, and no part has none.
+        for label, text in ((raw, "गमला चाहिए"), (None, "गमला चाहिए"), (None, "")):
+            parts, _, _, ends = language_follow._spoken(
+                brain, "sarvam", label, text, label.segments if label else (),
+            )
+            assert len(parts) == len(ends)
+        parts, _, _, ends = language_follow._spoken(brain, "sarvam", raw, "गमला चाहिए", raw.segments)
+        assert (parts, ends) == ([("hi-IN", "गमला चाहिए")], [["गमला", "चाहिए"]])
 
 
 class TestTheTurnAsAWhole:
@@ -648,6 +656,34 @@ class TestTheTurnAsAWhole:
         assert brain._conversation_language == "hi-IN"
         assert events(brain, "language_switch_blocked")[-1]["reason"] == "current_language_in_turn"
 
+    async def test_a_nominated_language_finishes_whatever_label_a_word_that_says_nothing_has(self):
+        # Marathi is not a language of this bot. A second sentence in a language already
+        # nominated moves the call as it does when the small word after it has a label the bot
+        # speaks, or none.
+        for tail in ("जी", "5"):
+            for label in ("mr-IN", "hi-IN"):
+                brain = await settled()
+                await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+                assert brain._conversation_language == "hi-IN"
+                await turn(brain, f"{ENGLISH[1]} {tail}", ("en-IN", ENGLISH[1]), (label, tail))
+                assert brain._conversation_language == "en-IN", (tail, label)
+            # A town under that label before it, a number of the call after it.
+            brain = await settled()
+            await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+            await turn(
+                brain, f"पुणे {ENGLISH[1]} {tail}", ("mr-IN", "पुणे"), ("en-IN", ENGLISH[1]), ("hi-IN", tail),
+            )
+            assert brain._conversation_language == "en-IN", tail
+            # Without the nomination it earns nothing, as with a label the bot speaks.
+            brain = await settled()
+            await turn(brain, f"{ENGLISH[1]} {tail}", ("en-IN", ENGLISH[1]), ("mr-IN", tail))
+            assert brain._conversation_language == "hi-IN" and brain._language_follow.nominee is None
+        # A refusal after it is an answer in another language: the call stays.
+        brain = await settled()
+        await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+        await turn(brain, f"{ENGLISH[1]} नहीं", ("en-IN", ENGLISH[1]), ("mr-IN", "नहीं"))
+        assert brain._conversation_language == "hi-IN"
+
     async def test_a_name_before_an_answer_in_the_call_s_language_earns_nothing(self):
         name = "blue moon bakery"
         for answer in ("नहीं", "हाँ जी", "टावर5", "टावर-5", "टावर 5", "जी धन्यवाद"):
@@ -708,6 +744,13 @@ class TestTheTurnAsAWhole:
         await turn(brain, f"{title} {asked}", ("mr-IN", title), ("hi-IN", asked))
         assert brain._conversation_language == "hi-IN" and brain._caller_language_confirmed
         assert brain._language_follow.settled_turns == 0
+        # Not when a word under a third label came last, even one that says nothing: the last
+        # label is not the call's, and a short answer after it is not read again in it.
+        brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))
+        await turn(
+            brain, f"{title} {asked} okay", ("mr-IN", title), ("hi-IN", asked), ("en-IN", "okay"),
+        )
+        assert brain._conversation_language == "hi-IN" and not brain._caller_language_confirmed
 
     async def test_the_last_final_under_a_label_speaks_for_itself(self):
         # A place in another script under the label of the call, then a word of the call in a
@@ -717,6 +760,15 @@ class TestTheTurnAsAWhole:
         await turn(
             brain, "Om Sai Inn హైదరాబాద్ విశ్వవిద్యాలయానికి कहाँ",
             ("en-IN", "Om Sai Inn"), ("hi-IN", "హైదరాబాద్ విశ్వవిద్యాలయానికి"), ("hi-IN", "कहाँ"),
+        )
+        assert brain._language_follow.nominee is None
+        # A number in a final of its own after that word changes nothing.
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, "Om Sai Inn హైదరాబాద్ విశ్వవిద్యాలయానికి कहाँ 5",
+            ("en-IN", "Om Sai Inn"), ("hi-IN", "హైదరాబాద్ విశ్వవిద్యాలయానికి"), ("hi-IN", "कहाँ"),
+            ("hi-IN", "5"),
         )
         assert brain._language_follow.nominee is None
 
