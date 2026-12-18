@@ -4761,7 +4761,7 @@ class ConversationBrain(FrameProcessor):
                         )
                     break
         self._pending_segments.insert(0, text)
-        language_follow.rewound(self, text)
+        await language_follow.rewound(self, text, heard=self._reply_audio_started)
         self._transcript_timing.include(getattr(record, "audio_started_at", None) or audio_start)
         self._recorder.add_event("turn_merged_late_final", text=text)
         await self._notify_client({"type": "turn_rewound", "user_text": text})
@@ -4793,7 +4793,7 @@ class ConversationBrain(FrameProcessor):
         if turns and turns[-1] is user_record:
             turns.pop()
         self._recorder.add_event("clarify_fragment_merged", fragment=fragment)
-        language_follow.rewound(self, fragment)
+        await language_follow.rewound(self, fragment, heard=True)   # the clarification was spoken
         # Retract the rewound exchange from the client's live transcript too —
         # the merged turn is about to re-display the fragment's words.
         await self._notify_client({

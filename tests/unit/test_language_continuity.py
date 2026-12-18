@@ -122,7 +122,7 @@ class TestWhatCountsAsATurn:
     async def test_a_turn_taken_back_is_counted_once_with_the_words_that_replace_it(self):
         brain = await settled()
         await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
-        language_follow.rewound(brain, ENGLISH[0])
+        await language_follow.rewound(brain, ENGLISH[0], heard=True)
         merged = f"{ENGLISH[0]} {ENGLISH[1]}"
         await turn(brain, merged, ("en-IN", ENGLISH[1]))
         state = brain._language_follow
@@ -136,7 +136,7 @@ class TestWhatCountsAsATurn:
     async def test_a_turn_taken_back_and_mixed_with_the_current_language_moves_nothing(self):
         brain = await settled()
         await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
-        language_follow.rewound(brain, ENGLISH[0])
+        await language_follow.rewound(brain, ENGLISH[0], heard=True)
         await turn(brain, f"{ENGLISH[0]} {HINDI[0]}", ("hi-IN", HINDI[0]))
         assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn"
         assert brain._language_follow.nominee is None
@@ -145,7 +145,7 @@ class TestWhatCountsAsATurn:
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
         assert brain._conversation_language == "en-IN"            # moved by use
-        language_follow.rewound(brain, ENGLISH[0])
+        await language_follow.rewound(brain, ENGLISH[0], heard=True)
         await turn(brain, f"{ENGLISH[0]} {ENGLISH[1]}", ("en-IN", ENGLISH[1]))
         assert brain._conversation_language == "en-IN"
         assert brain._language_follow.settled_turns == 1          # as when collected before dispatch
@@ -154,10 +154,52 @@ class TestWhatCountsAsATurn:
     async def test_taken_back_and_continued_in_the_language_it_left_it_does_not_move_twice(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
-        language_follow.rewound(brain, ENGLISH[0])
+        await language_follow.rewound(brain, ENGLISH[0], heard=True)
         await turn(brain, f"{ENGLISH[0]} {HINDI[0]}", ("hi-IN", HINDI[0]))
         assert brain._conversation_language == "en-IN"
         assert len(events(brain, "language_detected")) == 1
+
+    async def test_a_move_for_a_reply_nobody_heard_is_taken_back_with_the_turn(self):
+        for first, label in ((ENGLISH[0], "en-IN"), (TELUGU[0], "te-IN")):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, first, (label, first))
+            assert brain._conversation_language == label              # moved by use
+            await language_follow.rewound(brain, first, heard=False)
+            assert brain._conversation_language == brain._recorder.language == "hi-IN"
+            assert not brain._caller_language_confirmed
+            assert events(brain, "language_move_taken_back") == [{"language": "hi-IN", "previous": label}]
+            # The utterance went on in the language of the call: it is read as one turn, from there.
+            await turn(brain, f"{first} {HINDI[0]}", ("hi-IN", HINDI[0]))
+            assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn"
+            for answer in ("दो किलो", "लाल रंग", "कल सुबह"):
+                await turn(brain, answer, ("hi-IN", answer))
+                assert brain._conversation_language == "hi-IN", answer
+
+    async def test_the_brain_takes_the_move_back_only_before_the_reply_is_heard(self):
+        for heard_reply, stays in ((False, "hi-IN"), (True, "en-IN")):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+            brain._recorder.turns = []
+            brain._open_turn.text = ENGLISH[0]
+            brain._reply_audio_started = heard_reply
+            await brain._rollback_open_turn()
+            assert brain._conversation_language == stays
+            assert brain._pending_segments == [ENGLISH[0]]
+
+    async def test_taken_back_unheard_and_continued_in_its_language_the_call_moves_again(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+        await language_follow.rewound(brain, ENGLISH[0], heard=False)
+        await turn(brain, f"{ENGLISH[0]} {ENGLISH[1]}", ("en-IN", ENGLISH[1]))
+        state = brain._language_follow
+        assert (brain._conversation_language, state.settled_turns) == ("en-IN", 1)
+        # A request the caller made is not undone by words that follow it.
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        asking = "Please continue this call in Telugu"
+        await turn(brain, asking, ("en-IN", asking))
+        await language_follow.follow_request(brain, decision(language_request="Telugu"))
+        await language_follow.rewound(brain, asking, heard=False)
+        assert brain._conversation_language == "te-IN"
 
     async def test_a_request_that_moved_the_call_stays_settled_when_its_turn_is_taken_back(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
@@ -167,20 +209,20 @@ class TestWhatCountsAsATurn:
         state = brain._language_follow
         said = asking
         for more in (ENGLISH[1], ENGLISH[0]):                      # taken back twice
-            language_follow.rewound(brain, said)
+            await language_follow.rewound(brain, said, heard=True)
             said = f"{said} {more}"
             await turn(brain, said, ("en-IN", more))
             assert (brain._conversation_language, state.settled_turns, state.nominee) == ("te-IN", 2, None)
         assert len(events(brain, "language_detected")) == 1
         # The words of another turn are read as usual, also one that begins like the request.
-        language_follow.rewound(brain, said)
+        await language_follow.rewound(brain, said, heard=True)
         await turn(brain, f"{said}? {ENGLISH[0]}", ("en-IN", f"{said}? {ENGLISH[0]}"))
         assert state.nominee == "en-IN"
 
     async def test_a_request_for_the_language_the_call_is_in_settles_it(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))          # moved by use, not settled
-        language_follow.rewound(brain, TELUGU[0])
+        await language_follow.rewound(brain, TELUGU[0], heard=True)
         await turn(brain, f"{TELUGU[0]} {HINDI[0]}", ("hi-IN", HINDI[0]))
         await language_follow.follow_request(brain, decision(language_request="Telugu"))
         state = brain._language_follow
@@ -193,7 +235,7 @@ class TestWhatCountsAsATurn:
         short = "hmm orchid bloom ok"                    # two content words: a nomination only
         await turn(brain, short, ("en-IN", short))
         assert brain._language_candidate_count == 1
-        language_follow.rewound(brain, short)
+        await language_follow.rewound(brain, short, heard=True)
         assert brain._language_candidate_count == 0
         await turn(brain, f"{short} hmm")                # counted once, with the words that replace it
         assert brain._conversation_language == "hi-IN" and brain._language_candidate_count == 1
@@ -201,13 +243,13 @@ class TestWhatCountsAsATurn:
         fresh = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(fresh, HINDI[0], ("hi-IN", HINDI[0]))
         assert fresh._caller_language_confirmed
-        language_follow.rewound(fresh, HINDI[0])
+        await language_follow.rewound(fresh, HINDI[0], heard=True)
         assert not fresh._caller_language_confirmed
 
     async def test_words_that_replace_nothing_get_no_label_from_a_turn_taken_back(self):
         brain = await settled()
         await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
-        language_follow.rewound(brain, ENGLISH[0])
+        await language_follow.rewound(brain, ENGLISH[0], heard=True)
         brain._pending_language = None                   # the words put back were dropped
         await turn(brain, f"{ENGLISH[0]} again")         # another turn, without a label
         state = brain._language_follow
@@ -217,7 +259,7 @@ class TestWhatCountsAsATurn:
     async def test_another_turn_is_not_the_one_taken_back(self):
         brain = await settled()
         await brain._maybe_switch_language(ENGLISH[0], "en-IN")
-        language_follow.rewound(brain, "some other words")
+        await language_follow.rewound(brain, "some other words", heard=True)
         await brain._maybe_switch_language(ENGLISH[1], "en-IN")
         assert brain._conversation_language == "en-IN"
 
@@ -370,7 +412,7 @@ class TestWordsUnderNoLabel:
     async def test_a_turn_taken_back_without_a_label_is_not_outvoted_by_what_follows_it(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, HINDI[0])
-        language_follow.rewound(brain, HINDI[0])
+        await language_follow.rewound(brain, HINDI[0], heard=True)
         await turn(brain, f"{HINDI[0]} {self.NAME}", ("en-IN", self.NAME))
         assert brain._conversation_language == "hi-IN"
 
@@ -379,7 +421,7 @@ class TestWordsUnderNoLabel:
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, HINDI[0], ("hi-IN", f"{HINDI[0]}।"))
         assert brain._language_follow.settled_turns == 1
-        language_follow.rewound(brain, HINDI[0])
+        await language_follow.rewound(brain, HINDI[0], heard=True)
         assert brain._language_follow.settled_turns == 0
         await turn(brain, f"{HINDI[0]} अभी तक")
         assert brain._caller_language_confirmed and brain._language_follow.settled_turns == 1
@@ -486,6 +528,59 @@ class TestTheTurnAsAWhole:
         await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
         await turn(brain, f"{asked} {name}", ("hi-IN", asked), ("en-IN", name))
         assert brain._language_follow.nominee is None
+
+    async def test_a_name_before_a_question_ends_the_nomination_of_a_third_language(self):
+        name = "violet garden planter shops"                  # outweighs the question: Hindi is not confirmed
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(brain, f"{name} {self.ASKED}", ("en-IN", name), ("hi-IN", self.ASKED))
+        blocked = events(brain, "language_switch_blocked")[-1]
+        assert (blocked["reason"], blocked["detected"]) == ("current_language_in_turn", "en-IN")
+        assert brain._language_follow.nominee is None
+        await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
+        assert brain._conversation_language == "hi-IN"         # one turn again, not the second of two
+        # A turn that says nothing leaves the nomination its one gap.
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(brain, "हाँ", ("hi-IN", "हाँ"))
+        await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_turn_neither_language_reads_ends_what_a_weak_one_began(self):
+        weak, place = ("hmm orchid bloom ok", "hmm violet garden ok"), "Wellington Boulevard"
+        for finals in (
+            (("hi-IN", self.ASKED), ("en-IN", place)),
+            (("en-IN", place), ("hi-IN", self.ASKED)),
+            (("", self.ASKED), ("en-IN", place)),              # the question came without a label
+        ):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, weak[0], ("en-IN", weak[0]))
+            assert brain._language_candidate_count == 1
+            said = " ".join(words for _, words in finals)
+            await turn(brain, said, *(final for final in finals if final[0]))
+            assert brain._language_candidate_count == 0, finals
+            await turn(brain, weak[1], ("en-IN", weak[1]))
+            assert brain._conversation_language == "hi-IN", finals
+        # Two such turns one after the other still move a call that has not settled.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        for said in weak:
+            await turn(brain, said, ("en-IN", said))
+        assert brain._conversation_language == "en-IN"
+
+    async def test_a_language_the_bot_does_not_speak_is_noticed_after_a_word_of_the_call(self):
+        asked = ("मला उद्या सकाळी पुण्याला जायचे आहे", "माझे सामान अजून आले नाही")
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        said = []
+        brain._speak_unsupported_language_notice = lambda language: _collect(said, language)
+        for word, words in zip(("Depot", "Counter"), asked):
+            await turn(brain, f"{word} {words}", ("en-IN", word), ("mr-IN", words))
+        assert said == ["mr-IN"] and brain._conversation_language == "en-IN"
+        # Not when the turn ends in the language of the call.
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        brain._speak_unsupported_language_notice = lambda language: _collect(said, language)
+        for words in asked:
+            await turn(brain, f"{words} {ENGLISH[0]}", ("mr-IN", words), ("en-IN", ENGLISH[0]))
+        assert said == ["mr-IN"]
 
     async def test_a_label_the_turn_contradicts_does_not_hide_one_it_supports(self):
         # A name under one label, then a sentence in a third language, its end labelled.

@@ -27,7 +27,9 @@ settled.
 
 A turn is counted once: one that is dispatched and taken back counts with
 the words that replace it, a label counts only with words that are in the
-turn, and hesitation sounds settle nothing.
+turn, and hesitation sounds settle nothing. A move made for a reply the
+caller never heard is taken back with the turn: the whole utterance is read
+from where the call was.
 
 A label speaks for its own words, and the turn as a whole can still say no.
 A label moves the call, or nominates its language, only if its words carry
@@ -344,7 +346,7 @@ async def follow(brain, text: str, raw) -> None:
     requested = getattr(raw, "requested", "")
     before = (
         state.counters(), brain._language_candidate, brain._language_candidate_count,
-        brain._caller_language_confirmed,
+        brain._caller_language_confirmed, brain._conversation_language,
     )
     state.moved_in_turn, state.request_alone = "", False
     if requested and f"{text or ''} ".startswith(f"{requested} "):
@@ -357,16 +359,19 @@ async def follow(brain, text: str, raw) -> None:
         state.judged = (text, _as_stood(text, segments), before)
 
 
-def rewound(brain, text: str) -> None:
+async def rewound(brain, text: str, *, heard: bool) -> None:
     """The turn ``text`` was dispatched and is taken back, to run again with
     the words that followed it: what it said about language is counted once,
     with the turn that replaces it.
 
-    A call the turn moved stays where it is (the caller has been answered
-    there, or is about to be): only the turn's own count is given back. A
-    turn whose request settled the call has settled the language of the
-    utterance it is part of. What is given back travels with the words put
-    back (the label of the turn being collected), and is dropped with them."""
+    A call the turn moved by use goes back to where it was when the caller
+    never heard a reply to the turn (``heard`` is False): the first words of
+    an utterance do not decide for all of it. When a reply was heard the
+    call stays where the caller was answered, and only the turn's own count
+    is given back. A turn whose request settled the call has settled the
+    language of the utterance it is part of. What is given back travels with
+    the words put back (the label of the turn being collected), and is
+    dropped with them."""
     state = brain._language_follow
     judged, state.judged = state.judged, None
     if judged is None or judged[0] != text:
@@ -377,13 +382,19 @@ def rewound(brain, text: str) -> None:
     if state.moved_in_turn == "request":
         back.requested = text
     else:
-        if state.moved_in_turn:
+        if state.moved_in_turn and heard:
             state.settled_turns = max(0, state.settled_turns - 1)
         else:
-            counters, candidate, count, confirmed = judged[2]
+            counters, candidate, count, confirmed, language = judged[2]
             state.restore(counters)
             brain._language_candidate, brain._language_candidate_count = candidate, count
             brain._caller_language_confirmed = confirmed
+            if language != brain._conversation_language:
+                brain._recorder.add_event(
+                    "language_move_taken_back", language=language,
+                    previous=brain._conversation_language,
+                )
+                await _speak_in(brain, language)
         back.segments = (*judged[1], *back.segments)
     brain._pending_language = back
 
@@ -480,19 +491,27 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         # Real content under a label, in a turn that ends in the language of
         # the call, or that reads as another language (or as two): it moves
         # nothing and nominates nothing.
-        brain._reset_language_candidate()
         brain._recorder.add_event(
-            "language_switch_blocked", detected=strong[-1], current=brain._conversation_language,
-            reason="current_language_in_turn" if ends_here and viable else "rest_of_turn",
+            "language_switch_blocked", detected=(viable or strong)[-1],
+            languages=sorted(viable or strong), current=brain._conversation_language,
+            reason=(
+                "rest_of_turn" if not viable
+                else "current_language_in_turn" if len(viable) == 1 else "mixed_turn"
+            ),
         )
-    if here or (current is not None and detected == current):
-        if not await confirmed(current):
-            state.pass_turn()
+        if here and _base(state.nominee) not in {_base(language) for language in strong}:
+            # The language of the call and real content under another label:
+            # not a turn in a third language that was nominated before.
+            state.drop_nominee()
+    if (here or (current is not None and detected == current)) and await confirmed(current):
         return
-    if strong:
+    if strong or detected == current or not reads(detected):
+        # Nothing in this turn was weak evidence of a language either.
+        brain._reset_language_candidate()
         return state.pass_turn()
-    # No label carries real content: the newest one is read.
-    if not (reads(detected) and await _follow_one(brain, state, with_rest(detected), detected)):
+    # No label of a language the bot speaks carries the turn: the newest one
+    # is read (weak evidence, or a language the bot does not speak).
+    if not await _follow_one(brain, state, with_rest(detected), detected):
         state.pass_turn()
 
 
@@ -646,10 +665,15 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
     brain._recorder.add_event(
         "language_detected", language=target, previous=brain._conversation_language, **reason,
     )
-    brain._conversation_language = target
     brain._caller_language_confirmed = True
     brain._language_follow.moved(turns)
     brain._language_follow.moved_in_turn = by
+    await _speak_in(brain, target)
+
+
+async def _speak_in(brain, target: str) -> None:
+    """The voice, the policy, the session and the client follow the call."""
+    brain._conversation_language = target
     brain._voice_context = voice_context_values(active_voice_identity(brain._config.tts, target))
     if brain._policy is not None:
         # Domain-policy canned phrases and spoken-number verbalization must
