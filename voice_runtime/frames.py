@@ -80,9 +80,13 @@ class SwitchVoiceLanguageFrame(DataFrame):
     Emitted by the brain when the detected transcript language changes. The
     switch applies from the next bot reply; provider connections are reused
     where the mapping allows it.
+
+    The language of the call is state, not speech: an interruption that
+    clears what was queued to be spoken does not drop the switch.
     """
 
     language: str = ""
+    interruptible: bool = field(default=False, init=False)
 
 
 @dataclass

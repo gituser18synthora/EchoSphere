@@ -443,14 +443,20 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         """Whether the turn as a whole can be read under the label."""
         return not (residual and _contradicts(residual, language))
 
+    def says(words: str) -> bool:
+        return bool(content_words(meaningful_language_words(words)))
+
+    # The label of the last words that say something (a number, a bare
+    # acknowledgement at the end of the turn is not where it ends).
+    last = next((language for language, said in reversed(parts) if language and says(said)), None)
     if len(targets) > 1 and (
         brain._conversation_language in targets
-        or [language for language in spoken if carried[language] and reads(language)] != [detected]
+        or [language for language in spoken if carried[language] and reads(language)] != [last]
     ):
         # Real content under two labels in one turn: the caller mixed
         # languages, or one label is wrong. Neither moves the call, unless
         # the language of the call is not one of them and the turn as a
-        # whole reads as the newest one only (the other was a name).
+        # whole reads only as the one it ends in (the other was a name).
         brain._reset_language_candidate()
         brain._recorder.add_event(
             "language_switch_blocked", detected=detected, reason="mixed_turn",
@@ -481,7 +487,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
     ), None)
     # Whether the caller said something in the language of the call, and
     # whether the turn ends in it.
-    here = current is not None and bool(content_words(meaningful_language_words(spoken[current])))
+    here = current is not None and says(spoken[current])
     ends_here = here and detected == current
     strong = [
         language for language in spoken if language != current and (
@@ -508,12 +514,14 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             ),
         )
         if here and not any(
-            _base(language) == _base(state.nominee) and (language in strong or reads(language))
+            _base(language) == _base(state.nominee) and says(spoken[language])
+            and not _contradicts(" ".join(meaningful_language_words(spoken[language])), language)
             for language in spoken
         ):
             # The language of the call and real content under another label:
             # not a turn in a third language that was nominated before,
-            # unless that language is in the turn and the turn reads in it.
+            # unless words of its own in this turn say something in it
+            # (they earn no vote: the nomination spends its one gap).
             state.drop_nominee()
     if (here or (current is not None and detected == current)) and await confirmed(current):
         return
@@ -693,11 +701,7 @@ async def _speak_in(brain, target: str) -> None:
         brain._policy.language = target
     # Session-state mirror: exports/summaries report the call's language.
     brain._recorder.language = target
-    switch = SwitchVoiceLanguageFrame(language=target)
-    # The language of the call is state, not speech: an interruption that
-    # clears what was queued to be spoken must not drop it on the way.
-    switch.interruptible = False
-    await brain.push_frame(switch)
+    await brain.push_frame(SwitchVoiceLanguageFrame(language=target))
     await brain._notify_client({"type": "language", "language": target})
 
 

@@ -207,6 +207,7 @@ class TestWhatCountsAsATurn:
         switches = [frame for frame in brain._pushed if type(frame).__name__ == "SwitchVoiceLanguageFrame"]
         assert [frame.language for frame in switches] == ["en-IN", "hi-IN"]
         assert not any(frame.interruptible for frame in switches)
+        assert not type(switches[0])(language="ta-IN").interruptible     # whoever sends it
 
     async def test_taken_back_unheard_and_continued_in_its_language_the_call_moves_again(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
@@ -580,6 +581,27 @@ class TestTheTurnAsAWhole:
         assert brain._language_follow.nominee == "te-IN"
         await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
         assert brain._conversation_language == "te-IN"
+        # Also when the name is so long that the turn reads in no language.
+        name = "Wellington Boulevard Emporium"
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, f"{town} {name} {asked}", ("hi-IN", town), ("en-IN", name), ("te-IN", asked),
+        )
+        assert brain._language_follow.nominee == "te-IN"
+        await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_number_under_its_label_does_not_keep_a_nomination(self):
+        # A name, a place written in the nominated language's script under no label, a number
+        # under its label, a word of the call: nothing here was said in the nominated language.
+        name, place, word = "Om Sai Inn", "విశ్వవిద్యాలయానికి హైదరాబాద్", "दुकान"
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, f"{name} {place} 5 {word}", ("en-IN", name), ("te-IN", "5"), ("hi-IN", word),
+        )
+        assert brain._language_follow.nominee is None
 
     async def test_a_name_before_a_sentence_in_a_third_language_is_not_a_mixed_turn(self):
         name = "Om Sai Inn"
@@ -593,6 +615,7 @@ class TestTheTurnAsAWhole:
         # The name last, or the language of the call among the two: mixed, as before.
         for said, finals in (
             (f"{TELUGU[0]} {name}", (("te-IN", TELUGU[0]), ("en-IN", name))),
+            (f"{TELUGU[0]} {name} 5", (("te-IN", TELUGU[0]), ("en-IN", name), ("te-IN", "5"))),
             (f"{HINDI[0]} {TELUGU[0]}", (("hi-IN", HINDI[0]), ("te-IN", TELUGU[0]))),
         ):
             brain = make_brain(language="hi-IN", languages=LANGUAGES)
