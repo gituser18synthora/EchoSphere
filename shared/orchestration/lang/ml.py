@@ -13,7 +13,7 @@ PACK = LanguagePack(
     bare_no=frozenset({"അല്ല", "ഇല്ല", "വേണ്ട"}),
     agreement_words=frozenset({"ഓകെ", "ഓക്കേ", "ശരി", "ശെരി"}),
     attention_words=frozenset({
-        "ഉം", "കേൾക്കു", "കേൾക്കൂ", "നമസ്കാരം", "പറ", "പറഞ്ഞോളൂ", "പറയൂ", "ഹം", "ഹലോ",
+        "ഉം", "കേൾക്കു", "കേൾക്കൂ", "നമസ്കാരം", "പറ", "പറഞ്ഞോളൂ", "പറയൂ", "ഹം", "ഹലോ", "ഹെലോ",
     }),
     hello_words=frozenset({"ഹലോ", "ഹെലോ"}),
     greeting_words=frozenset({"നമസ്കാരം", "നമസ്തേ"}),
@@ -22,7 +22,7 @@ PACK = LanguagePack(
         "ശബ്ദം",
         "ഓകെ", "ഓക്കേ", "ശരി", "ശെരി",
     }),
-    contact_words=frozenset({"കേൾക്കു", "കേൾക്കൂ", "ഹലോ"}),
+    contact_words=frozenset({"കേൾക്കു", "കേൾക്കൂ", "ഹലോ", "ഹെലോ"}),
     thanks_words=frozenset({"താങ്ക്യൂ", "താങ്ക്സ്", "നന്ദി"}),
     farewell_words=frozenset({"ടാറ്റാ", "ബൈ", "വെക്കട്ടെ", "വെക്കുവാ"}),
     courtesy_words=frozenset({"ചേച്ചി", "ചേട്ടാ", "ദയവായി", "പ്ലീസ്", "മാഡം", "സാർ", "സർ"}),

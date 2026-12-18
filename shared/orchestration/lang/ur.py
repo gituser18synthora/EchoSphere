@@ -10,7 +10,7 @@ PACK = LanguagePack(
     bare_yes=frozenset({"اوکے", "بالکل", "جی", "صحیح", "ضرور", "ٹھیک", "ہاں"}),
     bare_no=frozenset({"نہ", "نہیں"}),
     agreement_words=frozenset({"اوکے", "صحیح", "ٹھیک"}),
-    attention_words=frozenset({"آداب", "بتائیے", "بولیے", "سنیں", "سنیے", "ہیلو"}),
+    attention_words=frozenset({"آداب", "بتائیے", "بولیے", "سنیں", "سنیے", "ہلو", "ہیلو"}),
     hello_words=frozenset({"ہلو", "ہیلو"}),
     greeting_words=frozenset({"آداب", "السلام", "سلام", "علیکم"}),
     presence_words=frozenset({
@@ -18,7 +18,7 @@ PACK = LanguagePack(
         "لائن", "مجھے", "پر", "کی", "ہوں",
         "اوکے", "ٹھیک",
     }),
-    contact_words=frozenset({"سنیں", "سنیے", "ہیلو"}),
+    contact_words=frozenset({"سنیں", "سنیے", "ہلو", "ہیلو"}),
     thanks_words=frozenset({"تھینکس", "شکریہ", "مہربانی"}),
     farewell_words=frozenset({"بائے"}),
     courtesy_words=frozenset({"جناب", "سر", "صاحب", "میڈم", "پلیز"}),

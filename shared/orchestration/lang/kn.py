@@ -10,7 +10,7 @@ PACK = LanguagePack(
     bare_yes=frozenset({"ಆಗಲಿ", "ಆಯ್ತು", "ಓಕೆ", "ಖಂಡಿತ", "ಸರಿ", "ಹಾ", "ಹಾಂ", "ಹೂ", "ಹೂಂ", "ಹೌದು"}),
     bare_no=frozenset({"ಅಲ್ಲ", "ಇಲ್ಲ", "ಇಲ್ಲಾ", "ನೋ", "ಬೇಡ"}),
     agreement_words=frozenset({"ಆಗಲಿ", "ಆಯ್ತು", "ಓಕೆ", "ಸರಿ"}),
-    attention_words=frozenset({"ಆ", "ಕೇಳಿ", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ", "ಹಲೋ", "ಹೇಳಿ", "ಹ್ಮ್"}),
+    attention_words=frozenset({"ಆ", "ಕೇಳಿ", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ", "ಹಲೋ", "ಹೆಲೋ", "ಹೇಳಿ", "ಹ್ಮ್"}),
     hello_words=frozenset({"ಹಲೋ", "ಹೆಲೋ"}),
     greeting_words=frozenset({"ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ"}),
     presence_words=frozenset({
@@ -18,7 +18,7 @@ PACK = LanguagePack(
         "ಚೆನ್ನಾಗಿ", "ಧ್ವನಿ", "ನನಗೆ", "ನಿಮ್ಮ", "ಲೈನ್‌ನಲ್ಲಿ",
         "ಓಕೆ", "ಸರಿ", "ಆಯ್ತು", "ಆಗಲಿ",
     }),
-    contact_words=frozenset({"ಕೇಳಿ", "ಹಲೋ"}),
+    contact_words=frozenset({"ಕೇಳಿ", "ಹಲೋ", "ಹೆಲೋ"}),
     thanks_words=frozenset({"ಥ್ಯಾಂಕ್ಯೂ", "ಥ್ಯಾಂಕ್ಸ್", "ಧನ್ಯವಾದ", "ಧನ್ಯವಾದಗಳು"}),
     farewell_words=frozenset({"ಇಡ್ತೀನಿ", "ಟಾಟಾ", "ಬರ್ತೀನಿ", "ಬಾಯ್", "ಬೈ"}),
     courtesy_words=frozenset({"ಅಕ್ಕ", "ಅಣ್ಣ", "ದಯವಿಟ್ಟು", "ಪ್ಲೀಸ್", "ಮೇಡಂ", "ಮೇಡಮ್", "ಸರ್", "ಸಾರ್"}),

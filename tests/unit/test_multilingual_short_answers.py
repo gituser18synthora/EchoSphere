@@ -3,7 +3,7 @@ import unicodedata
 from unittest.mock import AsyncMock
 
 import pytest
-from pipecat.frames.frames import Frame, TranscriptionFrame, UserStoppedSpeakingFrame
+from pipecat.frames.frames import Frame, TranscriptionFrame, UserStoppedSpeakingFrame, VADUserStoppedSpeakingFrame
 from pipecat.turns.types import ProcessFrameResult
 
 from shared.orchestration import deterministic_answers as answers
@@ -16,13 +16,43 @@ from tests.unit.test_barge_in_short_finals import final, interim, make, overlap
 from tests.unit.test_caller_request_runtime import assert_request, request
 from tests.unit.test_closing_lifecycle import REASONS, begin_with_audio, call, events, interrupt, spoken
 from tests.unit.test_deterministic_answers import _Workflows, _brain, _pause_at, _result
+from tests.unit.test_turn_contact_rule import StubBrain
 from tests.unit.test_workflow_closing import DOWN, cleanup, endings, short_close_grace  # noqa: F401
+from voice_runtime.barge_in import WordConfirmedBargeInStrategy
 from voice_runtime.transcript_gate import resolve_allowed_languages
 
 
 def test_all_supported_packs_are_registered_in_order():
     assert lang.codes() == ("hi", "en", "ml", "ta", "te", "mr", "gu", "pa", "kn", "bn", "ur", "or")
     assert lang.union("bare_yes").isdisjoint(lang.union("bare_no"))
+
+
+@pytest.mark.parametrize("pack", lang.packs(), ids=lambda p: p.code)
+def test_hello_spellings_are_contacts_in_their_own_pack(pack):
+    # A shared script can hide a missing entry when only the union is checked.
+    assert pack.hello_words <= pack.contact_words <= pack.attention_words
+    for word in pack.hello_words:
+        for text in (word, f"{word} {word}"):
+            assert answers.hello_only(text)
+            assert answers.attention_only(text)
+            assert answers.contact_check_only(text)
+
+
+@pytest.mark.parametrize("word", [
+    pytest.param(word, id=f"{pack.code}-{index}")
+    for pack in lang.packs() for index, word in enumerate(sorted(pack.hello_words))
+])
+async def test_each_hello_final_after_recent_speech_is_held(elapsed, word):
+    held = AsyncMock()
+    strategy = WordConfirmedBargeInStrategy(
+        on_contact_check=held, short_final_context=StubBrain("choice")._short_barge_in_context,
+    )
+    await overlap(strategy)
+    elapsed[0] = 0.25
+    await strategy.process_frame(VADUserStoppedSpeakingFrame())
+    elapsed[0] = 0.35
+    assert await strategy.process_frame(final(word)) == ProcessFrameResult.CONTINUE
+    held.assert_awaited_once_with()
 
 
 @pytest.mark.parametrize("pack", lang.packs(), ids=lambda p: p.code)

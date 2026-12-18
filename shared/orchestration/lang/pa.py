@@ -10,7 +10,7 @@ PACK = LanguagePack(
     bare_yes=frozenset({"ਆਹੋ", "ਓਕੇ", "ਚੰਗਾ", "ਜ਼ਰੂਰ", "ਜੀ", "ਠੀਕ", "ਬਿਲਕੁਲ", "ਸਹੀ", "ਹਾਂ", "ਹਾਂਜੀ"}),
     bare_no=frozenset({"ਨਹੀ", "ਨਹੀਂ", "ਨਾ", "ਨੋ"}),
     agreement_words=frozenset({"ਓਕੇ", "ਚੰਗਾ", "ਠੀਕ", "ਸਹੀ"}),
-    attention_words=frozenset({"ਦੱਸੋ", "ਨਮਸਤੇ", "ਬੋਲੋ", "ਸੁਣੋ", "ਹਮ", "ਹੂੰ", "ਹੇਲੋ", "ਹੈਲੋ"}),
+    attention_words=frozenset({"ਦੱਸੋ", "ਨਮਸਤੇ", "ਬੋਲੋ", "ਸੁਣੋ", "ਹਮ", "ਹੂੰ", "ਹਲੋ", "ਹੇਲੋ", "ਹੈਲੋ"}),
     hello_words=frozenset({"ਹਲੋ", "ਹੇਲੋ", "ਹੈਲੋ"}),
     greeting_words=frozenset({"ਅਕਾਲ", "ਨਮਸਕਾਰ", "ਨਮਸਤੇ", "ਸਤ", "ਸਤਿ", "ਸ੍ਰੀ"}),
     presence_words=frozenset({
@@ -18,7 +18,7 @@ PACK = LanguagePack(
         "ਹੁਣ",
         "ਓਕੇ", "ਠੀਕ", "ਚੰਗਾ",
     }),
-    contact_words=frozenset({"ਸੁਣੋ", "ਹੇਲੋ", "ਹੈਲੋ"}),
+    contact_words=frozenset({"ਸੁਣੋ", "ਹਲੋ", "ਹੇਲੋ", "ਹੈਲੋ"}),
     thanks_words=frozenset({"ਥੈਂਕਸ", "ਧੰਨਵਾਦ", "ਮਿਹਰਬਾਨੀ", "ਮੇਹਰਬਾਨੀ", "ਸ਼ੁਕਰੀਆ"}),
     farewell_words=frozenset({"ਬਾਈ", "ਬਾਏ"}),
     courtesy_words=frozenset({"ਕਿਰਪਾ", "ਜੀ", "ਪਲੀਜ਼", "ਭਾਜੀ", "ਮੈਡਮ", "ਵੀਰ", "ਸਰ"}),
