@@ -392,7 +392,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
 | 6b | APPROVED, tests only. No real call runs in this mode | `b4a2c994` | Claude, 2026-12-18 |
 | 6c | APPROVED, tests only. The mode cannot be reached; its repair is not built | `6b6a2a2d` | Claude, 2026-12-19 |
-| 6d | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6d | APPROVED, tests only. No real call runs in this mode | `a6f82cd3` | Claude, 2026-12-19 |
 | 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 7 | TODO | — | — |
 | 8 | TODO | — | — |
@@ -9136,3 +9136,78 @@ An unserved model selected `local_legacy_sarvam` at admission (`pipeline.py:1112
 **Rules.** As in Steps 6b and 6c. Scripted events only. Do not commit or stage. Write "Step 6d: report (Codex)" at the end of this plan. If a scenario cannot be driven through the real service without a runtime change, say which and why.
 
 **What the owner can test after 6d.** Nothing by voice.
+
+### Step 6d: report (Codex)
+
+**Ready for review at `842a8981`.** With the bot already speaking, the default two-word gate hides `StartOfTurn` from shadow. A single directed final was held until playback finished (`voice_runtime/brain.py:3560–3575`). Shadow classified it as `stop` with an unknown episode. Both continued. When the user turn opened **before** playback, the same single final qualified for a candidate-only cut. Event order determines whether the rule has a span to use.
+
+**Change groups.** New `tests/unit/test_turn_enforce_equivalence_flux.py` for admission, source sites, scripted comparisons and pure controls. This plan contains the board update and report. Only scripted events, a virtual clock and made-up inputs on LOCAL. No runtime, existing test, golden or setting changed. Nothing staged or committed.
+
+**Reach and ownership.** The real builder selected `deepgram_flux`, `EchoDeepgramFluxSTTService`, external start and stop strategies and no local VAD processor. Legacy and shadow were admitted. Enforce fell back to legacy with `policy_not_available`. The runtime import check found no `turn_enforce` import.
+
+- `voice_runtime/deepgram_stt.py:126` releases a held start on bot stop without a cut. Lines 206–207 announce and interrupt while quiet or with the gate disabled. Lines 221–222 do so on word confirmation from Start, Update, Eager or End. The two directions of each broadcast counted once. A quiet interruption has no audible generation to stop.
+- Line 262 delegates the end to Pipecat 1.13.0 `services/deepgram/flux/stt_base.py:906–922`. The SDK emits the final then proposes a stop. Its proposed start at line 818 is overridden. The actual stop comes from `turns/user_turn_processor.py:241`. A held one-word turn had no committed stop. When playback ended with the start pending, the start was released once without interruption and the later final closed it.
+
+**Pinned `KNOWN_DIFFERENCES`.** Times are virtual milliseconds from worker start. In the first three rows a quiet start at 150 preceded playback at 200. Live issued no second cut at the 350 final. Each shadow acceptance was `v2_only_accept` (`deepgram_stt.py:187–222,250–263`, `turn_shadow.py:98–115,606–620,696–705`).
+
+| Name | Evidence and caller preference |
+| --- | --- |
+| `overlap_stop` | Shadow accepted the directed stop during the new reply, including with no Update. Prefer shadow for a genuine request to stop (`brain.py:5616–5617`, `turn_context.py:67–75`, `turn_decisions.py:11–20,56–60`). |
+| `overlap_answer` | Shadow accepted a bare answer to the scripted heard yes/no question. The same word during an explanation or before hearing the question did not qualify. Prefer shadow for the heard answer (`brain.py:5618–5641`). |
+| `overlap_tv` | With TV as the only speaker, the same stop yielded identical observations. Prefer live continuing playback in this labelled case. Neither reader can infer who spoke from these events (`turn_decisions.py:56–60`). |
+| `timely_echo` | With a configured one-word gate, live cut at 350. Replaying a matched `echo_only` result available after the start and before the cut at that same timestamp gave `legacy_accept_vetoed`. Prefer suppression for independently proven echo (`turn_shadow.py:123–149,622–631`). |
+
+**Limits of the echo comparison.** There is no runtime `VetoResult` producer. The echo tests replay the real observer inputs through a second pure ledger, first reproducing the attached decision exactly, then adding only synthetic evidence. A wrong source or missing span changed nothing. Evidence at 349 prevented the 350 candidate-only cut on an already open turn. Evidence 1 ms after a live cut was `late_veto_ignored`, including after a 220 Update cut but before a 350 final. No actual echo measurement, TV discrimination, live veto, audible stop latency or enforcement can be demonstrated here. There is nothing to test by voice.
+
+**Other observed behaviour**
+
+- At the default gate, one-word Updates and Ends stayed below threshold during playback. At one word, even contact, backchannel and TV Updates cut. Shadow honoured those cuts without a veto (`legacy_accept_no_veto`). Prefer preserving the reply for these cases. A held hum was dropped on playback completion. A hum while listening reached `too_short` in the mock bot (`brain.py:2654–2673`, `shared/orchestration/router.py:642–643`).
+- Repeated Updates and a replayed End left the service twice. Only one final dispatched (`brain.py:3309–3315`). Missing word times put the latency mark at arrival. A 120 ms last word end on 200 ms of sent PCM backdated it by 80 ms (`deepgram_stt.py:265–286`).
+- A two-word eager prediction alone cut during playback even when withdrawn and followed by just a hum. Prefer protecting the reply from a withdrawn prediction (`deepgram_stt.py:231–248`). While quiet, `TurnResumed` cancelled the pending decision before dispatch. A new turn index with no intervening end or resume reset eager timing but left the old task alive. Different final words cancelled it. Identical words waited for and reused it. Prefer binding speculation to its originating turn. This forced ordering tests task ownership with a suspended model double and establishes no provider frequency (`brain.py:1758–1765,1848–1854,4320–4331,4472–4522`).
+- Flux prefers the logical `user_turn` span. A synthetic provider span qualified before any logical span existed. The cap accepted at 400 ms minus 1 ns and exactly 400 ms after the first eligible interim, then expired at +1 ns despite a repeated revision. Earlier live cuts stood. A span alone left ask kind, short class, presented readback and veto evidence unknown. After a classified Flux cut the reason for the live cut also stayed unknown. Logical stops added 0 ms. Even with word offsets, cadence, physical silence, candidate total and timing relation stayed unknown (`turn_decisions.py:41–60,78–82`, `turn_shadow.py:497–516,549–589`).
+
+**Checks on LOCAL**
+
+- `env/bin/python -B -m pytest -p no:cacheprovider --tb=short --show-capture=no --disable-warnings -q tests/unit/test_turn_enforce_equivalence_flux.py` passed 73 tests with one warning.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings` on the 6a6, 6b and 6c files plus `tests/unit/test_deepgram_flux_stt.py`, `tests/unit/test_turn_shadow*.py`, `tests/unit/test_turn_decisions.py` and `tests/unit/test_core_ratchet.py` passed 455 tests with three warnings. With the new file first, the combined selection passed all 528 tests in 12 files with three warnings.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons. The protocol source-reader search found no additional test.
+
+### Step 6d: review (Claude, 2026-12-19)
+
+**APPROVED.** Code commit `a6f82cd3` (the test file).
+
+- 73 tests pass. **13 of 13 mutations** on a scratch copy are caught: a held start not released when the bot stops; a start during playback never held; the word gate confirming one word early; an update or an eager end that no longer confirms a barge-in; the resumed frame or the eager frame not pushed; an end of turn that fabricates no late start; the speech end not backdated from word times; a quiet start without its interruption; the cap raised to 600 ms; the mode named as segmented; a row of the table deleted.
+- The related selection (12 files) passes 528 tests and the four golden `--check` runs are unchanged. No runtime file is touched.
+
+**For the owner, from the report** (all in a mode no call uses; nothing changed):
+- With the default two-word gate, one word said over the bot ("stop") is held until the bot has finished. If the caller's turn opened just before the bot began, the candidate would accept that stop, and an answer to a question the caller has heard; it would also accept the same word from a television, which nothing in these events can tell apart.
+- A two-word eager prediction cuts the bot even when Flux withdraws it and only a hum follows.
+- An eager decision of an old turn can stay alive when a new turn starts without an end or a resume in between.
+- There is still no source of echo evidence at run time; the echo rows replay made-up evidence.
+
+### Step 6e: text (Claude, 2026-12-19)
+
+**Purpose.** For the mode `segmented` (a transcriber that returns one result per speech segment, with local voice activity): record as tests what the live path does on the scenarios row 6e of §6 names, and what the candidate would decide. Tests only. No call uses a segmented transcriber on any server.
+
+**Base.** The handover commit. Steps 6a6 to 6d are the model; reuse their helpers by import, and the segmented player of the Step 5d harness (`play_segmented` in `tests/unit/test_turn_shadow_production_mode.py`) where it fits.
+
+**Do.** One new test file, `tests/unit/test_turn_enforce_equivalence_segmented.py`. No file under `voice_runtime/`, `shared/` or `backend/` changes, and no existing test changes.
+
+1. **Admission.** For each speech-to-text provider the catalog has that is neither Sarvam nor Deepgram, with local voice activity on: the admission's mode is `segmented`; name the STT service, the start and stop strategies and the voice-activity processor the real builder constructs; `shadow` is admitted and `enforce` answers `policy_not_available`. With local voice activity off the mode is `unknown`: pin that as well.
+2. **The path through the real `EchoSTTService` with a scripted transcriber** (a double that returns what the test tells it, after the delay the test tells it). One test per scenario, asserting the frames that leave the service in order, the interruption if any, and the shadow ledger's outcome:
+   - the head of a segment: the first word of a segment that starts while the bot speaks is not lost;
+   - a result that is slow: the speech episode it belongs to is still the current one when it arrives, and when a new episode has begun;
+   - a result that fails or is empty;
+   - a correction said over the bot ("no, the other one"): its first word and its whole text reach the brain;
+   - a result for a reply that has been replaced since (an obsolete generation);
+   - a result that arrives after the next turn has been dispatched;
+   - the same audio shape once as a quiet genuine caller and once as a television in the room, to show what the events can and cannot tell apart.
+3. **The candidate's rule for this mode, pure functions.** `candidate_cap_ms` (1,200 ms) at its edges; the speech span the ledger uses; what it records as unknown.
+4. **Differences.** A table `KNOWN_DIFFERENCES` with the names pinned as a set; in the report, for each row, which behaviour serves the caller better and which code decides it.
+5. **Reach.** No runtime module imports `turn_enforce`; no network; no environment variable set by the file.
+
+**Checks.** The new file; the 6a6 to 6d files; `test_turn_shadow*.py`, `test_turn_decisions.py`, `test_providers_and_audio.py`, `test_core_ratchet.py`; the eight golden `--check` runs.
+
+**Rules.** As in Steps 6b to 6d. Do not commit or stage. Write "Step 6e: report (Codex)" at the end of this plan. If a scenario cannot be driven through the real service without a runtime change, say which and why.
+
+**What the owner can test after 6e.** Nothing by voice. After the review one full check runs for the whole series 6a6 to 6e.
