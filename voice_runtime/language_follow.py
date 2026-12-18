@@ -38,7 +38,9 @@ A label moves the call, or nominates its language, only if its words carry
 real content and the turn read as a whole, in the order it was said, does
 not contradict it: a name in another language at the end of a question is
 not that language. A turn that ends in the language of the call is not a
-turn in another language, whatever came before (a name, a clause). Words
+turn in another language, whatever came before (a name, a clause); where a
+turn ends is read from its last words that say something, not from a number,
+a hesitation or a bare yes at its end. Words
 under no label count with a label only when every label of the turn is in
 its place. The language the call is in is confirmed by its own words, or by
 a labelled part of a turn that reads in it as a whole, and never by a turn
@@ -61,6 +63,7 @@ import asyncio
 import unicodedata
 from dataclasses import dataclass, field
 
+from shared.orchestration.deterministic_answers import acknowledgement_only
 from shared.orchestration.phrases import canned, entry_question
 from shared.orchestration.placeholders import resolve_placeholders
 from shared.orchestration.response_modes import language_code
@@ -444,14 +447,29 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         return not (residual and _contradicts(residual, language))
 
     def says(words: str) -> bool:
-        return bool(content_words(meaningful_language_words(words)))
+        """Whether the words say something a language can be told from: not
+        a number, a hesitation or a bare yes or no, in any script."""
+        return not acknowledgement_only(words) and any(
+            any(unicodedata.category(mark).startswith("L") for mark in word)
+            and not any(mark.isdigit() for mark in word)
+            for word in content_words(meaningful_language_words(words))
+        )
 
-    # The label of the last words that say something (a number, a bare
-    # acknowledgement at the end of the turn is not where it ends).
-    last = next((language for language, said in reversed(parts) if language and says(said)), None)
+    def ends_in(language: str) -> bool:
+        """Whether the last words of the turn that say something are under
+        the label; words under no label after them must read in it."""
+        for owner, said in reversed(parts):
+            if not says(said):
+                continue
+            if owner:
+                return owner == language
+            if _contradicts(" ".join(meaningful_language_words(said)), language):
+                return False
+        return False
+
+    fits = [language for language in spoken if carried[language] and reads(language)]
     if len(targets) > 1 and (
-        brain._conversation_language in targets
-        or [language for language in spoken if carried[language] and reads(language)] != [last]
+        brain._conversation_language in targets or len(fits) != 1 or not ends_in(fits[0])
     ):
         # Real content under two labels in one turn: the caller mixed
         # languages, or one label is wrong. Neither moves the call, unless
@@ -488,7 +506,11 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
     # Whether the caller said something in the language of the call, and
     # whether the turn ends in it.
     here = current is not None and says(spoken[current])
-    ends_here = here and detected == current
+    # The last words that say something are in it; or the last label is its
+    # own, on words that say nothing, and the turn as a whole reads in it.
+    ends_here = current is not None and (
+        ends_in(current) or (here and detected == current and reads(current))
+    )
     strong = [
         language for language in spoken if language != current and (
             carried[language] or (complete and _real_content(brain, with_rest(language), language))
@@ -513,15 +535,10 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
                 else "current_language_in_turn" if len(viable) == 1 else "mixed_turn"
             ),
         )
-        if here and not any(
-            _base(language) == _base(state.nominee) and says(spoken[language])
-            and not _contradicts(" ".join(meaningful_language_words(spoken[language])), language)
-            for language in spoken
-        ):
-            # The language of the call and real content under another label:
-            # not a turn in a third language that was nominated before,
-            # unless words of its own in this turn say something in it
-            # (they earn no vote: the nomination spends its one gap).
+        if ends_here and _base(state.nominee) not in {_base(language) for language in strong}:
+            # Real content under another label, and the turn ends in the
+            # language of the call: not a turn in a third language that was
+            # nominated before. Any other stopped turn only spends its gap.
             state.drop_nominee()
     if (here or (current is not None and detected == current)) and await confirmed(current):
         return

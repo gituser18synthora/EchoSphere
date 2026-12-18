@@ -592,6 +592,51 @@ class TestTheTurnAsAWhole:
         await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
         assert brain._conversation_language == "te-IN"
 
+    async def test_a_stopped_turn_that_does_not_end_in_the_call_s_language_spends_one_gap(self):
+        town, name = "पुणे", "Om Sai Inn"
+        for finals in (
+            # Hesitations inside a short answer in the nominated language.
+            (("hi-IN", town), ("en-IN", name), ("te-IN", "hmm uhh umm నీరు కావాలి")),
+            # A number under the nominated language's label, its sentence under none, a town.
+            (("te-IN", "5"), ("", TELUGU[1]), ("hi-IN", town)),
+        ):
+            brain = await settled()
+            await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+            said = " ".join(words for _, words in finals)
+            await turn(brain, said, *(final for final in finals if final[0]))
+            assert brain._language_follow.nominee == "te-IN", finals
+            await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
+            assert brain._conversation_language == "te-IN", finals
+
+    async def test_one_word_of_a_nominated_language_before_a_name_and_a_word_of_the_call(self):
+        # A town in the nominated language's script, a name, a word of the call: the turn ends
+        # in the language of the call (a first reading that was corrected looks the same).
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, "హైదరాబాద్ Om Sai Inn दुकान",
+            ("te-IN", "హైదరాబాద్"), ("en-IN", "Om Sai Inn"), ("hi-IN", "दुकान"),
+        )
+        assert brain._language_follow.nominee is None
+
+    async def test_a_number_under_the_label_of_the_call_is_not_where_the_turn_ends(self):
+        town = "पुणे"
+        for tail in ("5", "10:30", "जी"):
+            said = f"{town} {TELUGU[0]} {tail}"
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, said, ("hi-IN", town), ("te-IN", TELUGU[0]), ("hi-IN", tail))
+            assert brain._conversation_language == "te-IN", tail
+            brain = await settled()
+            await turn(brain, said, ("hi-IN", town), ("te-IN", TELUGU[0]), ("hi-IN", tail))
+            assert brain._language_follow.nominee == "te-IN", tail
+        # A word of the call that says something, at the end, is where it ends.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(
+            brain, f"{town} {TELUGU[0]} दुकान", ("hi-IN", town), ("te-IN", TELUGU[0]), ("hi-IN", "दुकान"),
+        )
+        assert brain._conversation_language == "hi-IN"
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "current_language_in_turn"
+
     async def test_a_number_under_its_label_does_not_keep_a_nomination(self):
         # A name, a place written in the nominated language's script under no label, a number
         # under its label, a word of the call: nothing here was said in the nominated language.
@@ -616,6 +661,14 @@ class TestTheTurnAsAWhole:
         for said, finals in (
             (f"{TELUGU[0]} {name}", (("te-IN", TELUGU[0]), ("en-IN", name))),
             (f"{TELUGU[0]} {name} 5", (("te-IN", TELUGU[0]), ("en-IN", name), ("te-IN", "5"))),
+            # A time, or a bare yes in its own script, is not where the turn ends either.
+            (f"{TELUGU[0]} {name} 10:30", (("te-IN", TELUGU[0]), ("en-IN", name), ("te-IN", "10:30"))),
+            (f"{TELUGU[0]} {name} అవును", (("te-IN", TELUGU[0]), ("en-IN", name), ("te-IN", "అవును"))),
+            # Two names, then a question of the call's language that came without a label.
+            (
+                "Om Sai Inn హైదరాబాద్ విశ్వవిద్యాలయానికి దగ్గర दुकान कहाँ है जी",
+                (("en-IN", name), ("te-IN", "హైదరాబాద్ విశ్వవిద్యాలయానికి దగ్గర"), ("hi-IN", "जी")),
+            ),
             (f"{HINDI[0]} {TELUGU[0]}", (("hi-IN", HINDI[0]), ("te-IN", TELUGU[0]))),
         ):
             brain = make_brain(language="hi-IN", languages=LANGUAGES)
