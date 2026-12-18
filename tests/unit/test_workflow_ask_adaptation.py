@@ -184,6 +184,18 @@ class TestValidateScriptedAdaptation:
             script, "आपकी बुकिंग 601001 कन्फर्म है। क्या मैं वाउचर भेज दूँ?", "hi-IN"
         )
 
+    def test_a_value_filled_in_when_spoken_must_still_be_filled_in(self):
+        script = "You have {{quantity}} planters in {city}. Shall I book them?"
+        hindi = "आपके पास %s गमले हैं %s में। क्या मैं बुक कर दूँ?"
+        assert validate_scripted_adaptation(script, hindi % ("{{ Quantity }}", "{city}"), "hi-IN")
+        for quantity, city in (
+            ("कुछ", "{city}"),                    # left out
+            ("{{मात्रा}}", "{city}"),              # its name put into the language too
+            ("{{city}}", "{city}"),               # another value in its place
+            ("{{quantity}}", "{city} {{owner}}"),  # one the script never had
+        ):
+            assert not validate_scripted_adaptation(script, hindi % (quantity, city), "hi-IN")
+
     def test_empty_or_bloated_output_fails(self):
         assert not validate_scripted_adaptation(ASK_EN, "", "hi-IN")
         assert not validate_scripted_adaptation(ASK_EN, "क्या? " * 200, "hi-IN")

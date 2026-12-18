@@ -939,6 +939,26 @@ class TestAPausedStepIsTheSameStep:
         assert await language_follow.in_call_language(brain, brain._pending_workflow_question) == "C"
         assert calls == []
 
+    async def test_after_a_hearing_check_the_step_is_asked_in_the_language_of_the_call(self):
+        from shared.orchestration.phrases import canned
+
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        calls, said = TestAQuestionAskedAgain().adapted(brain), []
+        brain._say = lambda text: _collect(said, text)
+        brain._conversation_language = "te-IN"
+        brain._pending_workflow_question = language_follow.asked(
+            "c", prompts={"short": {"en": "C", "te": "c"}, "text": {"": "D"}},
+        )
+        brain._hearing_probe_pending = {"question": str(brain._pending_workflow_question), "nodes": ["n"]}
+        brain._conversation_language = "en-IN"               # no workflow visit in between
+        await brain._answer_hearing_probe("yes I can hear you", None)
+        assert said == [f"{canned('ack', 'en-IN')} C"] and brain._reply_text == "C" and calls == []
+        # A question that is not the step's is repeated as it was asked.
+        brain._hearing_probe_pending = {"question": QUESTION, "nodes": []}
+        brain._conversation_language = "te-IN"
+        await brain._answer_hearing_probe("yes I can hear you", None)
+        assert said[-1] == f"{canned('ack', 'te-IN')} {QUESTION}" and calls == []
+
     async def test_a_text_authored_for_the_language_is_spoken_as_written(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
         calls = TestAQuestionAskedAgain().adapted(brain)

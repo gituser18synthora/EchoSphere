@@ -223,9 +223,23 @@ def replaced(pending, text: str):
     """A longer reading of the same speech replaced what was collected:
     what the shorter readings were labelled goes with them, and only the
     label the longer one came with (if any) is left."""
-    segments = tuple(
+    return _left(pending, tuple(
         segment for segment in getattr(pending, "segments", ())[-1:] if segment[1] == text
-    )
+    ))
+
+
+def unlabelled(pending):
+    """A recording notice was cut out of the turn being collected. What is
+    left was joined and trimmed again, so which of its words were heard
+    under which label is not known any more, and a turn judged on some of
+    its labels only can be judged on the wrong one. No label stands: the
+    turn says nothing about language and only waits for the next one."""
+    return _left(pending, ())
+
+
+def _left(pending, segments: tuple):
+    """The turn being collected with ``segments`` only. A request that was
+    followed already still travels with it."""
     requested = getattr(pending, "requested", "")
     if not segments and not requested:
         return None
@@ -242,9 +256,7 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
     with words that are in the turn, each word once and in the order heard:
     a final that was dropped, or held and discarded, left its label behind
     but none of its words, and such a label says nothing about the words of
-    another segment. So does a segment a recording notice was cut out of:
-    which of its words are left is not known here, and a turn without that
-    label only waits for the next one.
+    another segment.
     Without segments the turn text stands under its label.
     """
     if not segments:

@@ -732,6 +732,10 @@ _ADAPTATION_TIMEOUT_SECONDS = 6.0
 _ADAPTATION_MAX_TOKENS = 220
 
 
+def _filled_in(text: str) -> list[str]:
+    return sorted(placeholder["key"] for placeholder in iter_placeholders(text))
+
+
 def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bool:
     """Whether an adapted scripted ask may be spoken instead of the original.
 
@@ -739,7 +743,9 @@ def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bo
     - written in the conversation language's script/lexicon;
     - still a QUESTION when the script asks one (an ask replaced by progress
       filler — "please wait, I am checking" — fails here);
-    - every literal number in the script survives verbatim.
+    - every literal number in the script survives verbatim;
+    - every value the script fills in when it is spoken is still filled in,
+      and no other one is.
     """
     adapted = (adapted or "").strip()
     script = (script or "").strip()
@@ -750,6 +756,8 @@ def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bo
     if language and not script_supports_language(adapted, language):
         return False
     if "?" in script and "?" not in adapted:
+        return False
+    if _filled_in(script) != _filled_in(adapted):
         return False
     return all(
         run in adapted for run in _ADAPTATION_DIGIT_RUNS.findall(script)
@@ -4906,6 +4914,7 @@ class ConversationBrain(FrameProcessor):
                 original=text[:160], remainder=remainder[:160],
             )
             text = remainder
+            self._pending_language = language_follow.unlabelled(self._pending_language)
         # Level samples of the segments in THIS turn travel with it, so a
         # trusted signal raised while handling the turn can seed the caller
         # baseline from the right audio.
@@ -6270,6 +6279,9 @@ class ConversationBrain(FrameProcessor):
         self._recorder.add_event("presence_check_answered", workflow=self._active_workflow)
         self._begin_reply_tracking()
         question = str((probe or {}).get("question") or "")
+        if question and question == self._pending_workflow_question:
+            # Still the step's question: in the language the call is in now.
+            question = language_follow.ready_in_call_language(self, question)
         if question:
             self._reply_nodes = list((probe or {}).get("nodes") or [])
             self._reply_text = question
