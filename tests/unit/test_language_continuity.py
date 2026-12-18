@@ -744,6 +744,12 @@ class TestTheTurnAsAWhole:
         await turn(brain, f"{title} {asked}", ("mr-IN", title), ("hi-IN", asked))
         assert brain._conversation_language == "hi-IN" and brain._caller_language_confirmed
         assert brain._language_follow.settled_turns == 0
+        # The same language under two forms of its tag is one language.
+        for first, last in (("hi-IN", "hi"), ("hi", "hi-IN")):
+            brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))
+            await turn(brain, f"{title} {asked} जी", ("mr-IN", title), (first, asked), (last, "जी"))
+            assert brain._conversation_language == "hi-IN", (first, last)
+            assert brain._caller_language_confirmed, (first, last)
         # Not when a word under a third label came last, even one that says nothing: the last
         # label is not the call's, and a short answer after it is not read again in it.
         brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))

@@ -603,7 +603,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             owner and _base(owner) != _base(language) and stands(owner, words)
             for owner, words in parts
         )
-        if rival and detected == language and reads(language) and ends_in(language):
+        if rival and _base(detected) == _base(language) and reads(language) and ends_in(language):
             # No turn is counted, but the caller ended the turn in it, under
             # its label: a short answer that follows may be read again in it.
             brain._caller_language_confirmed = True
