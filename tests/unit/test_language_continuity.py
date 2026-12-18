@@ -374,6 +374,16 @@ class TestWordsUnderNoLabel:
         await turn(brain, f"{HINDI[0]} {self.NAME}", ("en-IN", self.NAME))
         assert brain._conversation_language == "hi-IN"
 
+    async def test_a_turn_taken_back_keeps_the_place_its_segments_had_in_it(self):
+        # The final lost its last mark at the edge of the turn; continued, that edge is inside.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, HINDI[0], ("hi-IN", f"{HINDI[0]}।"))
+        assert brain._language_follow.settled_turns == 1
+        language_follow.rewound(brain, HINDI[0])
+        assert brain._language_follow.settled_turns == 0
+        await turn(brain, f"{HINDI[0]} अभी तक")
+        assert brain._caller_language_confirmed and brain._language_follow.settled_turns == 1
+
     async def test_words_the_label_holds_for_move_the_call_with_it(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, f"{ENGLISH[0]} {ENGLISH[1]}", ("en-IN", ENGLISH[1]))
@@ -432,11 +442,62 @@ class TestTheTurnAsAWhole:
         await turn(brain, said, ("hi-IN", self.ASKED), ("en-IN", self.NAME))
         assert events(brain, "language_switch_blocked")[-1]["reason"] == "rest_of_turn"
 
+    async def test_a_turn_that_ends_in_the_language_of_the_call_is_not_one_in_another(self):
+        for name in (self.NAME, "violet garden planter shops"):     # the second outweighs the question
+            said = f"{name} {self.ASKED}"
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, said, ("en-IN", name), ("hi-IN", self.ASKED))
+            assert brain._conversation_language == "hi-IN", name
+            brain = await settled()
+            await turn(brain, said, ("en-IN", name), ("hi-IN", self.ASKED))
+            assert brain._language_follow.nominee is None, name
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "current_language_in_turn"
+
     async def test_a_sentence_in_another_language_after_two_words_still_moves_the_call(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         english = f"{ENGLISH[0]} {ENGLISH[1]}"
         await turn(brain, f"{self.ASKED} {english}", ("hi-IN", self.ASKED), ("en-IN", english))
         assert brain._conversation_language == "en-IN"
+        # So does one after a single word under the label of the call (short labels are often wrong).
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"दुकान {TELUGU[0]}", ("hi-IN", "दुकान"), ("te-IN", TELUGU[0]))
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_turn_that_reads_as_another_language_does_not_confirm_the_current_one(self):
+        # A place under the label of the bot's language, and a question in the caller's own.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        place, asked = "नया डाक घर", "ఎక్కడికి వెళ్ళాలండి"
+        await turn(brain, f"{place} {asked}", ("hi-IN", place), ("te-IN", asked))
+        state = brain._language_follow
+        assert not brain._caller_language_confirmed and state.settled_turns == 0
+        assert brain._conversation_language == "hi-IN"
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))           # the next turn is free to move it
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_turn_in_the_current_language_with_a_name_ends_a_nomination(self):
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        assert brain._language_follow.nominee == "te-IN"
+        name, asked = "Om Sai Inn", "विश्वविद्यालय पहुँचाइए"
+        await turn(brain, f"{name} {asked}", ("en-IN", name), ("hi-IN", asked))
+        assert brain._language_follow.nominee is None
+        # In the other order too: the name is contradicted by the turn, and the turn reads as Hindi.
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(brain, f"{asked} {name}", ("hi-IN", asked), ("en-IN", name))
+        assert brain._language_follow.nominee is None
+
+    async def test_a_label_the_turn_contradicts_does_not_hide_one_it_supports(self):
+        # A name under one label, then a sentence in a third language, its end labelled.
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+        name, start, end = "Om Sai Inn", " ".join(HINDI[0].split()[:-2]), " ".join(HINDI[0].split()[-2:])
+        await turn(brain, f"{name} {start} {end}", ("en-IN", name), ("hi-IN", end))
+        assert brain._conversation_language == "hi-IN"
+        # Two words of it alone are not enough: the call waits.
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+        await turn(brain, f"{name} {end}", ("en-IN", name), ("hi-IN", end))
+        assert brain._conversation_language == "te-IN"
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "rest_of_turn"
 
     async def test_without_real_content_under_any_label_the_newest_label_is_read(self):
         # One word under another label inside a sentence of the current language.
