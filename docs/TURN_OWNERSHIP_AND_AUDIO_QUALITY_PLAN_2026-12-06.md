@@ -391,7 +391,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
 | L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
 | 6b | APPROVED, tests only. No real call runs in this mode | `b4a2c994` | Claude, 2026-12-18 |
-| 6c | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6c | APPROVED, tests only. The mode cannot be reached; its repair is not built | `6b6a2a2d` | Claude, 2026-12-19 |
 | 6d | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 7 | TODO | — | — |
@@ -9071,3 +9071,68 @@ An unserved model selected `local_legacy_sarvam` at admission (`pipeline.py:1112
 **Rules.** As in Step 6b. A scripted socket only, no network, no environment variable set by the file. Do not commit or stage. Write "Step 6c: report (Codex)" at the end of this plan. If an item cannot be witnessed without a runtime change, say which and why instead of approximating it.
 
 **What the owner can test after 6c.** Nothing by voice.
+
+### Step 6c: report (Codex)
+
+**Ready for review at `0a4399ad`. Native provider events alone cannot satisfy rule S.** Speech proposals reach the observer. The missing output is a finalized `TranscriptionFrame` for the episode. Without local VAD the adapter drops the scripted final as `no_vad_speech` before the brain can classify it.
+
+**Change groups.** New `tests/unit/test_turn_enforce_equivalence_native_vad.py` for admission, nine pinned `REPAIR_WITNESSES` and pure comparisons. This plan contains the board update and report. LOCAL only, with 6a6 and 6b helpers, made-up inputs and a scripted socket. No runtime, existing test, configuration or golden changed. Nothing staged or committed.
+
+**Reach.** All 1,152 real builds gave `local_sarvam_realtime_manual` across eight case spellings with four whitespace patterns, three served model keys, both transports, Smart Turn off/on and three requested policies. All 384 enforce requests returned legacy with `policy_not_available`. `voice_runtime/pipeline.py:1123` fixes the value passed at line 1178. `test_sarvam_native_vad_admission.py` retains the Step 1b event and topology checks.
+
+**Repair order for the owner's decision.** Adapter lines refer to `voice_runtime/sarvam_realtime_stt.py` and SDK lines to Pipecat 1.13.0 `services/sarvam/stt.py`.
+
+| Order and witness | Direct native service today | What the caller needs |
+| --- | --- | --- |
+| 1. `quiet_cadence`, `playback_audio`, `caller_onset` | At 16 kHz, 10 ms inputs formed 50 ms wire chunks. Quiet nonzero PCM passed. Exact zeros removed 100 ms from a 200 ms stream. Silent input triggered only a ping each 8 s. Playback and +599 ms audio waited until new PCM at +601 ms. A scripted provider start released none of a 500 ms overlap. Only the last 400 ms survived. A local start preserved all 500 ms (adapter 116–119, 258–329, SDK 1214–1236). | Maintain a continuous audio clock including silence and the first sample of overlap. |
+| 2. `provider_boundaries` | Duplicate bare edges yielded one linked proposal pair per edge and one shadow span. The recorder held only `stt_realtime_session`. Metadata offered external strategies with interruptions enabled (SDK 1147–1163, 1435–1456). | Track each provider span once per connection. Let one controller evaluate proposals before any cut. |
+| 3. `reconnect_state`, `owed_across_reconnect` | Reconnect closed an active span, changed request id, reset sent position and cleared the ring. The previous 0.05 s endpoint lasted until next start. Bot state, spoken reference, counters and open local VAD survived. The first new chunk combined 320 old buffered bytes, 640 disconnected and 640 fresh. With local VAD open a forced old callback and the new final both joined episode 2. Without local speech both dropped (adapter 228–254, 337–342, SDK 1321–1337). | Isolate connection state, account for unsent samples once and reject stale callbacks. |
+| 4. `local_dependency`, `owed_across_utterances` | Provider end created no pending final. Partials and finals dropped without local speech in both end/final orders. Open local speech passed both and marked the final mid-utterance even after provider end. Closing the local span before the final caused another drop. With local speech in episode 2, both the late first final and the second joined episode 2 (adapter 329–335, 348–392, `turn_shadow.py:515–516,741–743`). | Admit transcripts using provider evidence. Keep finals with their originating episodes and mark uncertain matches unknown. |
+| 5. `echo_or_repeat` | With local speech, identical finals for return alone and return plus a second signal both dropped as `echo_text` (adapter 348–363). | Preserve corroborated caller repeats and corrections during overlap. Text alone cannot establish echo. |
+| 6. `provider_boundaries`, `local_dependency` and pure decision controls | The isolated service emitted no logical stop or interruption. Only hypothetical classified finals qualified. | Match the episode and audible generation, check answer context and timely veto evidence, then decide once. Keep manual fallback pending native qualification. |
+
+**Pure controls** (`turn_decisions.py:41–60,78–82`, `turn_shadow.py:98–170,497–516,531–589`). A provider span won over open local speech through 2,000 ms after stop. At +1 ns it expired without borrowing local evidence. Before any provider span, local evidence could qualify. Neither span meant unknown episode. A directed stop qualified at 600 ms minus 1 ns and exactly 600 ms after the first eligible interim, then expired at +1 ns despite another interim. A presented answer qualified with provider alone or both spans. Provider edges alone during playback yielded `agree_continue` with `ask_kind`, `presented_readback`, `short_word_class` and `veto_evidence` unknown. No `end_of_thought` appeared without a logical stop. With hypothetical logical edges cadence and transcript features stayed unknown. Without provider end the silence comparison stayed unknown too.
+
+**Limits.** No admitted native call or controller action can be tested by voice. Only manual mode enqueues an owed final, so a nonempty native queue, its clearing and correct delivery across episodes cannot be witnessed without repair. No queue was seeded. The old callback was injected. The SDK normally awaits handlers serially (1339–1352), so this does not establish a live race. A scripted edge cannot show the provider heard withheld audio. PCM markers cannot diagnose real echo or double talk.
+
+**Checks on LOCAL** with Pipecat 1.13.0 and sarvamai 0.1.35
+
+- `env/bin/python -B -m pytest -p no:cacheprovider --tb=short --show-capture=no --disable-warnings -q tests/unit/test_turn_enforce_equivalence_native_vad.py` passed 69 tests with one warning.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings` on `tests/unit/` files `test_turn_enforce_equivalence.py`, `test_turn_enforce_equivalence_realtime_manual.py`, `test_sarvam_realtime_*.py`, `test_sarvam_native_vad_admission.py`, `test_turn_shadow*.py`, `test_turn_decisions.py` and `test_core_ratchet.py` passed 412 tests with four warnings. The same selection with the new file first passed all 481 tests in 14 files with four warnings.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons. The protocol source-reader search found no additional test.
+
+### Step 6c: review (Claude, 2026-12-19)
+
+**APPROVED.** Code commit `6b6a2a2d` (the test file).
+
+- 69 tests pass. **13 of 13 mutations** on a scratch copy are caught: the requested native mode made effective in the builder (36 tests fail); the no-speech drop disabled; the cap raised to 800 ms; the ring halved; exact zeros forwarded; the silent ping halved; the mode's own speech source no longer preferred; the lookback edge made exclusive; the echo-text drop disabled; the echo tail removed; a reconnect that keeps the ring; two rows of the witness table deleted.
+- The related selection (14 files) passes 481 tests, and the four golden `--check` runs are unchanged. No runtime file is touched, so the full check of Step 6b stands for the tree; one full check follows after Step 6e for the whole series.
+
+**For the owner.** The native mode stays unreachable (Step 1b). Today it could not work even if it were switched on: without local voice activity the adapter drops every final before the brain sees it, so the candidate's rule can never be satisfied from the provider's events alone. The report lists six groups of repair in the order they would have to be built. That is a runtime project of its own and waits for a decision to use this mode at all.
+
+### Step 6d: text (Claude, 2026-12-19)
+
+**Purpose.** For the mode `deepgram_flux`: record as tests what the live Flux path does on the scenarios row 6d of §6 names, and what the candidate would decide on the same events. Tests only. No call uses Flux on any server.
+
+**Base.** The handover commit. Steps 6a6, 6b and 6c are the model; reuse their helpers by import.
+
+**Do.** One new test file, `tests/unit/test_turn_enforce_equivalence_flux.py`. No file under `voice_runtime/`, `shared/` or `backend/` changes, and no existing test changes (`tests/unit/test_deepgram_flux_stt.py` stays as it is; do not repeat what it asserts).
+
+1. **Admission.** A bot whose speech-to-text provider is Deepgram: the admission's mode is `deepgram_flux`; the real builder constructs `EchoDeepgramFluxSTTService`, external user-turn strategies and no local voice-activity processor; `shadow` is admitted and `enforce` answers `policy_not_available`. Name every place where the Flux service broadcasts a turn start or a turn end itself (file and line), as the assertion messages of a source check: these are the "direct broadcasts at their source" of row 6d.
+2. **The adapter through the real service, with scripted Flux events** (start of turn, update, eager end of turn, turn resumed, end of turn), the bot speaking or not. One test per scenario, asserting the frames that leave the service in order, the interruption if any, and the shadow ledger's outcome:
+   - a single-word final that is a directed stop while the bot speaks;
+   - the same with echo evidence that arrives in time, and with echo evidence that arrives after the live path has already accepted;
+   - one-word updates and ends that are a backchannel, an answer to the pending question, a contact check, and words of a television in the room (no caller);
+   - a duplicate revision of the same words;
+   - an end of turn whose word times are missing;
+   - a start that is pending when the bot stops speaking;
+   - an eager end of turn that is resumed, and one that goes stale because a new turn began.
+3. **The candidate's rule for this mode, pure functions.** `candidate_cap_ms` (400 ms) one nanosecond before, at and after the cap; the speech span the ledger uses for Flux and what it records as unknown.
+4. **Differences.** Where the candidate and the live path decide differently, a named row of `KNOWN_DIFFERENCES` with one line of reason; the names pinned as a set. In the report, for each row, which behaviour serves the caller better and which code decides it.
+5. **Reach.** No runtime module imports `turn_enforce`; no network; no environment variable set by the file.
+
+**Checks.** The new file; the 6a6, 6b and 6c files; `test_deepgram_flux_stt.py`, `test_turn_shadow*.py`, `test_turn_decisions.py`, `test_core_ratchet.py`; the eight golden `--check` runs.
+
+**Rules.** As in Steps 6b and 6c. Scripted events only. Do not commit or stage. Write "Step 6d: report (Codex)" at the end of this plan. If a scenario cannot be driven through the real service without a runtime change, say which and why.
+
+**What the owner can test after 6d.** Nothing by voice.
