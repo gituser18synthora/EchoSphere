@@ -1,4 +1,4 @@
-"""Pin direct Sarvam native VAD behavior and the intended call-admission fallback."""
+"""Sarvam native endpointing is admitted when asked for, under the pipeline's own turn owner."""
 
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -33,7 +33,9 @@ def native_vad_config(monkeypatch):
     )
 
 
-async def test_native_vad_final_without_local_vad_is_dropped(native_vad_config):
+async def test_native_vad_final_nobody_heard_is_dropped(native_vad_config):
+    """No local voice activity and no speech reported by the server: the text
+    has no witness."""
     service = build_stt_service(native_vad_config)
     try:
         assert isinstance(service, RealtimeSarvamSTTService)
@@ -44,7 +46,7 @@ async def test_native_vad_final_without_local_vad_is_dropped(native_vad_config):
         await service.cleanup()
 
 
-async def test_native_vad_request_builds_manual_pipeline(native_vad_config):
+async def test_native_vad_request_builds_native_service_under_the_local_owner(native_vad_config):
     recorder = SessionRecorder("test-admission", native_vad_config)
     transport = Mock()
     transport.input.return_value = FrameProcessor()
@@ -55,15 +57,15 @@ async def test_native_vad_request_builds_manual_pipeline(native_vad_config):
         processors = voice_pipeline.processors
         [service] = [p for p in processors if isinstance(p, RealtimeSarvamSTTService)]
         [turn_processor] = [p for p in processors if isinstance(p, UserTurnProcessor)]
-        assert service.endpointing == "manual"
+        assert service.endpointing == "vad"
+        # The local VAD and the pipeline's own strategies stay: Sarvam's VAD
+        # segments the audio for recognition and decides no turn.
         assert any(isinstance(p, VADProcessor) for p in processors)
         strategies = turn_processor._user_turn_controller.user_turn_strategies
         assert not isinstance(strategies, ExternalUserTurnStrategies)
-        [fallback] = [
-            event for event in recorder.events if event["kind"] == "stt_realtime_endpointing_fallback"
-        ]
-        assert fallback["requested"] == "vad"
-        assert fallback["effective"] == "manual"
+        assert service.service_metadata_frame().user_turn_strategies is None
+        assert not [e for e in recorder.events if e["kind"] == "stt_realtime_endpointing_fallback"]
+        assert recorder.turn_admission.turn_mode == "sarvam_realtime_native_vad"
     finally:
         await worker.pipeline.cleanup()
 
@@ -82,22 +84,27 @@ async def _admitted_call(config):
         await worker.pipeline.cleanup()
 
 
-@pytest.mark.parametrize(("requested", "expected_fallbacks"), [
-    ("manual", []),
-    (" VAD ", [("vad", "manual", "native_vad_not_qualified")]),
+@pytest.mark.parametrize(("requested", "effective", "mode"), [
+    ("manual", "manual", "local_sarvam_realtime_manual"),
+    ("", "manual", "local_sarvam_realtime_manual"),
+    ("server", "manual", "local_sarvam_realtime_manual"),        # unknown spelling: the default
+    (" VAD ", "vad", "sarvam_realtime_native_vad"),
 ])
-async def test_sarvam_admission_records_only_required_fallback(
-    monkeypatch, native_vad_config, requested, expected_fallbacks,
+async def test_sarvam_admission_gives_the_mode_asked_for(
+    monkeypatch, native_vad_config, requested, effective, mode,
 ):
     settings = get_settings()
     monkeypatch.setattr(settings, "sarvam_realtime_endpointing", requested)
     async with _admitted_call(native_vad_config) as (processors, recorder):
         [service] = [p for p in processors if isinstance(p, RealtimeSarvamSTTService)]
-        assert service.endpointing == "manual"
-        assert [
-            (event["requested"], event["effective"], event["reason"]) for event in recorder.events
-            if event["kind"] == "stt_realtime_endpointing_fallback"
-        ] == expected_fallbacks
+        [turn_processor] = [p for p in processors if isinstance(p, UserTurnProcessor)]
+        assert service.endpointing == effective
+        assert recorder.turn_admission.turn_mode == mode
+        assert any(isinstance(p, VADProcessor) for p in processors)
+        assert not isinstance(
+            turn_processor._user_turn_controller.user_turn_strategies, ExternalUserTurnStrategies
+        )
+        assert not [e for e in recorder.events if e["kind"] == "stt_realtime_endpointing_fallback"]
         assert settings.sarvam_realtime_endpointing == requested
 
 

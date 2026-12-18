@@ -1113,14 +1113,16 @@ def build_voice_pipeline(
     realtime_endpointing_requested = None
     realtime_endpointing_effective = None
     if stt_provider_code == "sarvam" and settings.sarvam_realtime_stt:
-        # The realtime adapter needs local speech boundaries to admit finals.
-        # Use manual endpointing until its native VAD path is qualified.
+        # Both endpointing modes run under the same owner: the local VAD and
+        # the strategies below decide the turn, the socket supplies the text
+        # (voice_runtime.sarvam_realtime_stt). Native endpointing only changes
+        # who segments the audio for recognition.
         from voice_runtime.sarvam_realtime_stt import normalize_endpointing, realtime_model_for
 
         model = (config.stt or {}).get("model") or settings.stt_model or "saaras:v4"
         if realtime_model_for(model) is not None:
             realtime_endpointing_requested = normalize_endpointing(settings.sarvam_realtime_endpointing)
-            realtime_endpointing_effective = "manual"
+            realtime_endpointing_effective = realtime_endpointing_requested
 
     turn = resolve_turn_detection(config, transport_kind)
     gate_conf = resolve_noise_gate(config, transport_kind)
@@ -1180,11 +1182,6 @@ def build_voice_pipeline(
         barge_in_min_words=barge_in_min_words,
         spoken_text=spoken_text,
     )
-    if realtime_endpointing_requested == "vad":
-        recorder.add_event(
-            "stt_realtime_endpointing_fallback",
-            requested="vad", effective="manual", reason="native_vad_not_qualified",
-        )
     tts = build_tts_service(
         config, recorder=recorder, sample_rate=tts_sample_rate, latency=tracker,
         naturalness=naturalness, filler_library=filler_library, spoken_text=spoken_text,

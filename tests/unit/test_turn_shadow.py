@@ -115,7 +115,7 @@ async def test_admission_observer_and_constructor_failure(settings, monkeypatch)
     ("deepgram", False, "vad", False, "EchoDeepgramFluxSTTService", "deepgram_flux"),
     (None, False, "manual", True, "EndpointedSarvamSTTService", "local_legacy_sarvam"),
     ("sarvam", True, "manual", True, "RealtimeSarvamSTTService", "local_sarvam_realtime_manual"),
-    ("sarvam", True, "vad", True, "RealtimeSarvamSTTService", "local_sarvam_realtime_manual"),
+    ("sarvam", True, "vad", True, "RealtimeSarvamSTTService", "sarvam_realtime_native_vad"),
     ("mock", False, "vad", True, "EchoSTTService", "segmented"),
     ("mock", False, "vad", False, "EchoSTTService", "unknown"),
     ("sarvam", True, "manual", False, "RealtimeSarvamSTTService", "unknown"),

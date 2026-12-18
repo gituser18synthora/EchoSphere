@@ -210,7 +210,7 @@ class TestAudioToTheSocket:
             await h.audio(_frame(1))
             await h.frame(VADUserStoppedSpeakingFrame())
             assert [j["event"] for j in h.jsons][-2:] == ["speech_end", "speech_start"]
-            assert len(h.service._pending_finals) == 1 and h.service._utterance_open
+            assert h.service._spans[-1].owed and h.service._utterance_open
         finally:
             await h.cleanup()
 
@@ -238,6 +238,7 @@ class TestTranscriptsNeedVadEvidence:
         h = Harness(monkeypatch)
         try:
             await h.frame(VADUserStartedSpeakingFrame())
+            await h.audio(_frame(1))
             await h.partial("तो")
             assert h.interims == ["तो"]
             assert getattr(h.pushed[0], "_echosphere_stability_reference") is False
@@ -359,6 +360,7 @@ class TestLiveCallPattern:
             await gate.process_frame(BotStoppedSpeakingFrame())
             clock.t += 1.7
             await h.frame(VADUserStartedSpeakingFrame())             # the caller: "haan boliye"
+            await h.audio(_frame(1))
             await h.partial("तो")
             clock.t += 0.6
             await h.frame(VADUserStoppedSpeakingFrame())

@@ -15,10 +15,10 @@ import pytest
 from pipecat.frames.frames import (
     InterimTranscriptionFrame,
     TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 
 from shared.bot_config import ResolvedBotConfig
 from shared.config import Settings, get_settings
@@ -185,9 +185,10 @@ class TestBuild:
             assert service.stream_type == "fast"
             params = service._query_params()
             assert params["endpointing"] == "vad" and params["stream_type"] == "fast"
-            # Server-side boundaries → the user aggregator must defer to them.
+            # The server segments the audio, but the pipeline's own VAD and
+            # strategies still own the turn: no external strategies are asked for.
             frame = service.service_metadata_frame()
-            assert isinstance(frame.user_turn_strategies, ExternalUserTurnStrategies)
+            assert frame.user_turn_strategies is None
         finally:
             await service.cleanup()
 
@@ -239,13 +240,29 @@ class TestAlwaysOpenUtterance:
         async def _flush():
             sent.append({"event": "<flush>"})
 
+        async def _chunk(chunk):
+            return None
+
         service._flush_audio_buffer = _flush  # type: ignore[method-assign]
+        service._send_audio_chunk = _chunk  # type: ignore[method-assign]
+        service._is_websocket_open = lambda: True  # type: ignore[method-assign]
+        service._sample_rate = 16000
         try:
             await service._handle_message({"event": "session.begin"})
+            # A stop with no speech open, and speech into which no audio went,
+            # close nothing: the server answers an empty utterance with an error.
             await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            await service.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            assert sent == [{"event": "speech_start"}]
+            await service.process_frame(VADUserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            async for _ in service.run_stt(b"\x01\x02" * 800):
+                pass
+            await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+            await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)   # repeated
             assert sent == [
                 {"event": "speech_start"},
-                {"event": "<flush>"}, {"event": "speech_end"},   # upstream boundary
+                {"event": "<flush>"}, {"event": "speech_end"},   # the adapter's boundary, once
                 {"event": "speech_start"},                       # immediately re-armed
             ]
             assert service._reopen_count == 2
@@ -274,7 +291,7 @@ class TestAlwaysOpenUtterance:
         original = monkeypatch_target.push_frame
         # A transcript leaves the adapter only with VAD evidence (the caller
         # is speaking) — see test_sarvam_realtime_echo_guard.py.
-        service._vad_open = True
+        service._open_span(rt.time.monotonic())
         try:
             monkeypatch_target.push_frame = _push  # type: ignore[method-assign]
             await service.push_frame(InterimTranscriptionFrame("Zepto se", "u", "now"))
@@ -311,7 +328,7 @@ class TestInterimsOnPipecat113:
 
     async def test_partials_are_forwarded_and_finals_stay_finalized(self, realtime_on):
         service = build_stt_service(_config("saaras:v4"))
-        service._vad_open = True        # VAD evidence: the caller is speaking
+        service._open_span(rt.time.monotonic())        # VAD evidence: the caller is speaking
         pushed = await self._run_messages(service, [
             {"event": "transcript.partial", "text": "Zepto se", "language": "hi-IN"},
             {"event": "transcript.partial", "text": "Zepto se mera", "language": "hi-IN"},

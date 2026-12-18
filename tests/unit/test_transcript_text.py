@@ -252,7 +252,7 @@ async def test_service_first_push_and_downstream_receive_canonical_text(monkeypa
     pipeline, = (proc for proc in worker.pipeline.processors if isinstance(proc, Pipeline))
     stt = next(p for p in pipeline.processors if type(p).__name__.endswith("STTService"))
     if realtime:
-        stt._vad_open = True
+        stt._open_span(0.0)
     sink = ShadowSink()
     context = Mock(return_value=None)
     shadow = ShadowTurnObserver(context, ShadowLedger("segmented"), sink)
@@ -300,7 +300,8 @@ async def test_realtime_echo_is_dropped_inside_wrapped_adapter(monkeypatch):
     stt = next(p for p in pipeline.processors if type(p).__name__ == "RealtimeSarvamSTTService")
     try:
         stt._spoken_text.add(HANGUP_NFC)
-        stt._bot_speaking = stt._vad_open = True
+        stt._bot_speaking = True
+        stt._open_span(0.0)
         downstream = AsyncMock()
         monkeypatch.setattr(stt.next, "queue_frame", downstream)
         await stt.push_frame(sdk.TranscriptionFrame(HANGUP, "x", "1"))

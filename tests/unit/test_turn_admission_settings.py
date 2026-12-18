@@ -279,7 +279,7 @@ async def test_parity_mismatch_is_one_event_and_keeps_legacy_maps(settings, monk
 
 
 @pytest.mark.parametrize(("provider", "enabled", "endpointing", "expected"), [
-    ("sarvam", True, "vad", ("vad", "manual")),
+    ("sarvam", True, "vad", ("vad", "vad")),
     ("sarvam", True, "manual", ("manual", "manual")),
     ("sarvam", False, "vad", (None, None)),
     ("mock", True, "vad", (None, None)),
