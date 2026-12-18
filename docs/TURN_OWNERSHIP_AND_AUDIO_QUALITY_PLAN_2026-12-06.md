@@ -8691,3 +8691,39 @@ Run the new tests, the files named in the step and the eight golden checks; no c
 - **Ceilings:** `voice_runtime/brain.py` 11,604 of 11,617 lines, `_handle_turn` 776 of 776; baseline untouched.
 
 **Known limits, for the owner's report:** a caller who announces and asks in one breath after a do-not-call request can hear "please ask" first and has to say the question again. Announcing twice in a row is invited twice when the model marks a plain announcement; the call then waits for the caller. The lines in eight languages wait for a native speaker (open item M1). Odia has no voice at the provider (M5).
+
+### Step 6a: owner decision on the scope (2026-12-18)
+
+**Asked in "Step 6a6: measurement before the text". Answered by the owner on 2026-12-18: finish 6a small, then 6b.**
+
+- **6a6** is the last sub-step of 6a. It records, as tests, that in the mode `local_legacy_sarvam` the candidate decides what legacy decides. It builds no start adapter and no deadline executor.
+- **Not built in 6a:** the items the design note lists as 6a7 (entry checks at the timers and the delivery sites), 6a8 (media fences) and 6a9 (recovery selector). No real call can reach them, and on the measured calls they would decide nothing differently. Each stays described in `docs/TURN_OWNERSHIP_ENFORCE_6A.md` for the day a calibrated veto source or a non-zero end-of-turn pause exists.
+- **The one difference a caller would meet** (after a cut reply with no final: ask the pending question again instead of replaying the whole reply) is not part of 6a. It can be a live step of its own if the owner asks for it.
+- Enforcement stays admitted for no real call. Work is on LOCAL.
+
+### Step 6a6: text (Claude, 2026-12-18)
+
+**Purpose.** Pin the equivalence that the measurement found, so that a later change which makes the candidate differ from legacy in this mode fails a test and comes back to the owner. Tests only.
+
+**Base.** The handover commit.
+
+**Do.** One new test file, `tests/unit/test_turn_enforce_equivalence.py`. All content is made up. No file under `voice_runtime/`, `shared/` or `backend/` changes, and no existing test changes.
+
+1. **Starts on the replay clips.** For every clip the Step 5d harness can play (`replay` in `tests/unit/test_turn_shadow_production_mode.py`; skip a private clip the way that file does when it is absent), with the shadow policy and the default profile, and again with Smart Turn where the harness has that row: every `interrupt_decision` has the outcome `agree_accept`, `agree_continue` or `legacy_accept_no_veto`. Any other outcome fails with the clip and the record named.
+2. **Starts on clock fixtures.** Drive the real legacy start strategy (`voice_runtime/barge_in.py:WordConfirmedBargeInStrategy`) and the pure rule (`turn_decisions.short_word_decision` with `refined_short_word_class` and `episode_span`) from the same made-up events and one fake clock. The grid: every ask kind the ledger knows; a final of each word class (stop, answer to the pending question, contact check, other, none); speech inside and outside the lookback; the reply audible and not audible. In the default profile, wherever the rule accepts, legacy accepts the same final, not later. Report the size of the grid and the number of accepts on each side.
+3. **No overruled accept.** For every phrase of one to three words built from the contact vocabulary of every language under `shared/orchestration/lang/`: where the brain's context calls the final a contact check, the arbiter holds it as well (`attention_only`), so legacy does not accept it. If the phrase count makes the test slow, sample deterministically and say how.
+4. **Turn ends.** On the same clips: every `end_of_thought` record has an extra pause of 0 ms, and a candidate end that is not later than legacy's. For the pure functions: with an unknown cadence `extra_pause_ms` is 0 for every ask kind and every `EndpointFeatures` value of the grid; state for which known cadences it is above 0, as a table in the report (that is the evidence a later step would need).
+5. **The veto has no producer.** A source check: no module under `voice_runtime/`, `shared/` or `backend/` constructs a `VetoResult`, apart from the shadow ledger's reading of one. The failure message names this step, so that whoever adds a producer reads the owner's decision first.
+6. **Reach is unchanged.** Re-assert in this file what 6a5 pinned: `resolve_admission_settings` answers `policy_not_available` for `enforce`, and no runtime module imports `turn_enforce`.
+
+**Checks.** The new file; `tests/unit/test_turn_enforce.py`, `test_turn_decisions.py`, `test_turn_shadow*.py`, `test_turn_contact_rule.py`, `test_core_ratchet.py`; the eight golden `--check` runs (none may change: no runtime file is touched).
+
+**Rules.**
+- A test must not be weakened to pass. If an equivalence does not hold, report BLOCKED with the smallest made-up counterexample: that is a finding for the owner, not a defect of the test.
+- No conversation material, no recorded wording, no tenant names. Clip ids only.
+- `test_turn_enforce.py::test_start_during_inline_dispatch_matches_legacy` is known to fail on a loaded machine (noted in the L17 review). Do not fix it here; say whether it passed alone.
+- Do not commit or stage. Write "Step 6a6: report (Codex)" at the end of this plan.
+
+**What the owner can test after 6a6.** Nothing by voice: no runtime code changes.
+
+**After the review.** Row 6a6 goes on the board, row 6a is closed with a pointer to the decision above, and the text of Step 6b is written. For 6b the first item is the same measurement for the mode `sarvam_realtime_manual`: which real calls run in it, and what the candidate would decide differently there.
