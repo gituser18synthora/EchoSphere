@@ -33,6 +33,14 @@ turn: the whole utterance is read from where the call was. The language the
 voice speaks in is state: it is not dropped with speech an interruption
 clears.
 
+A turn of several labels is read with care: a name, a number or an answer
+under one label and a sentence under another look alike. In such a turn only
+the label the turn ends in can earn a vote, on words that stand on their own
+(a part that stands alone and ends the turn is the turn, whatever name came
+before it); everything else in it can only withhold a vote. Words that say
+nothing after it (a number, a bare yes) stop the vote too, unless that
+language was already nominated by a turn before.
+
 A label speaks for its own words, and the turn as a whole can still say no.
 A label moves the call, or nominates its language, only if its words carry
 real content and the turn read as a whole, in the order it was said, does
@@ -446,26 +454,96 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         """Whether the turn as a whole can be read under the label."""
         return not (residual and _contradicts(residual, language))
 
+    def lexical(words: str) -> list[str]:
+        """The words with letters in them (a number has none)."""
+        return [
+            word for word in content_words(meaningful_language_words(words))
+            if any(mark.isalpha() for mark in word)
+        ]
+
+    def telling(words: str) -> list[str]:
+        """The words a language can be told from: not a number (also one
+        joined to a word), a hesitation or a bare yes or no, in any script."""
+        if acknowledgement_only(words):
+            return []
+        return [word for word in lexical(words) if not any(mark.isdigit() for mark in word)]
+
     def says(words: str) -> bool:
-        """Whether the words say something a language can be told from: not
-        a number, a hesitation or a bare yes or no, in any script."""
-        return not acknowledgement_only(words) and any(
-            any(unicodedata.category(mark).startswith("L") for mark in word)
-            and not any(mark.isdigit() for mark in word)
-            for word in content_words(meaningful_language_words(words))
-        )
+        return bool(telling(words))
+
+    def misread(words: str, language: str) -> bool:
+        return _contradicts(" ".join(meaningful_language_words(words)), language)
 
     def ends_in(language: str) -> bool:
         """Whether the last words of the turn that say something are under
-        the label; words under no label after them must read in it."""
+        the label; words under no label after them, or under a label their
+        own script contradicts, must read in it."""
         for owner, said in reversed(parts):
             if not says(said):
                 continue
-            if owner:
+            if owner and not misread(said, owner):
                 return owner == language
-            if _contradicts(" ".join(meaningful_language_words(said)), language):
+            if misread(said, language):
                 return False
         return False
+
+    def stands(language: str, said: str) -> bool:
+        """Whether the words are evidence of the language on their own:
+        enough of them say something, and the turn as a whole reads in it."""
+        return (
+            len(telling(said)) >= MIN_SWITCH_CONTENT_WORDS
+            and bool(_real_content(brain, said, language)) and reads(language)
+        )
+
+    def unopposed(index: int, language: str) -> bool:
+        """Whether nothing after the part speaks against its label: no words
+        under a label (words that say nothing may follow a language that is
+        already nominated), and words under no label that read in it."""
+        tail = parts[index + 1:]
+        if any(owner for owner, _ in tail) and _base(state.nominee) != _base(language):
+            return False
+        return all(
+            not lexical(said) or (not owner and not misread(said, language)) for owner, said in tail
+        )
+
+    # A turn of several labels of languages the bot speaks: a name, a number
+    # or an answer under one label and a sentence under another look alike.
+    # Only the label such a turn ends in can earn a vote, on words that
+    # stand on their own; everything else in it can only withhold one.
+    several = len(spoken) > 1 and all(brain._match_supported(language) for language in spoken)
+
+    async def vote(said: str, language: str) -> bool:
+        """A vote for a language other than the one the call is in."""
+        if several:
+            last = max(index for index, (owner, _) in enumerate(parts) if owner == language)
+            if not (
+                complete and language == detected and unopposed(last, language)
+                and says(parts[last][1]) and stands(language, said)
+            ):
+                if state.nominee and _base(state.nominee) != _base(language) and stands(language, said):
+                    state.drop_nominee()        # words that stand, in a third language
+                brain._reset_language_candidate()
+                brain._recorder.add_event(
+                    "language_switch_blocked", detected=language, reason="not_where_the_turn_ends",
+                    current=brain._conversation_language,
+                )
+                return False
+        return await _follow_one(brain, state, said, language)
+
+    if several:
+        alone = [
+            (index, owner, said) for index, (owner, said) in enumerate(parts)
+            if owner and stands(owner, said)
+        ]
+        if len(alone) == 1:
+            index, language, said = alone[0]
+            if _base(language) != _base(brain._conversation_language) and unopposed(index, language):
+                # One part stands on its own and the turn ends with it (a
+                # name before it is not a second language): it is the turn.
+                brain._last_turn_detected_language = language
+                if not await _follow_one(brain, state, said, language):
+                    state.pass_turn()
+                return
 
     fits = [language for language in spoken if carried[language] and reads(language)]
     if len(targets) > 1 and (
@@ -495,9 +573,15 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         does a labelled part of a turn that reads in it as a whole. A turn
         that reads as another language confirms nothing."""
         said = spoken[language]
+        # Not by words of the whole turn when a part under another label
+        # stands on its own: that part is not the call's language.
+        rival = any(
+            owner and _base(owner) != _base(language) and stands(owner, words)
+            for owner, words in parts
+        )
         return reads(language) and (
             await _follow_one(brain, state, said, language)
-            or (said != whole and await _follow_one(brain, state, whole, language))
+            or (said != whole and not rival and await _follow_one(brain, state, whole, language))
         )
 
     current = next((
@@ -520,7 +604,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
     if len(viable) == 1 and not ends_here:
         language = viable[0]
         said = spoken[language] if carried[language] else with_rest(language)
-        if not await _follow_one(brain, state, said, language):
+        if not await vote(said, language):
             state.pass_turn()
         return
     if strong:
@@ -548,7 +632,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         return state.pass_turn()
     # No label of a language the bot speaks carries the turn: the newest one
     # is read (weak evidence, or a language the bot does not speak).
-    if not await _follow_one(brain, state, with_rest(detected), detected):
+    if not await vote(with_rest(detected), detected):
         state.pass_turn()
 
 
