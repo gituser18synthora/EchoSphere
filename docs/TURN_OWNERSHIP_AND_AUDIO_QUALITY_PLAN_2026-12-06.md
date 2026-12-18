@@ -9603,3 +9603,142 @@ env/bin/python -B -m tests.golden.dialog.record --check
 ```
 
 `git diff --check` passed. Runtime and index unchanged.
+
+### Sarvam realtime repair: implementation review (Codex), round 2
+
+**CHANGES REQUESTED on `ee2fc3b2` (parent `65a43c93`).** Keep the single local turn owner. I would hold both realtime modes. The original 38 failing scripts now pass. The new scripts expose eight blocking findings and ten should-fix findings. There are 62 failing rows, including both-mode and boundary pairs, with no setup or teardown errors. These scripted counterexamples demonstrate reachability. Their frequency on real calls is unknown.
+
+LOCAL only, Pipecat 1.13.0, real JSON reader, marked synthetic PCM, invented words, offline sockets, virtual clock. The assembled scripts use the real pipeline and controller with scripted local VAD and bot playback edges. The isolated native scripts observe the adapter without a controller. I used the supplied live field observations for the wire shape. No provider, call, server, database, service operation, staging or commit. Only the two witness files and this report changed in my working tree.
+
+Line references below use `R` for `voice_runtime/sarvam_realtime_stt.py`, `T` for `voice_runtime/spoken_text.py`, `B` for `voice_runtime/brain.py`, `SDK` for `env/lib/python3.14/site-packages/pipecat/services/sarvam/stt.py`. `M` and `N` refer to the working-tree `tests/unit/test_turn_enforce_equivalence_realtime_manual.py` and `tests/unit/test_turn_enforce_equivalence_native_vad.py`. N also runs paired scripts on **both** workers. Times are virtual milliseconds. B+/− is playback, L+/− local VAD, S+/− native evidence, A nonzero input, Z zeros, P/F partial/final. Brackets on a transcript give its range in milliseconds of **session audio**. A and Z default to 50 ms unless sized. One 50 ms packet is 1,600 bytes at 16 kHz mono PCM16.
+
+#### Round 1 findings rechecked
+
+| ID | Status | Result on the actual adapter |
+|---|---|---|
+| B1 | Partly repaired | All three delayed begins preserve marker order. The 10 ms unsent suffix crosses a swap correctly. Fresh unassigned onset and a fully sent but unanswered open span can still disappear. M:1060,1261, R:427–451,857–894, RB8, RS1 and RS10. |
+| B2 | Partly repaired | The old idle/guarded scripts pass, including several seconds of silence. Releasing an onset gives it a second lookback. M:1238, N:269,296,1163, R:409–435, RB7. |
+| B3 | Partly repaired | In-flight manual end no longer reopens socket 2. Neither remaining padding nor byte charges cross to socket 2. Same-connection failure, shutdown and in-progress padding remain problematic. M:1278, N:625, R:572–683, RS2–RS4. |
+| B4 | Partly repaired | The original separate ranges, leading answer and open/owed conflicts pass. A prior local episode can still become provider-only and an old result can regain eligibility. N:466,1117, R:687–714,983–1003, RB2–RB3, RS7. |
+| B5 | Partly repaired | No unfed watch, and the original wordless goodbye commits on both sides of the deadline. A contact partial brings the race back. The new guard also loses recovery on real speech and a real cut. M:1299,1334, R:784–809, B:5120–5152, RB4–RB6, RB8. |
+| B6 | Partly repaired | The two novel-content rows pass. Digit handling can erase a new value even when no number was spoken. M:1038, R:1052–1067, T:110–124,168–209, RB1 and RS9. |
+| S1 | Partly repaired | Ordinary finals and terminal echoes retire their debt. A positioned partial binds a later unpositioned final. Two unbound manual finals while two are owed correctly give counts (1,0,0) then (1,1,0). Coverage and provisional bindings still fail. M:733,979,1175, N:364,431, RB4, RS5. |
+| S2 | Repaired | Both revised replays at the same index stay out. Distinct real indices still deliver. M:952,1011, R:1017–1026. A different problem with a malformed blank is RS6. |
+| S3 | Repaired | Old reader inert, explicit wrong session rejected before it can claim the new index, valid new result kept. M:883,902,928, N:507, R:857–919,1161–1183. With no request id the protection is the reader epoch. |
+| S4 | Repaired | The first keyed end gives 0.05 s. A second final before its end gets None, never 0.05. N:678, R:1111–1147, SDK:1474–1483. |
+| S5 | Repaired | Native cut at 420, logical stop at 920, one local `agree_accept`, 520 ms silence. An early or late provider edge causes no second turn. N:1043,1089, `voice_runtime/turn_shadow.py:497–516,531–575`. |
+| S6 | Partly repaired | After L−350, adding the match to reply 2 at 672 no longer drops F800. Adding 61 other words no longer evicts the reference of reply 1. The 4 s separation also passes. There are still two ways to include unrelated words before the snapshot. R:168,372–382,726–749, RS8. |
+
+#### Blocking findings
+
+1. **RB1 · A partial that matches text can erase any number in the final.** 10 red cases, N:727,1247. Both modes, B+100 L+200 A300(100) P0@315 A440(100) L−560 F0[0,200]@620. Give the reference and P a matching three-word instruction containing **no number**. Append 91 in F or send only 91. Both drop as `echo_text`. With 47 written in words in P, 49 or an extra 91 appearing only in F also drops. A correction already apparent in P passes. Native also drops a numeric answer at index 1 after an echo at index 0 and at index 0 on a **replacement** session without any new partial. `R:891–894,1036–1045,1052–1067` keeps one boolean for the span. `T:185–198` discards every digit token and can accept an empty remainder against any reference.
+
+   **Smallest fix.** Keep evidence for the last matching partial by epoch and utterance, retire it with that terminal and clear it on swap. Require the same numeric slots and verified values in the same context before allowing a spelling change. Preserve uncertain or extra digits. A blind word-to-digit substitution is unsafe here. In a local check `shared/orchestration/spoken_numbers.py:284,437` split forty seven into 40 and 7 and fused them to 407. Keep the existing true-return control.
+
+2. **RB2 · A second local start steals an already identified native utterance.** 2 red cases, N:1277. L+170 A220 S+224 P0[0,50]@235 L−280 S−0(50 ms)@302 L+380 A435 F0[0,50]@445 L−605. The first and second ranges are [0,50] and [1250,1300]. `R:691–713` considers the prior end despite the last local boundary and unconditionally overwrites the binding with `_PROVIDER_ONLY`. During playback F drops as `no_vad_speech`, no cut. In quiet it passes outside both spans and suppresses the second watch. Final counts (0,0) in both. Move only S− to 440 and the counts become (1,0), with a cut at 445 in playback. Four intervening 50 ms quiet-line packets also reproduced the loss. A fresh guarded onset bypasses this branch.
+
+   **Smallest fix.** Exclude provider ends already covered by prior local speech or padding. Respect existing local index bindings. Only credit a genuine lead in the unassigned interval immediately preceding this start.
+
+3. **RB3 · Stale native speech becomes current again.** 3 red cases, N:1398,1489. A150 S+175 S−195, F0[0,50]@3050. With no intervening evidence it drops. A duplicate end or delayed partial for the same range at 2910 refreshes `last_at` and F starts a turn. Separately, put 500 ms of silence after the old range, then L+720 A790 L−940. F0 at 2239 is denied. At 2241 the very same unrelated F dispatches after the 2240 missing report. A final for the **actual** local range at 2241 correctly passes. `R:784–792,983–1003,1111–1139,1215–1220`.
+
+   **Smallest fix.** Freeze the age of an ended provider episode at its first end. Remember that an older non-leading provider episode was superseded by a later local range, independently of whether the watch is still owed. Keep late results covering the actual local speech eligible.
+
+4. **RB4 · A first result permanently excuses a later missing continuation.** 7 red cases, N:1321,1517. Native L+190 A245 S+252 S−330, F0 covers the first 50 ms. Start index 1, supply 1,000, 1,001 or 1,100 ms more and stop locally. With the two longer tails `R:742–744` re-arms debt but `R:784–788` returns on **any** earlier final or echo. If F0 arrives just after L−, `R:1069–1075` clears all debt despite the uncovered range. A 50 ms provider lead delivered before L+ likewise excuses a subsequent 1,100 ms unanswered index via `R:780–792`. No missing signal in any of these failures. An actual second final prevents the signal correctly.
+
+   **Smallest fix.** Recompute outstanding coverage at close, on every result and at the watch. Only exempt the range answered by the lead, echo or final. Keep the proposed strict greater-than-one-second split rule provisionally. The 1,000 ms boundary and completed controls pass. These tests establish the boundary behaviour. They cannot calibrate it acoustically.
+
+5. **RB5 · The new playback guard suppresses recovery even after a confirmed cut.** 6 red cases, N:871,997. In both real workers F0@1450 starts a scripted LLM. The brain emits a 46-character sentence before B+2530, and the stream stays open. L+3000 and 23 nonzero packets cause `barge_in` and `generation_cancelled` at 4000. B−4250 L−4350, no P or F. At 5650 the brain records `reply_played_through` and sends nothing. Completing the stream before the same cut resumes once. `B:10633–10662,10716–10723,10906` can speak before saving the reply. `B:2097–2109,5120–5136` therefore cannot infer completed playback from an empty interrupted-reply string. Also, L+220 A275 B+300 B−380 followed by 1,050 ms of nonzero input, L−1610, goes unasked. Starting B before L produces the same loss. The quiet control asks once. `R:697–700,829–836,807–809` sets `under_bot` even when playback **starts later**.
+
+   **Smallest fix.** Limit the realtime suppression to an unaccepted episode wholly explained by playback. Preserve whether speech continued in quiet and whether that reply was actually cut, independently of saved text. Use the existing recovery exactly once, with a repeat request when a cut stream has no complete recoverable answer. Keep the legacy default unchanged.
+
+6. **RB6 · A lone unaccepted partial still cancels a played goodbye.** 2 red cases, N:843. Start a hangup, B+100 L+200 A240, one contact interim at 275, L−400. No final, accepted cut or `barge_in`. At B−1699 the 1700 watch produces `closing_cancelled` and `stt_repeat_requested`, with no commit by 3300. At B−1701 it commits. `R:807–809,1044–1045` excludes any passed partial from the flag, even one held as contact. `B:5120–5152` and `voice_runtime/turn_recovery.py:136–183` then make the result depend on delivery time.
+
+   **Smallest fix.** Carry the realtime playback context even with an interim. Preserve an intended, uncut goodbye for an unaccepted contact episode. Use acceptance and close state in the brain, without treating every partial as an accepted interruption or suppressing ordinary lost answers.
+
+7. **RB7 · Releasing guarded audio restarts its age and can cut a later reply.** 1 red case, N:1455. Native B+100 B−200 A455 Z820 S+845 B+900 L+1200 A1250 L−1370 S−1400 F0[0,50]@1465. Only the guarded packet from 455 contributed to F. It is 745 ms old at L+, but `R:409–435,514–523,561–567` stamps it at release, age 380 ms. The new span takes it, bypassing the provider-only guard and cutting at 1465. Move L+ to 1250 and the same range cannot cut.
+
+   **Smallest fix.** When releasing a ring, preserve each retained piece's capture time in the position marks. A valid release to the socket must not renew eligibility for a later onset.
+
+8. **RB8 · A reconnect can discard the onset or erase the need for recovery.** 4 red cases, N:786,815. Both modes, B+100, socket closed at 320, 50 ms captured at 330, reconnect 370, L+412, next packet 462. The first packet was on neither wire. It was only 82 ms old. The expired control at L+950 correctly sends only the new packet. Separately, L+170 A255, socket swap 370, L−430 with no new bytes. The old peer got 50 ms but no result. The new range is empty and `R:753–767` skips the watch. Moving L− to 350 gives exactly one watch. `R:857–894` clears the ring and restarts positions without retaining the fact of unresolved earlier audio.
+
+   **Smallest fix.** Keep still-fresh, never-sent onset candidates with their original timestamps until local speech claims them or they expire. Keep session positions separate. Preserve the unresolved status of speech that really sent audio even when zero bytes remain to send. Report once if it ends unanswered, without issuing an empty wire end or replaying confirmed sent audio.
+
+#### Should-fix findings
+
+1. **RS1 · Evicting all of a buffered utterance still sends its empty end.** 2 red cases, M:1095. Defer session begin. L+150 A200(50) L−285, L+335, then 5,950 / 5,970 / 6,000 / 6,050 ms of a different marker, L−6500 and begin. The six-second cap (`voice_runtime/sarvam_stt.py:89`) keeps exactly the right bytes and shifts the next range correctly. Trimming 0 or 20 ms preserves two real ends. Trimming 50 or 100 leaves closed wire ranges (0,0) then (0,192000) bytes. `R:443–451,477–494,632–637,753–767` checks for emptiness only before eviction.
+
+   **Smallest fix.** Retire a fully evicted queued end and settle its watch explicitly. Recheck before writing a manual end or native padding. Preserve a partially retained span.
+
+2. **RS2 · Shutdown can send the same packet twice.** 2 red cases, M:1127. Defer begin. L+150 A230(two distinct 50 ms markers) L−280. Begin at 350. Suspend the reader after receipt of the first packet but before send returns. Queue EndWorkerFrame or CancelFrame at 390, release at 925. The peer gets the first 50 then the original 100, totalling 150 ms. The counter shows 100. `R:612–653,811–823,1222–1223` leaves the in-flight prefix in the buffer. `SDK:1250–1264,1515–1527` flushes that buffer independently before cancelling the reader.
+
+   **Smallest fix.** Use the same ownership for disconnect and drain. Reserve in-flight bytes separately, bound the wait to retire the writer and never flush an indeterminate prefix again. Preserve the packet limit on final drain. A cancellation may abandon an unsent suffix.
+
+3. **RS3 · One failed write can strand the manual end or truncate native padding.** 4 red cases, M:1154, N:1189. Throw one OSError **before** receipt, leave the same socket writable. M L+170 A220 L−400, fail `speech_end`, then 25 zero packets at 450…1650. The adapter keeps the end but never retries during silence. At 1700 it reports missing. New speech can restart the pump. Native L+140 A210 L−280, fail padding packet 1, 2 or 3, L+405 A470 L−790. The next speech follows only 0, 500 or 1,000 ms of the intended 1,200 ms. `R:534–567,632–638,655–683` pops the end before padding and forgets the suffix.
+
+   **Smallest fix.** Retain progress on the pending end. Arrange a bounded same-epoch retry for a known unsent remainder even when only silence follows, ahead of later speech. Retire an uncertain connection instead of blindly replaying. The complete backlog control N:1213 gives byte ranges [0,1600] and [40000,41600], both finals correctly attributed.
+
+4. **RS4 · During a padding write the stale check can be behind the actual wire.** 1 red case, N:1424. L+150 A210(50) S+225 L−315. Suspend the second padding send after receipt. The peer has 1,050 ms, the completed send counter 550, the accepted-position counter 50. F0[0,150]@415 passes. F0[0,151] is entirely inside completed writes but drops as `stale_connection` and a missing report follows. Both pass after release. `R:572–581,671–683,1013–1016` accounts for padding positions only after the loop. This requires a reported end extending at least 101 ms into the padding. Its live frequency is unknown.
+
+   **Smallest fix.** Advance offsets per completed padding packet, or account for the confirmed wire frontier during insertion without double-shifting queued ranges. Retain the impossible-position rejection.
+
+5. **RS5 · A timer or an unpositioned partial can override the right span.** 4 red cases, M:1207, N:945. In manual, L+150 A240 L−350. With no partial, unpositioned F0 at 1649 goes to the first span. At 1651 it drops. With L+1420 A1480 added, at 1651 it goes to the second span even though only the first wire utterance has ended. After F1 the counts are (0,2). In **both** modes, L+150 A200 L−350 L+860 A960, unpositioned P0@1080 binds the second. F0[0,50]@1130 still goes there. After L−1215 F1@1340 the counts are (0,2). Position P0 and the result is (1,1). `R:784–790,941–981`.
+
+   **Smallest fix.** Keep the manual wire order for unresolved indices through the eligible interval, independently of the 1.3 s reminder. Treat an inferred partial binding as provisional when the final's range unambiguously resolves it. I agree with oldest-first for ordered manual results. Both failing paths need a missing field not observed in the supplied v4 shape.
+
+6. **RS6 · A blank with an impossible end can consume a valid final's index.** 2 red cases, N:974. Both modes L+150 A200 L−350, F0[0,5000]@515, valid F0[0,50]@645. A nonblank impossible message drops as stale and the second delivers. A blank at that same impossible range claims the terminal, the second drops as duplicate and recovery fires. `R:1013–1026,1140–1159,1215–1216`, `SDK:1474–1483`. This is an adversarial malformed packet.
+
+   **Smallest fix.** Apply the same session and position checks to a blank before binding or consuming its index. Continue rejecting replays of a legitimate terminal, including an echo.
+
+7. **RS7 · Delivered leading speech can still prompt a repeat.** 3 red cases, N:1366. A150 S+175 S−195 F0[0,50]@250 L+290 Z340(50) L−460. The keyed control dispatches once with no repeat. Move S− to 320, omit just its index, or reconnect at 620 in the original order. Each variation dispatches once **and** requests a repeat at 1760. The unkeyed end is a conditional test. The supplied observation confirms an end position, without establishing whether the end always includes an index. `R:687–714,780–792,857–877,1111–1139` credits only an already-ended lead at L+ and later consults a mutable session map.
+
+   **Smallest fix.** Record the delivered range and epoch on the affected local span. Reconcile the positioned final and end in either order, without relying on a later session's index. Only credit the actual covered range (RB4). Avoid guessing among ambiguous unkeyed ends.
+
+8. **RS8 · The reference can include an earlier playback or text generated after all the input.** 4 red cases, N:757,922. Both modes, first reference B+100 B−400. Unrelated second reference at 1140 B+1150 L+2050 A2200(150) L−2280 F@2380 matching only the first. The 750 ms gap exceeds the 600 ms tail, but the three-second lead still yields `echo_text`. A 3,800 ms gap passes. Separately, L+125 A230, first reference submitted only at 260 B+270 L−450 F[0,50]@470. The words did not exist at capture, yet this also drops. `R:168,372–382,726–748,829–836`, `T:134–158`, `voice_runtime/tts_router.py:675–676`.
+
+   **Smallest fix.** Keep the frozen reference, but bound it by the overlapping playback and the capture times of the attributed range. Exclude future submissions and words belonging to a completed earlier reply. TTS submission time alone does not establish playout.
+
+9. **RS9 · Numeric punctuation changes meaning before the digit rule even runs.** 4 red cases, N:903. Both modes B+100 L+180 A240 L−350 F420, no partial. Keep a synthetic instruction constant and change 3.5 to 35 or −17 (ASCII minus on the wire) to 17. Both drop as echo. The 0098 to 098 control passes. `T:110–124` removes signs and decimal points before the ordinary match at `R:1055–1061`.
+
+   **Smallest fix.** Preserve numeric separators and signs in the echo-specific comparison, retaining uncertain distinctions. Leave shared caller normalization unchanged.
+
+10. **RS10 · Reconnect can replay a packet already covered by a final.** 1 red case, N:1550. Native L+130, 19 packets of 50 ms, S+195 after packet one. At 1135 send a distinct 50 ms packet plus 10 ms that remain buffered. The first peer has 1,000 ms. S−1180 F0[0,1000]@1210 delivers once. Reconnect at 1310 with L still open. Compare send already returned with send suspended after delivery until 1410. Add 40 ms of fresh input at 1510 and L−1590. In the control the new peer gets the 10 + 40 ms then padding. With the pending send it also gets the old 50 ms again (1,300 vs 1,250 ms including padding). At swap, the old span already reported coverage to byte 32000. `R:650–653,878–894,1069–1075` copies the in-flight prefix as waiting and resets that evidence.
+
+    **Smallest fix.** Before rebasing, exclude the portion of the in-flight write whose receipt is established on the old connection. Carry the genuinely unsent tail. An unacknowledged send is ambiguous. This test provides both peer receipt and a delivered positioned final, and does not require inferring delivery from send initiation.
+
+#### Notes and decisions
+
+- **Lock and shutdown.** On both workers, L+170 A215 with send held after peer receipt, queue EndWorkerFrame or CancelFrame at 240. The worker is still running at 6000 and finishes on release. In place of shutdown, queue L−325 L+540 A620 L−780. The reader can deliver F0[0,50] at 1280 while the writer waits. Both local stops are processed at 6000 on release, the latest watch at 7300. A replacement reader handling begin also waits behind an old locked writer (RS10). This demonstrates backpressure, no permanent circular wait proved. `R:612–653,849–853,1222–1223`, `pipecat/processors/frame_processor.py:1321–1347`. Give pending writes a bounded exit and retire a stalled writer without making the new reader depend on that socket forever. Stop and cancel cleared watches in the completed schedules.
+- **Attribution and deadlines (decisions 1–3).** Use oldest-first with the RS5 qualifications. Continue admitting attributable late words. Do not assume the reminder is always superseded. In both workers L+170 A250 L−400 F0[0,50]@1730 produces a repeat request at 1700 **and** a dispatch. At 2900 the adapter still delivers. At 2901 it drops with `no_vad_speech`. This does not establish that a prompt was heard. A delayed manual begin at 1700 after L−380 also let the timer run first. Keep the 1 s split boundary for now and enforce it on actual coverage (RB4). Native padding is still required for nonempty spans.
+- **Playback and guarded input (decisions 4–5).** Keep the default-false flag and local detector. `voice_runtime/stt_recovery.py:9–13`, `voice_runtime/sarvam_stt.py:525` leave the old producer on the old branch. The current flag conflates overlapping playback with hearing all of it (RB5–RB6). The ring is the right place for guarded samples offline and online, subject to original timestamps and no automatic cross-session flush (RB7–RB8). Matching text alone still cannot distinguish an intentional repetition from returned audio. Even the ordinary comparison allows three words in a four-word stretch. A matching partial need not be the entire bot sentence.
+- **Session identity.** I saw no old span survive in `_idx_span` across a real reader swap. The shared open span does retain partial/answer history (RB1, RB4). A direct untagged callback bypassing the reader has no old session identifier to check. The ordinary receive loop has the epoch. A stable typed index is necessary for the bounded replay guard (`R:310–311,936–939,1017–1026`). Missing indices or an integer changing to a string are outside the observed contract. RS6 concerns two packets with the **same** index. A legitimate terminal can be dropped for echo and still properly prevent its replay. Do not re-admit a previously denied result simply because a new local span begins.
+- **Shared work left open (decision 6).** The earlier probes 7 and 8, cross-reply staleness, duplicate local stops through the STT base, interruption before transcript quality checks and idle input in the always-open manual utterance remain owner items. A span association alone does not establish reply ownership. I found no need for external turn strategies or a second effectful VAD. The local owner and the corrected shadow source agree in the real-worker controls. No claims here about physical echo, real caller timing, provider frequency, acoustic thresholds, actual playback or costs.
+
+#### Witness changes
+
+- M:168–288, N:172–187. Ordinary transcripts carry index and audio bounds derived from bytes received on the scripted socket, without request id. Pipecat can enrich the result later (`SDK:1583–1591`). Only explicit conflict injections name the wrong session. Provider starts have index and confidence without a position. Ends use session audio seconds. There are separate unpositioned and unkeyed controls. A write can fail once before receipt or pause after a selected receipt. The worker audit also counts emitted reply lengths.
+- N:1648,1692,1710. Re-paired both failing hypothetical rows. The provider-only comparison before a local start stays separate with no decision to cut. The local episode owns the answer at 450. Provider-only remains a shadow fallback when no local evidence exists. Added the local-only answer control. A provider stop alone supplies no physical silence. The second new control measures 140 ms from local stop 310 to logical stop 450 even with provider stop 250. These simulated observations do not imply that the adapter broadcasts provider edges.
+- Confirmed all three reviewer edits. N:574 checks both guarded packets before the swap. N:581 still checks clearing old session state when nothing claims it. Preserve a fresh **unassigned** onset separately until claimed if keeping that invariant (RB8). M:407 checks pending watches when present and works for the other adapters. `tests/unit/test_turn_enforce_equivalence_flux.py:52` correctly defines its own linked proposed-stop pair. No edits here to Flux or segmented.
+- Removed only the obsolete `old_socket_final` difference name (14 to 13 in M). Both explicit conflict cases remain and require rejection. No row removed, skipped or marked xfail. The 38 round-1 failures and both previously mismatched S5 cases now pass.
+
+| Selection | Before | Added | Passed | Failed |
+|---|---:|---:|---:|---:|
+| Manual M | 69 | 12 | 74 | 7 |
+| Native N including paired scripts | 83 | 103 | 131 | 55 |
+| Local, Flux and segmented combined | 212 | 0 | 212 | 0 |
+| Five witnesses | 364 | 115 | 417 | 62 |
+| Other ten requested files | 351 | 0 | 351 | 0 |
+
+#### Commands and results
+
+The five-file selection exited 1. Every red row is new. The 35 cases under RB1–RB8 and 27 under RS1–RS10 account for all 62, with no setup or teardown failures. The second selection exited 0. Total 768 passed, 62 failed. Each of the four recording checks exited 0. No full check or re-recording.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+```
+
+`git diff --check` passed. Runtime, recorded goldens and index unchanged.
