@@ -8727,3 +8727,67 @@ Run the new tests, the files named in the step and the eight golden checks; no c
 **What the owner can test after 6a6.** Nothing by voice: no runtime code changes.
 
 **After the review.** Row 6a6 goes on the board, row 6a is closed with a pointer to the decision above, and the text of Step 6b is written. For 6b the first item is the same measurement for the mode `sarvam_realtime_manual`: which real calls run in it, and what the candidate would decide differently there.
+
+### Step 6a6: report (Codex)
+
+**BLOCKED at `82f740ac` on item 3.** The default legacy strategy accepts a one-word contact check that shadow would overrule. The failing test is `tests/unit/test_turn_enforce_equivalence.py::test_contact_vocabulary_is_held_by_legacy[additional_hello_words]`. The assertion is intact.
+
+**Smallest synthetic counterexample.** Select the sole member of `lang.get("ur").hello_words - lang.union("contact_words")` (`shared/orchestration/lang/ur.py:13–14,21`). Use a pending choice question, no hearing probe and the default telephony profile. In a fresh strategy and ledger, open the audible reply at 0 ms, start VAD at 100 ms, stop it at 350 ms and send that single final at 450 ms. Feed the real strategy's confirmation and start callbacks to the ledger, then close the comparison at 460 ms.
+
+| Synthetic input from the same pack | Brain hint | Refined class | Arbiter attention_only | Legacy at 450 ms | Shadow outcome |
+| --- | --- | --- | --- | --- | --- |
+| Additional spelling | attention | contact | False | STOP, accept | legacy_accept_overruled |
+| Other spelling in both sets | attention | contact | True | CONTINUE, no accept | agree_continue |
+
+`voice_runtime/brain.py:5580–5582,5627–5631` recognizes `hello_only` at a pending question. `turn_decisions.py:22–23` includes this predicate in the contact class independently of `contact_words`. The arbiter's hold at `barge_in.py:564–573` misses the additional spelling. The recent VAD and attention hint then qualify it at lines 319–337 and 621–624. The contact-only comparison at `turn_shadow.py:138–141` overrules the resulting accept. This needs no recognition error, tenant override or veto.
+
+**Vocabulary coverage.** All 143,364 ordered phrases of length 1–3 from 52 distinct `contact_words` passed. The pack contract also names `hello_words` as contact checks (`shared/orchestration/lang/base.py:52–53`). Eight additional spellings occur across bn, kn, ml, or, pa, ta, te and ur. The combined 60-word sweep covered 219,660 phrases including repeats and cross-language combinations, without sampling. Of the 76,296 additional phrases, 16,776 were classified as contact and accepted by legacy despite `attention_only=False` (8 singles, 416 pairs, 16,352 triples). These are generated cases, not prevalence estimates.
+
+**Other evidence.** All 20 available clips passed under both default and Smart Turn shadow replay. Each set gave 21 `agree_continue`, one `legacy_accept_no_veto` and zero other interruption outcomes. All 16 default and 17 Smart Turn endpoints had 0 ms extra and relation `same`. The two clock grids each cover 8 ask kinds × 5 final types × 4 VAD states (open, 1,900, 2,000 or 2,001 ms after stop) × 2 audibility states. With all five hints exercised independently of the ask, the candidate accepted 48/320 and legacy 72/320. With the brain's actual short-word reader they accepted 30/320 and 54/320 respectively. Every candidate accept had a legacy start on the same final at the same time. Legacy also accepted 24 ordinary two-word finals in each grid. The unavailable-enforcement and source checks passed.
+
+**Cadence.** Unknown cadence added 0 ms in 9,216 combinations (8 asks × 32 boolean combinations × 3 identifier delays × 3 word counts × 4 base pauses). For a known positive base, an extension requires cadence above base, a continuation cue, no identifier delay and no short complete reply. Choice also requires unfinished and non-exact, number requires unfinished with a trailing digit. Values below are extra ms using the default 700 ms base and a second base for the maxima.
+
+| Ask | Cadence 699 or 700 ms | 701 ms | 800 ms | 1,200 ms | Base 2,000 ms, cadence 3,000 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| yes_no, hub, none | 0 | 0 | 0 | 0 | 0 |
+| choice | 0 | 1 | 100 | 150 | 150 |
+| number | 0 | 1 | 100 | 175 | 350 |
+| date, time | 0 | 1 | 100 | 175 | 250 |
+| free_text | 0 | 1 | 100 | 175 | 500 |
+
+**Local checks and change groups.** Pipecat 1.13.0 and sarvamai 0.1.35. Only the new test file and this report changed. The step reserves the board update for review.
+
+- `env/bin/python -B` invoking `pytest.main` on the new file with `-q --tb=short --show-capture=no -p no:cacheprovider --disable-warnings` and an in-memory property counter gave 55 passed and the one failure above. A separate in-memory `env/bin/python -B -` reproduction used the new file's strategy helper and the Step 4b `Script` for the two one-word cases.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings tests/unit/test_turn_enforce.py::test_start_during_inline_dispatch_matches_legacy` passed all 4 cases alone. The same command on `tests/unit/test_turn_enforce.py tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow*.py tests/unit/test_turn_contact_rule.py tests/unit/test_core_ratchet.py` passed 378 tests.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons. No recordings, existing tests or runtime files changed. No staging or commit.
+
+### Step 6a6: review, round 1 (Claude, 2026-12-18)
+
+**The block is right, and it is a defect of the live path, not of the test.** Reproduced: 55 passed, 1 failed, the failure as reported.
+
+**Checked independently.**
+- In eight language packs (bn, kn, ml, or, pa, ta, te, ur) one spelling of "hello" stands in `hello_words` and is missing from that pack's `attention_words` and `contact_words`. No other pack's list has it either, so `attention_only` and `contact_check_only` answer False for it, while `hello_only` answers True.
+- The Marathi pack lists none of its two hello spellings in its own `attention_words` and `contact_words`. They are held today only because other packs carry the same spellings.
+- For every pack: `contact_words` is inside `attention_words`. In en, hi and gu every hello spelling is in both lists.
+
+**What a caller meets today.** In those eight languages a lone "hello" over the bot's speech, when the recognizer returns that spelling, stops the bot. The other spelling of the same language is held as a contact check, which is the owner's decision of 2026-12-07 ("in any spelling"). The workflow engine and the brain's held-turn rules read `attention_only` as well, so they miss the same spelling.
+
+**Decision.** The lists are corrected by a live step, L29 (text below), and item 3 of Step 6a6 stays exactly as written. No other change to the 6a6 file is asked for in this round; the mutation review follows after L29.
+
+### Step L29: text (Claude, 2026-12-18)
+
+**Purpose.** Every spelling of "hello" that a language pack lists is a contact check everywhere, in every supported language.
+
+**Base.** The handover commit. Codex's uncommitted `tests/unit/test_turn_enforce_equivalence.py` stays in the tree as it is.
+
+**Do.**
+1. **Packs.** In each file under `shared/orchestration/lang/`: every member of `hello_words` is also in that pack's `attention_words` and `contact_words`. That is one added spelling in bn, kn, ml, or, pa, ta, te and ur, and both spellings in mr. Add nothing else and remove nothing.
+2. **Contract test** in `tests/unit/test_multilingual_brain_replies.py` (or the pack test file that already holds such contracts; say which): for every pack, `hello_words` ⊆ `contact_words` ⊆ `attention_words`; and for every hello spelling of every pack `hello_only`, `attention_only` and `contact_check_only` all answer True, alone and repeated twice.
+3. **Arbiter test** with made-up timing: the real `WordConfirmedBargeInStrategy`, the reply audible, speech just before, one final that is a lone hello spelling. For each pack and each spelling: the strategy continues and calls the contact-check hook. Before the pack change the eight spellings fail it.
+4. **Sweep for the same slip in the other lists** and report, without changing them: for each pack, any word of `greeting_words`, `presence_words` or `thanks_words` that a reader of the same category does not recognize through the union lists. A table with counts only.
+
+**Checks.** `tests/unit/test_turn_enforce_equivalence.py` whole (item 3 must pass unchanged); the language and short-reply test files; `test_core_ratchet.py`; the eight golden `--check` runs. If a golden changes, name the case and the reason and do not re-record.
+
+**Rules.** Do not commit or stage. No conversation material. If a pack has a hello spelling that a native reader would not use as a contact check, say so instead of adding it. Write "Step L29: report (Codex)" at the end of this plan.
+
+**What the owner can test after L29 is on a server.** On a bot in Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Odia or Urdu: say "hello" once while the bot is speaking. Expected: the bot does not stop and finishes its sentence. Then say "hello, ek minute" or a real question: the bot stops.
