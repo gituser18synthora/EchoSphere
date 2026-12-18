@@ -388,6 +388,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L26 | APPROVED | `4beef574` | Claude, 2026-12-17 |
 | L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
 | L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
+| L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
 | 6b | TODO | — | — |
 | 6c | TODO | — | — |
 | 6d | TODO | — | — |
@@ -8791,3 +8792,71 @@ Run the new tests, the files named in the step and the eight golden checks; no c
 **Rules.** Do not commit or stage. No conversation material. If a pack has a hello spelling that a native reader would not use as a contact check, say so instead of adding it. Write "Step L29: report (Codex)" at the end of this plan.
 
 **What the owner can test after L29 is on a server.** On a bot in Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Odia or Urdu: say "hello" once while the bot is speaking. Expected: the bot does not stop and finishes its sentence. Then say "hello, ek minute" or a real question: the bot stops.
+
+### Step L29: report (Codex)
+
+**READY FOR REVIEW** on LOCAL at handover `404ce9c9`. All 31 hello entries (30 distinct spellings) in the 12 registered packs are now contact checks. The real start strategy held every one while the reply was audible and called the contact hook exactly once. No spelling appeared inappropriate for a contact check. No native-speaker or live-call validation was performed.
+
+**Changes by logical group**
+
+- **Language packs.** In `shared/orchestration/lang/{bn,kn,ml,mr,or_,pa,ta,te,ur}.py` I added the missing members of each pack's own `hello_words` to both `attention_words` and `contact_words`. An AST comparison against the handover verified exactly 10 additions to each list across nine packs and no other pack change. Marathi gains two local entries already present in the shared vocabulary. The other eight packs add one distinct spelling each.
+- **Tests.** `tests/unit/test_multilingual_short_answers.py` already holds the pack consistency checks. The new per-pack test checks both inclusions and all three readers for single and doubled forms. The arbiter test uses a pending choice, an audible reply, 250 ms of synthetic VAD and a lone final 100 ms later. Existing test bodies are unchanged.
+- **Tracking.** This plan adds the missing L29 board row and this report. The uncommitted 6a6 file stayed byte-identical (SHA-256 `2efd2e7d3ee51b83a4a1bf469a1bcc0cecef57c5427a6e25f9668e0899644768`).
+
+**Other lists.** The same in-memory `env/bin/python -B -` sweep before and after the change passed each pack entry through the union readers in `shared/orchestration/deterministic_answers.py`. Greeting uses `pickup_salutation_only`, presence uses `presence_reply_only`, and thanks uses `thanks_only`, `reaction_only`, `closing_acknowledgement_words` and `closing_reaction`. A miss means at least one corresponding reader rejected the entry. The counts were identical on both runs. No list in this table changed.
+
+| Pack | Greeting checked | Missed | Presence checked | Missed | Thanks checked | Missed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| hi | 2 | 0 | 60 | 0 | 17 | 0 |
+| en | 0 | 0 | 28 | 0 | 7 | 0 |
+| ml | 2 | 0 | 12 | 0 | 3 | 0 |
+| ta | 1 | 0 | 14 | 0 | 3 | 0 |
+| te | 3 | 0 | 23 | 0 | 7 | 0 |
+| mr | 1 | 0 | 14 | 0 | 5 | 0 |
+| gu | 2 | 0 | 15 | 0 | 5 | 0 |
+| pa | 6 | 0 | 16 | 0 | 5 | 0 |
+| kn | 2 | 0 | 16 | 0 | 4 | 0 |
+| bn | 1 | 0 | 15 | 0 | 3 | 0 |
+| ur | 4 | 0 | 20 | 0 | 3 | 0 |
+| or | 1 | 0 | 11 | 0 | 1 | 0 |
+| **Total** | **25** | **0** | **244** | **0** | **63** | **0** |
+
+**Checks** on Pipecat 1.13.0 and sarvamai 0.1.35
+
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings --show-capture=no tests/unit/test_multilingual_short_answers.py -k 'hello_spellings_are_contacts_in_their_own_pack or each_hello_final_after_recent_speech_is_held'` gave 17 failures and 26 passes before the pack change (9 membership failures and the expected 8 arbiter failures), then 43 passes.
+- `env/bin/python -B` invoking `pytest.main` on all of `tests/unit/test_turn_enforce_equivalence.py` with an in-memory property counter gave 56 passes. Item 3 held all 219,660 ordered phrases of one to three words in the 60-word contact union. No additional hello spellings remained outside it. Both replay settings passed on all 20 clips.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings --show-capture=no tests/unit/test_*language*.py tests/unit/test_multilingual_*.py tests/unit/test_phrases_locales.py tests/unit/test_barge_in*.py tests/unit/test_deterministic_answers*.py tests/unit/test_{acknowledgement_overlap,answer_word_categories,ask_resolution_pipeline,confirmed_barge_in_trailing_final,identity_echo_answers,pickup_greeting_pipeline,pickup_greeting_recovery,pickup_response_before_question,stale_held_short_text,turn_contact_rule,core_ratchet}.py tests/unit/test_turn_enforce.py::test_no_runtime_import_of_enforce` gave **1,575 passes**. The source-reader search included the import check from 6a5.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight runs. All six recording files matched the handover bytes. No staging or commit.
+
+### Step L29: review (Claude, 2026-12-18)
+
+**APPROVED.** Code commit `be026b4c`.
+
+**Checked independently.**
+- **The pack change.** Parsed the nine pack files at the handover and now: 10 spellings added to `attention_words`, 10 to `contact_words`, every one a member of that pack's `hello_words`, nothing removed, no other list changed.
+- **The tests need the change.** With the pack change taken out, the two new tests fail in 17 cases (9 membership, 8 arbiter); with it, 43 pass.
+- **Item 3 of Step 6a6** passes unchanged (56 passed in that file).
+- **Full check.** Eight golden `--check` runs unchanged; `tests/unit` and `tests/golden` 13,481 passed, 0 failed; timing 194 passed; integration: the known failures, and two tests of `test_post_call_memory.py` that failed under load and pass alone (17 of 17).
+
+**For the owner.** After this is on a server: on a bot in Tamil, Telugu, Kannada, Malayalam, Bengali, Punjabi, Odia or Urdu, a lone "hello" over the bot's speech no longer stops it, whichever spelling the recognizer returns. The lists stay drafts for a native speaker (open item M1).
+
+### Step 6a6: review, round 2 (Claude, 2026-12-18)
+
+**CHANGES REQUESTED.** The file is sound as far as it goes: nine mutations of the runtime (the rule accepting a contact check, without speech, without an audible reply; the legacy lookback halved; a pause with unknown cadence; a pause for a yes/no question; a veto producer; a runtime import of the enforce module; a hello spelling missing from the contact lists) are each caught. But the equivalence it pins is not the whole truth, and the evidence is on DEMO.
+
+**Measured on DEMO, read-only, numbers and classes only** (shadow summaries since 2026-12-08): 433 calls, 730 interruption decisions, all in `local_legacy_sarvam`; 727 agree; 1 `agree_accept`; **2 `v2_only_accept`**, both on 2026-12-16, both at a yes/no ask, both while the bot was speaking the goodbye of a `hangup` close. End of thought: 2,641, extra pause 0 on every one. My measurement of 2026-12-14 had 0 of 546, so the two are new since Step L17.
+
+| Case | Caller's final | Legacy | Candidate |
+| --- | --- | --- | --- |
+| 1 | one word, a bare yes | held during the bot's audio; the close was kept "by reaction" | accept |
+| 2 | one word, a hello spelling | held as a contact check; the close was kept "by reaction" | accept |
+
+**Reproduced locally for case 2, with made-up input.** `StubBrain(ask, probe=True)`, the reply audible, speech 100 ms before, a lone hello as the final: the context reader gives the class `answer` (a presence reply to a pending hearing check), the rule accepts, and the legacy strategy holds, because its contact-check branch (`barge_in.py`, the `attention_only` branch before the short-final rule) runs first. 16 of 384 cases of a small grid (8 ask kinds × hearing check pending × heard or not), all of this shape. The grid of the file has no hearing check, so it cannot see it. Case 1 did not reproduce on the stub.
+
+**Do.**
+1. **Widen the clock grid** by the states the stub brain and the real brain can be in when a short final arrives: a hearing check pending or not; the question heard or not; a closing of each kind in progress (`brain._closing`, and the closing lifecycle while its goodbye plays and the call can still be reopened); the caller-level guard enforcing or not, with a suspect and a clean segment; an identifier capture active. Use the real `ConversationBrain` where the stub cannot carry the state.
+2. **Find case 1.** A one-word bare yes at a yes/no ask during the goodbye of a `hangup` close: which state makes the context reader answer `answer` while the strategy does not accept? Check in particular whether the two readers of `_short_barge_in_context` (the strategy at the final, the context reader at the observation) can see different gate snapshots or a different closing state. Reproduce it with made-up input or say what could not be reproduced and why.
+3. **Do not hide a difference.** Where the candidate accepts and legacy does not, the test names the state and asserts exactly that set (a table of known differences in the file, each with one line of reason). An unlisted difference fails. The runtime is not changed in this step.
+4. **In the report,** for each known difference: which of the two a caller is better served by, in one or two sentences, with the code that decides it. That list goes to the owner before row 6a is closed.
+
+**Rules.** As in the step text. No caller words: the two cases above are given by class only, and nothing more specific is needed.
