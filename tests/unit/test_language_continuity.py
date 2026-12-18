@@ -486,7 +486,7 @@ class TestWordsUnderNoLabel:
     async def test_the_turn_is_read_in_the_order_it_was_said(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
         raw = heard(heard(None, "hi-IN", "गमला"), "hi-IN", "चाहिए")
-        parts, newest, complete = language_follow._spoken(
+        parts, newest, complete, _ = language_follow._spoken(
             brain, "sarvam", raw, "मुझे गमला violet planter चाहिए", raw.segments,
         )
         assert parts == [("", "मुझे"), ("hi-IN", "गमला"), ("", "violet planter"), ("hi-IN", "चाहिए")]
@@ -658,6 +658,19 @@ class TestTheTurnAsAWhole:
             for _ in range(2):
                 await turn(brain, f"{name} {answer}", ("en-IN", name), ("hi-IN", answer))
             assert brain._conversation_language == "hi-IN", answer
+        # Nor when the answer came under the label of a language the bot does not speak, or a
+        # town under such a label came first.
+        for said, finals in (
+            (f"{name} नहीं", (("en-IN", name), ("mr-IN", "नहीं"))),
+            (
+                "पुणे violet garden planter shops नहीं",
+                (("mr-IN", "पुणे"), ("en-IN", "violet garden planter shops"), ("hi-IN", "नहीं")),
+            ),
+        ):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, said, *finals)
+            assert brain._conversation_language == "hi-IN", finals
+            assert events(brain, "language_switch_blocked")[-1]["failed"] == "order"
         # Nor do three yeses or noes under another label before a word of thanks.
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
         await turn(brain, "yes yes yes जी धन्यवाद", ("en-IN", "yes yes yes"), ("hi-IN", "जी धन्यवाद"))
@@ -686,6 +699,26 @@ class TestTheTurnAsAWhole:
             brain = make_brain(language="hi-IN", languages=LANGUAGES)
             await turn(brain, said, *finals)
             assert brain._conversation_language == "hi-IN", said
+
+    async def test_a_turn_that_ends_in_the_call_s_language_after_a_title_keeps_it_the_caller_s(self):
+        # A title that stands on its own under another label, two words of the call at the end:
+        # no turn is counted, but a short answer that follows may be read again in it.
+        brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))
+        title, asked = "माझे नवीन पुस्तकालय", "कहाँ है"
+        await turn(brain, f"{title} {asked}", ("mr-IN", title), ("hi-IN", asked))
+        assert brain._conversation_language == "hi-IN" and brain._caller_language_confirmed
+        assert brain._language_follow.settled_turns == 0
+
+    async def test_the_last_final_under_a_label_speaks_for_itself(self):
+        # A place in another script under the label of the call, then a word of the call in a
+        # final of its own: the turn ends in the language of the call.
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, "Om Sai Inn హైదరాబాద్ విశ్వవిద్యాలయానికి कहाँ",
+            ("en-IN", "Om Sai Inn"), ("hi-IN", "హైదరాబాద్ విశ్వవిద్యాలయానికి"), ("hi-IN", "कहाँ"),
+        )
+        assert brain._language_follow.nominee is None
 
     async def test_a_word_whose_script_is_not_its_label_s_does_not_end_a_nomination(self):
         brain = await settled()

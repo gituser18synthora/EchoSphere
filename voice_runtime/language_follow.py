@@ -304,11 +304,12 @@ def replaced(pending, text: str):
     return value
 
 
-def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str, bool]:
+def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str, bool, list]:
     """The turn in the order it was said, as ``(language, words)`` parts
     ("" for words that stand under no label); the language of the newest
-    label ("" when the turn has none); and whether every label of the turn
-    is in its place.
+    label ("" when the turn has none); whether every label of the turn is
+    in its place; and, for each part, the words of the last final in it
+    (finals under one label, one after the other, are one part).
 
     A segment counts only with words that are in the turn, each word once
     and in the order heard: a final that was dropped, or held and
@@ -321,24 +322,29 @@ def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list
     """
     if not segments:
         language = to_platform_language(provider, raw) if raw else ""
-        return ([(language, text)] if language else []), language or "", True
+        return ([(language, text)] if language else []), language or "", True, [text]
     settled = brain._language_follow.settled
     words = text.split()
     placed = _placed(words, segments)
-    parts, upto, newest = [], 0, ""
+    parts, ends, upto, newest = [], [], 0, ""
     for index, at in placed:
         label, said, first = segments[index]
         language = to_platform_language(provider, label) or ""
         if at > upto:
             parts.append(("", " ".join(words[upto:at])))
+            ends.append(parts[-1][1])
         said, upto = first if first and settled and language else said, at + len(said.split())
+        final = said
         if parts and parts[-1][0] == language:
             said = f"{parts.pop()[1]} {said}"     # finals under one label, one after the other
+            ends.pop()
         parts.append((language, said))
+        ends.append(final)
         newest = language or newest
     if upto < len(words):
         parts.append(("", " ".join(words[upto:])))
-    return parts, newest, len(placed) == len(segments)
+        ends.append(parts[-1][1])
+    return parts, newest, len(placed) == len(segments), ends
 
 
 def keeps_heard(brain, detected: str, text: str) -> bool:
@@ -430,7 +436,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         )
         return state.pass_turn()
     provider = brain._config.stt.get("provider", "")
-    parts, detected, complete = _spoken(brain, provider, raw, (text or "").strip(), segments)
+    parts, detected, complete, ends = _spoken(brain, provider, raw, (text or "").strip(), segments)
     spoken: dict[str, str] = {}
     for language, said in parts:
         if language:
@@ -478,11 +484,13 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         """Whether the last words of the turn that say something are under
         the label; words under no label after them, or under a label their
         own script contradicts, must read in it."""
-        for owner, said in reversed(parts):
+        for (owner, said), final in zip(reversed(parts), reversed(ends)):
             if not says(said):
                 continue
             if owner and not misread(said, owner):
                 return owner == language
+            if owner and says(final) and not misread(final, owner):
+                return owner == language        # its last final is its own, the one before was not
             if misread(said, language):
                 return False
         return False
@@ -513,19 +521,24 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
     several = len(spoken) > 1 and all(brain._match_supported(language) for language in spoken)
 
     async def vote(said: str, language: str) -> bool:
-        """A vote for a language other than the one the call is in."""
-        if several:
+        """A vote for a language other than the one the call is in. A
+        language the bot speaks earns none in a turn of several labels
+        (also when another label is of a language it does not speak)
+        unless the turn ends in it, on words that stand on their own."""
+        if len(spoken) > 1 and brain._match_supported(language):
             last = max(index for index, (owner, _) in enumerate(parts) if owner == language)
-            if not (
-                complete and language == detected and unopposed(last, language)
-                and says(parts[last][1]) and stands(language, said)
-            ):
+            failed = (
+                "placement" if not complete else "order" if language != detected
+                else "opposed" if not unopposed(last, language)
+                else "strength" if not (says(parts[last][1]) and stands(language, said)) else ""
+            )
+            if failed:
                 if state.nominee and _base(state.nominee) != _base(language) and stands(language, said):
                     state.drop_nominee()        # words that stand, in a third language
                 brain._reset_language_candidate()
                 brain._recorder.add_event(
                     "language_switch_blocked", detected=language, reason="not_where_the_turn_ends",
-                    current=brain._conversation_language,
+                    failed=failed, current=brain._conversation_language,
                 )
                 return False
         return await _follow_one(brain, state, said, language)
@@ -579,6 +592,10 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             owner and _base(owner) != _base(language) and stands(owner, words)
             for owner, words in parts
         )
+        if rival and reads(language) and ends_in(language):
+            # No turn is counted, but the caller ended the turn in it: a
+            # short answer that follows may be read again in it.
+            brain._caller_language_confirmed = True
         return reads(language) and (
             await _follow_one(brain, state, said, language)
             or (said != whole and not rival and await _follow_one(brain, state, whole, language))
