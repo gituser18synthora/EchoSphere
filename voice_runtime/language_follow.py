@@ -28,8 +28,10 @@ settled.
 A turn is counted once: one that is dispatched and taken back counts with
 the words that replace it, a label counts only with words that are in the
 turn, and hesitation sounds settle nothing. A move made for a reply the
-caller never heard is taken back with the turn: the whole utterance is read
-from where the call was.
+caller never heard (not started, or cut at its start) is taken back with the
+turn: the whole utterance is read from where the call was. The language the
+voice speaks in is state: it is not dropped with speech an interruption
+clears.
 
 A label speaks for its own words, and the turn as a whole can still say no.
 A label moves the call, or nominates its language, only if its words carry
@@ -434,9 +436,21 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         return
     carried = {language: _real_content(brain, said, language) for language, said in spoken.items()}
     targets = {target for target in carried.values() if target}
-    if len(targets) > 1:
+    whole = " ".join(said for _, said in parts)
+    residual = " ".join(meaningful_language_words(whole))
+
+    def reads(language: str) -> bool:
+        """Whether the turn as a whole can be read under the label."""
+        return not (residual and _contradicts(residual, language))
+
+    if len(targets) > 1 and (
+        brain._conversation_language in targets
+        or [language for language in spoken if carried[language] and reads(language)] != [detected]
+    ):
         # Real content under two labels in one turn: the caller mixed
-        # languages, or one label is wrong. Neither moves the call.
+        # languages, or one label is wrong. Neither moves the call, unless
+        # the language of the call is not one of them and the turn as a
+        # whole reads as the newest one only (the other was a name).
         brain._reset_language_candidate()
         brain._recorder.add_event(
             "language_switch_blocked", detected=detected, reason="mixed_turn",
@@ -445,12 +459,6 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         if brain._conversation_language in targets:
             return state.drop_nominee()     # the caller is still using it
         return state.pass_turn()
-    whole = " ".join(said for _, said in parts)
-    residual = " ".join(meaningful_language_words(whole))
-
-    def reads(language: str) -> bool:
-        """Whether the turn as a whole can be read under the label."""
-        return not (residual and _contradicts(residual, language))
 
     def with_rest(language: str) -> str:
         """The words under the label and, when every label of the turn is in
@@ -499,9 +507,13 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
                 else "current_language_in_turn" if len(viable) == 1 else "mixed_turn"
             ),
         )
-        if here and _base(state.nominee) not in {_base(language) for language in strong}:
+        if here and not any(
+            _base(language) == _base(state.nominee) and (language in strong or reads(language))
+            for language in spoken
+        ):
             # The language of the call and real content under another label:
-            # not a turn in a third language that was nominated before.
+            # not a turn in a third language that was nominated before,
+            # unless that language is in the turn and the turn reads in it.
             state.drop_nominee()
     if (here or (current is not None and detected == current)) and await confirmed(current):
         return
@@ -681,7 +693,11 @@ async def _speak_in(brain, target: str) -> None:
         brain._policy.language = target
     # Session-state mirror: exports/summaries report the call's language.
     brain._recorder.language = target
-    await brain.push_frame(SwitchVoiceLanguageFrame(language=target))
+    switch = SwitchVoiceLanguageFrame(language=target)
+    # The language of the call is state, not speech: an interruption that
+    # clears what was queued to be spoken must not drop it on the way.
+    switch.interruptible = False
+    await brain.push_frame(switch)
     await brain._notify_client({"type": "language", "language": target})
 
 

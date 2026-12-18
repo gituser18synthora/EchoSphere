@@ -176,15 +176,37 @@ class TestWhatCountsAsATurn:
                 assert brain._conversation_language == "hi-IN", answer
 
     async def test_the_brain_takes_the_move_back_only_before_the_reply_is_heard(self):
-        for heard_reply, stays in ((False, "hi-IN"), (True, "en-IN")):
+        # The last case: audio started, and the brain judged the reply cut before it said anything.
+        for started, judged, stays in ((False, None, "hi-IN"), (True, None, "en-IN"), (True, False, "hi-IN")):
             brain = make_brain(language="hi-IN", languages=LANGUAGES)
             await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
             brain._recorder.turns = []
             brain._open_turn.text = ENGLISH[0]
-            brain._reply_audio_started = heard_reply
-            await brain._rollback_open_turn()
+            brain._reply_audio_started = started
+            await brain._rollback_open_turn(heard=judged)
             assert brain._conversation_language == stays
             assert brain._pending_segments == [ENGLISH[0]]
+
+    async def test_a_clarification_that_never_started_is_not_a_reply_that_was_heard(self):
+        import time
+        from types import SimpleNamespace
+        for started_at, stays in ((None, "hi-IN"), (time.monotonic(), "en-IN")):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+            brain._recorder.turns = []
+            brain._reply_audio_started_at = started_at
+            asked = SimpleNamespace(text="Sorry?")
+            brain._clarify_rollback = (ENGLISH[0], SimpleNamespace(), asked, time.monotonic() + 5)
+            await brain._merge_clarified_fragment(HINDI[0])
+            assert brain._conversation_language == stays
+
+    async def test_the_language_to_speak_in_is_not_dropped_by_an_interruption(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, ENGLISH[0], ("en-IN", ENGLISH[0]))
+        await language_follow.rewound(brain, ENGLISH[0], heard=False)
+        switches = [frame for frame in brain._pushed if type(frame).__name__ == "SwitchVoiceLanguageFrame"]
+        assert [frame.language for frame in switches] == ["en-IN", "hi-IN"]
+        assert not any(frame.interruptible for frame in switches)
 
     async def test_taken_back_unheard_and_continued_in_its_language_the_call_moves_again(self):
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
@@ -545,6 +567,38 @@ class TestTheTurnAsAWhole:
         await turn(brain, "हाँ", ("hi-IN", "हाँ"))
         await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
         assert brain._conversation_language == "te-IN"
+
+    async def test_a_nominated_language_the_turn_reads_in_keeps_its_gap(self):
+        # A town under the label of the call, a name, and two words of the nominated language.
+        town, name, asked = "पुणे", "Om Sai Inn", "విశ్వవిద్యాలయానికి తీసుకెళ్లండి"
+        brain = await settled()
+        await turn(brain, TELUGU[0], ("te-IN", TELUGU[0]))
+        await turn(
+            brain, f"{town} {name} {asked}", ("hi-IN", town), ("en-IN", name), ("te-IN", asked),
+        )
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "rest_of_turn"
+        assert brain._language_follow.nominee == "te-IN"
+        await turn(brain, TELUGU[1], ("te-IN", TELUGU[1]))
+        assert brain._conversation_language == "te-IN"
+
+    async def test_a_name_before_a_sentence_in_a_third_language_is_not_a_mixed_turn(self):
+        name = "Om Sai Inn"
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"{name} {TELUGU[0]}", ("en-IN", name), ("te-IN", TELUGU[0]))
+        assert brain._conversation_language == "te-IN"
+        # A settled call takes it as one turn of that language.
+        brain = await settled()
+        await turn(brain, f"{name} {TELUGU[0]}", ("en-IN", name), ("te-IN", TELUGU[0]))
+        assert (brain._conversation_language, brain._language_follow.nominee) == ("hi-IN", "te-IN")
+        # The name last, or the language of the call among the two: mixed, as before.
+        for said, finals in (
+            (f"{TELUGU[0]} {name}", (("te-IN", TELUGU[0]), ("en-IN", name))),
+            (f"{HINDI[0]} {TELUGU[0]}", (("hi-IN", HINDI[0]), ("te-IN", TELUGU[0]))),
+        ):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, said, *finals)
+            assert brain._conversation_language == "hi-IN", said
+            assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn", said
 
     async def test_a_turn_neither_language_reads_ends_what_a_weak_one_began(self):
         weak, place = ("hmm orchid bloom ok", "hmm violet garden ok"), "Wellington Boulevard"

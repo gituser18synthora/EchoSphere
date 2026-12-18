@@ -2119,7 +2119,7 @@ class ConversationBrain(FrameProcessor):
             else "barge_in"
         )
         if resumed_before_reply:
-            await self._rollback_open_turn(claimed)
+            await self._rollback_open_turn(claimed, heard=False)    # also a reply cut at its start
         await self.push_frame(frame, direction)
         closing_lifecycle.start_pushed(self, frame)
         # A barge-in during a transfer/stop announcement must not lose the
@@ -4662,6 +4662,7 @@ class ConversationBrain(FrameProcessor):
 
     async def _rollback_open_turn(
         self, claimed: tuple[str | None, TurnRecord | None, tuple | None] | None = None,
+        *, heard: bool | None = None,
     ) -> None:
         """Rewind the user turn whose generation was just cancelled.
 
@@ -4761,7 +4762,9 @@ class ConversationBrain(FrameProcessor):
                         )
                     break
         self._pending_segments.insert(0, text)
-        await language_follow.rewound(self, text, heard=self._reply_audio_started)
+        await language_follow.rewound(
+            self, text, heard=self._reply_audio_started if heard is None else heard,
+        )
         self._transcript_timing.include(getattr(record, "audio_started_at", None) or audio_start)
         self._recorder.add_event("turn_merged_late_final", text=text)
         await self._notify_client({"type": "turn_rewound", "user_text": text})
@@ -4793,7 +4796,8 @@ class ConversationBrain(FrameProcessor):
         if turns and turns[-1] is user_record:
             turns.pop()
         self._recorder.add_event("clarify_fragment_merged", fragment=fragment)
-        await language_follow.rewound(self, fragment, heard=True)   # the clarification was spoken
+        # The clarification was queued; its audio may not have started.
+        await language_follow.rewound(self, fragment, heard=self._reply_audio_started_at is not None)
         # Retract the rewound exchange from the client's live transcript too —
         # the merged turn is about to re-display the fragment's words.
         await self._notify_client({
