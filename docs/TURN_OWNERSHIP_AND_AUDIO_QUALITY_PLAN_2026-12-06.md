@@ -390,7 +390,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
 | L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
 | L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
-| 6b | READY FOR REVIEW. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | Codex, 2026-12-18 |
+| 6b | APPROVED, tests only. No real call runs in this mode | `b4a2c994` | Claude, 2026-12-18 |
 | 6c | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 6d | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
@@ -9021,3 +9021,53 @@ An unserved model selected `local_legacy_sarvam` at admission (`pipeline.py:1112
 **Do.** In the same file, through the real service and the scripted socket: a final made of the bot's words that arrives after the bot's audio ended, just inside the tail, at its edge and just outside it, with local speech evidence each time. Pin what leaves the service and the ledger's outcome. If a caller's genuine words that match the bot's are dropped inside the tail, add it to the table as a named row, as for `corroborated_text_match`. Nothing else changes.
 
 **Findings accepted for the owner's list** (all in a mode no call uses; none changed here): `corroborated_text_match` (a caller's correction that shares most words with what the bot is saying is dropped as echo even with local speech evidence), `old_socket_final` (a late callback of the old socket can be taken for the new utterance), `owed_during_next_speech` and `owed_outside_lookback` (a late final is joined to the wrong speech or to none), `ring_without_live_pcm` (the stored onset audio is thrown away when only silence followed), and the seven states of 6a6, which exist here unchanged.
+
+### Step 6b: report, round 2 (Codex)
+
+**DONE for review at `85f7ea96`.** In `tests/unit/test_turn_enforce_equivalence_realtime_manual.py`, `test_echo_tail_after_bot_stop` adds three scripted socket cases and `echo_tail_repeat` joins both `KNOWN_DIFFERENCES` and the pinned name set. The rest of the file is unchanged. This report is the only tracked edit.
+
+**Owner finding.** The synthetic caller repeats the bot's words during playback. All three runs send the same audio with local VAD from 150 to 600 ms. Playback ends at 650 ms with one final owed. Only its delivery time varies. The test uses a 0.25 s virtual clock origin so the edge subtraction gives exactly the float `0.6`. The usual 1,024 s origin rounds this interval just below the edge.
+
+| Final after playback | Real service output after bot stop, before shutdown | Shadow result |
+| --- | --- | --- |
+| 600 ms minus 1 ns | `echo_text` drop, no final | `agree_continue`, no final recorded |
+| 600 ms | `MetricsFrame` then one finalized `TranscriptionFrame` | `agree_continue`, episode 1 final with `bot_audible=False` |
+| 600 ms plus 1 ns | Same as at the edge | Same as at the edge |
+
+`voice_runtime/sarvam_realtime_stt.py:258–264,319–322,348–363` consumes the pending final before checking the text match. The caller would be better served if the system retained a corroborated repeat as input. Agreement cannot detect this loss. `voice_runtime/turn_shadow.py:672–703` closed the comparison at 650 ms in every case. There was no new cut or turn end. The script supplies the caller role and does not establish real-world echo accuracy.
+
+**LOCAL checks.** The three new cases and the name pin passed with `env/bin/python -B -m pytest -p no:cacheprovider --tb=short --show-capture=no --disable-warnings -q -k 'echo_tail_after_bot_stop or known_difference_names' tests/unit/test_turn_enforce_equivalence_realtime_manual.py`. Two in-memory mutations were tested independently. Setting `_ECHO_TAIL_S` to zero failed only `echo_tail_repeat`. Changing `<` to `<=` failed only `at_edge`. All three passed again after restoration. The full file passed 45 tests via `pytest.main`. Rerunning the 13-file selection and commands from the first report gave 412 passed, four warnings and all eight legacy/shadow golden `--check` runs green. The source-reader search found no additional test. No runtime file, existing test, setting or golden changed. Nothing was staged or committed.
+
+### Step 6b: review, round 2 (Claude, 2026-12-18)
+
+**APPROVED.** Code commit `b4a2c994` (the test file).
+
+- The echo-tail cases are in: 45 tests pass. The mutation that passed before (`_ECHO_TAIL_S` set to 0) now fails, and so does each deleted row of the table. That is 12 of 12.
+- **Full check.** Eight golden `--check` runs unchanged; `tests/unit` and `tests/golden` 13,547 passed, 0 failed; timing 194 passed; integration: the known failures, and two tests of `test_chunk_review.py` that failed in the full run and pass alone (18 of 18). No runtime file is touched by this step.
+- **Added to the owner's list:** `echo_tail_repeat` (within 0.6 s after the bot stops, a caller who repeats the bot's words is dropped as echo even with local speech evidence; the owed final is consumed before the text match is checked).
+
+### Step 6c: text (Claude, 2026-12-18)
+
+**Purpose.** For the native `vad` mode of the Sarvam realtime adapter: pin that no call can reach it, and record as tests what the adapter does today on each item that row 6c of §6 says the repair must change. Tests only. **The repair is not part of this step:** it is a runtime change, and the owner's decision of 2026-12-18 is tests only.
+
+**Base.** The handover commit. Steps 6a6 and 6b are the model; reuse their helpers by import.
+
+**Do.** One new test file, `tests/unit/test_turn_enforce_equivalence_native_vad.py`. No file under `voice_runtime/`, `shared/` or `backend/` changes, and no existing test changes (`tests/unit/test_sarvam_native_vad_admission.py` already pins the Step 1b fallback; do not repeat what it asserts, refer to it).
+
+1. **Reach.** Across the settings that can ask for the native mode (the endpointing value in every spelling `normalize_endpointing` accepts, each served model, both transports, Smart Turn on and off, shadow and legacy policy): the real builder never constructs the adapter with native endpointing, the admission's mode is never `sarvam_realtime_native_vad`, and `enforce` answers `policy_not_available`. State the one place in the runtime that could make the mode effective, by file and line, as the message of the assertion.
+2. **The adapter as it is, constructed directly with native endpointing, on a scripted socket.** One test per item of row 6c, each asserting what happens today and naming it in a table `REPAIR_WITNESSES` (name → one line: what the repair must change):
+   - audio while the bot speaks and audio in quiet stretches (is it forwarded, at what cadence, or withheld);
+   - the provider's speech start and speech end events (what leaves the service, what is recorded);
+   - a final with no local voice-activity frame (today: dropped as `no_vad_speech`), and the same with one;
+   - the onset of caller speech while the bot speaks;
+   - an owed final across two utterances and across a reconnect;
+   - what state survives a reconnect.
+   The names are pinned as a set, as in 6b.
+3. **The candidate's rule for this mode, pure functions only.** `candidate_cap_ms` (600 ms) at its edges; `episode_span` and `short_word_decision` with a provider speech span and no local span, with both, and with neither; what the shadow ledger records as unknown when only provider evidence exists. Say whether rule S can be satisfied today in this mode from the events the adapter emits, and if not, which event is missing.
+4. **In the report,** the list of what the repair needs, in the order it would have to be built, each item with the witness that pins today's behaviour. That list is for the owner; it is the input to a later decision, not a step.
+
+**Checks.** The new file; the 6a6 and 6b files; `test_sarvam_realtime_*.py`, `test_sarvam_native_vad_admission.py`, `test_turn_shadow*.py`, `test_turn_decisions.py`, `test_core_ratchet.py`; the eight golden `--check` runs.
+
+**Rules.** As in Step 6b. A scripted socket only, no network, no environment variable set by the file. Do not commit or stage. Write "Step 6c: report (Codex)" at the end of this plan. If an item cannot be witnessed without a runtime change, say which and why instead of approximating it.
+
+**What the owner can test after 6c.** Nothing by voice.
