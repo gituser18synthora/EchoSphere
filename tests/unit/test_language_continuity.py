@@ -384,11 +384,81 @@ class TestWordsUnderNoLabel:
         await turn(brain, f"{self.NAME} {HINDI[0]}", ("hi-IN", HINDI[0]))
         assert brain._caller_language_confirmed and brain._language_follow.settled_turns == 1
 
-    async def test_the_marks_at_the_edges_of_a_word_are_not_the_word(self):
+    async def test_only_at_the_edges_of_the_turn_the_marks_do_not_count(self):
+        # What is left of a turn a notice was cut out of has lost the marks at its two edges.
         brain = make_brain(language="hi-IN", languages=LANGUAGES)
-        await turn(brain, f"{self.NAME} {HINDI[0]}", ("en-IN", f"{self.NAME}."), ("hi-IN", f"{HINDI[0]}?"))
+        await turn(brain, f"{ENGLISH[0]} {HINDI[0]}", ("en-IN", ENGLISH[0]), ("hi-IN", f"{HINDI[0]}?"))
         assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn"
-        assert brain._conversation_language == "hi-IN"
+        # Inside the turn a word with a mark is a word of another final.
+        words = f"{HINDI[0]} {self.NAME} {HINDI[1]}".split()
+        assert language_follow._placed(words, (("en-IN", f"{self.NAME}.", None),)) == []
+
+    async def test_with_a_label_out_of_place_they_do_not_carry_another_label(self):
+        # One word under a label, and a final a notice was cut out of: its label has no place
+        # in the turn, and its words are not the one word's.
+        brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))
+        await turn(brain, "आज मुझे फूल खरीदने हैं", ("mr-IN", "आज"), ("hi-IN", "recorded. मुझे फूल खरीदने हैं"))
+        assert brain._conversation_language == "hi-IN" and brain._language_follow.nominee is None
+
+    async def test_the_turn_is_read_in_the_order_it_was_said(self):
+        brain = make_brain(language="en-IN", languages=LANGUAGES)
+        raw = heard(heard(None, "hi-IN", "गमला"), "hi-IN", "चाहिए")
+        parts, newest, complete = language_follow._spoken(
+            brain, "sarvam", raw, "मुझे गमला violet planter चाहिए", raw.segments,
+        )
+        assert parts == [("", "मुझे"), ("hi-IN", "गमला"), ("", "violet planter"), ("hi-IN", "चाहिए")]
+        assert (newest, complete) == ("hi-IN", True)
+
+
+class TestTheTurnAsAWhole:
+    """A label speaks for its own words; the turn as a whole can still say no."""
+    ASKED, NAME = "दुकान कहाँ", "blue moon bakery"
+
+    async def test_a_name_at_the_end_of_a_question_is_not_its_language(self):
+        said = f"{self.ASKED} {self.NAME}"
+        for finals in (
+            (("hi-IN", self.ASKED), ("en-IN", self.NAME)),       # both finals labelled as they are
+            (("hi-IN", self.ASKED), ("en-IN", "bakery")),        # the start of the name without a label
+            (("en-IN", "bakery"),),
+        ):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, said, *finals)
+            assert brain._conversation_language == "hi-IN", finals
+            brain = await settled()
+            await turn(brain, said, *finals)
+            assert brain._language_follow.nominee is None, finals
+        assert events(brain, "language_switch_blocked") == []    # the one word was too few anyway
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, said, ("hi-IN", self.ASKED), ("en-IN", self.NAME))
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "rest_of_turn"
+
+    async def test_a_sentence_in_another_language_after_two_words_still_moves_the_call(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        english = f"{ENGLISH[0]} {ENGLISH[1]}"
+        await turn(brain, f"{self.ASKED} {english}", ("hi-IN", self.ASKED), ("en-IN", english))
+        assert brain._conversation_language == "en-IN"
+
+    async def test_without_real_content_under_any_label_the_newest_label_is_read(self):
+        # One word under another label inside a sentence of the current language.
+        brain = make_brain(language="hi-IN", languages=("hi-IN", "mr-IN", "en-IN"))
+        await turn(brain, "मुझे आज नए गमले खरीदने हैं जी", ("hi-IN", "मुझे"), ("mr-IN", "आज"), ("hi-IN", "जी"))
+        assert brain._conversation_language == "hi-IN" and brain._caller_language_confirmed
+        # The caller went to English: its first and last word labelled, a courtesy word between.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(
+            brain, f"Well जी {ENGLISH[0]} today", ("en-IN", "Well"), ("hi-IN", "जी"), ("en-IN", "today"),
+        )
+        assert brain._conversation_language == "en-IN"
+
+    async def test_a_labelled_part_of_a_turn_in_the_current_language_confirms_it(self):
+        for finals in ((("hi-IN", "मुझे अपने"),), (("hi-IN", "है"),)):
+            brain = make_brain(language="hi-IN", languages=LANGUAGES)
+            await turn(brain, HINDI[0], *finals)
+            assert brain._caller_language_confirmed and brain._language_follow.settled_turns == 1
+        # Not when the rest of the turn is in another language.
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"जी {ENGLISH[0]}", ("hi-IN", "जी"))
+        assert not brain._caller_language_confirmed and brain._conversation_language == "hi-IN"
 
 
 class TestASegmentReadAgain:
@@ -603,6 +673,23 @@ class TestAQuestionAskedAgain:
         assert calls == [QUESTION]                           # no second one kept the question waiting
         assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
         assert calls == [QUESTION, QUESTION]                 # the next asking tries again
+
+    async def test_a_rewrite_that_failed_for_an_earlier_asking_is_made_again(self):
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+        results, calls = [None, "మీ ఆర్డర్ నంబర్ ఏమిటి?"], []
+
+        async def adapt(script):
+            calls.append(script)
+            return results[len(calls) - 1]
+
+        brain._adapt_scripted_ask = adapt
+        brain.create_task = lambda coroutine, name=None: asyncio.get_running_loop().create_task(coroutine)
+        assert language_follow.ready_in_call_language(brain, QUESTION) == QUESTION   # not waited for
+        for _ in range(3):
+            await asyncio.sleep(0)
+        brain._turn_counter += 1
+        assert await language_follow.in_call_language(brain, QUESTION) == results[1]
+        assert len(calls) == 2
 
     async def test_a_question_already_in_that_language_is_spoken_as_written(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)

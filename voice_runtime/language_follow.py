@@ -27,9 +27,15 @@ settled.
 
 A turn is counted once: one that is dispatched and taken back counts with
 the words that replace it, a label counts only with words that are in the
-turn, and hesitation sounds settle nothing. Words of a turn that stand under
-no label are read with the label that would move the call: it moves the call
-only if it holds for them too.
+turn, and hesitation sounds settle nothing.
+
+A label speaks for its own words, and the turn as a whole can still say no:
+a label moves the call, or nominates its language, only if its own words
+carry real content and the turn read as a whole does not contradict it (a
+name in another language at the end of a question is not that language).
+Words under no label count with it only when every label of the turn is in
+its place. The language the call is in needs less: a labelled part of a turn
+that reads in it as a whole confirms it.
 
 A question the bot asks again is asked in the language of the call
 (:func:`in_call_language`): as its workflow step authored it for that
@@ -144,6 +150,9 @@ class FollowState:
     # Authored questions put into the language of the call: (language, text)
     # → the task that rewrites it. Kept for the call; ``closed`` once it ends.
     rewrites: dict = field(default_factory=dict)
+    # The rewrite prepared for the question of the turn being answered:
+    # (its key, the turn).
+    prepared: tuple | None = None
     closed: bool = False
 
     def counters(self) -> tuple:
@@ -195,39 +204,55 @@ def _real_content(brain, text: str, detected: str) -> str | None:
     meaningful = meaningful_language_words(text)
     if len(meaningful) <= MIN_SWITCH_WORDS:
         return None
-    residual = " ".join(meaningful)
-    if not script_supports_language(residual, detected):
-        return None
-    leaning = romanized_language_leaning(residual)
-    if leaning is not None and _base(detected) in ("hi", "en") and leaning != _base(detected):
+    if _contradicts(" ".join(meaningful), detected):
         return None
     if len(content_words(meaningful)) < MIN_SWITCH_CONTENT_WORDS:
         return None
     return brain._match_supported(detected)
 
 
-def _bare(word: str) -> str:
-    """``word`` without the marks at its edges. They are not the word, and
-    what is left of a turn a recording notice was cut out of has lost them
-    at its own edges."""
-    start, end = 0, len(word)
-    while start < end and unicodedata.category(word[start]).startswith("P"):
-        start += 1
-    while end > start and unicodedata.category(word[end - 1]).startswith("P"):
-        end -= 1
-    return word[start:end]
+def _contradicts(residual: str, detected: str) -> bool:
+    """Whether words that carry language cannot be read under the label
+    ``detected``: they are written in another script, or in Latin letters
+    and lean the other way."""
+    if not script_supports_language(residual, detected):
+        return True
+    leaning = romanized_language_leaning(residual)
+    return leaning is not None and _base(detected) in ("hi", "en") and leaning != _base(detected)
+
+
+def _edge(word: str, *, end: bool) -> str:
+    """``word`` without the marks before it (after it, for ``end``)."""
+    while word and unicodedata.category(word[-1 if end else 0]).startswith("P"):
+        word = word[:-1] if end else word[1:]
+    return word
+
+
+def _stands(words: list[str], start: int, run: list[str]) -> bool:
+    """Whether ``run`` is the words of the turn from ``start``, as they
+    stand. Only at the two edges of the turn the marks do not count: what
+    is left of a turn a recording notice was cut out of has lost them
+    there, and nowhere else."""
+    part = words[start:start + len(run)]
+    if part == run:
+        return True
+    part, run = list(part), list(run)
+    if start == 0:
+        part[0], run[0] = _edge(part[0], end=False), _edge(run[0], end=False)
+    if start + len(run) == len(words):
+        part[-1], run[-1] = _edge(part[-1], end=True), _edge(run[-1], end=True)
+    return part == run
 
 
 def _placed(words: list[str], segments: tuple) -> list[tuple[tuple, int]]:
     """Each segment that stands in ``words`` with where it starts, in the
     order heard: whole words as they stand in the turn ("plant" is not
     "planter"), each word once."""
-    words = [_bare(word) for word in words]
     end, found = len(words), []
     for segment in reversed(segments):
-        run = [_bare(word) for word in segment[1].split()]
+        run = segment[1].split()
         at = next((
-            start for start in range(end - len(run), -1, -1) if words[start:start + len(run)] == run
+            start for start in range(end - len(run), -1, -1) if _stands(words, start, run)
         ), -1) if run else -1
         if at >= 0:
             end = at
@@ -250,38 +275,37 @@ def replaced(pending, text: str):
     return value
 
 
-def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str, str]:
-    """``(language, words)`` for each label of the turn in the order heard,
-    the language of the newest one ("" when the turn has none), and the
-    words of the turn that stand under no label.
+def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str, bool]:
+    """The turn in the order it was said, as ``(language, words)`` parts
+    ("" for words that stand under no label); the language of the newest
+    label ("" when the turn has none); and whether every label of the turn
+    is in its place.
 
-    Segments that share a label are one utterance. A segment counts only
-    with words that are in the turn, each word once and in the order heard:
-    a final that was dropped, or held and discarded, left its label behind
-    but none of its words, and such a label says nothing about the words of
-    another segment. Words stand under no label when their final came
-    without one, when they were put back from a turn taken back, or when a
-    recording notice was cut out of their segment.
+    A segment counts only with words that are in the turn, each word once
+    and in the order heard: a final that was dropped, or held and
+    discarded, left its label behind but none of its words, and such a
+    label says nothing about the words of another segment. Words stand
+    under no label when their final came without one, when they were put
+    back from a turn taken back, or when a recording notice was cut out of
+    their segment.
     Without segments the turn text stands under its label.
     """
     if not segments:
         language = to_platform_language(provider, raw) if raw else ""
-        return ([(language, text)] if language else []), language or "", ""
+        return ([(language, text)] if language else []), language or "", True
     settled = brain._language_follow.settled
     words = text.split()
-    kept = [
-        (to_platform_language(provider, label), said, first, at)
-        for (label, said, first), at in reversed(_placed(words, segments))
-    ]
-    spoken: dict[str, list[str]] = {}
-    labelled: set[int] = set()
-    for language, said, first, at in reversed(kept):
-        if language:
-            spoken.setdefault(language, []).append(first if first and settled else said)
-            labelled.update(range(at, at + len(said.split())))
-    newest = next((language for language, *_ in kept if language), "")
-    rest = " ".join(word for index, word in enumerate(words) if index not in labelled)
-    return [(language, " ".join(parts)) for language, parts in spoken.items()], newest, rest
+    placed = _placed(words, segments)
+    parts, upto, newest = [], 0, ""
+    for (label, said, first), at in placed:
+        language = to_platform_language(provider, label) or ""
+        if at > upto:
+            parts.append(("", " ".join(words[upto:at])))
+        parts.append((language, first if first and settled and language else said))
+        upto, newest = at + len(said.split()), language or newest
+    if upto < len(words):
+        parts.append(("", " ".join(words[upto:])))
+    return parts, newest, len(placed) == len(segments)
 
 
 def keeps_heard(brain, detected: str, text: str) -> bool:
@@ -364,35 +388,58 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         )
         return state.pass_turn()
     provider = brain._config.stt.get("provider", "")
-    spoken, detected, rest = _spoken(brain, provider, raw, (text or "").strip(), segments)
+    parts, detected, complete = _spoken(brain, provider, raw, (text or "").strip(), segments)
+    spoken: dict[str, str] = {}
+    for language, said in parts:
+        if language:
+            spoken[language] = f"{spoken[language]} {said}" if language in spoken else said
     if not spoken:
         # No label, or none whose words are in this turn.
         brain._reset_language_candidate()
         return state.pass_turn()
     brain._last_turn_detected_language = detected
-    decisive = spoken[-1]
-    if len(spoken) > 1:
-        carried = {language: _real_content(brain, said, language) for language, said in spoken}
-        targets = {target for target in carried.values() if target}
-        if len(targets) > 1:
-            # Real content under two labels in one turn: the caller mixed
-            # languages, or one label is wrong. Neither moves the call.
-            brain._reset_language_candidate()
-            brain._recorder.add_event(
-                "language_switch_blocked", detected=detected, reason="mixed_turn",
-                languages=sorted(targets), current=brain._conversation_language,
-            )
-            if brain._conversation_language in targets:
-                return state.drop_nominee()     # the caller is still using it
-            return state.pass_turn()
-        # The label that carries real content decides; without one, the newest.
-        decisive = next((pair for pair in spoken if carried[pair[0]]), decisive)
-    if rest and brain._match_supported(decisive[0]) != brain._conversation_language:
-        # Words of the turn under no label were said in some language too.
-        # A label that would move the call is read with them: a few labelled
-        # words do not speak for a turn whose other words contradict them.
-        decisive = (decisive[0], f"{decisive[1]} {rest}")
-    if not await _follow_one(brain, state, decisive[1], decisive[0]):
+    carried = {
+        language: _real_content(brain, said, language) for language, said in spoken.items()
+    } if len(spoken) > 1 else {}
+    targets = {target for target in carried.values() if target}
+    if len(targets) > 1:
+        # Real content under two labels in one turn: the caller mixed
+        # languages, or one label is wrong. Neither moves the call.
+        brain._reset_language_candidate()
+        brain._recorder.add_event(
+            "language_switch_blocked", detected=detected, reason="mixed_turn",
+            languages=sorted(targets), current=brain._conversation_language,
+        )
+        if brain._conversation_language in targets:
+            return state.drop_nominee()     # the caller is still using it
+        return state.pass_turn()
+    # The label that carries real content decides; without one, the newest.
+    language = next((language for language in spoken if carried.get(language)), detected)
+    said, whole = spoken[language], " ".join(said for _, said in parts)
+    if _base(language) == _base(brain._conversation_language):
+        # The language the call is in: its own words confirm it, and so does
+        # a labelled part of a turn that reads in it as a whole.
+        if not (
+            await _follow_one(brain, state, said, language)
+            or (said != whole and await _follow_one(brain, state, whole, language))
+        ):
+            state.pass_turn()
+        return
+    if complete:
+        # Every label of the turn is in its place: the words under none (their
+        # final came without one) were said with it.
+        said = " ".join(words for owner, words in parts if owner in (language, ""))
+    residual = " ".join(meaningful_language_words(whole))
+    if said != whole and residual and _contradicts(residual, language):
+        # A few words under a label do not speak for a turn that reads as
+        # another language: a name at the end of a question moves nothing.
+        brain._reset_language_candidate()
+        brain._recorder.add_event(
+            "language_switch_blocked", detected=language, reason="rest_of_turn",
+            current=brain._conversation_language,
+        )
+        return state.pass_turn()
+    if not await _follow_one(brain, state, said, language):
         state.pass_turn()
 
 
@@ -692,6 +739,7 @@ def prepare_call_language(brain, question: str) -> None:
     _, key = _in_call(brain, question)
     if key is not None:
         _prepare(brain, key)
+        brain._language_follow.prepared = (key, brain._turn_counter)
 
 
 def remember(brain, question: str, rewritten: str) -> None:
@@ -739,7 +787,8 @@ async def in_call_language(brain, question: str) -> str:
     is made once per call and language, and is used only if the call is
     still in that language when it is ready. One asking waits for one
     rewrite: when the one prepared for it has failed, the authored question
-    is not kept waiting for a second, and the next asking tries again.
+    is not kept waiting for a second, and the next asking tries again (one
+    that failed for an earlier asking is made again now).
     Nothing is spoken for a call that ended meanwhile.
     """
     if brain._language_follow.closed:
@@ -747,8 +796,9 @@ async def in_call_language(brain, question: str) -> str:
     text, key = _in_call(brain, question)
     if key is None:
         return text
-    rewrites, rewritten = brain._language_follow.rewrites, None
-    if not _failed(rewrites.get(key)):
+    state = brain._language_follow
+    rewrites, rewritten = state.rewrites, None
+    if not (_failed(rewrites.get(key)) and state.prepared == (key, brain._turn_counter)):
         try:
             rewritten = await asyncio.shield(_prepare(brain, key))
         except asyncio.CancelledError:
