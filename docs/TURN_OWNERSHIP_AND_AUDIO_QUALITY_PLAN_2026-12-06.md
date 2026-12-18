@@ -393,7 +393,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6b | APPROVED, tests only. No real call runs in this mode | `b4a2c994` | Claude, 2026-12-18 |
 | 6c | APPROVED, tests only. The mode cannot be reached; its repair is not built | `6b6a2a2d` | Claude, 2026-12-19 |
 | 6d | APPROVED, tests only. No real call runs in this mode | `a6f82cd3` | Claude, 2026-12-19 |
-| 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6e | APPROVED, tests only. No real call runs in this mode | `b8bf7109` | Claude, 2026-12-19 |
 | 7 | TODO | — | — |
 | 8 | TODO | — | — |
 | 9 | TODO | — | — |
@@ -9211,3 +9211,58 @@ An unserved model selected `local_legacy_sarvam` at admission (`pipeline.py:1112
 **Rules.** As in Steps 6b to 6d. Do not commit or stage. Write "Step 6e: report (Codex)" at the end of this plan. If a scenario cannot be driven through the real service without a runtime change, say which and why.
 
 **What the owner can test after 6e.** Nothing by voice. After the review one full check runs for the whole series 6a6 to 6e.
+
+### Step 6e: report (Codex)
+
+**DONE for review at `a52b9ee8`.** The real segmented service ran offline. Of the ten named service cases, three produced a candidate-only accept. No runtime behaviour changed.
+
+**Change groups.** New `tests/unit/test_turn_enforce_equivalence_segmented.py` contains admission, the scripted transcriber, worker comparisons and pure rules. This plan contains the board update and report. No runtime, existing test or golden changed. No network or database access was needed by the new file. Nothing staged or committed.
+
+**Admission and evidence**
+
+- The seeded STT catalog outside Sarvam and Deepgram has `mock` and `openai`. The factory also takes `whisper` and `assemblyai`. All four build `EchoSTTService` over `MockSTT`, `WhisperSTT` (both OpenAI names) or `AssemblyAISTT`. With local VAD the browser builder installs `VADProcessor` with `ConfidenceTrackingSileroVADAnalyzer` before STT, then `UserTurnProcessor` with `WordConfirmedBargeInStrategy` and `FinalBoundedTurnStopStrategy` (`wait_for_transcript=False`). With Smart Turn enabled for this language, `EndpointReportingSmartTurnStrategy` precedes the pause strategy. Local VAD on gives `segmented`, off gives `unknown`. Shadow gets one `ShadowTurnObserver`. Enforce falls back to legacy with `policy_not_available` (`voice_runtime/channel_profiles.py:45–55,122–125`, `voice_runtime/pipeline.py:628–641,1049–1083,1366–1389,1470–1496`).
+- Step 5d’s `play_segmented` supplies transcript frames directly. It ran separately as an assembly control. The service cases use the real worker, explicit speech and playback edges, synthetic 16 kHz PCM at the service input and a scripted transcriber. They check ordered service pushes, the actual upstream cuts, final text and timestamps at the brain, the shadow comparisons and logical stops. The onset test retained the last 920 ms of lead-in plus the 80 ms onset marker, the body and exactly 500 ms of padding. The correction reached dispatch once with its first word intact. Empty text gave no final. A provider timeout and an unexpected exception each produced the corresponding `ErrorFrame`. None cut playback and the next batch worked (`voice_runtime/services.py:28–81`, Pipecat `services/stt_service.py:903–965,989–1001`).
+- The pure ledger accepted at 1,200 ms minus 1 ns and exactly 1,200 ms after the first eligible interim, and expired 1 ns later. A revision did not reset the deadline. A final alone opens its own window. The VAD join lasts through 2,000 ms after stop. Before any VAD, another eligible source can supply a span. An expired VAD cannot borrow an open provider or logical span. Speech alone leaves ask kind, presented readback, short-word class and veto evidence unknown. A missing join also leaves the episode unknown (`voice_runtime/turn_decisions.py:41–60,78–83`, `voice_runtime/turn_shadow.py:98–115,149–169,497–516,599–618`).
+
+**Pinned `KNOWN_DIFFERENCES`.** Times are virtual milliseconds from worker start. Paths below are under `voice_runtime/` unless marked SDK. `legacy_accept_no_veto` honours the live cut. The three `v2_only_accept` rows are comparisons only.
+
+| Name | Observed result, deciding code and caller preference |
+| --- | --- |
+| `slow_during_next_speech` | The first batch returned at 1,400 during span 2. Both readers accepted on span 2, leaving span 1 without words. Prefer honouring the stop and keeping both segments in order while attributing the stop to span 1 (`services.py:55–75`, `turn_shadow.py:515–516,741–753`, `brain.py:3576–3599`). |
+| `queued_behind_slow` | Span 2 ended at 1,100. Its 100 ms job could only start at 1,400. Both finals joined span 2. Preserve the observed FIFO text and single cut, but retain each source span (SDK `services/stt_service.py:953–965`, `turn_shadow.py:515–516,741–753`). |
+| `outside_lookback` | At 2,001 ms after VAD stop both readers continued. The held words dispatched after playback. Prefer retaining that answer and honouring a genuine stop for the still-current reply when its origin is known (`barge_in.py:319–338,388–412`, `brain.py:2294–2315,3624–3637`). |
+| `obsolete_cut` | The final at 1,200 belonged to generation 1. Its multiword form cut generation 2, with unknown overlap and no shadow veto. The short stop did not cut. Prefer the short path's protection for the replacement while keeping the words (`barge_in.py:319–338,388–412,516–528,613–624`, `turn_shadow.py:606–618`). |
+| `obsolete_candidate` | A quiet start at 1,000 preceded generation 2 at 1,100. Shadow alone accepted the old stop at 1,200 on span 2, whose own batch was empty. Prefer live continuing the new reply (SDK `turns/user_turn_controller.py:349–354`, `turn_shadow.py:98–115,606–618`). |
+| `after_dispatch_cut` | Turn 2 dispatched at 4,100 while the batch from 3,100 was outstanding. At 4,550 or 5,100 that batch cut the new reply and became turn 3. Prefer joining the correction before answering once (`pipeline.py:1486–1496`, `turn_stop.py:63–74`, `brain.py:2179–2192,4980`, `barge_in.py:388–412,613–620`). |
+| `after_dispatch_drop` | At 5,101 and 5,600 the correction waited for playback and dispatched. At 5,601, 1,501 ms after close, `stt_final_late` discarded it. Prefer keeping the genuine correction attached to its original turn without answering a newer question (`brain.py:481,3510–3523,4152–4169`). |
+| `tv_stop` | With playback already active, both readers accepted at 500 for either source. Correct for the quiet caller. Prefer continuing for TV given independent evidence (`barge_in.py:319–338,621–624`, `turn_decisions.py:56–60`). |
+| `overlap_stop` | The user turn opened at 200 before playback at 310. Live sent no second cut. Shadow alone accepted at 500. Prefer shadow for the genuine stop (`barge_in.py:540–543`, SDK `turns/user_turn_controller.py:349–354`, `turn_shadow.py:98–115`). |
+| `overlap_tv` | Identical PCM, text, timing and ledger evidence gave the same candidate-only accept. Prefer live continuing for TV. The short-word rule has no speaker evidence (`turn_decisions.py:56–60`, `turn_shadow.py:123–149`). |
+
+**Limits.** A later batch returning ahead of an earlier pending one cannot be driven through this service. Pipecat's single segment task awaits each generator in order. The post-dispatch cases actually dispatched two turns and observed output before the remaining batch returned. The service emits neither interim text nor an origin episode or generation ID. Testing out-of-order batch completion, a tagged origin join or a partial-driven deadline on this live path would require runtime changes. Markers prove byte retention and scripted word delivery. Recognition accuracy, acoustic VAD, speaker identity and audible playback on a device remain unmeasured. No real call uses this mode.
+
+**Checks on LOCAL** with Pipecat 1.13.0 and sarvamai 0.1.35
+
+- `env/bin/python -B -m pytest -p no:cacheprovider --tb=short --show-capture=no --disable-warnings -q tests/unit/test_turn_enforce_equivalence_segmented.py` passed 62 tests with one warning.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings` on the 6a6, 6b, 6c and 6d files plus `tests/unit/test_turn_shadow*.py`, `tests/unit/test_turn_decisions.py`, `tests/unit/test_providers_and_audio.py` and `tests/unit/test_core_ratchet.py` passed 561 tests in 12 files with three warnings. With the new file first, the combined selection passed 623 tests in 13 files with three warnings.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons. The protocol source-reader search found no additional test. The runtime import check and whitespace checks passed.
+
+### Step 6e: review (Claude, 2026-12-19)
+
+**APPROVED.** Code commit `b8bf7109` (the test file).
+
+- 62 tests pass. **13 of 13 mutations** on a scratch copy are caught: the mode named as legacy; a call without local voice activity still named segmented; the cap raised to 1,500 ms; an empty result turned into a final; a provider failure or an unexpected failure swallowed; the late-final window doubled; the short-final lookback raised to 3 s; the lookback edge made exclusive; a late final never dropped; two rows of the table deleted; a final without its audio duration.
+- **Full check for the series 6a6 to 6e** (tree at `b8bf7109`): the eight golden `--check` runs unchanged; `tests/unit` and `tests/golden` 13,750 passed, 1 failed; timing 194 passed; integration 11 failed, all in the known list.
+- **The one unit failure is not from this series.** `tests/unit/test_runtime_context.py::…::test_days_overdue_derives_from_due_date_when_not_supplied` takes today's date from the local clock, and `shared/runtime_context.py:1165` takes it in UTC. Between 00:00 and 05:30 India time the two differ by one day; the check ran at 01:00. It fails alone at that hour as well and passed in every earlier run made by day. Left as it is; reported to the owner (the runtime counts overdue days by the UTC date).
+
+**For the owner, from the report** (a mode no call uses; nothing changed):
+- A slow result arrives while the caller is already saying the next thing: both readers attach it to the newer speech, and the earlier speech is left without words.
+- A result for a reply that has since been replaced: several words cut the new reply; a short stop does not.
+- A correction whose result comes after the next turn was dispatched cuts the new reply and becomes a turn of its own; more than 1.5 s after the turn closed it is dropped altogether.
+- A stop from a television and a stop from a quiet caller look the same to both readers.
+
+### Steps 6b to 6e: closed (Claude, 2026-12-19)
+
+All four are tests only, as the owner decided on 2026-12-18. Five test files, 326 tests (77 + 45 + 69 + 73 + 62), 64 mutations caught of 64 after one round of changes in 6b. No runtime file changed in 6a6 or 6b to 6e. No server setting was touched and nothing was pushed.
+
+**What stays open after Step 6.** No mode is enforced: `enforce` answers `policy_not_available` everywhere, and the candidate runs only as the shadow reader on DEMO. Rows 7, 8 and 9 of §6 each depend on a mode that has been qualified for enforcement, or on a behaviour the owner has approved. They are not started; the owner decides what comes next.
