@@ -1,8 +1,7 @@
-"""Step 6c. The call builder cannot select native Sarvam VAD.
+"""Step 6c. Native Sarvam supplies text and timing evidence under the local turn owner.
 
-test_sarvam_native_vad_admission.py owns the Step 1b fallback event and
-processor assertions. Here the reach matrix uses that real builder. The
-socket tests below it construct just the native service, never a native call.
+The reach matrix and assembled scripts run the real builder. The adapter-only
+scripts isolate the wire from the controller. All inputs are synthetic.
 """
 
 import asyncio
@@ -15,7 +14,6 @@ import pytest
 from pipecat.frames import frames
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams
-from pipecat.turns.user_turn_strategies import ExternalUserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from shared.config import get_settings
@@ -34,7 +32,6 @@ offline = manual.offline  # autouse: deny network access and recorder persistenc
 MS = local.MS
 RATE = manual.RATE
 MODE = "sarvam_realtime_native_vad"
-SITE = 'voice_runtime/pipeline.py:1123 in build_voice_pipeline sets realtime_endpointing_effective = "manual"'
 SERVED = {
     "saaras:v3": "saaras:v3-realtime",
     "saaras:v3-realtime": "saaras:v3-realtime",
@@ -47,18 +44,17 @@ REQUESTS = tuple(
     for chars in product("vV", "aA", "dD")
     for left, right in (("", ""), ("\t", ""), ("", "\n"), (" ", " "))
 )
-START = (frames.ProposedUserStartedSpeakingFrame,) * 2
-STOP = (frames.ProposedUserStoppedSpeakingFrame,) * 2
+SILENCE = [bytes(16000), bytes(16000), bytes(6400)]  # 1,000 + 200 ms at 16 kHz
 UNKNOWN = ("ask_kind", "presented_readback", "short_word_class", "veto_evidence")
 
 
 REPAIR_WITNESSES = {
     "quiet_cadence": "Forward quiet samples on the same clock as nonzero PCM so provider time includes pauses.",
-    "playback_audio": "Feed native VAD during playback and its tail without waiting for local VAD.",
-    "caller_onset": "Preserve the first sample of overlap instead of truncating and bursting a guarded prefix.",
-    "provider_boundaries": "Consume one proposal per provider edge as evidence and never interrupt on it alone.",
-    "local_dependency": "Use provider speech for partials, finals and the mid-utterance flag independently of Silero.",
-    "echo_or_repeat": "Keep a genuine caller repeat during overlap without treating a word match as proof of echo.",
+    "playback_audio": "Guard playback and tail audio until there is evidence of local speech.",
+    "caller_onset": "Send the retained onset at the local start, once, before live PCM.",
+    "provider_boundaries": "Keep provider events inside the service, without a second boundary owner.",
+    "local_dependency": "Admit positioned overlap for local spans and quiet provider-only speech separately.",
+    "echo_or_repeat": "An exact caller repeat over playback still gets the same treatment as a return.",
     "owed_across_utterances": "Keep an owed final with its own provider episode when the next utterance starts.",
     "owed_across_reconnect": "Reject stale results by socket before allowing a new episode to claim them.",
     "reconnect_state": "Separate connection buffers and positions from call state and account for unsent audio once.",
@@ -85,7 +81,7 @@ def config_for(model):
 @pytest.mark.parametrize("transport", ["browser", "telephony"])
 @pytest.mark.parametrize("smart", [False, True])
 @pytest.mark.parametrize("policy", ["legacy", "shadow", "enforce"])
-async def test_native_unreachable(monkeypatch, model, transport, smart, policy):
+async def test_native_reachable(monkeypatch, model, transport, smart, policy):
     assert rt.REALTIME_MODEL_FOR == SERVED
     assert len(set(REQUESTS)) == 32
     settings = get_settings().model_copy(update={
@@ -109,9 +105,19 @@ async def test_native_unreachable(monkeypatch, model, transport, smart, policy):
             admission = recorder.turn_admission
             assert admission.process["realtime_endpointing_requested"] == "vad", requested
             assert service._settings.model == SERVED[model]
-            assert service.endpointing != "vad" and admission.turn_mode != MODE, (SITE, requested)
-            assert admission.turn_mode == manual.MODE, SITE
-            assert admission.process["realtime_endpointing_effective"] == service.endpointing, SITE
+            assert service.endpointing == "vad" and admission.turn_mode == MODE, requested
+            assert admission.process["realtime_endpointing_effective"] == "vad"
+            detector, = (p for p in inner.processors if isinstance(p, manual.VADProcessor))
+            turns, = (p for p in inner.processors if isinstance(p, manual.UserTurnProcessor))
+            assert inner.processors.index(detector) < inner.processors.index(service) < inner.processors.index(turns)
+            assert service.service_metadata_frame().user_turn_strategies is None
+            strategies = turns._user_turn_controller.user_turn_strategies
+            assert [type(s) for s in strategies.start] == [manual.WordConfirmedBargeInStrategy]
+            stops = [manual.EndpointReportingSmartTurnStrategy] if smart else []
+            assert [type(s) for s in strategies.stop] == [*stops, manual.FinalBoundedTurnStopStrategy]
+            assert strategies.stop[-1].wait_for_transcript is True
+            assert (recorder.turn_shadow is not None) is (policy == "shadow")
+            assert not [r for r in recorder.events if r["kind"] == "stt_realtime_endpointing_fallback"]
             assert admission.transport_kind == transport and admission.process["smart_turn_enabled"] is smart
             assert admission.policy_requested == policy
             if policy == "enforce":
@@ -159,14 +165,19 @@ class NativeAdapter(manual.ManualCall):
         return await super().connect(uri, **kwargs)
 
     def vad(self, speaking):
-        # Explicit counterexample input only. The native SDK emits proposals,
-        # never these local frames.
+        # Exercise local edges independently of the provider evidence.
         cls = manual.SPEECH if speaking else manual.PAUSE
         self.run(self.stt.queue_frame(cls(timestamp=self.loop.wall())))
 
-    def provider(self, speaking):
+    def provider(self, speaking, *, idx=0, at_byte=None):
         event = "vad.speech_start" if speaking else "vad.speech_end"
-        self.socket.inbox.put_nowait({"event": event})
+        if at_byte is None:
+            at_byte = 0 if speaking else self.socket.received
+        assert 0 <= at_byte <= self.socket.received
+        field = "speech_start_s" if speaking else "speech_end_s"
+        self.socket.inbox.put_nowait({
+            "event": event, "utterance_idx": idx, field: at_byte / (RATE * 2),
+        })
         self.loop.drain()
 
     @property
@@ -201,19 +212,23 @@ def native(monkeypatch):
             assert session["endpointing"] == "vad" and not session["always_open"]
             assert adapter.output == [frames.StartFrame, frames.STTMetadataFrame, frames.STTMetadataFrame, manual.METRICS]
             for metadata in adapter.audit.output[1:3]:
-                assert isinstance(metadata.user_turn_strategies, ExternalUserTurnStrategies)
-                assert metadata.user_turn_strategies.enable_interruptions
+                assert metadata.user_turn_strategies is None
             adapter.audit.output.clear()
             yield adapter
-            assert not adapter.stt._pending_finals
-            adapter.finish()
+            assert not adapter.provider_edges
+            proposals = (frames.ProposedUserStartedSpeakingFrame, frames.ProposedUserStoppedSpeakingFrame)
+            assert not any(isinstance(f, proposals) for f in adapter.audit.output)
             assert not adapter.audit.cuts and not adapter.audit.stops
             assert not adapter.records("legacy_accept") and not adapter.records("end_of_thought")
         finally:
             try:
-                loop.finish()
+                if hasattr(adapter, "running"):
+                    adapter.finish()
             finally:
-                loop.close()
+                try:
+                    loop.finish()
+                finally:
+                    loop.close()
 
 
 def test_quiet_cadence(native):
@@ -228,24 +243,26 @@ def test_quiet_cadence(native):
         before = len(native.socket.sent)
         native.audio(block)
         sent_at.extend([at] * (len(native.socket.sent) - before))
-    assert sent_at == [150, 300]
-    assert native.socket.chunks == [b"".join(blocks[:5]), quiet * 5]
-    assert native.stt._audio_position_bytes == 3200
-    assert native.stt._guard_stats["silence_skipped_ms"] == 100
-    # Silent input triggers a keepalive only after eight seconds since
-    # the last send. It never advances the SDK audio position.
-    for at, pings in ((8299, 0), (8301, 1), (16300, 1), (16302, 2)):
+    assert sent_at == [150, 200, 250, 300]
+    assert native.socket.chunks == [b"".join(blocks[:5]), bytes(1600), bytes(1600), quiet * 5]
+    assert native.stt._audio_position_bytes == 6400
+    assert native.stt._guard_stats["silence_skipped_ms"] == 0
+    # Even at the old ping deadlines, silence on an idle native call
+    # continues on the same sample clock. The last 40 ms is buffered.
+    for at in (8299, 8301, 16300, 16302):
         native.at(at)
         native.audio(bytes(320))
-        assert native.socket.events == ["audio_input"] * 2 + ["ping"] * pings
-    assert native.stt._audio_position_bytes == 3200
+        assert native.socket.events == ["audio_input"] * 4
+    assert native.stt._audio_position_bytes == native.socket.received == 6400
+    assert native.stt._audio_buffer == bytes(1280)
+    assert native.stt._handed_bytes == 7680
     assert native.output == [manual.PCM] * 24
     assert not native.provider_edges
 
 
 def test_playback_audio(native):
-    # The same 50 ms units flow in quiet playback gaps, but a reply and
-    # its echo tail defer the next two units until fresh nonzero audio.
+    # Unwitnessed playback must not be relabelled as quiet provider speech.
+    # The input immediately before the edge can still be a genuine onset.
     before, during, tail, after = [bytes([i]) * 1600 for i in range(1, 5)]
     native.at(150)
     native.audio(before)
@@ -263,10 +280,10 @@ def test_playback_audio(native):
     assert native.stt._guard_stats["guarded_skipped_ms"] == 100
     native.at(901)
     native.audio(after)
-    assert native.socket.events == ["audio_input"] * 4
-    assert native.socket.chunks == [before, during, tail, after]
     assert native.output == [manual.PCM, manual.BOT, manual.PCM, manual.QUIET, manual.PCM, manual.PCM]
     assert not native.records("interrupt_decision")
+    assert native.socket.events == ["audio_input"] * 3
+    assert native.socket.chunks == [before, tail, after]
 
 
 @pytest.mark.parametrize("local_start", [False, True], ids=["provider_alone", "local_control"])
@@ -281,28 +298,34 @@ def test_caller_onset(native, local_start):
             native.provider(True)
         if i == 7 and local_start:
             native.vad(True)
+            assert b"".join(native.socket.chunks) + native.stt._audio_buffer == b"".join(blocks[:6])
         native.audio(block)
         if not local_start or i < 7:
             assert not native.socket.sent
-    assert native.stt._provider_speech_active
+    assert native.stt._provider_utterances == {0: False}
     assert native.stt._vad_open is local_start
     assert b"".join(native.socket.chunks) == (b"".join(blocks) if local_start else b"")
     assert native.stt._pre_vad_ring == (b"" if local_start else b"".join(blocks[5:]))
     native.at(610)
     native.provider(False)
+    expected = []
     if local_start:
         native.vad(False)
+        signal = b"".join(blocks)
+        expected = [signal[pos:pos + 1600] for pos in range(0, len(signal), 1600)] + SILENCE
     native.at(650)
     native.bot(False)
-    assert native.socket.events == ["audio_input"] * (10 if local_start else 0)
+    assert native.socket.events == ["audio_input"] * len(expected)
+    assert native.socket.chunks == expected
     native.at(1260)
     fresh = bytes([26]) * 1600
     native.audio(fresh)
-    assert native.socket.events == ["audio_input"] * (11 if local_start else 9)
-    retained = blocks if local_start else blocks[5:]
-    assert b"".join(native.socket.chunks) == b"".join(retained) + fresh
-    assert not native.stt._pre_vad_ring
-    assert native.provider_edges == [("speech_open", 1, 180 * MS), ("speech_close", 1, 610 * MS)]
+    assert not native.stt._pre_vad_ring and not native.provider_edges
+    assert native.socket.events == ["audio_input"] * (len(expected) + 1)
+    assert native.socket.chunks == expected + [fresh]
+    native.at(1920)
+    assert len(native.events("stt_final_missing")) == int(local_start)
+    assert not any(s.owed for s in native.stt._spans)
 
 
 def test_provider_boundaries(native):
@@ -310,31 +333,24 @@ def test_provider_boundaries(native):
     native.audio(bytes([1]) * 1600)
     native.at(150)
     native.bot()
-    # No optional metadata or text. Duplicate edges must not make new spans.
+    # Duplicated provider edges must not open local speech or create a proposal.
     native.at(190)
     native.provider(True)
     native.at(215)
     native.provider(True)
-    assert native.stt._provider_speech_active and not native.stt._vad_open
+    assert native.stt._provider_utterances == {0: False} and not native.stt._vad_open
     native.at(300)
     native.provider(False)
     native.at(330)
     native.provider(False)
-    assert not native.stt._provider_speech_active and not native.stt._pending_finals
+    assert native.stt._speech_end_audio_position_s == 0.05
+    assert not native.stt._spans and native.stt._span is None
     native.at(390)
     native.bot(False)
-    assert native.output == [manual.PCM, manual.BOT, *START, *STOP, manual.QUIET]
-    assert native.socket.events == ["audio_input"]  # no client endpoint commands
+    assert native.output == [manual.PCM, manual.BOT, manual.QUIET]
+    assert native.socket.events == ["audio_input"]
     assert [e["kind"] for e in native.pipeline.recorder.events] == ["stt_realtime_session"]
-    assert native.provider_edges == [("speech_open", 1, 190 * MS), ("speech_close", 1, 300 * MS)]
-    for i, kind in ((2, "speech_open"), (4, "speech_close")):
-        first, sibling = native.audit.output[i:i + 2]
-        assert first.broadcast_sibling_id == sibling.id and sibling.broadcast_sibling_id == first.id
-        record, = native.records(kind)
-        assert record["frame_id"] in (first.id, sibling.id)
-    decision, = native.records("interrupt_decision")
-    assert (decision["episode_source"], decision["episode"], decision["timestamp"]) == ("provider", 1, 390 * MS)
-    assert (decision["candidate"], decision["outcome"], decision["unknown"]) == ("none", "agree_continue", UNKNOWN)
+    assert not native.provider_edges and not native.records("interrupt_decision")
 
 
 @pytest.mark.parametrize("final_first", [False, True], ids=["stop_then_final", "final_then_stop"])
@@ -356,58 +372,49 @@ def test_local_dependency(native, local_span, final_first):
         native.vad(False)
     if not final_first:
         native.at(370)
-        native.provider(False)
+        native.provider(False, at_byte=1600)
     native.at(450)
-    assert not native.stt._pending_finals
-    native.receive("stop")
+    assert [s.owed for s in native.stt._spans] == ([True] if local_span == "closed" else [])
+    native.receive("stop", bounds=(0, 1600))
     if final_first:
         native.at(500)
-        native.provider(False)
+        native.provider(False, at_byte=1600)
     if local_span == "open":
         native.at(565)
         native.vad(False)
     native.at(600)
     native.bot(False)
-
-    # A provider end never creates a pending final. Even the mid-utterance
-    # flag on a surviving final follows local VAD, including after that end.
     expected = [manual.PCM, manual.BOT]
-    if local_span != "none":
-        expected.append(manual.SPEECH)
-    expected.extend(START)
-    if local_span != "none":
-        expected.append(("partial", "stop"))
-    if local_span == "closed":
-        expected.append(manual.PAUSE)
-    if not final_first:
-        expected.extend(STOP)
-    if local_span == "open":
-        expected.append(manual.final("stop", mid=True))
-    if final_first:
-        expected.extend(STOP)
-    if local_span == "open":
-        expected.append(manual.PAUSE)
+    heard = local_span != "none"
+    if heard:
+        expected.extend([manual.SPEECH, ("partial", "stop")])
+        if local_span == "closed":
+            expected.append(manual.PAUSE)
+        expected.append(manual.final("stop", mid=local_span == "open"))
+        if local_span == "open":
+            expected.append(manual.PAUSE)
     assert native.output == [*expected, manual.QUIET]
-    assert native.socket.events == ["audio_input"]
-    assert native.provider_edges == [
-        ("speech_open", 1, 200 * MS), ("speech_close", 1, (500 if final_first else 370) * MS),
-    ]
-    assert native.stt._guard_stats["partials_dropped"] == int(local_span == "none")
-    assert native.stt._guard_stats["finals_dropped"] == int(local_span != "open")
-    assert len(native.records("interim")) == int(local_span != "none")
-    if local_span == "open":
+    assert native.socket.events == ["audio_input"] * (4 if heard else 1)
+    assert native.socket.chunks == [bytes([20]) * 1600, *(SILENCE if heard else [])]
+    assert not native.provider_edges
+    assert native.stt._guard_stats["partials_dropped"] == int(not heard)
+    assert native.stt._guard_stats["finals_dropped"] == int(not heard)
+    assert len(native.records("interim")) == int(heard)
+    if heard:
         assert not native.drops
         row, = native.records("final")
-        assert (row["episode_source"], row["episode"], row["timestamp"]) == ("provider", 1, 450 * MS)
+        assert (row["episode_source"], row["episode"], row["timestamp"]) == ("vad", 1, 450 * MS)
         frame, = (f for f in native.audit.output if type(f) is frames.TranscriptionFrame)
         assert frame.result["speech_end_audio_position_s"] == (None if final_first else 0.05)
+        assert frame.result["turn_index"] == frame.result["utterance_idx"] == 0
+        decision, = native.records("interrupt_decision")
+        assert (decision["episode_source"], decision["episode"], decision["timestamp"]) == ("vad", 1, 600 * MS)
+        assert (decision["candidate"], decision["outcome"], decision["unknown"]) == ("none", "agree_continue", UNKNOWN)
+        span, = native.stt._spans
+        assert (span.finals, span.owed) == (1, False)
     else:
         assert native.drops == [("no_vad_speech", True, False)]
-        assert not native.records("final")
-    if local_span == "none":
-        decision, = native.records("interrupt_decision")
-        assert (decision["episode_source"], decision["episode"]) == ("provider", 1)
-        assert (decision["candidate"], decision["outcome"], decision["unknown"]) == ("none", "agree_continue", UNKNOWN)
+        assert not native.records("final") and not native.records("interrupt_decision")
 
 
 @pytest.mark.parametrize("local_start,second_signal,reason", [
@@ -429,7 +436,8 @@ def test_echo_or_repeat(native, local_start, second_signal, reason):
     native.at(230)
     native.provider(True)
     native.at(310)
-    native.receive(manual.BOT_WORDS)
+    # The adversarial provider-only input has no wire samples to position.
+    native.receive(manual.BOT_WORDS, positions=local_start)
     native.at(340)
     native.provider(False)
     if local_start:
@@ -437,13 +445,15 @@ def test_echo_or_repeat(native, local_start, second_signal, reason):
         native.vad(False)
     native.at(400)
     native.bot(False)
-    assert b"".join(native.socket.chunks) == (audio if local_start else b"")
+    native.at(1820)
+    assert native.socket.chunks == ([audio[:1600], audio[1600:], *SILENCE] if local_start else [])
     assert native.output == [
         manual.BOT, *([manual.SPEECH] if local_start else []), manual.PCM,
-        *START, *STOP, *([manual.PAUSE] if local_start else []), manual.QUIET,
+        *([manual.PAUSE] if local_start else []), manual.QUIET,
     ]
     assert native.drops == [(reason, True, local_start)]
-    assert not native.records("final")
+    assert not native.records("final") and not native.events("stt_final_missing")
+    assert not any(s.owed for s in native.stt._spans), "the echo already received a terminal result"
 
 
 @pytest.mark.parametrize("local_on_second", [False, True], ids=["provider_only", "local_control"])
@@ -454,39 +464,37 @@ def test_owed_across_utterances(native, local_on_second):
     native.provider(True)
     native.at(250)
     native.provider(False)
-    assert not native.stt._pending_finals
+    assert not native.stt._spans and native.stt._span is None
     if local_on_second:
         native.at(300)
         native.vad(True)
     native.at(320)
     native.audio(bytes([2]) * 1600)
     native.at(330)
-    native.provider(True)
+    native.provider(True, idx=1, at_byte=1600)
     native.at(350)
-    native.receive("amber tray")  # delayed answer to provider end 1
+    native.receive("amber tray", idx=0, bounds=(0, 1600))
     native.at(460)
-    native.provider(False)
-    assert not native.stt._pending_finals
+    native.provider(False, idx=1)
     native.at(480)
-    native.receive("copper box")
-    assert native.provider_edges == [
-        ("speech_open", 1, 170 * MS), ("speech_close", 1, 250 * MS),
-        ("speech_open", 2, 330 * MS), ("speech_close", 2, 460 * MS),
-    ]
-    first = [manual.PCM, *START, *STOP]
+    native.receive("copper box", idx=1, bounds=(1600, 3200))
     if local_on_second:
         native.at(510)
         native.vad(False)
-        assert native.output == [
-            *first, manual.SPEECH, manual.PCM, *START, manual.final("amber tray", mid=True),
-            *STOP, manual.final("copper box", mid=True), manual.PAUSE,
-        ]
-        assert not native.drops
-        assert [(r["episode_source"], r["episode"]) for r in native.records("final")] == [("provider", 2)] * 2
+    assert not native.provider_edges
+    assert not native.drops
+    assert [f.result["turn_index"] for f in native.audit.output if type(f) is frames.TranscriptionFrame] == [0, 1]
+    assert native.output == [
+        manual.PCM, *([manual.SPEECH] if local_on_second else []), manual.PCM,
+        # Mid-utterance tracks physical speech at delivery, independently of ownership.
+        manual.final("amber tray", mid=local_on_second), manual.final("copper box", mid=local_on_second),
+        *([manual.PAUSE] if local_on_second else []),
+    ]
+    if local_on_second:
+        span, = native.stt._spans
+        assert (span.finals, span.owed) == (1, False)
     else:
-        assert native.output == [*first, manual.PCM, *START, *STOP]
-        assert native.drops == [("no_vad_speech", True, False)] * 2
-        assert not native.records("final")
+        assert [(r["episode_source"], r["episode"]) for r in native.records("final")] == [("unknown", "unknown")] * 2
 
 
 @pytest.mark.parametrize("local_open", [False, True], ids=["provider_only", "local_left_open"])
@@ -500,44 +508,37 @@ def test_owed_across_reconnect(native, local_open):
         native.vad(True)
     native.at(280)
     native.provider(False)
-    assert not native.stt._pending_finals
+    assert not native.stt._spans
     native.at(320)
     old = native.reconnect()
     assert native.stt._request_id == "socket-2" and native.stt._vad_open is local_open
-    assert native.stt._speech_end_audio_position_s == 0.05
-    assert not native.stt._pending_finals
+    assert native.stt._speech_end_audio_position_s is None
+    assert not native.stt._provider_utterances and not native.stt._spans
     native.at(400)
     native.audio(bytes([2]) * 1600)
     native.at(420)
     native.provider(True)
     assert native.stt._speech_end_audio_position_s is None
     native.at(470)
-    # Deliberately dispatch the old bound callback after the swap. The SDK
-    # normally awaits each handler serially. This is a fencing test only.
+    # Adversarial callback after a swap. The serial reader has an extra
+    # epoch check that a saved callback does not pass through.
     native.run(old.callback(old.message("amber tray")))
     native.at(510)
     native.provider(False)
     native.at(550)
     native.receive("copper box")
     assert old.events == native.socket.events == ["audio_input"]
-    assert native.provider_edges == [
-        ("speech_open", 1, 150 * MS), ("speech_close", 1, 280 * MS),
-        ("speech_open", 2, 420 * MS), ("speech_close", 2, 510 * MS),
-    ]
     if local_open:
         native.at(600)
         native.vad(False)
-        assert native.output == [
-            manual.PCM, *START, manual.SPEECH, *STOP, manual.PCM, *START,
-            manual.final("amber tray", mid=True, request="socket-1"), *STOP,
-            manual.final("copper box", mid=True, request="socket-2"), manual.PAUSE,
-        ]
-        assert not native.drops
-        assert [(r["episode_source"], r["episode"]) for r in native.records("final")] == [("provider", 2)] * 2
-    else:
-        assert native.output == [manual.PCM, *START, *STOP, manual.PCM, *START, *STOP]
-        assert native.drops == [("no_vad_speech", True, False)] * 2
-        assert not native.records("final")
+    assert not native.provider_edges
+    assert native.output == [
+        manual.PCM, *([manual.SPEECH] if local_open else []), manual.PCM,
+        manual.final("copper box", mid=local_open, request="socket-2"),
+        *([manual.PAUSE] if local_open else []),
+    ]
+    assert native.drops == [("stale_connection", True, local_open)]
+    assert len(native.records("final")) == 1
 
 
 def test_reconnect_state(native):
@@ -561,37 +562,295 @@ def test_reconnect_state(native):
     native.run(native.socket.close())
     native.at(340)
     native.audio(disconnected)
-    assert service._provider_speech_active and service._speech_end_audio_position_s is None
+    assert service._provider_utterances == {0: False} and service._speech_end_audio_position_s is None
     assert service._audio_position_bytes == 1600 and service._audio_buffer == before[1600:]
-    assert service._pre_vad_ring == guarded and service._held_audio == disconnected
+    # Guarded input is kept as a possible onset whether or not the socket is up.
+    assert service._pre_vad_ring == guarded + disconnected and not service._held_audio
 
     native.at(380)
     old = native.reconnect()
     assert [r["request_id"] for r in native.events("stt_realtime_session")] == ["socket-1", "socket-2"]
-    assert service._request_id == "socket-2" and not service._provider_speech_active
-    assert service._audio_position_bytes == 0 and service._speech_end_audio_position_s == 0.05
-    assert not service._pre_vad_ring and not service._pending_finals
-    assert service._audio_buffer == before[1600:] and service._held_audio == disconnected
-    assert service._bot_speaking and service._guard_stats["partials_dropped"] == 1
+    assert service._request_id == "socket-2" and not service._provider_utterances
+    assert service._audio_position_bytes == 0 and service._speech_end_audio_position_s is None
+    assert not service._pre_vad_ring and not service._spans and not service._audio_buffer
+    assert service._bot_speaking and service._guard_stats["partials_dropped"] == 0
     assert service._spoken_text.is_echo(manual.BOT_WORDS)
-    # Reconnect itself finishes an open provider span without a server stop.
-    assert native.provider_edges == [("speech_open", 1, 150 * MS), ("speech_close", 1, 380 * MS)]
+    assert not native.provider_edges
     assert old.chunks == [before[:1600]] and native.socket.events == []
     native.at(400)
     native.bot(False)
     native.at(1020)
     native.audio(fresh)
-    assert native.socket.chunks == [before[1600:] + disconnected + fresh]
-    assert service._audio_position_bytes == 1600 and not service._audio_buffer and not service._held_audio
-    buffered, = native.events("stt_audio_buffered_before_connect")
-    assert (buffered["buffered_ms"], buffered["dropped_ms"]) == (20, 0)
     assert native.output == [
-        manual.PCM, *START, manual.BOT, manual.PCM, manual.PCM, *STOP, manual.QUIET, manual.PCM,
+        manual.PCM, ("partial", "stop"), manual.BOT, manual.PCM, manual.PCM, manual.QUIET, manual.PCM,
     ]
+    assert not native.socket.chunks and service._audio_position_bytes == 0
+    assert len(service._audio_buffer) == len(fresh)
+    assert service._audio_buffer == fresh and not service._held_audio
+    assert not native.events("stt_audio_buffered_before_connect")
 
 
-# Rule S in isolation. These are hypothetical observations, not frames the
-# native service succeeded in supplying. Script drives the real pure ledger.
+@pytest.mark.parametrize("window,packet_sizes", [
+    (300, [16000]),
+    (1600, [16000, 16000, 16000, 9600]),
+])
+def test_configured_padding_once_per_local_span(native, window, packet_sizes):
+    native.stt._settings.silence_duration_ms = window
+    native.bot()
+    native.at(150)
+    native.audio(bytes(1600))
+    assert native.socket.received == 0
+    native.at(180)
+    native.vad(True)
+    native.at(240)
+    native.audio(manual.SAMPLE)
+    native.at(320)
+    native.audio(bytes(1600))
+    native.at(400)
+    native.vad(False)
+    native.at(405)
+    native.vad(False)
+    assert native.socket.chunks == [manual.SAMPLE, bytes(1600), *map(bytes, packet_sizes)]
+    assert native.socket.received == native.stt._audio_position_bytes == native.stt._handed_bytes
+    assert native.stt._guard_stats["silence_injected_ms"] == window + 200
+
+
+@pytest.mark.parametrize("change", ["resume", "closing", "reconnect"])
+def test_during_silence_send(native, change):
+    native.bot()
+    native.at(180)
+    native.vad(True)
+    native.at(270)
+    native.audio(manual.SAMPLE)
+    release = native.socket.stall_next_send()
+    native.at(400)
+    native.vad(False)
+    first = native.socket
+    assert first.received == len(manual.SAMPLE) + len(SILENCE[0])
+    if change == "resume":
+        native.at(401)
+        native.vad(True)
+        native.at(402)
+        native.audio(manual.SAMPLE)
+    elif change == "closing":
+        first.state = manual.State.CLOSING
+    else:
+        native.at(413)
+        assert native.reconnect() is first
+    native.at(465)
+    release.set()
+    native.loop.drain()
+    if change == "resume":
+        assert native.socket.chunks == [manual.SAMPLE, *SILENCE, manual.SAMPLE]
+        assert native.stt._vad_open
+        native.at(520)
+        native.vad(False)
+        assert native.socket.chunks == [manual.SAMPLE, *SILENCE] * 2
+    elif change == "closing":
+        assert native.socket.chunks == [manual.SAMPLE, SILENCE[0]]
+        assert native.stt._guard_stats["silence_injected_ms"] == 500
+    else:
+        # Position the new speech by what the new peer actually received,
+        # even if part of the previous peer's silence leaked into its stream.
+        start = native.socket.received
+        native.at(540)
+        native.vad(True)
+        native.at(640)
+        native.audio(manual.SAMPLE)
+        end = native.socket.received
+        native.at(715)
+        native.vad(False)
+        native.at(830)
+        native.receive("stamp the ledger", idx=0, bounds=(start, end))
+        assert not native.drops
+        assert start == 0 and end == len(manual.SAMPLE)
+        assert native.socket.chunks == [manual.SAMPLE, *SILENCE]
+        assert native.stt._spans[-1].finals == 1
+    assert native.socket.received == native.stt._audio_position_bytes == native.stt._handed_bytes
+
+
+def test_new_utterance_does_not_inherit_the_previous_provider_end(native):
+    native.at(150)
+    native.audio(manual.SAMPLE)
+    native.provider(True)
+    native.at(215)
+    native.provider(False)
+    native.at(250)
+    native.receive("dust the dial", idx=0)
+    native.at(390)
+    native.audio(manual.SAMPLE)
+    native.provider(True, idx=1, at_byte=1600)
+    native.at(445)
+    native.receive("flip the hinge", idx=1, bounds=(1600, 3200))
+    finals = [f.result for f in native.audit.output if type(f) is frames.TranscriptionFrame]
+    assert [f["turn_index"] for f in finals] == [0, 1]
+    assert [f["speech_end_audio_position_s"] for f in finals] == [0.05, None]
+
+
+class NativeCall(manual.ManualCall):
+    initial_events = []
+    provider = NativeAdapter.provider
+
+    async def start(self, guard):
+        self.pipeline = manual.build(self.patch, endpointing="vad")
+        assert self.pipeline.admission.turn_mode == MODE
+        assert self.pipeline.stt.endpointing == "vad"
+        await self.start_worker()
+
+
+@pytest.fixture
+def assembled(monkeypatch, record_property):
+    yield from manual.worker_script(NativeCall, monkeypatch, record_property)
+
+
+@pytest.mark.parametrize("early", [False, True], ids=["late_provider_start", "early_provider_end"])
+def test_only_the_local_edges_control_the_worker(assembled, early):
+    call = assembled
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(250)
+    call.audio(manual.SAMPLE)
+    if early:
+        call.at(260)
+        call.provider(True)
+    call.at(300)
+    call.receive("draw the top ring")
+    if early:
+        call.at(310)
+        call.provider(False)
+        call.at(5350)
+        assert call.pipeline.brain._physical_speech_active and not call.audit.stops
+        call.at(5400)
+        call.vad(False)
+        call.at(5450)
+        call.bot(False)
+    else:
+        call.at(400)
+        call.vad(False)
+        call.at(450)
+        call.provider(True)
+        call.at(660)
+        call.bot(False)
+        call.at(1300)
+        call.provider(False, at_byte=1600)
+    call.at(6550)
+    call.finish()
+    assert [manual.frame_signature(f) for f in call.audit.output] == [
+        manual.BOT, manual.SPEECH, manual.PCM, manual.final("draw the top ring", mid=True),
+        *manual.CUT, manual.PAUSE, manual.QUIET, manual.TURN_END,
+        *([] if early else [manual.METRICS]),  # 2 s TTFB deadline after the first local stop
+        frames.EndWorkerFrame, frames.EndWorkerFrame, frames.EndFrame,
+    ]
+    assert call.audit.cuts == [300 * MS]
+    assert call.audit.stops == [(5900 if early else 900) * MS]
+    assert len(call.events("orchestration_turn")) == 1
+    assert not call.pipeline.brain._physical_speech_active
+    for kind in ("speech_open", "speech_close"):
+        assert [record["source"] for record in call.records(kind)] == ["vad", "user_turn"]
+
+
+def test_one_local_cut_has_one_shadow_comparison(assembled):
+    call = assembled
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(250)
+    call.audio(manual.SAMPLE)
+    call.at(300)
+    call.provider(True)
+    call.at(400)
+    call.vad(False)
+    call.at(420)
+    call.receive("stop", bounds=(0, 1600))
+    call.at(450)
+    call.provider(False, at_byte=1600)
+    call.at(500)
+    call.bot(False)
+    call.at(1800)
+    call.finish()
+    assert call.audit.cuts == [420 * MS] and call.audit.stops == [920 * MS]
+    assert [(r["episode_source"], r["episode"], r["outcome"]) for r in call.records("interrupt_decision")] == [
+        ("vad", 1, "agree_accept")
+    ]
+    end, = call.records("end_of_thought")
+    assert (end["legacy_silence_ms"], end["relation"]) == (520, "same")
+
+
+@pytest.mark.parametrize("local", ["none", "open", "owed", "starts_later"])
+def test_quiet_provider_only_cannot_answer_another_local_turn(assembled, local):
+    call = assembled
+    call.at(150)
+    call.audio(manual.SAMPLE)
+    call.at(170)
+    call.provider(True)
+    call.at(185)
+    call.provider(False)
+    if local == "starts_later":
+        call.at(220)
+        call.receive("fetch the chart")
+        call.at(265)
+        call.vad(True)
+        call.at(410)
+        call.vad(False)
+    else:
+        if local != "none":
+            # More than a ring of real line silence separates the two ranges.
+            call.at(650)
+            call.audio(bytes(16000))
+            call.at(710)
+            call.vad(True)
+            call.at(770)
+            call.audio(manual.SAMPLE)
+            if local == "owed":
+                call.at(940)
+                call.vad(False)
+        call.at(980)
+        call.receive("fetch the chart", idx=0, bounds=(0, 1600))
+        if local == "open":
+            call.at(1120)
+            call.vad(False)
+    call.at(2590)
+    call.finish()
+    if local in ("open", "owed"):
+        # The old provider-only result cannot stand in for the new local speech.
+        assert call.stt._spans[-1].finals == 0
+        assert len(call.events("stt_final_missing")) == 1
+        assert not call.events("orchestration_turn")
+    else:
+        assert len(call.events("orchestration_turn")) == len(call.records("final")) == 1
+        assert not call.events("stt_final_missing") and not call.events("stt_repeat_requested")
+        if local == "none":
+            assert not call.audit.cuts and not call.audit.stops
+
+
+def test_guarded_return_is_not_quiet_provider_only_speech(assembled):
+    call = assembled
+    call.bot()
+    call.stt._spoken_text.add(manual.BOT_WORDS)
+    call.at(230)
+    call.audio(manual.mixed_pcm(False))
+    assert not call.socket.chunks
+    call.at(320)
+    call.bot(False)
+    call.at(955)
+    call.audio(bytes(1600))
+    if any(any(block) for block in call.socket.chunks):
+        # Script a recognition only if the held signal actually crossed the wire.
+        call.at(1050)
+        call.provider(True)
+        call.at(1090)
+        call.provider(False, at_byte=3200)
+        call.at(1190)
+        call.receive(manual.BOT_WORDS, bounds=(0, 3200))
+    call.at(2050)
+    call.finish()
+    assert not call.events("orchestration_turn") and not call.records("final")
+    assert not call.audit.cuts and not call.audit.stops
+
+
+# Rule S in isolation. The repaired service keeps provider edges internal.
+# Script still exercises hypothetical provider observations in the pure ledger.
 PROVIDER = rules.SpeechSpan("provider", 7, 100 * MS, 300 * MS)
 LOCAL = rules.SpeechSpan("vad", 2, 250 * MS)
 

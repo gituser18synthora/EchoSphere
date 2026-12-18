@@ -91,6 +91,7 @@ class Harness:
         )
         self.service._sample_rate = RATE
         self.service._utterance_open = True
+        self.service._session_begun = True
         self.sent: list[bytes] = []
         self.jsons: list[dict] = []
         self.pushed: list = []

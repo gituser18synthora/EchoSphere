@@ -409,8 +409,10 @@ def test_only_within_turn_vad_gaps_contribute_to_call_cadence(mode):
     assert three["legacy_silence_ms"] == three["candidate_total_ms"] == three["relation"] == "unknown"
 
 
+# Native Sarvam is not in this list since 2026-12-19: the local VAD owns its
+# turn, so its episode and endpoint are the local ones (see the next test).
 @pytest.mark.parametrize(("mode", "silence"), [
-    ("sarvam_realtime_native_vad", 200), ("deepgram_flux", "unknown"), ("unknown", "unknown"),
+    ("deepgram_flux", "unknown"), ("unknown", "unknown"),
 ])
 def test_remote_endpoint_never_infers_local_vad_cadence(mode, silence):
     end, = _end_of_thought_records(mode, [
@@ -421,6 +423,19 @@ def test_remote_endpoint_never_infers_local_vad_cadence(mode, silence):
     assert end["cadence_ms"] is None and "cadence_ms" in end["unknown"]
     assert end["legacy_silence_ms"] == end["candidate_total_ms"] == silence
     assert end["relation"] == ("unknown" if silence == "unknown" else "same")
+
+
+def test_native_sarvam_reads_the_local_vad_like_manual():
+    script = [
+        ("user_turn_start", 0), ("provider_start", 10), ("vad_start", 15), ("vad_stop", 25),
+        ("vad_start", 50), ("vad_stop", 55), ("vad_start", 80), ("vad_stop", 85),
+        ("provider_stop", 100), ("user_turn_stop", 300),
+    ]
+    native, = _end_of_thought_records("sarvam_realtime_native_vad", script)
+    manual, = _end_of_thought_records("local_sarvam_realtime_manual", script)
+    for key in ("cadence_ms", "legacy_silence_ms", "candidate_total_ms", "relation"):
+        assert native[key] == manual[key], key
+    assert native["cadence_ms"] is not None
 
 
 def test_open_vad_span_only_supplies_silence_after_its_close():

@@ -49,7 +49,7 @@ END = "EndOfTurn"
 BOT, QUIET, METRICS = manual.BOT, manual.QUIET, manual.METRICS
 ANNOUNCE = (frames.UserStartedSpeakingFrame,) * 2
 CUT = (*ANNOUNCE, METRICS, frames.InterruptionFrame, frames.InterruptionFrame)
-PROPOSE = native.STOP  # the same linked ProposedUserStoppedSpeakingFrame pair
+PROPOSE = (frames.ProposedUserStoppedSpeakingFrame,) * 2  # the linked pair Flux broadcasts
 COMMIT = (*PROPOSE, frames.UserStoppedSpeakingFrame)  # upstream copy from UserTurnProcessor
 TERMINAL = (frames.EndWorkerFrame, frames.EndWorkerFrame, frames.EndFrame)
 

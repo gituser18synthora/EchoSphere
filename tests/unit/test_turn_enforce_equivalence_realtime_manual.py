@@ -39,20 +39,19 @@ KNOWN_DIFFERENCES = {
     **local.KNOWN_DIFFERENCES,
     "expired_short_final": "After the 500 ms partial deadline only legacy accepts. Shadow honours the accept.",
     "repeated_confirmation": "A stable partial and its final log two confirmations of the same interruption.",
-    "corroborated_text_match": "The adapter drops a caller correction as echo before either reader sees it.",
-    "echo_tail_repeat": "A caller's matching final is dropped as echo inside the 600 ms tail despite local speech.",
-    "owed_during_next_speech": "A delayed final joins the new open span and leaves the earlier debt outstanding.",
-    "owed_outside_lookback": "The adapter admits an owed final for 2.5 s, but the interruption join ends at 2 s.",
-    "ring_without_live_pcm": "A stop before another nonzero frame discards the entire guarded prefix.",
-    "old_socket_final": "A late old callback can spend the new socket's pending final and cut playback.",
+    "double_talk_identical": "An exact repeat over playback still drops just like a matched return.",
+    "echo_tail_repeat": "A repeat that began in the echo window drops even when its final arrives later.",
+    "owed_during_next_speech": "The adapter settles the first span, but downstream attributes its final to span 2.",
+    "owed_outside_lookback": "The adapter admits a positioned final for 2.5 s, but the interruption join ends at 2 s.",
+    "old_socket_final": "An injected callback with a conflicting session id can still cut the next socket's reply.",
 }
 
 
 def test_known_difference_names():
     assert set(KNOWN_DIFFERENCES) == {
         "probe_contact", "questioning_yes", "hum_yes", "gate_changed", "close_committed",
-        "second_stop", "queued_final", "expired_short_final", "corroborated_text_match",
-        "repeated_confirmation", "owed_during_next_speech", "owed_outside_lookback", "ring_without_live_pcm",
+        "second_stop", "queued_final", "expired_short_final", "double_talk_identical",
+        "repeated_confirmation", "owed_during_next_speech", "owed_outside_lookback",
         "old_socket_final", "echo_tail_repeat",
     }
 
@@ -67,10 +66,10 @@ def offline(monkeypatch):
     monkeypatch.setattr(SessionRecorder, "_persist_event", AsyncMock())
 
 
-def build(patch, *, policy="shadow", model="saaras:v4", smart=False, recorder=None, guard=False):
+def build(patch, *, policy="shadow", model="saaras:v4", smart=False, recorder=None, guard=False, endpointing="manual"):
     settings = get_settings().model_copy(update={
         "turn_policy": policy, "sarvam_realtime_stt": True,
-        "sarvam_realtime_endpointing": "manual", "sarvam_realtime_stream_type": "balanced",
+        "sarvam_realtime_endpointing": endpointing, "sarvam_realtime_stream_type": "balanced",
         "voice_call_recording_enabled": False, "smart_turn_enabled": smart,
     })
     patch.setattr(pipeline, "get_settings", lambda: settings)
@@ -89,7 +88,8 @@ def build(patch, *, policy="shadow", model="saaras:v4", smart=False, recorder=No
     inner, = (p for p in worker.pipeline.processors if isinstance(p, Pipeline))
     service, = (p for p in inner.processors if isinstance(p, (RealtimeSarvamSTTService, EndpointedSarvamSTTService)))
     turns, = (p for p in inner.processors if isinstance(p, UserTurnProcessor))
-    assert any(isinstance(p, VADProcessor) for p in inner.processors)
+    detector, = (p for p in inner.processors if isinstance(p, VADProcessor))
+    assert inner.processors.index(detector) < inner.processors.index(service)
     assert inner.processors.index(service) < inner.processors.index(turns) < inner.processors.index(brain)
     return SimpleNamespace(
         worker=worker, brain=brain, recorder=recorder, output=output, stt=service, turns=turns,
@@ -174,6 +174,9 @@ class ScriptedSocket:
         self.callback = callback
         self.state = State.OPEN
         self.sent = []
+        self.received = 0
+        self.open_at = 0
+        self.closed = []
         self.inbox = asyncio.Queue()
         self.inbox.put_nowait({"event": "session.begin", "request_id": request_id})
 
@@ -182,7 +185,28 @@ class ScriptedSocket:
             yield json.dumps(message)
 
     async def send(self, raw):
-        self.sent.append(json.loads(raw))
+        data = json.loads(raw)
+        self.sent.append(data)
+        if data["event"] == "audio_input":
+            self.received += len(base64.b64decode(data["audio"], validate=True))
+        elif data["event"] == "speech_start":
+            self.open_at = self.received
+        elif data["event"] == "speech_end":
+            self.closed.append((self.open_at, self.received))
+            self.open_at = self.received
+
+    def stall_next_send(self):
+        """Pause after receipt, before send returns. The reader can reconnect meanwhile."""
+        release = asyncio.Event()
+        send = self.send
+
+        async def paused(raw):
+            self.send = send
+            await send(raw)
+            await release.wait()
+
+        self.send = paused
+        return release
 
     async def ping(self):
         assert self.state == State.OPEN
@@ -190,11 +214,23 @@ class ScriptedSocket:
     async def close(self):
         self.state = State.CLOSED
 
-    def message(self, text, *, partial=False):
-        return {
+    def message(self, text, *, partial=False, idx=None, bounds=None, positions=True):
+        # Measure from the bytes received on this socket, never the adapter's
+        # counters, the virtual wall clock or the time of transcript delivery.
+        # In native mode the script supplies the provider range explicitly.
+        if idx is None:
+            idx = len(self.closed) if self.received > self.open_at else max(0, len(self.closed) - 1)
+        data = {
             "event": "transcript.partial" if partial else "transcript.final",
-            "request_id": self.request_id, "language": "en-IN", "text": text,
+            "request_id": self.request_id, "language": "en-IN", "text": text, "utterance_idx": idx,
         }
+        if positions:
+            if bounds is None:
+                bounds = self.closed[idx] if idx < len(self.closed) else (self.open_at, self.received)
+            start, end = bounds
+            assert 0 <= start < end <= self.received
+            data.update(speech_start_s=start / (RATE * 2), speech_end_s=end / (RATE * 2))
+        return data
 
     @property
     def events(self):
@@ -244,11 +280,21 @@ PCM = frames.InputAudioRawFrame
 METRICS = frames.MetricsFrame
 CUT = (frames.UserStartedSpeakingFrame, frames.InterruptionFrame)
 TURN_END = frames.UserStoppedSpeakingFrame
-MANUAL = ["speech_start", "speech_start", "speech_end", "speech_start"]
+MISSING = sarvam_realtime_stt.STTFinalMissingFrame
+SAMPLE = struct.pack("<h", 1500) * (RATE // 20)  # one 50 ms socket packet
+
+
+def wire(chunks=1):
+    return ["speech_start", *(["audio_input"] * chunks), "speech_end", "speech_start"]
+
+
+MANUAL = wire()
 
 
 class ManualCall:
     """Production worker under the golden harness clock. Only the socket and inputs are scripted."""
+
+    initial_events = ["speech_start"]
 
     def __init__(self, loop, patch):
         self.loop = loop
@@ -264,13 +310,16 @@ class ManualCall:
     async def start(self, guard):
         self.pipeline = build(self.patch, guard=guard)
         check_manual(self.pipeline, guard=guard)
+        await self.start_worker()
+
+    async def start_worker(self):
         assert self.pipeline.admission.policy == "shadow"
         self.stt = self.pipeline.stt
         self.audit = Audit(self.stt)
         self.sink = self.pipeline.recorder.turn_shadow
         self.patch.setattr(self.stt, "_websocket_connect", self.connect)
         self.running = await local.clips.start_worker(
-            self.loop, self.pipeline.worker, self.pipeline.brain, self.audit, "manual", reset_ids=False,
+            self.loop, self.pipeline.worker, self.pipeline.brain, self.audit, self.stt.endpointing, reset_ids=False,
         )
 
     async def connect(self, uri, **kwargs):
@@ -303,8 +352,8 @@ class ManualCall:
         # leaving speech boundaries to the explicit local VAD frames above.
         self.run(self.stt.queue_frame(frames.InputAudioRawFrame(pcm, RATE, 1)))
 
-    def receive(self, text, *, partial=False):
-        self.socket.inbox.put_nowait(self.socket.message(text, partial=partial))
+    def receive(self, text, *, partial=False, **evidence):
+        self.socket.inbox.put_nowait(self.socket.message(text, partial=partial, **evidence))
         self.loop.drain()
 
     def reconnect(self):
@@ -327,6 +376,7 @@ class ManualCall:
         assert self.running.done()
         self.running.result()
         assert not self.audit.errors
+        assert not getattr(self.stt, "_missing_tasks", None)   # the Flux and segmented scripts reuse this
         assert self.sink.terminal_seen and self.sink.errors == self.sink.dropped == self.sink.open_comparisons == 0
         assert self.socket.state == State.CLOSED
 
@@ -356,22 +406,41 @@ class ManualCall:
             assert end["candidate_total_ms"] <= end["legacy_silence_ms"]
 
 
+class DeferredBegin(ManualCall):
+    initial_events = []
+
+    async def connect(self, uri, **kwargs):
+        sock = await super().connect(uri, **kwargs)
+        self.begin = sock.inbox.get_nowait()
+        return sock
+
+    def ready(self):
+        self.socket.inbox.put_nowait(self.begin)
+        self.loop.drain()
+
+
 @pytest.fixture
 def call(monkeypatch, request, record_property):
+    variation = getattr(request, "param", False)
+    cls = DeferredBegin if variation == "deferred" else ManualCall
+    yield from worker_script(cls, monkeypatch, record_property, guard=variation is True)
+
+
+def worker_script(cls, monkeypatch, record_property, *, guard=False):
     loop = VirtualLoop()
     with monkeypatch.context() as patch:
         patch.setattr(time, "monotonic", loop.time)
         patch.setattr(time, "monotonic_ns", lambda: round(loop.time() * 1e9))
         patch.setattr(time, "time", loop.wall)
         patch.setattr(time, "perf_counter", loop.time)
-        script = ManualCall(loop, patch)
+        script = cls(loop, patch)
         try:
-            start = loop.create_task(script.start(getattr(request, "param", False)))
+            start = loop.create_task(script.start(guard))
             loop.drain()
             script.at(100)
             assert start.done()
             start.result()
-            assert script.socket.events == ["speech_start"]
+            assert script.socket.events == script.initial_events
             assert [type(f) for f in script.audit.output] == [
                 frames.StartFrame, frames.STTMetadataFrame, frames.STTMetadataFrame,
                 frames.SpeechControlParamsFrame, METRICS,
@@ -406,6 +475,7 @@ def test_manual_candidate_cap(call, delta):
     call.at(150)
     call.vad(True)
     call.at(210)
+    call.audio(SAMPLE)
     call.receive("stop", partial=True)
     call.at(370)
     call.vad(False)
@@ -416,7 +486,7 @@ def test_manual_candidate_cap(call, delta):
     call.at(1800)
     assert call.socket.events == MANUAL
     call.expect(
-        [BOT, SPEECH, ("partial", "stop"), PAUSE, METRICS, final("stop"), *CUT, QUIET, TURN_END],
+        [BOT, SPEECH, PCM, ("partial", "stop"), PAUSE, METRICS, final("stop"), *CUT, QUIET, TURN_END],
         [ACCEPT if delta <= 0 else (1, "legacy_accept_no_veto", "expired")],
         ends=(1210 * MS + delta,),
     )
@@ -435,6 +505,7 @@ def test_revised_partials_and_one_final(call, stable):
     call.at(200)
     call.vad(True)
     call.at(230)
+    call.audio(SAMPLE)
     call.receive("file amber", partial=True)
     # Speech has lasted over 300 ms by this revision. It is the changed
     # prefix, not the minimum speech duration, that prevents an early cut.
@@ -454,7 +525,7 @@ def test_revised_partials_and_one_final(call, stable):
     call.bot(False)
     call.at(1900)
     call.expect(
-        [BOT, SPEECH, ("partial", "file amber"), ("partial", "file copper"),
+        [BOT, SPEECH, PCM, ("partial", "file amber"), ("partial", "file copper"),
          *([("partial", "file copper sheets"), *CUT] if stable else []),
          PAUSE, METRICS, final("file copper plates"), *([] if stable else CUT), QUIET, TURN_END],
         [ORDINARY], ends=((1240 if stable else 1310) * MS,),
@@ -482,12 +553,15 @@ def test_final_after_speech_stop(call, delay_ms):
     call.bot()
     call.at(150)
     call.vad(True)
+    call.at(240)
+    call.audio(SAMPLE)
     call.at(350)
     call.vad(False)
-    assert call.socket.events == MANUAL and len(call.stt._pending_finals) == 1
+    span, = call.stt._spans
+    assert call.socket.events == MANUAL and span.owed
     call.at(350 + delay_ms)
     call.receive("stop")
-    assert not call.stt._pending_finals
+    assert span.finals == 1 and not span.owed and span.reported_missing
     call.at(360 + delay_ms)
     call.receive("stop")  # the same speech_end cannot pay for a second final
     call.at(2400)
@@ -497,11 +571,11 @@ def test_final_after_speech_stop(call, delay_ms):
     call.expect(
         # Pipecat's 2 s TTFB timer fires before input at the same clock
         # instant. The VAD join, independently, is inclusive at 2 s.
-        [BOT, SPEECH, PAUSE, *([METRICS] if delay_ms < 2000 else []), final("stop"),
+        [BOT, SPEECH, PCM, PAUSE, MISSING, *([METRICS] if delay_ms < 2000 else []), final("stop"),
          *(CUT if joined else []), QUIET, *([TURN_END] if joined else [])],
         [ACCEPT] if joined else [CONTINUE, ("unknown", "agree_continue", "none")],
         ends=((850 + delay_ms) * MS,) if joined else (),
-        drops=[("no_vad_speech", True)],
+        drops=[("duplicate_final", True)],
     )
     row, = call.records("final")
     assert row["episode"] == (1 if joined else "unknown")
@@ -510,27 +584,37 @@ def test_final_after_speech_stop(call, delay_ms):
 
 def test_owed_during_next_speech(call):
     # The script sends the answer to the first speech_end during span 2.
-    # The socket supplies a session id, no per-utterance id.
+    # The wire supplies distinct positions and utterance ids. The current
+    # downstream episode and the source of the final are two different facts.
     call.bot()
     call.at(200)
     call.vad(True)
+    call.at(250)
+    call.audio(SAMPLE)
     call.at(350)
     call.vad(False)
+    first, = call.stt._spans
+    assert first.owed
     call.at(420)
     call.vad(True)
+    call.at(440)
+    call.audio(SAMPLE)
+    second = call.stt._span
     call.at(455)
-    call.receive("stop")
-    assert len(call.stt._pending_finals) == 1
+    call.receive("stop", idx=0)
+    assert first.finals == 1 and not first.owed and second.finals == 0
     call.at(550)
     call.vad(False)
+    assert second.owed
     call.at(670)
-    call.receive("file amber")
-    assert len(call.stt._pending_finals) == 1
+    call.receive("file amber", idx=1)
+    assert (first.finals, second.finals, second.owed) == (1, 1, False)
+    assert call.socket.closed == [(0, 1600), (1600, 3200)]
     call.at(900)
     call.bot(False)
     call.at(1900)
     call.expect(
-        [BOT, SPEECH, PAUSE, SPEECH, final("stop", mid=True), *CUT, PAUSE,
+        [BOT, SPEECH, PCM, PAUSE, SPEECH, PCM, final("stop", mid=True), *CUT, PAUSE,
          METRICS, final("file amber"), QUIET, TURN_END],
         [CONTINUE, (2, "agree_accept", "accept")], ends=(1050 * MS,),
     )
@@ -545,10 +629,14 @@ def test_bot_text_match(call, speech):
     # Populate the actual per-call reference used by the adapter. The offline
     # TTS double does not record spoken words.
     call.stt._spoken_text.add(BOT_WORDS)
+    if speech == "none":
+        call.audio(SAMPLE)  # real session positions but no local span
     call.bot()
     if speech != "none":
         call.at(200)
         call.vad(True)
+        call.at(260)
+        call.audio(SAMPLE)
     if speech == "stopped":
         call.at(430)
         call.vad(False)
@@ -562,7 +650,7 @@ def test_bot_text_match(call, speech):
     call.at(1900)
     no_speech = speech == "none"
     call.expect(
-        [BOT, QUIET] if no_speech else [BOT, SPEECH, PAUSE, QUIET],
+        [PCM, BOT, QUIET] if no_speech else [BOT, SPEECH, PCM, PAUSE, QUIET],
         [] if no_speech else [CONTINUE],
         drops=[("no_vad_speech" if no_speech else "echo_text", True)],
     )
@@ -583,7 +671,7 @@ def mixed_pcm(double_talk):
 @pytest.mark.parametrize("double_talk,words,dropped", [
     pytest.param(False, BOT_WORDS, True, id="echo"),
     pytest.param(True, BOT_WORDS, True, id="double_talk_identical"),
-    pytest.param(True, "silver parcel south", True, id="corroborated_text_match"),
+    pytest.param(True, "silver parcel south", False, id="corrected_last_word"),
     pytest.param(True, "south parcel silver", False, id="correction_first"),
 ])
 def test_echo_and_double_talk(call, double_talk, words, dropped):
@@ -602,7 +690,7 @@ def test_echo_and_double_talk(call, double_talk, words, dropped):
     call.bot(False)
     call.at(1900)
     assert call.socket.chunks == [audio[:1600], audio[1600:]]
-    assert call.socket.events == MANUAL[:2] + ["audio_input"] * 2 + MANUAL[2:]
+    assert call.socket.events == wire(2)
     call.expect(
         [BOT, SPEECH, PCM, PAUSE, QUIET] if dropped else
         [BOT, SPEECH, PCM, PAUSE, METRICS, final(words), *CUT, QUIET, TURN_END],
@@ -633,32 +721,56 @@ def test_echo_tail_after_bot_stop(monkeypatch, request, delta):
     call.vad(False)
     call.at(650)
     call.bot(False)
-    assert call.socket.events == MANUAL[:2] + ["audio_input"] * 2 + MANUAL[2:]
+    assert call.socket.events == wire(2)
     assert b"".join(call.socket.chunks) == audio
-    assert len(call.stt._pending_finals) == 1
+    span, = call.stt._spans
+    assert span.owed
     call.at(1250, ns=delta)
     elapsed = call.loop.time() - call.stt._bot_stopped_at
     assert round(elapsed * 1e9) == 600 * MS + delta
     if delta == 0:
         assert elapsed == 0.6
     call.receive(BOT_WORDS)
-    assert not call.stt._pending_finals
+    assert span.echo == 1 and not span.finals
     call.at(2300)
 
-    inside = delta < 0
-    call.expect(
-        [BOT, SPEECH, PCM, PAUSE, QUIET, *([] if inside else [METRICS, final(BOT_WORDS)])],
-        [CONTINUE], drops=[("echo_text", True)] if inside else [],
-    )
+    call.expect([BOT, SPEECH, PCM, PAUSE, QUIET], [CONTINUE], drops=[("echo_text", True)])
     decision, = call.records("interrupt_decision")
     assert decision["timestamp"] == 650 * MS
-    if inside:
-        drop, = call.events("stt_realtime_transcript_dropped")
-        assert not drop["bot_speaking"] and not drop["vad_open"]
-        assert not call.records("final")
-    else:
-        row, = call.records("final")
-        assert (row["episode"], row["timestamp"], row["bot_audible"]) == (1, 1250 * MS + delta, False)
+    drop, = call.events("stt_realtime_transcript_dropped")
+    assert not drop["bot_speaking"] and not drop["vad_open"]
+    assert not call.records("final") and not call.events("stt_final_missing")
+    assert not span.owed, "a rejected terminal echo must not admit a later unpositioned final"
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1], ids=["inside", "at_edge", "outside"])
+def test_echo_tail_at_local_onset(monkeypatch, request, delta):
+    monkeypatch.setattr(VirtualLoop, "origin", 0.25)
+    call = request.getfixturevalue("call")
+    call.stt._spoken_text.add(BOT_WORDS)
+    call.bot()
+    call.at(650)
+    call.bot(False)
+    call.at(1250, ns=delta)
+    assert (call.loop.time() - call.stt._bot_stopped_at < 0.6) is (delta < 0)
+    call.vad(True)
+    call.at(1320)
+    call.audio(mixed_pcm(True))
+    call.at(1480)
+    call.vad(False)
+    call.at(1550)
+    call.receive(BOT_WORDS)
+    call.at(3000)
+    call.finish()
+    span, = call.stt._spans
+    assert span.bot_overlap is (delta < 0)
+    assert [frame_signature(f) for f in call.audit.output if isinstance(f, frames.TranscriptionFrame)] == (
+        [] if delta < 0 else [final(BOT_WORDS)]
+    )
+    assert [r["reason"] for r in call.events("stt_realtime_transcript_dropped")] == (
+        ["echo_text"] if delta < 0 else []
+    )
+    assert not call.events("stt_final_missing")
 
 
 def test_pre_speech_ring(call):
@@ -682,7 +794,7 @@ def test_pre_speech_ring(call):
     call.at(1100)
     call.bot(False)
     call.at(2100)
-    assert call.socket.events == MANUAL[:2] + ["audio_input"] * 10 + MANUAL[2:]
+    assert call.socket.events == wire(10)
     assert list(map(len, call.socket.chunks)) == [1600] * 9 + [320]
     assert b"".join(call.socket.chunks) == b"".join(blocks[5:])
     call.expect(
@@ -697,17 +809,23 @@ def test_ring_without_live_pcm(call):
     call.audio(bytes([16]) * 640)
     call.at(200)
     call.vad(True)
-    assert len(call.stt._pre_vad_ring) == 640
+    assert not call.stt._pre_vad_ring and call.stt._audio_buffer == bytes([16]) * 640
     call.at(300)
     call.audio(bytes(1600))
     call.at(440)
     call.vad(False)
     assert not call.stt._pre_vad_ring
+    assert call.socket.chunks == [bytes([16]) * 640]
+    call.at(540)
+    call.receive("stop")
     call.at(900)
     call.bot(False)
     call.at(1900)
-    assert call.socket.events == MANUAL and not call.socket.chunks
-    call.expect([BOT, PCM, SPEECH, PCM, PAUSE, QUIET], [CONTINUE])
+    assert call.socket.events == MANUAL
+    call.expect(
+        [BOT, PCM, SPEECH, PCM, PAUSE, METRICS, final("stop"), *CUT, QUIET, TURN_END],
+        [ACCEPT], ends=(1040 * MS,),
+    )
 
 
 def reconnect_during_speech(call):
@@ -725,16 +843,21 @@ def reconnect_during_speech(call):
     call.at(430)
     call.vad(False)
     assert [e["request_id"] for e in call.events("stt_realtime_session")] == ["socket-1", "socket-2"]
-    assert old.events == ["speech_start", "speech_start", "audio_input"]
-    assert call.socket.events == MANUAL[:2] + ["audio_input"] * 2 + MANUAL[2:]
+    assert old.events == ["speech_start", "audio_input"]
+    assert call.socket.events == wire(2)
     assert old.chunks == [before[:1600]]
     assert call.socket.chunks == [before[1600:] + after[:1280], after[1280:]]
-    assert len(call.stt._pending_finals) == 1
+    span, = call.stt._spans
+    assert (span.epoch, span.start_pos, span.end_pos, span.owed) == (1, 0, 1920, True)
     return old
 
 
 def test_mid_utterance_reconnect(call):
-    reconnect_during_speech(call)
+    old = reconnect_during_speech(call)
+    call.at(450)
+    old.inbox.put_nowait(old.message("stop"))
+    call.loop.drain()
+    assert not call.audit.cuts and call.stt._spans[-1].owed
     call.at(540)
     call.receive("stop")
     call.at(900)
@@ -747,44 +870,312 @@ def test_mid_utterance_reconnect(call):
     assert [r["episode"] for r in call.records("final")] == [1]
 
 
-def test_old_socket_final(call):
+@pytest.mark.parametrize("channel", ["saved_callback", "new_inbox"])
+def test_old_socket_final(call, channel):
     old = reconnect_during_speech(call)
     # Inject a delayed callback saved at the first connection. The normal
     # serial receive loop does not read the closed socket a second time.
     call.at(450)
-    call.run(old.callback(old.message("stop")))
-    assert not call.stt._pending_finals
+    if channel == "saved_callback":
+        call.run(old.callback(old.message("stop")))
+    else:
+        # Same conflict through the production reader. The two sockets
+        # share a valid audio range, but have different session ids.
+        call.socket.inbox.put_nowait(old.message("stop"))
+        call.loop.drain()
     call.at(540)
     call.receive("cobalt receipt")
     call.at(900)
     call.bot(False)
     call.at(1900)
     call.expect(
-        [BOT, SPEECH, PCM, PCM, PAUSE, METRICS, final("stop", request="socket-1"), *CUT, QUIET, TURN_END],
-        [ACCEPT], ends=(950 * MS,), drops=[("no_vad_speech", True)],
+        [BOT, SPEECH, PCM, PCM, PAUSE, METRICS, final("cobalt receipt", request="socket-2"), *CUT, QUIET, TURN_END],
+        [ORDINARY], ends=(1040 * MS,), drops=[("stale_connection", True)],
     )
-    assert [r["timestamp"] for r in call.records("final")] == [450 * MS]
+    assert [r["timestamp"] for r in call.records("final")] == [540 * MS]
     drop, = call.events("stt_realtime_transcript_dropped")
-    assert drop["text"] == "cobalt receipt"
+    assert drop["text"] == "stop"
 
 
 def test_reconnect_clears_old_debt_without_a_new_speech_end(call):
     call.bot()
     call.at(200)
     call.vad(True)
+    call.at(320)
+    call.audio(SAMPLE)
     call.at(430)
     call.vad(False)
-    assert len(call.stt._pending_finals) == 1
+    span, = call.stt._spans
+    assert span.owed
     call.at(450)
     old = call.reconnect()
-    assert not call.stt._pending_finals
+    assert not span.owed
     call.at(540)
+    # Even when there is no new debt, the recorded reason should identify the stale session.
     call.run(old.callback(old.message("stop")))
     call.at(900)
     call.bot(False)
     call.at(1900)
     assert old.events == MANUAL and call.socket.events == ["speech_start"]
-    call.expect([BOT, SPEECH, PAUSE, QUIET], [CONTINUE], drops=[("no_vad_speech", True)])
+    call.expect([BOT, SPEECH, PCM, PAUSE, QUIET, MISSING], [CONTINUE], drops=[("stale_connection", True)])
+
+
+@pytest.mark.parametrize("positions", [False, True], ids=["no_positions", "positioned"])
+def test_one_owed_final_and_its_replay(call, positions):
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(250)
+    call.audio(SAMPLE)
+    call.at(400)
+    call.vad(False)
+    call.at(510)
+    call.receive("stop", positions=positions)
+    call.at(540)
+    call.receive("stop", positions=positions)
+    call.at(615)
+    call.bot(False)
+    call.at(2000)
+    call.expect(
+        [BOT, SPEECH, PCM, PAUSE, METRICS, final("stop"), *CUT, QUIET, TURN_END],
+        [ACCEPT], ends=(1010 * MS,), drops=[("duplicate_final", True)],
+    )
+    span, = call.stt._spans
+    assert (span.finals, span.owed, span.reported_missing) == (1, False, False)
+    frame, = (f for f in call.audit.output if type(f) is frames.TranscriptionFrame)
+    assert frame.result["turn_index"] == frame.result["utterance_idx"] == 0
+    assert ("speech_start_s" in frame.result) is positions
+    assert ("speech_end_s" in frame.result) is positions
+
+
+def test_no_positions_with_an_already_identified_utterance(call):
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(250)
+    call.audio(SAMPLE)
+    call.receive("violet", partial=True, idx=0)
+    call.at(350)
+    call.vad(False)
+    call.at(420)
+    call.vad(True)
+    call.at(480)
+    call.audio(SAMPLE)
+    call.at(490)
+    call.receive("violet ink", idx=0, positions=False)
+    first, = call.stt._spans
+    second = call.stt._span
+    attributed = (first.finals, first.owed, second.finals)
+    call.at(600)
+    call.vad(False)
+    call.at(685)
+    call.receive("mark the envelope", idx=1)
+    call.at(820)
+    call.bot(False)
+    call.at(2100)
+    call.finish()
+    assert attributed == (1, False, 0)
+    assert (second.finals, second.owed) == (1, False)
+    assert not call.events("stt_final_missing")
+
+
+@pytest.mark.parametrize("revision", ["show me the blue wheels", "show me the blue wheel!"], ids=["word", "punctuation"])
+def test_changed_replay_cannot_cut_a_new_reply(call, revision):
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(260)
+    call.audio(SAMPLE)
+    call.at(350)
+    call.vad(False)
+    call.at(410)
+    call.receive("show me the blue wheel", idx=0)
+    call.at(500)
+    call.bot(False)
+    call.at(1320)
+    call.bot()
+    call.at(1400)
+    call.receive(revision, idx=0)
+    call.at(1520)
+    call.bot(False)
+    call.at(2300)
+    call.finish()
+    assert call.audit.cuts == [410 * MS]
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == 1
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == ["duplicate_final"]
+
+
+@pytest.mark.parametrize("words", ["shift the copper wheel south", "shift the copper wheel north stop"],
+                         ids=["changed_direction", "added_stop"])
+def test_novel_content_survives_a_long_matching_prefix(call, words):
+    call.stt._spoken_text.add("shift the copper wheel north")
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(260)
+    call.audio(mixed_pcm(True))
+    call.at(350)
+    call.vad(False)
+    call.at(420)
+    call.receive(words)
+    call.at(615)
+    call.bot(False)
+    call.at(1980)
+    call.finish()
+    assert [frame_signature(f) for f in call.audit.output if type(f) is frames.TranscriptionFrame] == [final(words)]
+    assert call.audit.cuts == [420 * MS]
+    assert not call.events("stt_realtime_transcript_dropped")
+
+
+@pytest.mark.parametrize("call", ["deferred"], indirect=True)
+@pytest.mark.parametrize("begin", ["before_onset", "during_speech", "after_stop"])
+def test_before_session_begin(call, begin):
+    first, second, third = [bytes([i]) * 1600 for i in (11, 12, 13)]
+    call.bot()
+    call.at(150)
+    call.audio(first)
+    if begin == "before_onset":
+        call.at(170)
+        call.ready()
+    call.at(235)
+    call.audio(second)
+    call.at(250)
+    call.vad(True)
+    if begin == "during_speech":
+        call.at(290)
+        call.ready()
+    if begin == "before_onset":
+        call.at(320)
+        call.audio(third)
+    call.at(410)
+    call.vad(False)
+    if begin == "after_stop":
+        call.at(480)
+        call.ready()
+    call.at(560)
+    expected = [first, second] + ([third] if begin == "before_onset" else [])
+    sent = call.socket.chunks
+    wire_before_end = call.socket.events
+    call.finish()
+    assert [block[0] for block in sent] == [block[0] for block in expected]
+    assert sent == expected and wire_before_end == wire(len(expected))
+    assert not call.stt._held_audio
+
+
+def test_idle_audio_cannot_fund_a_later_empty_span(call):
+    # No VAD during the first 200 ms of line audio. No new samples
+    # throughout the much later local episode under a reply.
+    for ms in (150, 200, 250, 300):
+        call.at(ms)
+        call.audio(SAMPLE)
+    call.at(350)
+    call.bot()
+    call.at(4990)
+    call.vad(True)
+    call.at(5220)
+    call.vad(False)
+    after_stop = call.socket.events
+    call.at(5400)
+    call.receive("dust the brass mill", idx=0, bounds=(0, 6400))
+    call.at(5600)
+    call.bot(False)
+    call.at(7000)
+    call.finish()
+    assert not call.audit.cuts and not call.records("final")
+    assert "speech_end" not in after_stop and len(call.events("stt_realtime_empty_span")) == 1
+
+
+def test_reconnect_preserves_the_last_unflushed_syllable(call):
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(255)
+    call.audio(SAMPLE + SAMPLE[:320])
+    call.at(330)
+    old = call.reconnect()
+    call.at(400)
+    call.vad(False)
+    before_shutdown = call.socket.events
+    call.finish()
+    assert old.chunks == [SAMPLE]
+    assert before_shutdown == MANUAL
+    assert call.socket.chunks == [SAMPLE[:320]]
+
+
+def test_inflight_end_does_not_reopen_a_replacement_socket(call):
+    call.bot()
+    call.at(180)
+    call.vad(True)
+    call.at(270)
+    call.audio(SAMPLE)
+    release = call.socket.stall_next_send()
+    call.at(400)
+    call.vad(False)
+    call.at(413)
+    old = call.reconnect()
+    call.at(465)
+    release.set()
+    call.loop.drain()
+    before_shutdown = call.socket.events
+    call.finish()
+    assert old.events == ["speech_start", "audio_input", "speech_end"]
+    assert before_shutdown == ["speech_start"]
+
+
+@pytest.mark.parametrize("case", ["unfed", "blank", "none", "interim_echo_then_caller", "still_playing"])
+def test_missing_is_scoped_to_unresolved_speech(call, case):
+    playback = case in ("interim_echo_then_caller", "still_playing")
+    if playback:
+        call.bot()
+    call.at(200)
+    call.vad(True)
+    if case != "unfed":
+        call.at(250)
+        call.audio(SAMPLE)
+    if case == "interim_echo_then_caller":
+        call.stt._spoken_text.add(BOT_WORDS)
+        call.at(295)
+        call.receive(BOT_WORDS, partial=True)
+        call.at(365)
+        call.receive("cover the glass", partial=True)
+    call.at(400)
+    call.vad(False)
+    if case == "blank":
+        call.at(480)
+        call.receive(" ")
+    if case == "interim_echo_then_caller":
+        call.at(580)
+        call.bot(False)
+    call.at(1699)
+    assert not call.events("stt_final_missing")
+    call.at(1701)
+    call.finish()
+    assert [f.generation for f in call.audit.output if type(f) is MISSING] == ([] if case == "unfed" else [1])
+    assert [e["blank"] for e in call.events("stt_final_missing")] == ([] if case == "unfed" else [case == "blank"])
+    assert len(call.events("stt_repeat_requested")) == int(case not in ("unfed", "still_playing"))
+    if case == "still_playing":
+        assert [e["reason"] for e in call.events("stt_final_missing_ignored")] == ["reply_still_playing"]
+
+
+@pytest.mark.parametrize("played_at", [1699, 1701])
+def test_unaccepted_sound_cannot_cancel_goodbye(call, played_at):
+    brain = call.pipeline.brain
+    call.run(brain._begin_hangup(None))
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    call.at(240)
+    call.audio(SAMPLE)
+    call.at(400)
+    call.vad(False)
+    call.at(played_at)
+    call.bot(False)
+    call.at(3300)
+    committed = call.running.done() and brain._closing
+    call.finish()
+    assert not call.audit.cuts and not call.records("final")
+    assert not call.events("stt_repeat_requested") and not call.events("closing_cancelled")
+    assert committed
 
 
 # Drive each of 6a6's seven different reads through the manual socket as
@@ -812,12 +1203,14 @@ def test_readers_during_goodbye(case, call, decision):
     call.bot()
     call.at(200)
     call.vad(True)
+    call.at(300)
+    call.audio(SAMPLE)
     call.at(400)
     call.vad(False)
     if case == "second_stop":
         call.at(410)
         call.vad(False)
-    assert call.socket.events == MANUAL + (MANUAL[2:] if case == "second_stop" else [])
+    assert call.socket.events == MANUAL
     assert brain._bot_speaking and brain._hearing_probe_pending is not None
 
     gate_changes = case in ("gate_changed", "observer_suspect", "guard_off")
@@ -842,7 +1235,8 @@ def test_readers_during_goodbye(case, call, decision):
     observed, = call.records("final")
     assert observed["timestamp"] == at * MS and observed["word_count"] == 1
     assert observed["short_word_class"] == (None if case in ("both_suspect", "observer_suspect") else "answer")
-    assert len(call.stt._pending_finals) == int(case == "second_stop")
+    span, = call.stt._spans
+    assert span.finals == 1 and not span.owed
 
     if case == "close_committed":
         # Keep the arbiter audible while the played goodbye commits upstream.
@@ -868,7 +1262,8 @@ def test_readers_during_goodbye(case, call, decision):
     cut = decision in (ACCEPT, ORDINARY)
     read_at = (at + int(queued)) * MS
     call.expect(
-        [BOT, SPEECH, PAUSE, *([PAUSE] if case == "second_stop" else []),
+        [BOT, SPEECH, PCM, PAUSE, *([PAUSE] if case == "second_stop" else []),
+         *([MISSING] if at >= 1700 else []),
          *([] if boundary else [METRICS]), final(word), *(CUT if cut else []), QUIET,
          *([TURN_END] if cut else [])],
         [decision], ends=(read_at + 500 * MS,) if cut else (), committed=case == "close_committed",

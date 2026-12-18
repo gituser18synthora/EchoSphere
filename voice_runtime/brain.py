@@ -1744,7 +1744,7 @@ class ConversationBrain(FrameProcessor):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, STTFinalMissingFrame):
-            await self._recover_missing_stt_final(frame.generation)
+            await self._recover_missing_stt_final(frame.generation, frame.during_reply)
             return
 
         if isinstance(frame, StartFrame):
@@ -5117,11 +5117,23 @@ class ConversationBrain(FrameProcessor):
         self._pending_missing_stt_generation = None
         self._disarm_silence_timer()
 
-    async def _recover_missing_stt_final(self, generation: int) -> None:
+    async def _recover_missing_stt_final(self, generation: int, during_reply: bool = False) -> None:
         """Ask for a repeat without inventing text or advancing a workflow."""
         if self._closing or generation == self._last_missing_stt_generation:
             return
         self._last_missing_stt_generation = generation
+        if during_reply and not self._bot_speaking and not self._interrupted_reply:
+            # The same episode as below, reported a moment after the reply
+            # finished instead of a moment before: it began under the reply,
+            # produced no text and did not cut it, so the caller heard the
+            # whole reply. Whether the signal lands before or after the last
+            # sample must not decide between nothing and a repeat request
+            # that also cancels a goodbye already spoken.
+            self._recorder.add_event(
+                "stt_final_missing_ignored", generation=generation,
+                reason="reply_played_through",
+            )
+            return
         if self._bot_speaking and not self._interrupted_reply:
             # The episode produced no text and did not cut the reply, which
             # is still playing: the caller is about to hear the complete

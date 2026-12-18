@@ -496,7 +496,7 @@ class ShadowLedger:
         self._cap_ms = candidate_cap_ms(turn_mode)
         self._episode_source = {
             "local_legacy_sarvam": "vad", "local_sarvam_realtime_manual": "vad",
-            "segmented": "vad", "sarvam_realtime_native_vad": "provider",
+            "segmented": "vad", "sarvam_realtime_native_vad": "vad",
         }.get(turn_mode, "user_turn")
         self._spans: dict[str, SpeechSpan] = {}
         self._pairs: dict[tuple[str, int] | None, _Overlap] = {}

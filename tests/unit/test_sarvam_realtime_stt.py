@@ -219,6 +219,7 @@ def _capture_sends(service) -> list[dict]:
         return True
 
     service._send_json = _send_json  # type: ignore[method-assign]
+    service._is_websocket_open = lambda: True  # type: ignore[method-assign]
     return sent
 
 
@@ -237,15 +238,10 @@ class TestAlwaysOpenUtterance:
         service = build_stt_service(_config("saaras:v4"))
         sent = _capture_sends(service)
 
-        async def _flush():
-            sent.append({"event": "<flush>"})
-
         async def _chunk(chunk):
-            return None
+            sent.append({"event": "<audio>", "bytes": len(chunk)})
 
-        service._flush_audio_buffer = _flush  # type: ignore[method-assign]
         service._send_audio_chunk = _chunk  # type: ignore[method-assign]
-        service._is_websocket_open = lambda: True  # type: ignore[method-assign]
         service._sample_rate = 16000
         try:
             await service._handle_message({"event": "session.begin"})
@@ -262,7 +258,8 @@ class TestAlwaysOpenUtterance:
             await service.process_frame(VADUserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)   # repeated
             assert sent == [
                 {"event": "speech_start"},
-                {"event": "<flush>"}, {"event": "speech_end"},   # the adapter's boundary, once
+                {"event": "<audio>", "bytes": 1600},             # all of the speech first
+                {"event": "speech_end"},                         # the adapter's boundary, once
                 {"event": "speech_start"},                       # immediately re-armed
             ]
             assert service._reopen_count == 2

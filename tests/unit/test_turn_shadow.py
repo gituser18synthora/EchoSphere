@@ -141,7 +141,7 @@ def test_future_native_mode_requires_an_effective_vad_selection():
 
 @pytest.mark.parametrize(("mode", "source"), [
     ("local_legacy_sarvam", "vad"), ("local_sarvam_realtime_manual", "vad"), ("segmented", "vad"),
-    ("sarvam_realtime_native_vad", "provider"), ("deepgram_flux", "user_turn"), ("unknown", "user_turn"),
+    ("sarvam_realtime_native_vad", "vad"), ("deepgram_flux", "user_turn"), ("unknown", "user_turn"),
 ])
 def test_independent_spans_generation_and_transcript_joins(mode, source):
     ledger = ShadowLedger(mode)
