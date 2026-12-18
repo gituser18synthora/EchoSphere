@@ -390,7 +390,7 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
 | L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
 | L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
-| 6b | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6b | READY FOR REVIEW. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | Codex, 2026-12-18 |
 | 6c | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 6d | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
@@ -8967,3 +8967,57 @@ The 320 brain-context rows were crossed with six flags covering hearing check, q
 - Do not commit or stage. Write "Step 6b: report (Codex)" at the end of this plan. BLOCKED with evidence if the real builder cannot be driven in this mode from a test without a runtime change; name the smallest change it would need.
 
 **What the owner can test after 6b.** Nothing by voice: no runtime code changes and the mode is off on every server.
+
+### Step 6b: report (Codex)
+
+**DONE for review at `21691c66`.** All seven 6a6 candidate-only starts reproduced in `local_sarvam_realtime_manual`. None disappeared and no eighth candidate-only start appeared. The most important shared failure is a corroborated correction dropped as echo before either reader sees it. The two readers then agree to continue.
+
+**Change groups.** New `tests/unit/test_turn_enforce_equivalence_realtime_manual.py` for admission, clock comparisons and scripted socket tests. This plan contains the board update and report. No runtime, existing test, golden, server setting or environment file changed. Local only, no staging or commit.
+
+**Admission and reach.** The real `build_voice_pipeline` with a settings copy, manual endpointing and `saaras:v4` admitted shadow and declined enforce with `policy_not_available`. It built `RealtimeSarvamSTTService`, local VAD, `WordConfirmedBargeInStrategy` and `FinalBoundedTurnStopStrategy` waiting for a transcript. Enabling Smart Turn added `EndpointReportingSmartTurnStrategy` ahead of that stop. The socket scripts used the default stop. The 6a6 source scan found no imports of `turn_enforce` in `voice_runtime/`, `shared/` or `backend/`. The new file sets no environment variables and blocks network connections.
+
+An unserved model selected `local_legacy_sarvam` at admission (`pipeline.py:1112–1133`, `channel_profiles.py:45–57`). This does not make an unknown model usable. Pipecat 1.13.0 `services/sarvam/stt.py:148–160,338–343` rejects it. Both valid streaming models are mapped for realtime (`sarvam_realtime_stt.py:83–89`). The test also removed only v4 from a test copy of that mapping and verified a successful `EndpointedSarvamSTTService` build (`pipeline.py:532–550,611`). No model or server configuration was changed.
+
+**Clock and worker results.** These panels overlap and are synthetic. Counts describe fixtures, not call rates.
+
+- The imported 6a6 grid ran 20,480 rows with manual admission settings. The short-word rule accepted 882, legacy accepted 2,146 including ordinary transcript starts, and all 144 candidate-only rows were `probe_contact`. The grid checks both directions for each state.
+- The 34 worker scripts produced 35 comparisons. Two scripts produced two each and the no-speech text match produced none. Counts were 12 `agree_accept`, 11 `agree_continue`, 7 `v2_only_accept` and 5 `legacy_accept_no_veto`. Four of the last five had no short-word accept, one expired. All 17 legacy cuts matched the independent adapter-frame timestamps. All 17 `end_of_thought` rows matched user-turn stops and had 0 ms extra and the same end as legacy. No open comparisons, dropped shadow records or observer errors.
+- The tests check the ordered service frames from startup through termination, actual socket commands and decoded PCM where supplied. The socket replaces connection I/O. VAD boundaries, playback edges and transcripts are scripted. The two signals in the overlap pair are synthetic markers. The input PCM enters at the service and the test supplies the bot's words directly to its spoken-text reference. This exercises the control path only and cannot measure acoustic detection, provider accuracy, device performance or real-call benefit.
+
+**Findings for the owner.** `KNOWN_DIFFERENCES` pins the seven inherited names and seven additional observations. The latter include shared adapter losses and a telemetry distinction. Paths below are under `voice_runtime/` unless qualified.
+
+| 6a6 state reproduced during a hangup goodbye | What serves the caller and where it is decided |
+| --- | --- |
+| `probe_contact` | Prefer legacy letting the farewell finish. The pending presence check gives shadow an answer hint, while the strategy holds a contact check first (`closing_lifecycle.py:348–349`, `brain.py:5620–5621`, `barge_in.py:564–573`). |
+| `questioning_yes` | Prefer the same hold for a questioning reaction (`shared/orchestration/deterministic_answers.py:266–277`, `barge_in.py:564–573`). |
+| `hum_yes` | Prefer legacy declining to cut for a hum the brain rejects (`barge_in.py:119–132,606–608`, `brain.py:4029`). |
+| `gate_changed` | For this reaction, prefer holding. The observer saw a clean segment, then the strategy read a suspect one. The inverse gave `legacy_accept_no_veto`. Prefer the segment that produced that final at both reads (`brain.py:5603–5615`, `pipeline.py:1443–1456`). |
+| `close_committed` | Prefer legacy respecting the played goodbye. The close committed between reads and the brain dropped the delayed final (`brain.py:5601–5602,1873–1880`). |
+| `second_stop` | Hold this reaction, but preserve recency for a real stop request. Shadow ignores the duplicate, legacy clears recency and the adapter sends a second end, leaving a pending final for a duplicate stop (`turn_shadow.py:718–730`, `barge_in.py:553–561`, `sarvam_realtime_stt.py:316–335`). |
+| `queued_final` | Hold this reaction. For a genuine stop prefer the 2,000 ms push time over the 2,001 ms processing time (`turn_decisions.py:41–60`, `barge_in.py:319–337`). |
+
+| Additional state | Observed result and caller preference |
+| --- | --- |
+| `expired_short_final` | The first eligible partial at 210 ms started the 500 ms clock. The final at 710 ms minus 1 ns and exactly at 710 ms was accepted by both. At plus 1 ns shadow expired but honoured the legacy cut. Keep that fallback for a stop request (`turn_decisions.py:78–82`, `turn_shadow.py:98–150`). |
+| `repeated_confirmation` | Revised partials alone did not cut. A stable prefix with sustained speech cut once at 680 ms, followed by a single final at 810 ms before bot stop. Both logged `barge_in_confirmed`. The control cut only at the final. Keep one interruption and count actual cuts. `barge_in.py:285–312,423–440` calls the hook before Pipecat `turns/user_turn_controller.py:349–354` suppresses a duplicate start. |
+| `corroborated_text_match` | No speech evidence gave `no_vad_speech`. Open or recently stopped speech still gave `echo_text`. Identical finals for return alone and return plus a second signal were both lost, as was a last-word correction. Moving the new word first let it through. Suppress genuine return while preserving corroborated corrections. Word overlap cannot decide double talk (`spoken_text.py:116–128`, `sarvam_realtime_stt.py:348–392`). |
+| `owed_during_next_speech` | With a new span open, the first delayed final became mid-utterance in episode 2. Both finals joined episode 2 and one final was still marked pending after both arrived. Prefer association with the originating speech end when identifiable. The script knows the order, the socket supplies no utterance id (`sarvam_realtime_stt.py:329–356,386–392`, `turn_shadow.py:515–516`). |
+| `owed_outside_lookback` | The first final joined once at 1,600, 1,999 and 2,000 ms after stop. At 2,001 ms the adapter's 2,500 ms window still admitted it but both readers continued with unknown association. A duplicate was rejected in each run. Preserve a valid owed request without treating stale speech as fresh interruption evidence (`sarvam_realtime_stt.py:118,344–356`, `barge_in.py:116,319–337`, `turn_shadow.py:41,602`). |
+| `ring_without_live_pcm` | With 500 ms before onset and 60 ms live, the last 400 ms and the 60 ms went out exactly once in order. If only zeros followed onset, stop cleared the unsent prefix. Preserve corroborated onset audio even on a very short utterance (`sarvam_realtime_stt.py:266–270,281–329`). |
+| `old_socket_final` | A mid-speech reconnect preserved byte order across sockets and the new final joined once. Reconnecting after stop cleared the old pending final. After a fresh speech end, a deliberately delayed callback from the first connection was accepted instead of the new final. It cut once and the new final was dropped as `no_vad_speech`. Prefer rejecting old callbacks before changing the new session (`sarvam_realtime_stt.py:337–365,394–420`). The callback was injected. Pipecat `services/sarvam/stt.py:1339–1352` normally awaits each handler serially. This does not establish a live race. |
+
+**Checks on LOCAL** with Pipecat 1.13.0 and sarvamai 0.1.35
+
+- `env/bin/python -B` invoking `pytest.main` with `-q --tb=short --show-capture=no -p no:cacheprovider tests/unit/test_turn_enforce_equivalence_realtime_manual.py` and an in-memory property counter passed 42 tests. Three dependency deprecation warnings.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings` on `tests/unit/test_turn_enforce_equivalence.py`, `tests/unit/test_sarvam_realtime_*.py`, `tests/unit/test_sarvam_native_vad_admission.py`, `tests/unit/test_turn_shadow*.py`, `tests/unit/test_turn_decisions.py` and `tests/unit/test_core_ratchet.py` passed 367 tests. The combined run with the new file first passed all 409 tests in 13 files, with four warnings.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons. The protocol source-reader search found no additional test. No voice test or enforcement promotion follows from this step.
+
+### Step 6b: review, round 1 (Claude, 2026-12-18)
+
+**CHANGES REQUESTED, one item.** The file is sound: 42 tests pass, and 11 of 12 mutations on a scratch copy are caught (the echo-text drop disabled; the no-speech drop disabled; the owed-final window shortened; the pre-speech ring halved; an owed final not consumed by its final; a reconnect that keeps the old owed final; the cap raised to 700 ms; the mode named as legacy; the arbiter's contact branch removed; two rows of the table of known differences deleted).
+
+**The one that is not caught.** `_ECHO_TAIL_S = 0.6` set to `0.0` passes this file and the existing `test_sarvam_realtime_echo_guard.py` and `test_sarvam_realtime_stt.py` as well. The window after the bot stops speaking, in which a final made of the bot's words is still its own voice, is tested nowhere.
+
+**Do.** In the same file, through the real service and the scripted socket: a final made of the bot's words that arrives after the bot's audio ended, just inside the tail, at its edge and just outside it, with local speech evidence each time. Pin what leaves the service and the ledger's outcome. If a caller's genuine words that match the bot's are dropped inside the tail, add it to the table as a named row, as for `corroborated_text_match`. Nothing else changes.
+
+**Findings accepted for the owner's list** (all in a mode no call uses; none changed here): `corroborated_text_match` (a caller's correction that shares most words with what the bot is saying is dropped as echo even with local speech evidence), `old_socket_final` (a late callback of the old socket can be taken for the new utterance), `owed_during_next_speech` and `owed_outside_lookback` (a late final is joined to the wrong speech or to none), `ring_without_live_pcm` (the stored onset audio is thrown away when only silence followed), and the seven states of 6a6, which exist here unchanged.
