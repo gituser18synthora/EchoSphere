@@ -356,9 +356,10 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6a1 | APPROVED | `8f101020`, `0b9cfa03`, `3206eb61` | Claude, 2026-12-07 |
 | 6a2 | APPROVED | `0897579c` | Claude, 2026-12-07 |
 | [6a3](TURN_OWNERSHIP_PORT_6A.md) | APPROVED (design note); 6a implementation stopped for an owner decision | `b527f726` | Claude, 2026-12-07 |
-| 6a | RESUMED by the owner, 2026-12-14. Runs as sub-steps 6a4 onward (see "Step 6a: split, revised") | — | — |
+| 6a | CLOSED, 2026-12-18, by the owner's decision "finish 6a small" (see "Step 6a: owner decision on the scope"). 6a7 to 6a9 of the design note are not built | — | Claude, 2026-12-18 |
 | [6a4](TURN_OWNERSHIP_ENFORCE_6A.md) | APPROVED (design note, with the review's amendments) | `d89d12c4` | Claude, 2026-12-14 |
 | 6a5 | APPROVED | `1d410698` | Claude, 2026-12-14 |
+| 6a6 | APPROVED | `fb9eae82` | Claude, 2026-12-18 |
 | L1 | APPROVED | `a725322f` | Claude, 2026-12-07 |
 | L2 | APPROVED | `36f37216` | Claude, 2026-12-08 |
 | L3 | APPROVED | `1d615d46` | Claude, 2026-12-08 |
@@ -389,10 +390,10 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | L27 | APPROVED | `c2bfbfb3` | Claude, 2026-12-17 |
 | L28 | APPROVED | `dcdad107` | Claude, 2026-12-17 |
 | L29 | APPROVED | `be026b4c` | Claude, 2026-12-18 |
-| 6b | TODO | — | — |
-| 6c | TODO | — | — |
-| 6d | TODO | — | — |
-| 6e | TODO | — | — |
+| 6b | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6c | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6d | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
+| 6e | TODO. No real call runs in this mode (see "Steps 6b to 6e: measurement before any text") | — | — |
 | 7 | TODO | — | — |
 | 8 | TODO | — | — |
 | 9 | TODO | — | — |
@@ -8860,3 +8861,76 @@ Run the new tests, the files named in the step and the eight golden checks; no c
 4. **In the report,** for each known difference: which of the two a caller is better served by, in one or two sentences, with the code that decides it. That list goes to the owner before row 6a is closed.
 
 **Rules.** As in the step text. No caller words: the two cases above are given by class only, and nothing more specific is needed.
+
+### Step 6a6: report, round 2 (Codex)
+
+**DONE for review at `daba3f32`.** Both decision differences reproduce locally. The synthetic tests establish several ways to get case 1. The two measured classes alone cannot identify the schedule, gate state or punctuation on DEMO. No server was accessed.
+
+**Change groups.** The untracked `tests/unit/test_turn_enforce_equivalence.py` adds the state grid, real closing lifecycles, affirmative vocabulary and two-reader schedules. `KNOWN_DIFFERENCES` names seven states. Each row pins the two decisions or the exact ledger outcome, so a new difference or a missing expected one fails. The replay allowlist and item 3 are unchanged. This report is the only tracked edit. The step reserves the board update for review.
+
+**Clock evidence.** These are separate, overlapping synthetic panels. Legacy counts include ordinary transcript starts that the short-word rule leaves to legacy.
+
+| Panel | Rows | Candidate accepts | Legacy accepts | Candidate only |
+| --- | ---: | ---: | ---: | ---: |
+| Original forced classes | 320 | 48 | 72 | 0 |
+| Original brain context | 320 | 30 | 54 | 0 |
+| Expanded state grid | 20,480 | 882 | 2,146 | 144 |
+| Real goodbye, before and after commit | 240 | 24 | 39 | 3 |
+| Single-word affirmative vocabulary, plain and question-marked | 346 | 300 | 147 | 153 |
+| Real hangup with scheduled reads and shadow ledger | 12 | 10 | 4 | 7 |
+
+The 320 brain-context rows were crossed with six flags covering hearing check, question heard, identifier capture, closing latch, level enforcement and suspect level. A trained `CallerLevelBaseline` and `CallerAudioGate` supplied open and finished segments. All 144 differences were probe contacts with audible playback, recent VAD, no capture, no latch and a passing guard (8 asks × 2 heard states × 3 eligible VAD states × 3 passing guard combinations). The six real paths were hangup, no-response, decision, policy, do-not-call and workflow completion. Only hangup with its pending question produced the three differences, all before the played fence and commit.
+
+**Case 1.** During a hangup goodbye with a pending question, `closing_lifecycle.begin` sets a hearing check and `_closing` remains false. The ordinary affirmative gives a raw `attention` hint (`voice_runtime/brain.py:5620–5621`), refined to `answer` (`voice_runtime/turn_context.py:67–73`, `voice_runtime/turn_decisions.py:16–23`). With matching clean evidence both readers accept, even at exactly 2,000 ms. Four synthetic schedules gave `v2_only_accept` followed by `stt_segment_held_during_bot_audio` and `closing_retained` by `reaction`. The question-marked affirmative also fired `barge_in_contact_check_held`. The changed gate, second VAD stop and delayed final did not. The hum and committed-close schedules never reached the hold.
+
+**Reader timing.** The reads are independent. `voice_runtime/pipeline.py:1443–1456` binds the strategy to the live brain. `voice_runtime/turn_shadow.py:823–838,778–807` queues the push and reads the brain at observation while retaining the push timestamp. Pipecat 1.13.0 `turns/user_turn_processor.py:181–183` forwards before arbitration and `pipeline/worker_observer.py:248–253` consumes the observer queue separately. The tests order those reads explicitly. With enforcement on, suspect at both reads gave `agree_continue`. Strategy first on suspect then observer on clean gave `v2_only_accept`. Reversing reader order gave `legacy_accept_no_veto`. With enforcement off both accepted. A played fence between reads also changed the hint, with test grace set to zero.
+
+**Caller preference for each known difference.** These judgments concern the requested goodbye. Paths below are under `voice_runtime/` unless qualified.
+
+| State | Better behavior and deciding code |
+| --- | --- |
+| `probe_contact` (case 2) | Legacy lets the goodbye finish (`barge_in.py:564–573`) despite the presence hint from `closing_lifecycle.py:348–349`. The synthetic contact then reopened by attention (`closing_lifecycle.py:597–604`), so only the interruption decision matches case 2. |
+| `questioning_yes` | Legacy holds 147 question-marked forms as contact checks (`shared/orchestration/deterministic_answers.py:266–277`, `barge_in.py:564–573`). This avoids cutting the goodbye for a reaction that keeps the close (`closing_lifecycle.py:605–607`). |
+| `hum_yes` | Legacy avoids cutting playback for a final the brain can reject (`barge_in.py:119–132,606–608`, `brain.py:4029`). Three affirmative forms also qualify as pure hums, with and without punctuation. |
+| `gate_changed` | Legacy respects the suspect segment at arbitration (`brain.py:5603–5615`). A subsequent clean segment returned by `audio_gate.py:331–348` cannot establish who spoke the earlier final. |
+| `close_committed` | Legacy respects the played goodbye and drops the delayed final (`brain.py:6321–6329,5601–5602,1873–1880`). The caller has no remaining playback to interrupt. |
+| `second_stop` | Prefer legacy holding this reaction through the farewell. Shadow correctly ignores the duplicate stop (`turn_shadow.py:718–730`) while `barge_in.py:553–561` loses recency, so the same discrepancy could hurt a genuine stop request. |
+| `queued_final` | Prefer legacy holding this late reaction at 2,001 ms (`barge_in.py:319–337`). For a genuine stop, the ledger's 2,000 ms push time (`turn_decisions.py:41–60`, `turn_shadow.py:98–115`) would avoid losing a timely request to queue delay. |
+
+**Checks on LOCAL.** Pipecat 1.13.0 and sarvamai 0.1.35. No runtime, tracked test or golden changes. No staging or commit.
+
+- `env/bin/python -B` invoking `pytest.main` with `-q --tb=short --show-capture=no -p no:cacheprovider --disable-warnings tests/unit/test_turn_enforce_equivalence.py` and an in-memory property counter passed 76 tests. All 219,660 ordered contact phrases passed without sampling. Across 20 clips per profile, each profile recorded 21 `agree_continue` and one `legacy_accept_no_veto`. All 16 default and 17 Smart Turn endpoints were unchanged with 0 ms extra. The cadence table from the first report still applies.
+- `env/bin/python -B -m pytest -q -p no:cacheprovider --tb=no --disable-warnings tests/unit/test_turn_enforce.py::test_start_during_inline_dispatch_matches_legacy` passed all 4 cases alone. The same command on `tests/unit/test_turn_enforce.py tests/unit/test_turn_decisions.py tests/unit/test_turn_shadow*.py tests/unit/test_turn_contact_rule.py tests/unit/test_core_ratchet.py` passed 378 tests. The protocol source-reader search found no additional test.
+- `TURN_POLICY=<legacy|shadow> env/bin/python -B -m tests.golden.<brain|assembly|reply|dialog>.record --check` passed all eight comparisons.
+
+### Step 6a6: review, round 3 (Claude, 2026-12-18)
+
+**APPROVED.** Code commit `fb9eae82` (the test file, with one reviewer's edit).
+
+**Checked independently.**
+- The file: 77 tests pass (79 with the ratchet file); the eight golden `--check` runs are unchanged because no runtime file is touched.
+- **Mutations on a scratch copy, round 3.** The hang-up goodbye sets no hearing check; a presence reply at a hearing check is no answer; the arbiter's contact branch removed; the level guard ignored by the brain's hint; the closing latch ignored; the identifier capture ignored; the legacy lookback lengthened; a row of the table of known differences deleted. Each is caught. With the nine of round 2 that is 18 of 18.
+- **Reviewer's edit.** Deleting the row `queued_final` only dropped its own case, because the scheduled-read test takes its cases from the table. One test now pins the seven names.
+
+**What 6a6 found, for the owner.** In the mode every real call runs in, the candidate and legacy decide the same, with seven exceptions. All seven are short words said over the bot's goodbye or read at two slightly different moments, and in each one legacy serves the caller better or equally: it lets the goodbye finish and keeps the close "by reaction". So enforcement would not have improved any measured call, and would have cut two goodbyes in 730 decisions. This supports the decision to finish 6a small.
+
+**Two points about legacy itself came out of the same work.** Neither is measured on real calls yet, and neither is changed here.
+- A second voice-activity stop inside one utterance clears the strategy's "spoke recently" mark (`barge_in.py:553–561`). A genuine "stop" right after it could be held instead of accepted.
+- The 2 s lookback is measured when the final is processed, not when it was pushed (`barge_in.py:319–337`). A timely "stop" that waits in a queue can fall outside it.
+
+### Steps 6b to 6e: measurement before any text (Claude, 2026-12-18)
+
+**The first item of 6b was to measure which real calls run in its mode. The answer covers 6b to 6e.**
+
+| Server | Calls since 2026-12-01 | Speech-to-text of the call | Mode |
+| --- | ---: | --- | --- |
+| DEMO | 712 voice (662 telephony, 50 browser) | Sarvam `saaras:v3` or `saaras:v4`, legacy streaming adapter | `local_legacy_sarvam` |
+| Production | 212 voice (202 telephony, 10 browser) | the same | `local_legacy_sarvam` |
+
+- `SARVAM_REALTIME_STT` is `false` on both servers (it is the default), so no call runs in `local_sarvam_realtime_manual` (6b) or the native mode (6c).
+- No call used Deepgram Flux (6d) or a segmented transcriber (6e).
+- DEMO's shadow summaries agree: 730 interruption decisions and 2,641 turn ends since 2026-12-08, every one in `local_legacy_sarvam`.
+
+**What this means.** Steps 6b to 6e would build and test enforcement for four modes that no call uses, on offline doubles only, with no real evidence slice to review. The plan's own gate for each ("a reviewed evidence slice") cannot be met today.
+
+**Owner's decision needed.** Park 6b to 6e until one of these modes is switched on for a real tenant, or build them tests-only now as 6a6 was. Rows 7 to 9 depend on a mode being qualified for enforcement, which none is.
