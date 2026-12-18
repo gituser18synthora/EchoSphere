@@ -248,16 +248,15 @@ class TestRecordingAnnouncementInBrain:
         assert handled == []                                # no LLM/workflow turn
         assert brain._recorder.turns == []                  # no transcript entry
 
-    async def test_a_turn_a_notice_was_cut_out_of_says_nothing_about_language(self):
-        # A notice heard in two finals is cut out of the joined turn. What is left is joined and
-        # trimmed again: no label of the turn is known to stand under its own words any more.
+    async def test_a_notice_cut_out_of_the_turn_leaves_the_callers_words_their_label(self):
+        # A notice heard in two finals is cut out of the joined turn.
         said, before = "मुझे अपने violet planter के बारे में जानना है", "Please note this very carefully"
-        for finals, left in (
-            (((said, "hi-IN"), ("This call may be", "en-IN"), ("recorded.", "en-IN")), said),
-            # The caller's own final lost its last mark to the trimming. The words heard before
-            # the notice must not be all that is left to say which language the turn is in.
+        for finals, left, mixed in (
+            (((said, "hi-IN"), ("This call may be", "en-IN"), ("recorded.", "en-IN")), said, False),
+            # What is left is trimmed again and the caller's own final lost its last mark: it is
+            # still that final. The words heard before the notice are not all there is to judge.
             (((before, "en-IN"), ("This call may be", "en-IN"), ("recorded", "en-IN"), (f"{said}?", "hi-IN")),
-             f"{before} {said}"),
+             f"{before} {said}", True),
         ):
             brain = make_brain()
             brain._config.languages = ["hi-IN", "en-IN"]
@@ -269,9 +268,11 @@ class TestRecordingAnnouncementInBrain:
             await wait(GRACE * 6)
             assert handled == [left]
             assert "recording_announcement_stripped" in brain._recorder.event_kinds()
-            assert brain._last_turn_detected_language is None
+            assert brain._last_turn_detected_language == "hi-IN"
             assert brain._conversation_language == "hi-IN"
             assert "language_detected" not in brain._recorder.event_kinds()
+            blocked = [data.get("reason") for kind, data in brain._recorder.events if kind == "language_switch_blocked"]
+            assert blocked == (["mixed_turn"] if mixed else [])
 
     async def test_announcement_fused_with_speech_keeps_only_the_speech(self):
         brain = make_brain()

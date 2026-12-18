@@ -27,7 +27,9 @@ settled.
 
 A turn is counted once: one that is dispatched and taken back counts with
 the words that replace it, a label counts only with words that are in the
-turn, and hesitation sounds settle nothing.
+turn, and hesitation sounds settle nothing. Words of a turn that stand under
+no label are read with the label that would move the call: it moves the call
+only if it holds for them too.
 
 A question the bot asks again is asked in the language of the call
 (:func:`in_call_language`): as its workflow step authored it for that
@@ -43,6 +45,7 @@ are kept as they were.
 from __future__ import annotations
 
 import asyncio
+import unicodedata
 from dataclasses import dataclass, field
 
 from shared.orchestration.phrases import canned, entry_question
@@ -203,13 +206,26 @@ def _real_content(brain, text: str, detected: str) -> str | None:
     return brain._match_supported(detected)
 
 
+def _bare(word: str) -> str:
+    """``word`` without the marks at its edges. They are not the word, and
+    what is left of a turn a recording notice was cut out of has lost them
+    at its own edges."""
+    start, end = 0, len(word)
+    while start < end and unicodedata.category(word[start]).startswith("P"):
+        start += 1
+    while end > start and unicodedata.category(word[end - 1]).startswith("P"):
+        end -= 1
+    return word[start:end]
+
+
 def _placed(words: list[str], segments: tuple) -> list[tuple[tuple, int]]:
     """Each segment that stands in ``words`` with where it starts, in the
     order heard: whole words as they stand in the turn ("plant" is not
     "planter"), each word once."""
+    words = [_bare(word) for word in words]
     end, found = len(words), []
     for segment in reversed(segments):
-        run = segment[1].split()
+        run = [_bare(word) for word in segment[1].split()]
         at = next((
             start for start in range(end - len(run), -1, -1) if words[start:start + len(run)] == run
         ), -1) if run else -1
@@ -223,23 +239,9 @@ def replaced(pending, text: str):
     """A longer reading of the same speech replaced what was collected:
     what the shorter readings were labelled goes with them, and only the
     label the longer one came with (if any) is left."""
-    return _left(pending, tuple(
+    segments = tuple(
         segment for segment in getattr(pending, "segments", ())[-1:] if segment[1] == text
-    ))
-
-
-def unlabelled(pending):
-    """A recording notice was cut out of the turn being collected. What is
-    left was joined and trimmed again, so which of its words were heard
-    under which label is not known any more, and a turn judged on some of
-    its labels only can be judged on the wrong one. No label stands: the
-    turn says nothing about language and only waits for the next one."""
-    return _left(pending, ())
-
-
-def _left(pending, segments: tuple):
-    """The turn being collected with ``segments`` only. A request that was
-    followed already still travels with it."""
+    )
     requested = getattr(pending, "requested", "")
     if not segments and not requested:
         return None
@@ -248,31 +250,38 @@ def _left(pending, segments: tuple):
     return value
 
 
-def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str]:
+def _spoken(brain, provider: str, raw, text: str, segments: tuple) -> tuple[list, str, str]:
     """``(language, words)`` for each label of the turn in the order heard,
-    and the language of the newest one ("" when the turn has none).
+    the language of the newest one ("" when the turn has none), and the
+    words of the turn that stand under no label.
 
     Segments that share a label are one utterance. A segment counts only
     with words that are in the turn, each word once and in the order heard:
     a final that was dropped, or held and discarded, left its label behind
     but none of its words, and such a label says nothing about the words of
-    another segment.
+    another segment. Words stand under no label when their final came
+    without one, when they were put back from a turn taken back, or when a
+    recording notice was cut out of their segment.
     Without segments the turn text stands under its label.
     """
     if not segments:
         language = to_platform_language(provider, raw) if raw else ""
-        return ([(language, text)] if language else []), language or ""
+        return ([(language, text)] if language else []), language or "", ""
     settled = brain._language_follow.settled
+    words = text.split()
     kept = [
-        (to_platform_language(provider, label), said, first)
-        for (label, said, first), _ in reversed(_placed(text.split(), segments))
+        (to_platform_language(provider, label), said, first, at)
+        for (label, said, first), at in reversed(_placed(words, segments))
     ]
     spoken: dict[str, list[str]] = {}
-    for language, said, first in reversed(kept):
+    labelled: set[int] = set()
+    for language, said, first, at in reversed(kept):
         if language:
             spoken.setdefault(language, []).append(first if first and settled else said)
-    newest = next((language for language, _, _ in kept if language), "")
-    return [(language, " ".join(parts)) for language, parts in spoken.items()], newest
+            labelled.update(range(at, at + len(said.split())))
+    newest = next((language for language, *_ in kept if language), "")
+    rest = " ".join(word for index, word in enumerate(words) if index not in labelled)
+    return [(language, " ".join(parts)) for language, parts in spoken.items()], newest, rest
 
 
 def keeps_heard(brain, detected: str, text: str) -> bool:
@@ -355,7 +364,7 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
         )
         return state.pass_turn()
     provider = brain._config.stt.get("provider", "")
-    spoken, detected = _spoken(brain, provider, raw, (text or "").strip(), segments)
+    spoken, detected, rest = _spoken(brain, provider, raw, (text or "").strip(), segments)
     if not spoken:
         # No label, or none whose words are in this turn.
         brain._reset_language_candidate()
@@ -378,6 +387,11 @@ async def _follow(brain, state: FollowState, text: str, raw, segments: tuple) ->
             return state.pass_turn()
         # The label that carries real content decides; without one, the newest.
         decisive = next((pair for pair in spoken if carried[pair[0]]), decisive)
+    if rest and brain._match_supported(decisive[0]) != brain._conversation_language:
+        # Words of the turn under no label were said in some language too.
+        # A label that would move the call is read with them: a few labelled
+        # words do not speak for a turn whose other words contradict them.
+        decisive = (decisive[0], f"{decisive[1]} {rest}")
     if not await _follow_one(brain, state, decisive[1], decisive[0]):
         state.pass_turn()
 
@@ -658,12 +672,16 @@ def _usable(task) -> bool:
     return task.done() and not task.cancelled() and task.exception() is None and bool(task.result())
 
 
+def _failed(task) -> bool:
+    return task is not None and task.done() and not _usable(task)
+
+
 def _prepare(brain, key: tuple[str, str]):
     """The rewrite of ``key``: the one being made or already made, else a
     new one. One that failed is not kept: the next asking tries again."""
     rewrites = brain._language_follow.rewrites
     task = rewrites.get(key)
-    if task is None or (task.done() and not _usable(task)):
+    if task is None or _failed(task):
         task = rewrites[key] = brain.create_task(_rewrite(brain, key))
     return task
 
@@ -682,7 +700,7 @@ def remember(brain, question: str, rewritten: str) -> None:
     state = brain._language_follow
     key = (brain._conversation_language, question)
     known = state.rewrites.get(key)
-    if rewritten and not state.closed and (known is None or (known.done() and not _usable(known))):
+    if rewritten and not state.closed and (known is None or _failed(known)):
         state.rewrites[key] = asyncio.get_running_loop().create_future()
         state.rewrites[key].set_result(rewritten)
 
@@ -719,25 +737,29 @@ async def in_call_language(brain, question: str) -> str:
     spoken exactly as authored, or when the constrained rewrite fails (a
     question in another language still keeps the call answerable). A rewrite
     is made once per call and language, and is used only if the call is
-    still in that language when it is ready. Nothing is spoken for a call
-    that ended meanwhile.
+    still in that language when it is ready. One asking waits for one
+    rewrite: when the one prepared for it has failed, the authored question
+    is not kept waiting for a second, and the next asking tries again.
+    Nothing is spoken for a call that ended meanwhile.
     """
     if brain._language_follow.closed:
         return ""
     text, key = _in_call(brain, question)
     if key is None:
         return text
-    task = _prepare(brain, key)
-    try:
-        rewritten = await asyncio.shield(task)
-    except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():
-            raise                    # this reply was cancelled; the rewrite goes on
-        rewritten = None             # the rewrite itself was (the call is ending)
-    except Exception:  # noqa: BLE001 — the authored question stands
-        rewritten = None
+    rewrites, rewritten = brain._language_follow.rewrites, None
+    if not _failed(rewrites.get(key)):
+        try:
+            rewritten = await asyncio.shield(_prepare(brain, key))
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise                # this reply was cancelled; the rewrite goes on
+        except Exception:  # noqa: BLE001 — the authored question stands
+            pass
     if brain._language_follow.closed or brain._closing:
         return ""                    # the call ended, or is ending, meanwhile
+    if _failed(rewrites.get(key)):
+        del rewrites[key]
     if not rewritten or _in_call(brain, question) != (text, key):
         return _in_call(brain, question)[0]      # failed, or the call moved on meanwhile
     brain._recorder.add_event(

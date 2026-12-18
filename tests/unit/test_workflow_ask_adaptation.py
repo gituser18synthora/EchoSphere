@@ -195,6 +195,10 @@ class TestValidateScriptedAdaptation:
             ("{{quantity}}", "{city} {{owner}}"),  # one the script never had
         ):
             assert not validate_scripted_adaptation(script, hindi % (quantity, city), "hi-IN")
+        # A bracketed mark that names nothing is not a value: it may be put into words.
+        assert validate_scripted_adaptation(
+            "Press the [+] button now. Is it done?", "अब प्लस वाला बटन दबाइए। हो गया?", "hi-IN",
+        )
 
     def test_empty_or_bloated_output_fails(self):
         assert not validate_scripted_adaptation(ASK_EN, "", "hi-IN")

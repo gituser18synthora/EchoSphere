@@ -733,7 +733,8 @@ _ADAPTATION_MAX_TOKENS = 220
 
 
 def _filled_in(text: str) -> list[str]:
-    return sorted(placeholder["key"] for placeholder in iter_placeholders(text))
+    # A bracketed mark without a name ("[+]") can be filled in by nothing.
+    return sorted(p["key"] for p in iter_placeholders(text) if p["key"])
 
 
 def validate_scripted_adaptation(script: str, adapted: str, language: str) -> bool:
@@ -4914,7 +4915,6 @@ class ConversationBrain(FrameProcessor):
                 original=text[:160], remainder=remainder[:160],
             )
             text = remainder
-            self._pending_language = language_follow.unlabelled(self._pending_language)
         # Level samples of the segments in THIS turn travel with it, so a
         # trusted signal raised while handling the turn can seed the caller
         # baseline from the right audio.
@@ -6278,9 +6278,12 @@ class ConversationBrain(FrameProcessor):
         del self._history[:-_HISTORY_MAX_TURNS]
         self._recorder.add_event("presence_check_answered", workflow=self._active_workflow)
         self._begin_reply_tracking()
-        question = str((probe or {}).get("question") or "")
-        if question and question == self._pending_workflow_question:
-            # Still the step's question: in the language the call is in now.
+        asked = (probe or {}).get("question")
+        question = str(asked or "")
+        if question and asked is self._pending_workflow_question:
+            # The waiting step's own question, and still that step's (a
+            # clarification worded the same is not): in the language the
+            # call is in now.
             question = language_follow.ready_in_call_language(self, question)
         if question:
             self._reply_nodes = list((probe or {}).get("nodes") or [])

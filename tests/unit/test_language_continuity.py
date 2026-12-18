@@ -352,6 +352,45 @@ class TestOneTurnOfSeveralSegments:
         assert brain._conversation_language == "ta-IN"
 
 
+class TestWordsUnderNoLabel:
+    """A final that came without a label, words put back from a turn taken back, what is left of
+    a segment a notice was cut out of: said in some language too."""
+    NAME = "violet garden planter"
+
+    async def test_a_few_labelled_words_do_not_speak_for_a_turn_that_contradicts_them(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"{HINDI[0]} {self.NAME}", ("en-IN", self.NAME))
+        assert brain._conversation_language == "hi-IN"
+        assert not events(brain, "language_detected")
+        # Nor do they nominate their language on a settled call.
+        brain = await settled()
+        await turn(brain, f"{HINDI[0]} {self.NAME}", ("en-IN", self.NAME))
+        assert brain._language_follow.nominee is None
+
+    async def test_a_turn_taken_back_without_a_label_is_not_outvoted_by_what_follows_it(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, HINDI[0])
+        language_follow.rewound(brain, HINDI[0])
+        await turn(brain, f"{HINDI[0]} {self.NAME}", ("en-IN", self.NAME))
+        assert brain._conversation_language == "hi-IN"
+
+    async def test_words_the_label_holds_for_move_the_call_with_it(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"{ENGLISH[0]} {ENGLISH[1]}", ("en-IN", ENGLISH[1]))
+        assert brain._conversation_language == "en-IN"
+
+    async def test_the_current_language_is_confirmed_by_its_own_words(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"{self.NAME} {HINDI[0]}", ("hi-IN", HINDI[0]))
+        assert brain._caller_language_confirmed and brain._language_follow.settled_turns == 1
+
+    async def test_the_marks_at_the_edges_of_a_word_are_not_the_word(self):
+        brain = make_brain(language="hi-IN", languages=LANGUAGES)
+        await turn(brain, f"{self.NAME} {HINDI[0]}", ("en-IN", f"{self.NAME}."), ("hi-IN", f"{HINDI[0]}?"))
+        assert events(brain, "language_switch_blocked")[-1]["reason"] == "mixed_turn"
+        assert brain._conversation_language == "hi-IN"
+
+
 class TestASegmentReadAgain:
     async def test_it_counts_with_the_words_it_was_first_heard_with(self):
         brain = await settled()
@@ -553,6 +592,17 @@ class TestAQuestionAskedAgain:
         assert await language_follow.in_call_language(brain, QUESTION) == "మీ ఆర్డర్ నంబర్ ఏమిటి?"
         assert calls == [QUESTION]
         assert events(brain, "pending_question_language_adapted")[-1] == {"language": "te-IN"}
+
+    async def test_one_asking_waits_for_one_rewrite(self):
+        brain = make_brain(language="te-IN", languages=LANGUAGES)
+        calls = self.adapted(brain, result=None)             # the rewrite fails
+        language_follow.prepare_call_language(brain, QUESTION)
+        for _ in range(3):
+            await asyncio.sleep(0)                           # it has failed before the question is asked
+        assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
+        assert calls == [QUESTION]                           # no second one kept the question waiting
+        assert await language_follow.in_call_language(brain, QUESTION) == QUESTION
+        assert calls == [QUESTION, QUESTION]                 # the next asking tries again
 
     async def test_a_question_already_in_that_language_is_spoken_as_written(self):
         brain = make_brain(language="en-IN", languages=LANGUAGES)
@@ -949,11 +999,15 @@ class TestAPausedStepIsTheSameStep:
         brain._pending_workflow_question = language_follow.asked(
             "c", prompts={"short": {"en": "C", "te": "c"}, "text": {"": "D"}},
         )
-        brain._hearing_probe_pending = {"question": str(brain._pending_workflow_question), "nodes": ["n"]}
+        brain._hearing_probe_pending = {"question": brain._pending_workflow_question, "nodes": ["n"]}
         brain._conversation_language = "en-IN"               # no workflow visit in between
         await brain._answer_hearing_probe("yes I can hear you", None)
         assert said == [f"{canned('ack', 'en-IN')} C"] and brain._reply_text == "C" and calls == []
-        # A question that is not the step's is repeated as it was asked.
+        # A question that is not the step's is repeated as it was asked: a clarification, even
+        # one worded as the step's short form, or the bot's last question.
+        brain._hearing_probe_pending = {"question": "c", "nodes": []}
+        await brain._answer_hearing_probe("yes I can hear you", None)
+        assert said[-1] == f"{canned('ack', 'en-IN')} c"
         brain._hearing_probe_pending = {"question": QUESTION, "nodes": []}
         brain._conversation_language = "te-IN"
         await brain._answer_hearing_probe("yes I can hear you", None)
