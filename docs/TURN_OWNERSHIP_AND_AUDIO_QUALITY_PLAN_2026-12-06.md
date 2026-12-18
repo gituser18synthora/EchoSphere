@@ -8934,3 +8934,36 @@ The 320 brain-context rows were crossed with six flags covering hearing check, q
 **What this means.** Steps 6b to 6e would build and test enforcement for four modes that no call uses, on offline doubles only, with no real evidence slice to review. The plan's own gate for each ("a reviewed evidence slice") cannot be met today.
 
 **Owner's decision needed.** Park 6b to 6e until one of these modes is switched on for a real tenant, or build them tests-only now as 6a6 was. Rows 7 to 9 depend on a mode being qualified for enforcement, which none is.
+
+### Steps 6b to 6e: owner decision (2026-12-18)
+
+**Asked in "Steps 6b to 6e: measurement before any text". Answered by the owner on 2026-12-18: build 6b now, tests only.** 6c, 6d and 6e follow the same way, one at a time, each after the review of the one before. No runtime file changes in these steps, enforcement stays admitted for no real call, and no setting on any server is touched: `SARVAM_REALTIME_STT` stays `false` there.
+
+### Step 6b: text (Claude, 2026-12-18)
+
+**Purpose.** For the mode `local_sarvam_realtime_manual`, record as tests what the candidate would decide differently from the live path, and pin the adapter behaviours that row 6b of §6 names. No real call runs in this mode, so the evidence is offline: the real `build_voice_pipeline`, the real `RealtimeSarvamSTTService` around a scripted socket, made-up input.
+
+**Base.** The handover commit. Step 6a6 (`tests/unit/test_turn_enforce_equivalence.py`) is the model; reuse its helpers by import, do not copy them.
+
+**Do.** One new test file, `tests/unit/test_turn_enforce_equivalence_realtime_manual.py`. No file under `voice_runtime/`, `shared/` or `backend/` changes, and no existing test changes.
+
+1. **Admission.** With `sarvam_realtime_stt` on in a copied settings object, endpointing `manual` and a model the realtime endpoint serves: the admission gives the mode `local_sarvam_realtime_manual`, policy `shadow` is admitted, `enforce` answers `policy_not_available`. A model the endpoint does not serve falls back to `local_legacy_sarvam`. Name the start and stop strategies and the STT service the real builder constructs in this mode, as assertions.
+2. **Starts on clock fixtures.** The expanded state grid of 6a6 (ask kind, final type, speech age, audible, hearing check, heard, identifier capture, closing latch, level guard), with this mode's settings and its cap (`candidate_cap_ms`: 500 ms). The cap edges: a final one nanosecond before the cap, at it, and after it. Where the candidate accepts and legacy does not, or the reverse beyond what 6a6 allows, the state is a named row of a `KNOWN_DIFFERENCES` table of this file, with one line of reason, and the names are pinned as a set. State which of the seven differences of 6a6 exist here, which do not, and which are new.
+3. **The adapter, through the real service and a scripted socket.** Each as its own test, asserting the frames that leave the service, their order, and the shadow ledger's outcome for the same events:
+   - partials that revise each other, then the final (partials count as activity; one final);
+   - a valid final that arrives after the utterance was stopped (the owed final is still associated with its utterance);
+   - a final whose words match what the bot is saying, with and without local speech evidence (row 6b: a bot-text match must not drop a corroborated correction; pin what happens today, and if a corroborated correction is dropped, that is a named difference and a finding);
+   - paired echo and double-talk with an identical final;
+   - the pre-speech ring: audio before the local speech start is sent once, in order;
+   - a reconnect in the middle of an utterance, and a callback that arrives after the reconnect for the old socket.
+4. **Turn ends.** For the same scripted runs: every `end_of_thought` record has an extra pause of 0 ms and a candidate end not later than legacy's, or the case is named.
+5. **Reach.** No runtime module imports `turn_enforce`; the realtime path is reached only through the settings copy of the test (no environment variable is set by the file).
+
+**Checks.** The new file; `tests/unit/test_turn_enforce_equivalence.py`, `test_sarvam_realtime_*.py`, `test_sarvam_native_vad_admission.py`, `test_turn_shadow*.py`, `test_turn_decisions.py`, `test_core_ratchet.py`; the eight golden `--check` runs.
+
+**Rules.**
+- A test must not be weakened to pass. Where today's behaviour looks wrong for a caller, pin it as it is, name it, and say in the report which behaviour would serve the caller better and which code decides it. That list goes to the owner.
+- No conversation material, no recorded wording. A scripted socket only; no network.
+- Do not commit or stage. Write "Step 6b: report (Codex)" at the end of this plan. BLOCKED with evidence if the real builder cannot be driven in this mode from a test without a runtime change; name the smallest change it would need.
+
+**What the owner can test after 6b.** Nothing by voice: no runtime code changes and the mode is off on every server.
