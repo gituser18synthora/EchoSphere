@@ -290,6 +290,22 @@ async def _settled(brain, generation) -> None:
         brain._arm_silence_timer()
 
 
+def older_words_keep_report(brain) -> bool:
+    """Words being taken in belong to speech OLDER than a parked realtime
+    report (the adapter names each final's local speech generation): they
+    are answered first and the newer loss stays owed, waiting for their
+    answer as for older words in hand at the report."""
+    parked = brain._missing_stt_parked
+    generation = brain._appending_generation
+    if (
+        parked is None or not parked.get("realtime") or generation is None
+        or parked.get("generation") is None or generation >= parked["generation"]
+    ):
+        return False
+    parked["older_text"] = True
+    return True
+
+
 def reply_started(brain) -> None:
     """A caller turn's reply began: the dispatch of the words in hand. If
     they are the older words of a report (``older_text``), this reply is

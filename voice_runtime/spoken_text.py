@@ -335,8 +335,8 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
             if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
                 if parts is None or parts[0] not in (_MINUS_WORD, "plus"):
                     out.append(_MINUS_WORD if sign == "-" else "plus")
-            elif sign == "-" and all(_number_word(piece) is not None for piece in _compound(raw)):
-                out.append(_MINUS_WORD)
+            elif all(_number_word(piece) is not None for piece in _compound(raw)):
+                out.append(_MINUS_WORD if sign == "-" else "plus")   # "- seventeen", "+ forty"
             sign = ""
         if parts is not None:
             out.extend(parts)
@@ -658,8 +658,11 @@ class SpokenTextReference:
                 words, sign = joined, joined_sign
         if continues and self._open_abbreviation and words and _is_number(words[0]) and self._words:
             # "box no." at the end of the last text, the number at the start of this one.
+            # A new reading of that word, valid from now: audio captured
+            # before keeps the earlier one.
             key, at, part, serial, boundary, _, since, until = self._words[-1]
-            self._words[-1] = (key, at, part, serial, boundary, False, since, until)
+            self._words[-1] = (key, at, part, serial, boundary, True, since, now)
+            self._words.append((key, at, part, serial, boundary, False, now, math.inf))
             before = 0
         if continues and self._open_sign and words and _is_number(words[0]) and not kept:
             # "set the value at -" at the end of the last text: this number's sign.

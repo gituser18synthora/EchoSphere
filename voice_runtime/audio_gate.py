@@ -45,6 +45,7 @@ fidelity without adding any delay to end-of-turn detection.
 import logging
 import math
 import time
+from collections import deque
 
 import numpy as np
 from pipecat.frames.frames import (
@@ -167,6 +168,9 @@ class CallerAudioGate(FrameProcessor):
         # the brain's evidence that a final belongs to recent speech, not to
         # an utterance the provider is delivering seconds late.
         self._last_speech_at: float | None = None
+        # Every open and close edge (monotonic), the latest last: what the
+        # gate heard as of an earlier moment (speech_marked_between).
+        self._speech_marks: deque[float] = deque(maxlen=64)
         # Backchannel window: the bot is murmuring a short "hmm/ji" WHILE the
         # caller holds the floor. For a segment that is already passing, that
         # audio must be treated as decoration, not as the bot taking the
@@ -321,8 +325,14 @@ class CallerAudioGate(FrameProcessor):
         """Monotonic time caller audio last opened or closed the gate."""
         return self._last_speech_at
 
+    def speech_marked_between(self, start: float, end: float) -> bool:
+        """Whether caller audio opened or closed the gate after ``start``
+        and no later than ``end`` (a later edge does not hide an earlier one)."""
+        return any(start < mark <= end for mark in self._speech_marks)
+
     def _close_segment(self) -> None:
         self._last_speech_at = time.monotonic()
+        self._speech_marks.append(self._last_speech_at)
         self._last_segment = self.speech_snapshot()
         self._segment_power = 0.0
         self._segment_ms = 0.0
@@ -493,6 +503,7 @@ class CallerAudioGate(FrameProcessor):
             self._below_ms = 0.0
             self._stats["opens"] += 1
             self._last_speech_at = time.monotonic()
+            self._speech_marks.append(self._last_speech_at)
             self._begin_segment()
             self._accumulate_segment(level, duration_ms)
             for buffered in self._preroll:

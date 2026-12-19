@@ -1664,6 +1664,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             # The identity the brain's duplicate and re-emission checks
             # already understand (voice_runtime.stt_events.final_event_key).
             result.setdefault("turn_index", idx)
+        if is_final:
+            # The local speech it answers (the generation its missing-final
+            # report would carry): older words never pay a newer loss.
+            owner = lead if lead is not None else span
+            frame.speech_generation = owner.id if owner is not None else None
         return None
 
     def _retire_heard(self, idx: Any) -> None:

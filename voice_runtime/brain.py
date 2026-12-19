@@ -1680,6 +1680,9 @@ class ConversationBrain(FrameProcessor):
         # A missing-final report weighed after waiting in that chain, while
         # newer physical speech began meanwhile (turn_recovery.on_missing_final).
         self._report_after_speech = False
+        # The local speech generation of the final being taken in (realtime
+        # adapter), while it is appended (turn_recovery.older_words_keep_report).
+        self._appending_generation = None
         # Physical speech episodes [start, stop] (stop None while going on),
         # for evidence as of an earlier moment (``_final_is_late``).
         self._vad_history: list[list] = []
@@ -1933,7 +1936,7 @@ class ConversationBrain(FrameProcessor):
         self._vad_started_at = time.monotonic()
         self._last_vad_started_at = self._vad_started_at
         self._vad_history.append([self._vad_started_at, None])
-        del self._vad_history[:-16]
+        del self._vad_history[:-64]
         self._smart_turn_closed = False
         await self._on_physical_speech_resumed()
         await self.push_frame(frame, direction)
@@ -2196,7 +2199,7 @@ class ConversationBrain(FrameProcessor):
         was_active, self._turn_active = self._turn_active, False
         self._last_turn_closed_at = time.monotonic()
         self._turn_closes.append(self._last_turn_closed_at)
-        del self._turn_closes[:-16]
+        del self._turn_closes[:-64]
         await self._stop_backchannel_monitor()
         await self.push_frame(frame, direction)
         if not self._pending_segments:
@@ -2564,12 +2567,10 @@ class ConversationBrain(FrameProcessor):
             provenance["connection"]
             and provenance["connection"] == previous["connection"]
         )
-        if (
-            same_connection
-            and provenance["turn_index"] is not None
-            and provenance["turn_index"] == previous["turn_index"]
-        ):
-            return True
+        if same_connection and provenance["turn_index"] is not None and previous["turn_index"] is not None:
+            # The provider names both utterances: the same one is a re-emission,
+            # different ones are different speech, however close in time.
+            return provenance["turn_index"] == previous["turn_index"]
         if self._identifier_capture is not None and self._identifier_capture.is_dictation(
             " ".join(self._pending_segments)
         ):
@@ -3607,6 +3608,7 @@ class ConversationBrain(FrameProcessor):
                 language_follow.held(self._held_multiword[-1], label, text, first_text)
                 return
             await self._supersede_held_multiword()
+        self._appending_generation = getattr(frame, "speech_generation", None)
         arrived = getattr(frame, "arrived_at", None)
         if not self._turn_active or (
             # The turn open now began with speech after this final arrived:
@@ -4282,8 +4284,12 @@ class ConversationBrain(FrameProcessor):
         if not self._vad_history and self._last_vad_stopped_at is not None and closed_at < self._last_vad_stopped_at <= now:
             return None
         gate = self._audio_gate
+        marked = getattr(gate, "speech_marked_between", None)
         last_speech_at = getattr(gate, "last_speech_at", None)
-        if callable(last_speech_at):
+        if callable(marked):
+            if marked(closed_at, now):
+                return None
+        elif callable(last_speech_at):
             seen_at = last_speech_at()
             if seen_at is not None and closed_at < seen_at <= now:
                 return None
@@ -5237,7 +5243,8 @@ class ConversationBrain(FrameProcessor):
             self._cancel_workflow_close("caller_transcript")
         self._silence_prompts = 0
         self._stt_repeat_prompts = 0
-        self._pending_missing_stt_generation = self._missing_stt_parked = None
+        if not turn_recovery.older_words_keep_report(self):
+            self._pending_missing_stt_generation = self._missing_stt_parked = None
         self._disarm_silence_timer()
 
     async def _recover_missing_stt_final(

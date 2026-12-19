@@ -3721,3 +3721,39 @@ class TestRound10Adapter:
             assert final.arrived_at == clock.t and final.interruptible is False
         finally:
             await call.close()
+
+
+class TestRound11:
+    def test_an_abbreviation_decision_is_a_new_version(self):
+        import time as real
+
+        ref = SpokenTextReference()
+        ref.add("Do not stop now no.", reply="r1")
+        before = real.monotonic()
+        real.sleep(0.002)
+        ref.add("2 is next.", reply="r1")
+        earlier = [entry for entry in ref.as_of(moment=before) if entry[0] == "no"]
+        later = [entry for entry in ref.as_of() if entry[0] == "no"]
+        assert earlier and later and earlier[-1][5] != later[-1][5]   # the old reading kept for old audio
+        assert earlier[-1][3] == later[-1][3]                        # same word, same identity
+
+    @pytest.mark.parametrize("pieces,final,echo", [
+        (["set it at + forty", "now."], "set it at plus forty now", True),
+        (["set it at +", "forty now."], "set it at plus forty now", True),
+        (["set it at + forty", "now."], "set it at minus forty now", False),
+    ])
+    def test_a_plus_before_a_spelled_number_is_one_rule(self, pieces, final, echo):
+        ref = SpokenTextReference()
+        for piece in pieces:
+            ref.add(piece, reply="r1")
+        assert ref.is_echo(final, whole=True) is echo
+
+    async def test_a_passed_final_names_its_local_speech(self, clock, monkeypatch):
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)
+            await call.say("नमस्ते जी", 0)
+            [final] = [f for f in call.pushed if isinstance(f, TranscriptionFrame)]
+            assert final.speech_generation == call.stt._spans[-1].id
+        finally:
+            await call.close()

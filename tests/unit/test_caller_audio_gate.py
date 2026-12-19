@@ -313,3 +313,23 @@ class TestConfiguration:
         assert resolved["min_speech_ms"] == (
             NOISE_GATE_DEFAULTS["telephony"]["min_speech_ms"]
         )
+
+
+class TestSpeechMarks:
+    async def test_every_open_and_close_is_kept_for_an_earlier_moment(self, monkeypatch):
+        import voice_runtime.audio_gate as gate_module
+
+        now = [100.0]
+        monkeypatch.setattr(gate_module.time, "monotonic", lambda: now[0])
+        gate = make_gate()
+        await feed(gate, hiss(-50.0), frames=40)
+        now[0] = 101.0
+        await feed(gate, tone(-20.0), frames=25)              # opens
+        assert gate.last_speech_at() == 101.0
+        now[0] = 103.0
+        await feed(gate, hiss(-50.0), frames=60)              # closes later
+        assert gate.last_speech_at() == 103.0
+        assert gate.speech_marked_between(100.5, 102.0)       # the open is still on record
+        assert gate.speech_marked_between(102.5, 103.0)       # and the close
+        assert not gate.speech_marked_between(103.5, 104.0)
+        assert not gate.speech_marked_between(99.0, 100.5)

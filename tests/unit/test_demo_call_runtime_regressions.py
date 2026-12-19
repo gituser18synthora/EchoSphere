@@ -1166,3 +1166,73 @@ async def test_turn_closes_are_remembered_and_gate_speech_after_arrival_does_not
     assert brain._final_is_late(11.6) is None
     brain._audio_gate = saved
     await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_older_words_taken_in_after_a_report_leave_it_owed():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=3, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    parked = brain._missing_stt_parked
+    brain._appending_generation = 2                       # the speech before the lost one
+    assert turn_recovery.older_words_keep_report(brain) and parked["older_text"]
+    brain._note_meaningful_input()
+    assert brain._missing_stt_parked is parked
+    brain._appending_generation = 3                       # the lost speech's own words
+    brain._note_meaningful_input()
+    assert brain._missing_stt_parked is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_distinct_provider_utterances_are_never_one_cumulative_final():
+    brain = make_brain()
+    brain._last_buffered_final = {"connection": "c1", "turn_index": 0, "serial": 1, "gate_serial": 1,
+                                  "vad_episode": 1, "at": 10.0}
+    same_time = {"connection": "c1", "turn_index": 1, "serial": 1, "gate_serial": 1, "vad_episode": 1, "at": 10.1}
+    assert not brain._proven_cumulative(same_time)
+    same_index = dict(same_time, turn_index=0)
+    assert brain._proven_cumulative(same_index)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_lateness_uses_the_gate_edges_up_to_the_arrival():
+    brain = make_brain()
+
+    class Gate:
+        marks = [11.0, 12.0]                              # opened before it arrived, closed after
+
+        def last_speech_at(self):
+            return self.marks[-1]
+
+        def speech_marked_between(self, start, end):
+            return any(start < mark <= end for mark in self.marks)
+
+    saved = brain._audio_gate
+    brain._audio_gate = Gate()
+    brain._last_turn_closed_at, brain._turn_closes, brain._vad_history = 10.0, [10.0], []
+    assert brain._final_is_late(11.6) is None             # the earlier open still counts
+    Gate.marks = [12.0]
+    assert brain._final_is_late(11.6) == pytest.approx(1.6)
+    brain._audio_gate = saved
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_an_older_final_taken_in_keeps_the_newer_report():
+    brain = make_brain()
+    stub_turn_handler(brain)
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=3, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    parked = brain._missing_stt_parked
+    frame = transcript("open the other hatch")
+    frame.speech_generation = 2                           # the speech before the lost one
+    await brain._on_transcription(frame)
+    assert brain._pending_segments == ["open the other hatch"]
+    assert brain._missing_stt_parked is parked and parked["older_text"]
+    await brain.cleanup()
