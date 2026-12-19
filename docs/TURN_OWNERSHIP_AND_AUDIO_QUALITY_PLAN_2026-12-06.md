@@ -10899,3 +10899,156 @@ env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 11
+
+**Verdict — changes requested. At 350 ms, manual A1 is open and native A1 is open.** This verdict excludes R6B7, R7S2, R8S2 and R9S2. An older queued answer can still erase recovery for newer lost speech. Two separately recognized numeric fragments can lose or gain a digit. In native mode a gate closing during a successful second pass can now erase an on-time answer. No network fault or unusual packetization is needed for those cases.
+
+**I recommend a small, supervised manual diagnostic on an isolated browser test bot with no external actions.** I would hold native until R11B1 is fixed, hold the affected packetizing phone routes until R11B6 is resolved, and keep both modes away from customer traffic and consequential actions. If isolation is unavailable, wait. The trial conditions and stop criteria are below. This review neither changes the flag nor authorizes a rollout.
+
+Reviewed `fe74b994` against `df54a7cb`. All evidence is LOCAL, with synthetic inputs, scripted STT and TTS sockets and a virtual clock. I ran the adapter with the assembled input worker, including the actual Pipecat queues. Output tests use a second worker with the router, media sender and serializers, sharing the same text reference. A serializer observer measures emitted PCM, a scripted client measures local handoff. Neither measures far-end playout. No server, real recording or provider was used.
+
+N = `tests/unit/test_turn_enforce_equivalence_native_vad.py`. Under `voice_runtime/`, B = `brain.py`, R = `sarvam_realtime_stt.py`, H = `turn_recovery.py`, T = `spoken_text.py`, Q = `tts_router.py`, FT = `filler_transport.py`, TP = `telephony.py`. PC = installed Pipecat 1.13, PO = PC `transports/base_output.py`, WS = PC `transports/websocket/fastapi.py`. Times below are virtual milliseconds. L± are local speech edges, P/F are provider partials/finals by index, M/V are reports/revisions by local speech generation. One dispatch means one `orchestration_turn`.
+
+#### Retest of round 10
+
+All 208 round-10 rows pass, including the 66 previously red. The original assertions are intact. There are six release findings (B1–B6) and six should-fix findings (S1–S6) below. “Partly” records an adjacent failure of the same guarantee, with its reproduction below.
+
+| Item | Status | Evidence at this commit |
+|---|---|---|
+| R10B1 | Repaired | N:7056. F1 admitted at 1370 survives both sides of the 1.5 s processing delay and a 3900 ms read, with F0 accepted or rejected. R:1821–1827 dates it before either queue. B:3424–3438 keeps that date. |
+| R10B2 | Repaired | N:7077,7872. A third start preserves the middle final. Three concurrent finals survive two resets at either processor, in order, once each. Cancellation and end leave no dispatch or stranded re-read. B:3372–3377,3440–3453 still allow in-progress work to detach. |
+| R10B3 | Partly | N:7098. New speech no longer revives F0 at 1501 ms, and 1499 survives. The gate's earlier timestamp is still replaceable (R11B1), and both 16-entry histories can roll over (R11S1). |
+| R10B4 | Partly | N:7169,7212. H:293–302 binds the actual older producer in waiting, dormant and suspended states. Failure, cancellation and a new episode pass. An even earlier final queued outside the chain can erase the report before binding (R11B2). |
+| R10B5 | Repaired | N:7293. A 20 ms remainder contributes only after an actual 40 ms write or a timely partial flush. Held, cleared and late-flushed ordinary PCM pass. See S3 for artificially protected PCM. |
+| R10B6 | Partly | N:7337. The normal 40/80/240 ms Stream, Vaani and Fork matrix passes, including clears. The normal end of a reply can still lose the last packet (R11B6). A missed clear or failed flush separates the mark from the packet (R11S3). |
+| R10B7 | Repaired | N:7658,8177. Both 56 and 57 later words pass. The documented bounded pool still has a synthetic limit, measured below. |
+| R10B8 | Partly | N:7610,7624. An unchanged number keeps its proof, and earlier captures retain the earlier unit. T:659–663 changes an abbreviation's earlier negation bit in place (R11B5). |
+| R10B9 | Repaired | N:7639. The sign after an index now applies exactly once. Both signed changes survive. A separate tokenization mismatch for a plus before a spelled-out number is R11S6. |
+| R10S1 | Repaired | N:7125. After the queued restore, another voiced onset suppresses the obsolete repeat. Another silent onset legitimately restores it. H:156–169,359–369. |
+| R10S2 | Partly | N:7384. The scripted delayed, blocked and directly raised sends pass in isolation. The actual client wrapper, a later reply, optional client buffering and pacing expose R11S2–S4. |
+| R10S3 | Partly | N:7427,7482. Duck overflow, protected whole chunks, filler, room audio and held release pass. A discarded protected remainder and a surviving protected suffix still separate sound and credit (R11S5). |
+| R10S4 | Repaired | N:7652. The signed three-piece energy measure, changed value, two pieces, unsigned amount and percentage controls pass. T:637–657,679–683 retains both raw tail words. |
+
+#### Blocking findings
+
+**R11B1 · Native loses an admitted quiet answer when the gate closes during a re-read. A1, 2 red, both regressions.** N:7777–7809 with helpers at N:7738–7774. The first local speech runs 150–620, F0 arrives at 680, logical stop at 1120. The next voice is heard by the energy gate and the provider only. A scripted quiet Silero result isolates that path. Provider start at 2400, eight positive input frames at 2550–2900 through the real gate, gate open at 2650, provider end at 3040. F1 at 3100 covers 400 ms of this speech. Its unsupported label triggers a successful re-read of the retained 12,800 bytes. The gate receives zeros starting at 3110 and closes at 3410.
+
+| Second pass | At decision | Dispatch result |
+|---|---:|---|
+| 309 ms | 3409 | Both answers |
+| 311 ms | 3411 | Only the first, `stt_final_late` on F1 |
+| 730 ms | 3830 | Same drop, delay 1980 ms |
+| 730 ms, no later gate close | 3830 | Both answers |
+
+The same loss held at 2500 ms. There is no missing report because F1 was delivered. `audio_gate.py:320–325,488–495` overwrites a single time on either edge. B:3610–3629,4257–4290 correctly ignores a future time but thereby loses the earlier open. Normal end-of-speech silence alone is enough. The 730 and 2500 ms cases rule out a narrow 2 ms race. Preserve the latest gate fact **as of admission**, with the physical episode and preceding close, or keep indexed history until admitted frames settle. Do not admit a later opening as evidence for an older final.
+
+**R11B2 · An older queued final silently pays for newer lost words. A1, 4 red, also present on the parent.** N:7715–7735, manual and native. L1 150–620, F0 at 680 in a second pass. L2 850–1320, P1 at 1330, F1 at 1370. L3 1480–1950, P2 at 1960, no F2. M3 fires once at 3250. Only the first two instructions reach history, as expected. What changes is whether the missing third is acknowledged at all.
+
+- With a 2569 ms read, both older finals append at 3249, M3 parks, and dispatch plus one `stt_repeat_requested` occur at 3369.
+- At 2571 ms, the turn processor receives F1 at 1370 but B receives it only at 3251. Instrumenting the real calls gives the order F0 append, M3 park with `older_text`, F1 append clearing M3. Dispatch at 3371, **zero** repeats. At 3100 and 3880 ms the same recovery is lost. An actual F2 at 3370 correctly supersedes M3.
+
+`stt_recovery.py:9,27` declares system frames. H:143–183 sequences them against the chain as it exists in B. F1 is still outside that chain during the first await (B:3424–3453). B:2605,5224–5241 clears every report on append. Bind the report and the admitted final to the adapter's owning local speech generation before the queues split. Earlier speech can supply an older answer, never retire a later loss. Preserve the wait through the dispatch of the older buffer. A longer settle delay cannot establish that ordering.
+
+**R11B3 · A slow re-read can collapse a genuinely repeated digit. A1, 4 red, also present on the parent.** N:7814–7840. Outside a dedicated identifier capture, give two nonoverlapping, separately indexed provider results for two real gate segments. The first is one digit, the second repeats it and adds another. The expected sequence is 7, 7, 5. Both provider spans cover 400 ms each. L1 150–1000, F0 at 1050. L2 starts at 1300 or 1800, F1 follows 910 ms later. With a 1350 ms re-read, F0 completes at 2400. Both modes give **7, 5**, with `stt_cumulative_final_merged` and no late drop. The 1800 case includes detachment. With L2 at 2570 both delays preserve all three digits.
+
+B:2471–2505,3570 samples speech and gate serials at **settlement**. With L2 at 1300, both provenance tuples (speech serial, gate serial, VAD episode) become (1,2,2). With L2 at 1800 both become (2,2,2). B:2544–2585,2621–2637 accepts that equality as proof. It reads `turn_index` and ignores Sarvam's index and audio range. An active identifier dictation has a separate exemption at B:2573. Carry the admitting speech and gate serials and, where available, the adapter's epoch, index and covered interval. Distinct speech with disjoint audio must preclude cumulative replacement. Keep actual overlapping cumulative controls.
+
+**R11B4 · A rewind and a clarification can both restore the same fragment. A1, 2 red, shared and pre-existing.** Same N:7814, L2 at 1800, first read only 170 ms. The first digit settles at 1220, dispatches at 1500 and is put back at 1800 by `_rollback_open_turn` (`turn_merged_late_final`). The buffer already contains all three digits when `_merge_clarified_fragment` prepends the first digit again at 3150 (`clarify_fragment_merged`). History now has **7, 7, 7, 5**. At 1300 the fast read gives the correct three. The two faults have opposite directions and separate causes.
+
+B:2176–2177,4783–4799,4886–4893 and 4902–4928,5074–5080,7966. Retire a clarification rollback when its exact turn record is already reclaimed by the open-turn rewind. Match by record identity so genuinely repeated digits remain possible.
+
+**R11B5 · Resolving an abbreviation changes earlier echo evidence. A1, 4 red, also present on the parent.** N:8151–8159 with the two-piece schedule at N:7536–7598. One reply, initial piece ending in a short postposed prohibition and a full stop. Its positive PCM arrives at 970. L+1530, sound 1580–1930. The final always covers just those 400 ms. F at 1970 passes the positive instruction and cuts once. Play the next piece starting with a written or spoken two at 2050 and deliver exactly the same F at 2420. It is dropped as `echo_text` with no dispatch. Ordinary following text, a longer negative and an exclamation mark preserve the first reading.
+
+T:420–451,659–663 mutates the last entry's negation bit without changing its validity interval. R:1035–1050 and T:688–700 therefore see the revised fact even for the older capture. Version this metadata just like a completed unit, preserving serial and first sound time. The A1 defect is that a *future* packet changes the past. Whether an omitted negation in isolation is an ASR omission or a genuine reversal remains A2.
+
+**R11B6 · A normal phone reply can lose its final 160 ms. A1, 2 red, shared output issue, unchanged on the parent.** N:8002–8044 with helper at N:7984–7998, real 8 kHz output and serializer, no ambience. Send 1840 ms of tagged PCM starting at 560, in pieces of at most 160 ms, provider terminal at 1500. No interruption. A different reply begins at 2850 with positive audio at 3360. Both FreeSWITCH Stream and Vaani emit 1680 ms of the first tag, hold 160 ms and count one `stale_audio_dropped` when the second reply arrives. That tag never reaches output even after shutdown. An explicit `audio_flush` at 2820, or ending the call instead of sending another reply, delivers all 1840 ms. Fork and a separate browser control deliver all 1840 ms without that flush. Additional Stream and Vaani probes sent 280/400, 280/440, 1450/1450 and 3480/3600 ms. This concerns the serializer's last packet even when credit for the first is correct.
+
+PO:704–717,841–870,918–923 drains local runs and emits speaking edges. These do not deliver an ordinary reply-end flush to the serializer here. FT:520–537,584–605 covers ambience and call end. `latency_filler.py:1240–1246` covers filler. TP:79,184–204,380–438,800–832,923–949 drops stale audio after the idle gap. Flush the remaining packet **in media order** at an actual uncancelled reply end, including the output-side credit for it. Do not flush cancelled audio or make a new reply play a stale remnant. This was reproducible on the parent and is separate from the Sarvam switch.
+
+#### Should-fix findings
+
+**R11S1 · Eviction makes a stale result timely. C, 4 red.** N:7845–7867. L−620, logical stop 1220, F0 at 2760, second pass 3210 ms. Starting at 2810 inject 15 or 16 more edges, 65 ms apart, while the result waits. With 15, stale is rejected. At 16, leaving the latest physical episode active admits F0, as does injecting 16 logical stops. Closing all physical episodes without evicting the logical close still rejects F0. F0 at 2710 always survives. B:1935–1946,2197–2199,4265–4283 discards the relevant record and interprets an empty historical slice as no close or currently speaking. This is deliberate queue pressure. I have no measured Silero cadence supporting it. Retain the admission snapshot described in B1 until settlement, including the predecessor close.
+
+**R11S2 · A failed browser send can credit an unwritten sentence. B, 4 red.** N:7915–7960. Second text gets 40 ms at 1270. Use the installed `FastAPIWebsocketClient` around a scripted WebSocket that raises on that tagged PCM. One attempt, zero successful sends. WS:169–184 logs and returns. WS:559–596 treats that return as success. FT:192–196 credits at 1280. The matching caller is vetoed. With an exception raised *directly* by the mock client the immediate control correctly passes. But leave this failed mark armed, finish that reply, then give a different reply sound at 1880. The failed text also gains credit at 1880 and again the caller is vetoed. Both failures occur on the parent too.
+
+The send boundary needs an observable success or failure. Retire the failed chunk's offsets on failure. The same text can still be credited by a subsequent successful positive chunk of *that* text. Do not infer handoff from a wrapper that absorbs the failure.
+
+**R11S3 · Failed flush and skipped clear have the opposite credit errors. B and C, 4 red.** N:8049–8091, both packetizers. At 1300 submit 40 ms of the second sentence. At 1400 the serializer holds 80 ms including earlier PCM. At 1410 request an explicit flush. Ordinary success credits once and a real clear leaves nothing, correctly. Two failures remain.
+
+- B, two rows. Let the serializer build the packet then raise on its send. No socket write succeeds. FT:629–638 runs `_echo_due` in `finally` after the serializer removed its bytes. Credit becomes true anyway. TP:123–141 observes packet construction before the socket send.
+- C, two rows. Make the scripted client disconnected for just the clear, then connected for the flush. WS:566 returns before serialization. FT:636 retires the mark solely by frame type, while the uncleared bytes are actually sent at 1410. Skipping serialization explicitly produced the same result. I have no evidence of the same physical browser socket reviving this way.
+
+Tie the clear to actual local retirement of those bytes even when disconnected. Resolve emitted offsets after send completion, expiring failed writes separately. Keep the real clear, stale replacement, explicit flush and end controls.
+
+**R11S4 · Web pacing and optional fixed packet buffering sit on different sides of credit. C, 4 red.** N:7964–7981,7915–7960. A 120 ms burst has its first 40 ms sent at 1240. An interruption at 1239 correctly leaves nothing and at 1281 the text remains. At 1241 one write completed, but WS:551–557,598–605 is sleeping for pacing when cancelled. FT:192–196 has not credited anything. This pair regresses against the parent. Only local timing is established. The 40 ms sample cannot establish that a caller heard a sentence.
+
+With `fixed_audio_packet_size=2560`, 18 chunks pair evenly. The 19th, 1280 bytes, is taken into WS:579–589's own buffer without a client attempt. The matching caller is suppressed. WS:508–513 clears this buffer on interruption. `app.py:511–518` does not enable this option. Include any such pending packets in the handoff boundary, and publish at successful send before the pacing sleep.
+
+**R11S5 · Protected PCM and its mark can still separate. C, 5 red.** N:8097–8140, same deliberate protection as in N:7427. Sound at 1350, cut at 1420, unrelated replacement socket and new positive reply at 1960.
+
+- At 20 ms on the browser, Stream and Vaani, no original tag ever leaves, but the new reply credits it. FT:126–154 clears the partial audio and keeps the armed protected mark.
+- At 340 ms on Stream and Vaani, positive protected chunks actually leave after clear (first observed at 1430). Their text remains absent. The only mark on the original provider frame was already consumed and retired with the packetizer's cleared prefix. These two regress against the parent. An equally long protected browser burst and all ordinary controls pass.
+
+Q:1187–1227 attaches a token per provider frame. FT:157–167 and PO:652–666 split the audio into many chunks. Carry the token through the surviving runs including partial consumption, and expire only the offset actually discarded. The short protected test is intentionally artificial. I found no evidence that the default router marks these PCM frames protected.
+
+**R11S6 · A plus before a spelled-out quantity depends on the flush point. C, 2 red.** N:8168–8174. Keep the positive sign explicit in the returned words. A flush immediately after the sign matches. Move the same flush after the spelled number instead and the return becomes caller input in both modes. Spelling the sign as a word works. All changes to the negative value pass through. T:295–346 emits a lone minus before a spoken number but drops a lone plus in the same piece. T:664–666 keeps either sign across pieces. Use one sign rule in both branches and keep the phone-prefix and trailing-plus controls. This requires mixed symbolic and spelled notation plus a specific synthesized reading. I did not verify that reading on a provider.
+
+#### Other checks and limits
+
+- **Queue ownership.** `pipeline.py:1375–1386,1493–1494` places the user-turn processor between realtime STT and the brain. N:7872 pauses each processor independently with one current and two queued finals at 1510 and interrupts at 1540 and 1560. At 1615 all three reach the handler in order with their original 1510 stamp. A separate entry trace confirms this with the bot speaking and quiet. PC `processors/frame_processor.py:1154–1172,1275–1277,1349–1366` and `utils/frame_queue.py:74–81` preserve them until B resets the flag. All 12 interruption, end and cancel rows pass. End and cancel do not dispatch or leak settlement tasks. No change to the runtime or to the flag was needed to run them.
+- **Historical window.** T:607–609,639–700 and R:1035–1050. Four original words survive 236 later publications. At 237 the first word is evicted and the same positioned return is dispatched. Replacing separate future words with repeated splits of a two-word unit gives 47 joins (239 total entries) protected and 48 (244 total including superseded versions) beyond retention. N:8177 pins 1, 11 and 47. The overflow probes used direct synthetic publications in the capture-to-stop interval, without a corresponding rate of audio. I accept this bounded-memory limit as class C. The original 57-word example is fixed.
+- **Repeated joins.** I also compared split and unsplit projections and prior snapshots for signed values, grouped digits, percentages, energy units, repeated joins and abbreviations. The confirmed defects are B5 and S6. There is no evidence that normal two-piece number completion still invalidates the earlier number proof. A punctuation decision must version the meaning even when the normalized spelling stays unchanged.
+- **Earlier controls.** The same 27 scripted schedules per mode gave the same 54 summaries as round 10 for drops, cuts, dispatch, stop and repeat. The inherited shared A1 concerns remain. Sustained VAD can cut at 1210 despite an echo veto at 505, a cut at 440 can precede `noise_duration`, and a result from an earlier reply at 800 can cut its successor. A fresh stop at 865 can dispatch without a second cut where 915 cuts. With L−400, M at 1700 can prompt ahead of F at 1730. F at 2400 can cut, at 2401 dispatch without a cut, at 2900 reach the late check and at 2901 expire. See `barge_in.py:388–440,516–648`, `transcript_gate.py:672`, B:3372–3426,3610–3629 and R:148–174. These inherited effects are outside the 41 new failures.
+
+#### Release gate
+
+**Manual A1 is nonempty. Native A1 is nonempty.** Even after setting aside *all* shared output problems, the two STT modes still have 7 and 9 failing A1 rows respectively in these new tests. The schedules target boundaries and cannot estimate incidence. R11B1 is the new ordinary-call regression. R11B2–B5 already reproduce on the parent. R11B6 adds two mode-independent phone failures, tested once per affected serializer.
+
+| Class | New red | Where |
+|---|---:|---|
+| A1 · plausible and structurally preventable | 18 | B1 2, B2 4, B3 4, B4 2, B5 4, B6 2. B3 and B4 share a test but fail on different rows. |
+| A2 · only the text is ambiguous | 0 | The policy choice on omitted words remains open. B5 compares identical covered audio before and after later output. The defect is retrospective mutation irrespective of which policy is chosen. |
+| B · requires a send or provider fault | 6 | S2 4, S3 failed flush 2. No live failure frequency is known. |
+| C · forced schedule, exceptional shape or inactive option | 17 | S1 4, S3 temporary disconnect 2, S4 pacing 2 and fixed packets 2, S5 5, S6 2. The history stress beyond capacity is a separate observation. |
+
+**All 21 earlier red IDs remain separate.** R7N2 has eight A2 omitted-word variants. Shared TTS R6B7 has three conditional A1 at pause zero. R7S2 has one A1 and one B at the idle context/watchdog boundary. R8S2 has four B on cancelled retries. R9S2 has two conditional A1 for byte share within a single flush at zero pause and two B for a combined terminal that was absent in the owner's probe. The reported one-terminal-per-flush result supports keeping zero pause out of the trial. True repetition over a reply, background speech with valid words and a dropped negation can still be indistinguishable from a real correction by text alone. The owner should choose those A2 trade-offs with paired calls.
+
+**Supervised trial decision.** The 57-word eviction and ordinary packet-clear failures are fixed. They no longer justify withholding a controlled manual experiment. The remaining problems extend beyond a few milliseconds. B2 also fails with a 3880 ms read, B3/B4 change numeric content, and B1 loses the full quiet answer even at 730 ms. I would proceed only with an owner observing, explicit approval, an isolated browser test bot, scripted fake data, 350 ms pause, no real tools, transactions, disposition writes or external effects, and immediate flag-off capability. If enabling the flag would also affect unrelated calls, keep it off. For native, require both B1 timing arms green and a clean manual baseline first. For Stream/Vaani require a normal next reply to preserve the last packet. A successful supervised trial alone would not clear the A1 findings for deployment.
+
+**First calls and stop criteria**
+
+1. Record a flag-off baseline, then manual on the same route. Match each speech's opaque ID and covered interval to gate edges, local start/stop, provider index, admission, brain receipt, re-read, disposition, cut, actual audible stop and reply. Check first-word loss and one dispatch per intended turn. Retain counts, reasons and offsets only.
+2. Give two independent synthetic numbers sharing the first digit at short and longer gaps. Correct an earlier answer during a slow second pass, then lose the next final and repeat with it delivered late. Check the exact resulting value, one recovery only for still-owed words, and no premature close or repeated action.
+3. Pair return-only audio with real speech over the bot, short answers, long quiet replies, a pause between sentences, a cut around the first outgoing packet, actual cleared and released pauses, a failed synthesis attempt, filler and ambience. Check both local packet progress and far-end sound. Include split signs, units, negative scope, a long reply and the A2 pairs.
+4. After the native prerequisite, include speech heard only by the provider, a quiet gate close during re-read, a lead immediately before local onset, immediate resumption during padding and reconnect. Verify one local owner, no missing first syllable or doubled turns, and measure the effect of the 400 ms onset ring, 1 s remainder rule and manual idle audio separately.
+5. Stop the trial on an altered number, disappearing accepted answer, stale action, missed or repeated recovery, self-cut, missed deliberate stop or lost reply ending. Preserve the event sequence without caller content. A device route, economic cost, acoustic echo rate and real playout timing cannot be established by these offline workers.
+
+#### Test changes and commands
+
+Only N and this report were edited. I left every test failure visible. N:7712–8203 adds **137 rows in 13 tests**. All earlier rows remain byte-identical. No exclusions, expected failures, recordings, runtime, configuration, staging or commits. The detector script replaces only the Silero result for the gate tests. The two workers run with synthetic PCM, controlled batch results and scripted sockets. Failure injection and the protection flag are limited to the named cases.
+
+| Selection | Result |
+|---|---|
+| Manual and native before additions | 1671 passed, 21 known failures, 3 warnings, exit 1 |
+| New rows on `df54a7cb` using the same tests and an in-memory source loader | 79 passed, 58 failed, exit 1 |
+| New rows on `fe74b994` | 96 passed, 41 failed, exit 1 |
+| All five equivalence files | 1979 passed, 62 failed, 3 warnings, exit 1 |
+| Sixteen named related files | 925 passed, 4 warnings, exit 0 |
+| Four golden checks | 4 of 4 exited 0 |
+
+**Across the requested pytest selection, 2904 passed and 62 failed.** A node-ID comparison found all 21 earlier failures and exactly the 41 new failures. No extra failure. Of the new rows, 23 improved, 35 fail on both commits, 6 regressed and 73 pass on both. The regressions are B1 (two), S4 pacing (two) and S5 protected long phone suffix (two). The wins are eight history controls, four interruption-burst controls, two directly raised send errors, two real clears, five ordinary-cut controls and two repeated-version controls. Parent comparison loaded the committed modules with `git show df54a7cb:<path>` in memory, without changing the checkout. No full, integration, timing or re-record run.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence_native_vad.py tests/unit/test_turn_enforce_equivalence_realtime_manual.py
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+K=$(awk 'NR > 7709 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+```
