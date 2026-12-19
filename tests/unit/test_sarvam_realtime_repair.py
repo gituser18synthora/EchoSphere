@@ -3588,3 +3588,74 @@ class TestRound8Adapter:
             assert call.stt._provider_partials == {}
         finally:
             await call.close()
+
+
+class TestNumbersRound9:
+    proof_then = staticmethod(TestNumbersRound7.proof_then)
+
+    @pytest.mark.parametrize("texts,partial,final,echo", [
+        # a plus amount before a unit of one or two words is a signed measure
+        (["reserve +40 kilowatt hours"], "reserve +40 kilowatt hours", "reserve +40kWh", True),
+        (["reserve +40 kilowatt hours"], "reserve +40 kilowatt hours", "reserve +40kW", False),
+        (["raise to +40 per cent"], "raise to +40 per cent", "raise to +40%", True),
+        (["raise to +40%"], "raise to +40%", "raise to +40 per cent", True),
+        (["raise by +2.5 per cent"], "raise by +2.5 per cent", "raise by +2.5%", True),
+        (["Set +40, mm now."], None, "set +40mm now", False),      # a pause: no unit of it
+        # punctuation of any script after a unit
+        (["raise to 40 per cent।"], "raise to 40 per cent", "raise to 40%", True),
+        (["reserve 40 kilowatt hours।"], "reserve 40 kilowatt hours", "reserve 40kWh", True),
+        (["width 40 mm।"], "width 40 mm", "width 40mm", True),
+        (["width 40 mm।"], "width 40 mm", "width 40m", False),
+        # one unit split over two texts of one reply
+        ([("raise to 40 per", "r1"), ("cent", "r1")], "raise to 40 per cent", "raise to 40%", True),
+        ([("reserve 40 kilowatt", "r1"), ("hours", "r1")], "reserve 40 kilowatt hours", "reserve 40kWh", True),
+        ([("reserve 40 kilowatt", "r1"), ("hours", "r1")], "reserve 40 kilowatt hours", "reserve 40kW", False),
+        ([("reserve 40 kilowatt", "r1"), ("hours", "r1")], "reserve 40 kilowatt hours", "reserve 41kWh", False),
+        ([("distance +40", "r1"), ("mm", "r1")], "distance +40 mm", "distance +40mm", True),
+        ([("distance +40", "r1"), ("mm", "r2")], None, "distance +40mm", False),   # never across replies
+        # a second connector never lets "or" into the code
+        (["The pin is seven, one, four and three, or five."], "the pin is seven one four and three or five",
+         "the pin is 71435", False),
+        (["Select one, two, three and four or five."], "select one two three and four or five",
+         "select 12345", False),
+    ])
+    def test_signs_units_and_connectors(self, texts, partial, final, echo):
+        assert self.proof_then(texts, partial, final) is echo
+
+    def test_a_join_keeps_when_the_unchanged_words_were_heard(self):
+        ref = SpokenTextReference()
+        ref.add("distance +40", reply="r1")
+        first = {key: at for key, at, *_ in ref._words}
+        ref.add("mm", reply="r1")
+        now = {key: at for key, at, *_ in ref._words}
+        assert now["distance"] == first["distance"]            # heard with the first piece
+        assert now["milimetre"] >= first["distance"]           # completed with the second
+
+
+class TestRound9Adapter:
+    async def test_a_partial_whose_audio_never_met_the_bot_is_heard(self, clock, monkeypatch):
+        # A short server-only episode in quiet, claimed as the lead of local
+        # speech over which a new reply starts: its partial shares words
+        # with the previous reply, but its audio never met the bot's.
+        call = await Call(monkeypatch, endpointing="vad", spoken=SpokenTextReference()).begin()
+        try:
+            await call.bot(True)
+            clock.t += 0.2
+            call.stt._spoken_text.add("the coral handle")
+            clock.t += 0.58
+            await call.bot(False)
+            clock.t += 0.73                                    # past the reply's tail
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            clock.t += 0.01
+            await call.bot(True)                               # a new reply over the speech
+            lead = call.stt._span
+            assert lead.led_by == 0
+            clock.t += 0.02
+            await call.say("coral handle", 0, final=False, span=(0, 5 * FRAME))
+            assert lead.heard_by                               # quiet audio: the caller's words
+        finally:
+            await call.close()

@@ -172,6 +172,21 @@ def _sentence_index(state) -> int:
     return total - 1
 
 
+class _Once:
+    """A callback that runs at most once (an output may hand on the frame
+    that carries it)."""
+
+    __slots__ = ("_callback",)
+
+    def __init__(self, callback) -> None:
+        self._callback = callback
+
+    def __call__(self) -> None:
+        callback, self._callback = self._callback, None
+        if callback is not None:
+            callback()
+
+
 @dataclass
 class _Sentence:
     """One aggregated sentence queued for pause-aware dispatch.
@@ -207,14 +222,11 @@ class _Generation:
     engine: dict
     provider: StreamingTTSProvider
     texts: list[str] = dc_field(default_factory=list)
-    # How many of ``texts`` are in the echo reference: a text joins it when
-    # its own audio arrives — never while it waits, is being synthesized, or
-    # after it was cancelled; on a retry or a fallback, at the audio of the
-    # attempt that made it — dated when that audio can first be heard
-    # (``play_cursor``: the end of the audio already queued ahead of it).
+    # How many of ``texts`` have their echo-reference entry on their audio:
+    # the first audio of a text with sound in it carries it to the output
+    # (see _reference_spoken), on a retry or a fallback that of the attempt
+    # that made it.
     referenced: int = 0
-    play_cursor: float = 0.0
-    reference_serials: list = dc_field(default_factory=list)   # (serial, audible from)
     # Stream mode: how many texts each provider flush covered, and how many
     # flushes have ended (their final). The provider speaks in order and
     # ends each flush's audio with a final, so audio before the final of the
@@ -993,11 +1005,6 @@ class StreamingTTSRouter(TTSService):
             if state.watchdog is not None:
                 state.watchdog.cancel()
             state.pending.clear()
-            if self._spoken_text is not None:
-                # Words whose audio had not begun to play when the reply was
-                # cut will never be heard: they are no evidence of echo.
-                now = time.monotonic()
-                self._spoken_text.discard(serial for serial, start in state.reference_serials if start > now)
             self._bill_generation(state, interrupted=True)
             try:
                 await state.provider.cancel(state.active or context_id)
@@ -1104,19 +1111,30 @@ class StreamingTTSRouter(TTSService):
             if provider_rate != self.sample_rate:
                 audio = resample_pcm(audio, provider_rate, self.sample_rate)
             state.audio_bytes += len(audio)
+            played = None
             if state.texts:
                 while len(state.sentence_bytes) < len(state.texts):
                     state.sentence_bytes.append(0)
                 _idx = _sentence_index(state)
                 state.sentence_bytes[_idx] += len(audio)
-                self._reference_spoken(context_id, state, _idx, audio, self._play_from(state, audio))
-            else:
-                self._play_from(state, audio)
+                played = self._reference_spoken(context_id, state, _idx, audio)
             state.audio_chunks += 1
-            await self.append_to_audio_context(
-                context_id,
-                TTSAudioRawFrame(audio, self.sample_rate, 1, context_id=context_id),
-            )
+            if played is not None:
+                # Its silent lead goes first: the text is on the line only
+                # where its sound begins.
+                silent, audio = audio[:played[0]], audio[played[0]:]
+                if silent:
+                    await self.append_to_audio_context(
+                        context_id, TTSAudioRawFrame(silent, self.sample_rate, 1, context_id=context_id),
+                    )
+                frame = TTSAudioRawFrame(audio, self.sample_rate, 1, context_id=context_id)
+                frame.echo_played = played[1]
+                await self.append_to_audio_context(context_id, frame)
+            else:
+                await self.append_to_audio_context(
+                    context_id,
+                    TTSAudioRawFrame(audio, self.sample_rate, 1, context_id=context_id),
+                )
         elif event.kind == "final":
             if state is None:
                 return
@@ -1165,25 +1183,25 @@ class StreamingTTSRouter(TTSService):
         # "disconnected" events are informational — reconnects are lazy.
 
     # ── pause-aware sentence serialization (pause_ms > 0) ───────────────
-    def _play_from(self, state: _Generation, audio: bytes) -> float:
-        """When this audio can first be heard: after everything queued ahead
-        of it in this reply (the transport plays in real time)."""
-        start = max(time.monotonic(), state.play_cursor)
-        state.play_cursor = start + len(audio) / (float(self.sample_rate * 2) or 1.0)
-        return start
+    def _reference_spoken(self, context_id: str, state: _Generation, idx: int, audio: bytes):
+        """The echo-reference entry this audio carries, or None:
+        ``(offset, played)`` — where its sound begins, and what to call when
+        the output writes that sound. Only then do the text's words join the
+        reference (realtime STT compares its transcripts with what the bot
+        says): never while the text waits, is synthesized, sits in a queue
+        or a held pause, or after the audio was cleared.
 
-    def _reference_spoken(self, context_id: str, state: _Generation, idx: int, audio: bytes, start: float) -> None:
-        """A text joins the echo reference (realtime STT compares its
-        transcripts with what the bot says) at its own first audio with
-        sound in it, dated when that audio can first be heard.
-
-        Pause mode knows the sentence each audio belongs to; an earlier
-        sentence that never sounded is not filled in. A stream knows only
-        its flushes: audio before the final of the oldest open flush belongs
-        to that flush's texts, not to one sent after it; inside one flush
-        the audio is continuous and the byte share places it (``idx``)."""
-        if self._spoken_text is None or not any(audio):
-            return
+        A text's entry rides on its first audio with sound in it. Pause mode
+        knows the sentence each audio belongs to; an earlier sentence that
+        never sounded is not filled in. A stream knows only its flushes:
+        audio before the final of the oldest open flush belongs to that
+        flush's texts, not to one sent after it; inside one flush the audio
+        is continuous and the byte share places it (``idx``)."""
+        if self._spoken_text is None:
+            return None
+        sound = next((i for i, byte in enumerate(audio) if byte), None)
+        if sound is None:
+            return None
         if self._pause_ms > 0:
             todo = [idx] if state.referenced <= idx < len(state.texts) else []
         else:
@@ -1192,11 +1210,16 @@ class StreamingTTSRouter(TTSService):
             last = (marks[ended] if ended < len(marks) else len(state.texts)) - 1
             idx = max(first, min(idx, last))
             todo = list(range(max(state.referenced, first), min(idx + 1, len(state.texts))))
-        for n in todo:
-            serials = self._spoken_text.add(state.texts[n], reply=context_id, at=start)
-            state.reference_serials.extend((serial, start) for serial in serials)
-        if todo:
-            state.referenced = todo[-1] + 1
+        if not todo:
+            return None
+        state.referenced = todo[-1] + 1
+        texts, reference = [state.texts[n] for n in todo], self._spoken_text
+
+        def played() -> None:
+            for text in texts:
+                reference.add(text, reply=context_id)
+
+        return sound - sound % 2, _Once(played)
 
     async def _dispatch_next_sentence(self, context_id: str, state: _Generation):
         """Send exactly one queued sentence as its own provider generation.
@@ -1316,7 +1339,6 @@ class StreamingTTSRouter(TTSService):
                     state.sentence_bytes.append(0)
                 _idx = _sentence_index(state)
                 state.sentence_bytes[_idx] += len(audio)
-            self._play_from(state, audio)       # the pause plays before the next sentence
             state.audio_chunks += 1
             await self.append_to_audio_context(
                 context_id,

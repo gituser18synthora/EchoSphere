@@ -39,8 +39,10 @@ async def test_brain_awaits_recovery_with_itself(monkeypatch, method, result):
 # Round 7: it also waits while a final is being re-read. Round 8: words
 # already in hand at the report (older speech) are answered first; they and
 # the reply for them wait in front of the recovery instead of replacing it.
+# Round 9: that exemption belongs to the reply their dispatch starts
+# (older_reply) and ends when the words are let go unanswered.
 @pytest.mark.parametrize(("function", "expected"), [
-    (turn_recovery.resume_missing_stt_final, "49770ce8b17dd4d1800e3a5e9f22db778e7de0810f28b62a51b524e7f97760b9"),
+    (turn_recovery.resume_missing_stt_final, "e2a72bcb84262fad67609a43607648e987df707c470de992e9f0892d802b41d4"),
     (turn_recovery.maybe_resume_interrupted_reply, "e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5"),
 ])
 def test_recovery_body_matches_original(function, expected):

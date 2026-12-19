@@ -197,3 +197,44 @@ async def test_interruption_clears_partial_pcm_before_bot_speaking(monkeypatch, 
     if uninterruptible:
         assert frames.pop(0) is end
     assert b"".join(frame.audio for frame in frames) == pcm(12000, 40)
+
+
+async def test_a_text_is_on_the_line_only_when_the_output_reaches_its_audio():
+    """The router's reference entry rides on the first sounding audio of a
+    text; the sender queues it in front of that audio and runs it when the
+    audio ahead of it has been written. A clear takes it along unrun."""
+    from voice_runtime.frames import EchoPlayedFrame
+
+    _, sender = make_sender(20)
+    played = []
+    earlier = response(value=3000, ms=40)
+    text = response(value=12000, ms=40)
+    text.echo_played = lambda: played.append("text")
+    await sender.handle_audio_frame(earlier)
+    await sender.handle_audio_frame(text)
+    frames = queued(sender)
+    marks = [n for n, frame in enumerate(frames) if isinstance(frame, EchoPlayedFrame)]
+    assert marks == [2] and played == []                  # behind the earlier audio, not run yet
+    await sender._handle_frame(frames[2])                 # reached once the two chunks ahead are written
+    assert played == ["text"]
+
+
+async def test_a_cleared_queue_never_plays_the_text():
+    _, sender = make_sender(20)
+    played = []
+    text = response(value=12000, ms=40)
+    text.echo_played = lambda: played.append("text")
+    await sender.handle_audio_frame(text)
+    sender._audio_queue = FrameQueue()                    # what an interruption does to the queue
+    assert played == []
+
+
+async def test_filler_audio_carries_no_text():
+    from voice_runtime.frames import EchoPlayedFrame
+
+    _, sender = make_sender(20)
+    owner = FillerAudioOwner(turn_id=1)
+    frame = owned(owner, ms=40)
+    frame.echo_played = lambda: None
+    await sender.handle_audio_frame(frame)
+    assert not any(isinstance(f, EchoPlayedFrame) for f in queued(sender))

@@ -1677,6 +1677,9 @@ class ConversationBrain(FrameProcessor):
         # next one waits for it, so results are weighed in the order they
         # arrived (see turn_recovery.segment_ready).
         self._settle_chain: asyncio.Future | None = None
+        # A missing-final report weighed after waiting in that chain, while
+        # newer physical speech began meanwhile (turn_recovery.on_missing_final).
+        self._report_after_speech = False
         # Human speech naturalness: how the reply is DELIVERED (occasional
         # fillers/acknowledgements, tool-lookup prefaces, sparse backchannels).
         # Semantic content is never changed and history stays clean — prefaces
@@ -2348,15 +2351,18 @@ class ConversationBrain(FrameProcessor):
             and not self._finalize_pending()
         ):
             if self._drop_filler_only_held_text():
+                await turn_recovery.after_held_words_dropped(self)
                 return
             settled = overlap_speech.settle_held_acknowledgement(self)
             if settled == "dropped":
+                await turn_recovery.after_held_words_dropped(self)
                 return
             if settled is None and (
                 self._held_segment_guard
                 or _attention_only_reply(" ".join(self._pending_segments))
                 or turn_recovery.held_before_reply(self)
             ) and self._drop_stale_held_short_text():
+                await turn_recovery.after_held_words_dropped(self)
                 return
             # Segments held while the bot was audibly speaking (below the
             # barge-in word threshold) get their turn now that the caller
@@ -3404,6 +3410,9 @@ class ConversationBrain(FrameProcessor):
         if plan is None and (previous is None or previous.done()):
             await self._settle_transcription(frame, text, quality, verdict, None)
             return
+        # Whether it arrived in time is decided by its arrival, not by how
+        # long its re-read or the one before it took.
+        frame.arrived_at = time.monotonic()
         # A re-read runs, or a final that arrived earlier is still being
         # settled: this one is taken in after it, in arrival order (an older
         # re-read must not land behind a newer correction).
@@ -3583,7 +3592,7 @@ class ConversationBrain(FrameProcessor):
                 return
             await self._supersede_held_multiword()
         if not self._turn_active:
-            late_by = self._final_is_late(time.monotonic())
+            late_by = self._final_is_late(getattr(frame, "arrived_at", None) or time.monotonic())
             if late_by is not None:
                 # Old speech delivered long after its turn closed, with no
                 # caller audio since: it would answer a newer question.

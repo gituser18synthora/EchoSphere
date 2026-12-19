@@ -881,7 +881,7 @@ async def test_older_words_in_hand_are_answered_before_the_recovery():
 
     brain._generation = asyncio.ensure_future(answer())
     turn_recovery.reply_started(brain)
-    assert parked["wait_for"] is brain._generation
+    assert parked["older_reply"] is brain._generation and parked["wait_for"] is None
     assert await turn_recovery.resume_missing_stt_final(brain) is False   # producing that answer
     assert brain._pending_missing_stt_generation == 1
     release.set()
@@ -892,7 +892,7 @@ async def test_older_words_in_hand_are_answered_before_the_recovery():
 
 
 @pytest.mark.asyncio
-async def test_a_second_reply_after_the_older_answer_replaces_the_recovery():
+async def test_only_the_answer_to_the_older_words_is_excused():
     from voice_runtime import turn_recovery
 
     brain = make_brain()
@@ -900,12 +900,14 @@ async def test_a_second_reply_after_the_older_answer_replaces_the_recovery():
     await frame_in(brain, STTFinalMissingFrame(
         generation=1, during_reply=False, heard="", recover_when_quiet=True,
     ))
-    brain._pending_segments = []
     parked = brain._missing_stt_parked
-    brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, object()   # the older words' answer
-    assert not turn_recovery._replaced_by_reply(brain, parked)
-    brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, object()   # another reply since
+    farewell = object()
+    brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, farewell   # an unrelated reply
     assert turn_recovery._replaced_by_reply(brain, parked)
+    answer = object()
+    parked["older_reply"] = answer
+    brain._reply_saved_by = answer                       # the older words' own answer
+    assert not turn_recovery._replaced_by_reply(brain, parked)
     await brain.cleanup()
 
 
@@ -922,7 +924,7 @@ async def test_the_turn_for_older_words_is_the_reply_the_recovery_waits_for():
     await brain._consume_pending_turn()
     await asyncio.sleep(0)
     assert handled == ["open the other hatch"]
-    assert parked["wait_for"] is brain._generation          # the recovery waits for this answer
+    assert parked["older_reply"] is brain._generation       # the recovery waits for this answer
     assert brain._missing_stt_parked is parked
     await brain.cleanup()
 
@@ -945,4 +947,88 @@ async def test_a_final_being_re_read_also_waits_for_an_earlier_one():
     older.set_result(None)
     await task
     assert brain._pending_segments == ["open the other hatch", "violet door instead"]
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_older_words_let_go_unanswered_excuse_nothing():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    brain._pending_segments = ["hmm"]
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    parked = brain._missing_stt_parked
+    assert parked["older_text"] and brain._stt_repeat_prompts == 0
+    brain._pending_segments.clear()                       # dropped as filler, never dispatched
+    await turn_recovery.after_held_words_dropped(brain)
+    await settle()
+    assert not parked["older_text"]
+    assert brain._stt_repeat_prompts == 1                 # asked now, not after the silence ladder
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_dropped_held_filler_weighs_the_waiting_recovery():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    calls = []
+
+    async def weigh(b):
+        calls.append(list(b._pending_segments))
+
+    brain._pending_segments = ["hmm"]
+    brain._bot_speaking = True
+    original = turn_recovery.after_held_words_dropped
+    turn_recovery.after_held_words_dropped = weigh
+    try:
+        from pipecat.frames.frames import BotStoppedSpeakingFrame
+        await frame_in(brain, BotStoppedSpeakingFrame())
+    finally:
+        turn_recovery.after_held_words_dropped = original
+    assert calls == [[]]                                  # the filler went, the recovery was weighed
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_report_stands_aside_for_speech_that_began_meanwhile():
+    brain = make_brain()
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    brain._vad_episode += 1                               # newer physical speech, already over
+    older.set_result(None)
+    await settle()
+    assert brain._missing_stt_parked["suspended"] and brain._pending_missing_stt_generation is None
+    assert brain._stt_repeat_prompts == 0 and brain._report_after_speech is False
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_final_waiting_behind_a_re_read_is_judged_late_by_its_arrival(monkeypatch):
+    import time as real
+    import types
+
+    import voice_runtime.brain as brain_module
+
+    now = [100.0]
+    clock = types.SimpleNamespace(
+        monotonic=lambda: now[0], time=real.time, perf_counter=real.perf_counter, sleep=real.sleep,
+    )
+    monkeypatch.setattr(brain_module, "time", clock)
+    brain = make_brain()
+    stub_turn_handler(brain)
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older
+    brain._last_turn_closed_at = 99.0                     # it arrives 1 s after the turn closed: in time
+    task = asyncio.ensure_future(brain._on_transcription(transcript("violet door instead")))
+    await settle()
+    now[0] = 104.0                                        # the re-read before it took 4 s
+    older.set_result(None)
+    await task
+    assert brain._pending_segments == ["violet door instead"]
     await brain.cleanup()

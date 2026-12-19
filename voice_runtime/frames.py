@@ -5,6 +5,7 @@ Delivery markers queue in order with speech; completion notices travel upstream.
 
 import asyncio
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 from pipecat.frames.frames import DataFrame, OutputAudioRawFrame, SystemFrame, TTSStoppedFrame
@@ -22,6 +23,16 @@ class TranscriptPlayoutFrame(DataFrame):
     complete: bool = False
     audio_bytes: int = 0
     sample_rate: int = 8000
+
+
+@dataclass
+class EchoPlayedFrame(DataFrame):
+    """The output reached the first sound of a text of the bot's: queued
+    by the output transport in front of that audio (see
+    ``StreamingTTSRouter._reference_spoken``), it runs ``played`` once the
+    audio ahead of it has been written. Cleared with the queue, it never
+    runs: words that never played are no evidence of echo."""
+    played: Any = None
 
 
 @dataclass(eq=False)

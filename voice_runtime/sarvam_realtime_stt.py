@@ -1768,6 +1768,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         Such a partial is not evidence that the caller said something."""
         if not span.bot_overlap or self._spoken_text is None:
             return False
+        if positions is not None and not self._met_the_bot(span, positions):
+            return False                 # its own audio never met the bot's: the same test as for a result
         words = echo_words(text)
         spoken = {entry[0] for entry in self._reference_for(span, positions, now)}
         return bool(words) and all(word in spoken for word in words)

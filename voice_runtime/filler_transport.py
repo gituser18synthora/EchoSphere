@@ -26,7 +26,7 @@ from pipecat.transports.websocket.fastapi import (
 
 from shared.audio.pcm import resample_pcm
 from voice_runtime.frames import (
-    AUDIO_FLUSH_MESSAGE_TYPE, AmbienceAudioRawFrame, FillerAudioRawFrame, FillerClearFrame,
+    AUDIO_FLUSH_MESSAGE_TYPE, AmbienceAudioRawFrame, EchoPlayedFrame, FillerAudioRawFrame, FillerClearFrame,
 )
 
 # Timer slack when deciding that an ambience chunk is due.
@@ -116,6 +116,12 @@ class FillerOutputTransportMixin:
 
         async def handle_audio_frame(self, frame):
             if not isinstance(frame, FillerAudioRawFrame):
+                played = getattr(frame, "echo_played", None)
+                if played is not None and self._params.audio_out_enabled:
+                    # A text of the bot's begins with this audio: it is on
+                    # the line once the audio queued before it is written.
+                    # Cleared or never written, it never was.
+                    await self._audio_queue.put(EchoPlayedFrame(played=played))
                 await super().handle_audio_frame(frame)
                 return
             owner = frame.owner
@@ -134,6 +140,12 @@ class FillerOutputTransportMixin:
                 )
                 chunk.transport_destination = self._destination
                 self._audio_queue.put_nowait(chunk)
+
+        async def _handle_frame(self, frame):
+            if isinstance(frame, EchoPlayedFrame):
+                frame.played()
+                return
+            await super()._handle_frame(frame)
 
         async def clear_filler(self, owner):
             # Drain/requeue without yielding, preserving order and unfinished
