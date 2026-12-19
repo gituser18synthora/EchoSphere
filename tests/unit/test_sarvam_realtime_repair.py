@@ -3757,3 +3757,71 @@ class TestRound11:
             assert final.speech_generation == call.stt._spans[-1].id
         finally:
             await call.close()
+
+
+class TestRound12Adapter:
+    async def test_a_passed_final_carries_its_number_utterance_and_gap(self, clock, monkeypatch):
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)
+            await call.say("नमस्ते जी", 0)
+            [final] = [f for f in call.pushed if isinstance(f, TranscriptionFrame)]
+            assert final.final_seq == 1 and final.utterance_identity == (call.stt._epoch, 0)
+            assert final.leaves_owed is False
+        finally:
+            await call.close()
+
+    async def test_a_report_names_the_last_final_it_had_passed_on(self, monkeypatch):
+        # The real clock (see TestMissingFinal): the wait under test is a timer.
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)
+            await call.say("नमस्ते जी")
+            await speak(call, i=20)
+            await call.say("")                                      # no words for the second speech
+            await asyncio.sleep(0.05)
+            reports = [f for f in call.pushed if isinstance(f, STTFinalMissingFrame)]
+            assert reports and reports[-1].last_final_seq == 1
+        finally:
+            await call.close()
+
+    def test_a_retired_abbreviation_keeps_its_own_flag(self):
+        import time as real
+
+        ref = SpokenTextReference()
+        ref.add("see ref.", reply="r1")
+        before = real.monotonic()
+        real.sleep(0.002)
+        ref.add("2 now.", reply="r1")
+        old = [entry for entry in ref.as_of(moment=before) if entry[0] == "ref"]
+        assert old and old[-1][5] is False
+
+
+class TestRound12Evidence:
+    async def test_a_late_partial_final_of_reported_speech_leaves_its_gap_owed(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call, frames=80)                            # 1.6 s of speech
+            await asyncio.sleep(0.05)
+            assert call.missing == [1]                              # no final came: reported
+            await call.say("नमस्ते", 0, span=(0, 10 * FRAME))       # its late final covers 200 ms
+            [final] = [f for f in call.pushed if isinstance(f, TranscriptionFrame)]
+            assert final.leaves_owed is True
+        finally:
+            await call.close()
+
+    async def test_a_provider_only_final_says_when_its_sound_was_captured(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            captured = clock.t
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.3
+            await call.say("open it", 0, span=(0, 5 * FRAME))
+            [final] = [f for f in call.pushed if isinstance(f, TranscriptionFrame)]
+            assert final.speech_generation is None and final.sound_at == captured
+        finally:
+            await call.close()

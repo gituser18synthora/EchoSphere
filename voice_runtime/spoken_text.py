@@ -660,8 +660,8 @@ class SpokenTextReference:
             # "box no." at the end of the last text, the number at the start of this one.
             # A new reading of that word, valid from now: audio captured
             # before keeps the earlier one.
-            key, at, part, serial, boundary, _, since, until = self._words[-1]
-            self._words[-1] = (key, at, part, serial, boundary, True, since, now)
+            key, at, part, serial, boundary, negation, since, until = self._words[-1]
+            self._words[-1] = (key, at, part, serial, boundary, negation, since, now)
             self._words.append((key, at, part, serial, boundary, False, now, math.inf))
             before = 0
         if continues and self._open_sign and words and _is_number(words[0]) and not kept:

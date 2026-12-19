@@ -21,6 +21,11 @@ class STTFinalMissingFrame(SystemFrame):
     #: dropped because audio is still playing. Set by the realtime adapter;
     #: the legacy adapter leaves it False and keeps its behaviour.
     recover_when_quiet: bool = False
+    #: The sequence number of the last final the source had passed on when
+    #: it reported (realtime adapter; None otherwise): a final up to it was
+    #: already accounted for, so its words are earlier words, never the
+    #: answer to this loss.
+    last_final_seq: int | None = None
 
 
 @dataclass

@@ -1178,12 +1178,59 @@ async def test_older_words_taken_in_after_a_report_leave_it_owed():
     ))
     parked = brain._missing_stt_parked
     brain._appending_generation = 2                       # the speech before the lost one
-    assert turn_recovery.older_words_keep_report(brain) and parked["older_text"]
     brain._note_meaningful_input()
-    assert brain._missing_stt_parked is parked
+    assert brain._missing_stt_parked is parked and parked["older_text"]
+    assert brain._appending_generation is None            # read once
     brain._appending_generation = 3                       # the lost speech's own words
     brain._note_meaningful_input()
     assert brain._missing_stt_parked is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_final_the_report_already_counted_or_a_partial_one_leaves_it_owed():
+    import types
+
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=3, during_reply=False, heard="", recover_when_quiet=True, last_final_seq=5,
+    ))
+    parked = brain._missing_stt_parked
+    assert parked["last_final_seq"] == 5
+    turn_recovery.note_appending(brain, types.SimpleNamespace(final_seq=5))     # passed on before the report
+    brain._note_meaningful_input()
+    assert brain._missing_stt_parked is parked
+    turn_recovery.note_appending(brain, types.SimpleNamespace(final_seq=6, speech_generation=3, leaves_owed=True))
+    brain._note_meaningful_input()
+    assert brain._missing_stt_parked is parked                 # part of it; a gap still unheard
+    turn_recovery.note_appending(brain, types.SimpleNamespace(final_seq=7, speech_generation=3, leaves_owed=False))
+    brain._note_meaningful_input()
+    assert brain._missing_stt_parked is None                   # it covers the loss
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_provider_only_sound_after_the_close_is_evidence_of_a_fresh_answer():
+    brain = make_brain()
+    brain._last_turn_closed_at, brain._turn_closes, brain._vad_history = 10.0, [10.0], []
+    assert brain._final_is_late(12.1) == pytest.approx(2.1)
+    assert brain._final_is_late(12.1, sound_at=11.9) is None   # its own audio was captured since
+    assert brain._final_is_late(12.1, sound_at=9.0) == pytest.approx(2.1)   # older audio rescues nothing
+    assert brain._final_is_late(12.1, sound_at=12.5) == pytest.approx(2.1)  # nor audio after it arrived
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_realtime_utterance_identity_decides_cumulative_finals():
+    brain = make_brain()
+    brain._last_buffered_final = {"connection": "", "turn_index": None, "serial": 1, "gate_serial": 1,
+                                  "vad_episode": 1, "at": 10.0, "utterance": (0, 0)}
+    other = {"connection": "", "turn_index": None, "serial": 1, "gate_serial": 1, "vad_episode": 1, "at": 10.1,
+             "utterance": (1, 0)}
+    assert not brain._proven_cumulative(other)                 # a new connection restarted the numbers
+    assert brain._proven_cumulative(dict(other, utterance=(0, 0)))
     await brain.cleanup()
 
 

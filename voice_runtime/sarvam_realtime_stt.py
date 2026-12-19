@@ -380,6 +380,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # The latest partial of an utterance, when it was the bot's sentence:
         # the bot's spoken numbers it vouches for (spoken_text.echo_match).
         self._message_proof: Any = _NOT_IN_MESSAGE
+        # Finals passed on so far (each gets its number, reports carry the
+        # last one): what a report already accounted for.
+        self._final_seq = 0
         # Native: the latest partial of each utterance only the server heard
         # ((epoch, index) -> (text, positions)), for the local speech that
         # may claim it as its lead.
@@ -1199,7 +1202,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         heard = span.heard
         await self.push_frame(STTFinalMissingFrame(
             generation=span.id, during_reply=span.under_bot and not span.left_bot,
-            heard=heard, recover_when_quiet=True,
+            heard=heard, recover_when_quiet=True, last_final_seq=self._final_seq,
         ))
         # What changed while the report was on its way follows it, never
         # overtakes it.
@@ -1669,6 +1672,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             # report would carry): older words never pay a newer loss.
             owner = lead if lead is not None else span
             frame.speech_generation = owner.id if owner is not None else None
+            self._final_seq += 1
+            frame.final_seq = self._final_seq
+            # The provider's utterance on THIS connection: two different ones
+            # are never one cumulative re-emission, whatever the session name.
+            frame.utterance_identity = (self._epoch, idx) if idx is not None else None
+            # It answered part of reported speech, and a gap is still unheard.
+            frame.leaves_owed = bool(owner is not None and owner.reported_missing and self._unheard(owner))
+            if owner is None and positions is not None:
+                # Speech only the server heard: when its last sound was
+                # captured is the evidence that it is fresh.
+                known, sounded = self._last_sound(positions)
+                frame.sound_at = sounded if known else None
         return None
 
     def _retire_heard(self, idx: Any) -> None:

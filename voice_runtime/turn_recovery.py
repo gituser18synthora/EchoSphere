@@ -181,9 +181,13 @@ async def _weigh_missing_final(brain, frame) -> None:
     if isinstance(frame, STTFinalMissingRevisedFrame):
         await revise_missing_stt_final(brain, frame)
         return
-    await brain._recover_missing_stt_final(
-        frame.generation, frame.during_reply, frame.heard, frame.recover_when_quiet,
-    )
+    brain._report_last_final_seq = getattr(frame, "last_final_seq", None)
+    try:
+        await brain._recover_missing_stt_final(
+            frame.generation, frame.during_reply, frame.heard, frame.recover_when_quiet,
+        )
+    finally:
+        brain._report_last_final_seq = None
 
 
 async def segment_ready(previous, plan):
@@ -248,6 +252,7 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
         # starts (``older_reply``, see reply_started): that reply is not one
         # in this episode's place. Let go unanswered, they excuse nothing.
         "older_text": bool(recover_when_quiet and brain._pending_segments), "older_reply": None,
+        "last_final_seq": brain._report_last_final_seq,
         # Reported while new speech was going on: it stands aside for that
         # speech, which supersedes it if it has sound (the adapter gives it
         # back when it had none).
@@ -290,17 +295,33 @@ async def _settled(brain, generation) -> None:
         brain._arm_silence_timer()
 
 
+def note_appending(brain, frame) -> None:
+    """What the adapter said about the final whose words are being taken in
+    (read once, by older_words_keep_report)."""
+    brain._appending_generation = getattr(frame, "speech_generation", None)
+    brain._appending_final_seq = getattr(frame, "final_seq", None)
+    brain._appending_leaves_owed = bool(getattr(frame, "leaves_owed", False))
+
+
 def older_words_keep_report(brain) -> bool:
-    """Words being taken in belong to speech OLDER than a parked realtime
-    report (the adapter names each final's local speech generation): they
-    are answered first and the newer loss stays owed, waiting for their
-    answer as for older words in hand at the report."""
+    """Words being taken in do not answer a parked realtime report when the
+    adapter says they are earlier words: a final it had already passed on
+    when it reported, a final of older speech, or part of the reported
+    speech that leaves a gap unheard. They are answered first and the loss
+    stays owed, waiting for their answer as for older words in hand at the
+    report."""
     parked = brain._missing_stt_parked
-    generation = brain._appending_generation
-    if (
-        parked is None or not parked.get("realtime") or generation is None
-        or parked.get("generation") is None or generation >= parked["generation"]
-    ):
+    generation, seq, owed = brain._appending_generation, brain._appending_final_seq, brain._appending_leaves_owed
+    brain._appending_generation, brain._appending_final_seq, brain._appending_leaves_owed = None, None, False
+    if parked is None or not parked.get("realtime"):
+        return False
+    reported, last = parked.get("generation"), parked.get("last_final_seq")
+    earlier = (
+        (seq is not None and last is not None and seq <= last)
+        or (generation is not None and reported is not None and generation < reported)
+        or (generation is not None and generation == reported and owed)
+    )
+    if not earlier:
         return False
     parked["older_text"] = True
     return True

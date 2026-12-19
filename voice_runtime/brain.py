@@ -1683,6 +1683,9 @@ class ConversationBrain(FrameProcessor):
         # The local speech generation of the final being taken in (realtime
         # adapter), while it is appended (turn_recovery.older_words_keep_report).
         self._appending_generation = None
+        self._appending_final_seq = None
+        self._appending_leaves_owed = False
+        self._report_last_final_seq = None       # the report being weighed (turn_recovery)
         # Physical speech episodes [start, stop] (stop None while going on),
         # for evidence as of an earlier moment (``_final_is_late``).
         self._vad_history: list[list] = []
@@ -2495,7 +2498,7 @@ class ConversationBrain(FrameProcessor):
                 gate_serial = gate.segments_started
             except Exception:  # noqa: BLE001 — provenance must never break a turn
                 gate_serial = -1
-        return {
+        provenance = {
             "connection": connection,
             "turn_index": turn_index,
             # BOTH speech-start observers: the turn machinery (VAD/word gate)
@@ -2506,6 +2509,10 @@ class ConversationBrain(FrameProcessor):
             "vad_episode": self._vad_episode,
             "at": time.monotonic(),
         }
+        utterance = getattr(frame, "utterance_identity", None) if frame is not None else None
+        if utterance is not None:
+            provenance["utterance"] = utterance    # the realtime adapter's (connection epoch, provider index)
+        return provenance
 
     def _confirmed_buffer_continuation(self, provenance: dict) -> bool:
         """A trailing final of the caller turn already in the buffer.
@@ -2567,6 +2574,10 @@ class ConversationBrain(FrameProcessor):
             provenance["connection"]
             and provenance["connection"] == previous["connection"]
         )
+        if provenance.get("utterance") is not None and previous.get("utterance") is not None:
+            # The realtime adapter names both utterances on its own
+            # connection: the same one is a re-emission, another is new speech.
+            return provenance["utterance"] == previous["utterance"]
         if same_connection and provenance["turn_index"] is not None and previous["turn_index"] is not None:
             # The provider names both utterances: the same one is a re-emission,
             # different ones are different speech, however close in time.
@@ -3584,6 +3595,7 @@ class ConversationBrain(FrameProcessor):
         )
         if not defer_control and detect_hangup(text):
             with closing_lifecycle.request_start(self, frame) as wait:
+                turn_recovery.note_appending(self, frame)
                 self._append_segment(text, provenance)
                 await self._begin_hangup(" ".join(self._pending_segments).strip(), request_start=wait)
             return
@@ -3591,6 +3603,7 @@ class ConversationBrain(FrameProcessor):
         # caller must never hear another pitch after "don't call me again".
         if not defer_control and detect_do_not_call(text) and self._known_do_not_call_flow() is None:
             with closing_lifecycle.request_start(self, frame) as wait:
+                turn_recovery.note_appending(self, frame)
                 self._append_segment(text, provenance)
                 await self._begin_do_not_call(" ".join(self._pending_segments).strip(), request_start=wait)
             return
@@ -3608,14 +3621,13 @@ class ConversationBrain(FrameProcessor):
                 language_follow.held(self._held_multiword[-1], label, text, first_text)
                 return
             await self._supersede_held_multiword()
-        self._appending_generation = getattr(frame, "speech_generation", None)
         arrived = getattr(frame, "arrived_at", None)
         if not self._turn_active or (
             # The turn open now began with speech after this final arrived:
             # the final is not that turn's; it is judged as it arrived.
             arrived is not None and self._vad_history and self._vad_history[-1][0] > arrived
         ):
-            late_by = self._final_is_late(arrived or time.monotonic())
+            late_by = self._final_is_late(arrived or time.monotonic(), getattr(frame, "sound_at", None))
             if late_by is not None:
                 # Old speech delivered long after its turn closed, with no
                 # caller audio since: it would answer a newer question.
@@ -3636,6 +3648,7 @@ class ConversationBrain(FrameProcessor):
             self._pending_language = language_follow.heard(
                 self._pending_language, label, text, first_text,
             )
+        turn_recovery.note_appending(self, frame)
         self._append_segment(text, provenance)
         live_signal = classify_user_signal(" ".join(self._pending_segments).strip())
         if is_serious_caller_state(live_signal):
@@ -4256,7 +4269,7 @@ class ConversationBrain(FrameProcessor):
             and (started_at is None or final_at >= started_at)
         )
 
-    def _final_is_late(self, now: float) -> float | None:
+    def _final_is_late(self, now: float, sound_at: float | None = None) -> float | None:
         """Seconds since the last turn closed, when a final with no open turn
         arrives too late to be that turn's — or None when it is recent enough,
         or when the VAD or the caller-audio gate saw caller audio since.
@@ -4281,6 +4294,8 @@ class ConversationBrain(FrameProcessor):
             return None
         if any(stop is not None and closed_at < stop <= now for _, stop in history):
             return None
+        if sound_at is not None and closed_at < sound_at <= now:
+            return None                          # its own audio was captured since (provider-only speech)
         if not self._vad_history and self._last_vad_stopped_at is not None and closed_at < self._last_vad_stopped_at <= now:
             return None
         gate = self._audio_gate

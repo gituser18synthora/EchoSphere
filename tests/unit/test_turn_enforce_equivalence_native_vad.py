@@ -8201,3 +8201,313 @@ def test_repeated_version_changes_keep_the_original_positioned_reading(realtime,
     call.bot(False)
     call.at(3020)
     _check_output_credit(call, echo=True)
+
+
+# Round 12. Check what reaches the conversation, including a final admitted by
+# the provider while there is no second local VAD episode.
+def _quiet_answer_after_a_turn(call, *, bursts):
+    _script_local_detector(call)
+    call.at(150)
+    call.vad(True)
+    _through_gate(call, 200)
+    call.at(620)
+    call.vad(False)
+    call.at(680)
+    call.receive("check the hatch hinge", idx=0, bounds=(0, 12800))
+    # The first turn closes at 1120. One short pulse every 300 ms is
+    # enough to keep the gate open without a second Silero start.
+    for index, tick in enumerate(range(700, 2500, 50)):
+        _through_gate(call, tick, sound=bursts and index % 6 == 5, duration=50)
+    call.at(2500)
+    start = call.socket.received
+    call.provider(True, idx=1)
+    _through_gate(call, 2550)
+    _through_gate(call, 2950, sound=False, duration=100)
+    call.at(3040)
+    call.provider(False, idx=1, at_byte=start + 12800)
+    return start
+
+
+def _deliver_quiet_answer(call, start, *, when, reread):
+    answer = "read the amber plate"
+    if reread:
+        return _gate_second_pass(call, when, 1, start, "மஞ்சள் தகடு", answer, reread)
+    call.at(when)
+    call.receive(answer, idx=1, bounds=(start, start + 12800))
+    return []
+
+
+def _check_quiet_answer(call, batch):
+    call.at(7460)
+    words = _finish_user_words(call)
+    if batch is not None:
+        assert batch[0][0] >= 12800 and batch[0][1] == RATE
+        assert batch[1:] == ["returned"]
+    assert len(call.records("final")) == 2
+    assert not call.events("stt_final_missing")
+    assert not call.events("stt_final_late")
+    assert words == "check the hatch hinge read the amber plate"
+
+
+@pytest.mark.parametrize("bursts", [False, True], ids=["reopened", "already-open"])
+@pytest.mark.parametrize("when", [3249, 3251])
+@pytest.mark.parametrize("reread", [0, 550])
+def test_new_provider_audio_does_not_need_an_extra_gate_edge(assembled, bursts, when, reread):
+    call = assembled
+    start = _quiet_answer_after_a_turn(call, bursts=bursts)
+    _through_gate(call, 3050, sound=False, duration=200)
+    gate = call.pipeline.brain._audio_gate
+    assert gate.segments_started == (1 if bursts else 2)
+    if when > 3250:
+        _through_gate(call, 3250, sound=False, duration=50)
+    batch = _deliver_quiet_answer(call, start, when=when, reread=reread)
+    if when < 3250:
+        _through_gate(call, 3250, sound=False, duration=50)
+    assert round((gate.last_speech_at() - call.loop.origin) * 1000) == 3250
+    _check_quiet_answer(call, batch if reread else None)
+
+
+@pytest.mark.parametrize("cycles,step", [(4, 400), (31, 38), (32, 38)])
+def test_gate_activity_after_arrival_cannot_evict_the_evidence_for_a_final(assembled, cycles, step):
+    call = assembled
+    start = _quiet_answer_after_a_turn(call, bursts=False)
+    batch = _deliver_quiet_answer(call, start, when=3100, reread=3420)
+    # The last two rows deliberately deliver a backlog faster than real time.
+    tick = 3110
+    for _ in range(cycles):
+        for packet in (bytes(12800), manual.SAMPLE * 4):
+            call.at(tick)
+            call.run(call.pipeline.worker.queue_frame(frames.InputAudioRawFrame(packet, RATE, 1)))
+            tick += step
+    assert call.pipeline.brain._audio_gate.segments_started == 2 + cycles
+    _check_quiet_answer(call, batch)
+
+
+@pytest.mark.parametrize("edge", ["physical", "logical"])
+@pytest.mark.parametrize("count", [63, 64])
+def test_a_burst_after_a_late_arrival_cannot_make_it_a_fresh_answer(realtime, edge, count):
+    call = realtime
+    batch = _quiet_second_pass(call, arrival=2760, delay=3210)
+    # Stress the history bound with a queued burst. Each edge is strictly
+    # later than the final, whose age at ingress was already 1540 ms.
+    for i in range(count):
+        start = 2810 + i * 40
+        call.at(start)
+        if edge == "logical":
+            call.run(call.pipeline.worker.queue_frame(frames.UserStoppedSpeakingFrame()))
+        else:
+            call.vad(True)
+            if i + 1 < count:
+                call.at(start + 20)
+                call.vad(False)
+    call.at(6080)
+    if edge == "physical":
+        call.vad(False)
+    call.at(7880)
+    words = _finish_user_words(call)
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.events("stt_final_late")) == 1
+    assert words == ""
+
+
+def _send_sound_between(call, first, last):
+    for tick in range(first, last + 1, 50):
+        call.at(tick)
+        call.audio(manual.SAMPLE)
+
+
+@pytest.mark.parametrize("earlier", ["before-start", "claimed-lead", "local-split"])
+@pytest.mark.parametrize("delay,tail,answered", [
+    pytest.param(3279, 1150, False, id="settles-before-report"),
+    pytest.param(3281, 1150, False, id="settles-after-report"),
+    pytest.param(3710, 1150, False, id="backlogged"),
+    pytest.param(3710, 1150, True, id="late-tail-answered"),
+    pytest.param(3710, 500, False, id="short-tail"),
+])
+def test_only_the_final_covering_the_unanswered_continuation_retires_its_report(
+    assembled, earlier, delay, tail, answered,
+):
+    call = assembled
+    batch = _quiet_second_pass(call, delay=delay)
+    first = "rotate the purple gear"
+    continuation = "also open another case"
+    if earlier != "local-split":
+        call.at(690)
+        lo = call.socket.received
+        call.provider(True, idx=1)
+        _send_sound_between(call, 740, 990)
+        call.at(995)
+        lead = (lo, lo + 9600)
+        call.provider(False, idx=1, at_byte=lead[1])
+        if earlier == "before-start":
+            call.at(1030)
+            call.receive(first, idx=1, bounds=lead)
+    call.at(1100)
+    start = call.socket.received
+    call.vad(True)
+    if earlier == "local-split":
+        call.provider(True, idx=1)
+    _send_sound_between(call, 1150, 1450)
+    if earlier == "local-split":
+        call.provider(False, idx=1, at_byte=start + 11200)
+        call.receive(first, idx=1, bounds=(start, start + 11200))
+    elif earlier == "claimed-lead":
+        call.receive(first, idx=1, bounds=lead)
+    call.provider(True, idx=2)
+    _send_sound_between(call, 1500, 1450 + tail)
+    call.at(1510 + tail)
+    call.vad(False)
+    call.at(1550 + tail)
+    rest = (start + 11200, start + 11200 + tail * 32)
+    call.provider(False, idx=2, at_byte=rest[1])
+    call.receive(continuation, idx=2, partial=True, bounds=rest)
+    # For the long tail M2 is at 3960. F1 was on the wire before P2.
+    if answered:
+        call.at(2960 + tail)
+        call.receive(continuation, idx=2, bounds=rest)
+    call.at(7250)
+    words = _finish_user_words(call)
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.records("final")) == 2 + int(answered)
+    assert words == "open the other hatch " + first + (" " + continuation if answered else "")
+    assert not call.events("stt_final_late")
+    reports = [f for f in call.audit.output if type(f) is manual.MISSING]
+    assert [f.generation for f in reports] == ([2] if tail == 1150 else [])
+    if reports:
+        assert reports[0].heard == continuation
+    assert len(call.events("stt_repeat_requested")) == int(bool(reports) and not answered)
+
+
+@pytest.mark.parametrize("lost,offset", [(950, 370), (1150, -1), (1150, 1), (1150, 370)])
+def test_words_from_the_replacement_socket_cannot_retire_lost_prefix_audio(
+    realtime, lost, offset,
+):
+    call = realtime
+    # One local episode spans the disconnect. Its only final covers the
+    # last 400 ms. The first connection heard the prefix but never answered.
+    deadline = 1550 + lost + 1300
+    batch = _quiet_second_pass(call, delay=deadline + offset - 680)
+    call.at(1100)
+    start = call.socket.received
+    call.vad(True)
+    _send_sound_between(call, 1150, 1100 + lost)
+    call.receive("move the amber switch", idx=1, partial=True, bounds=(start, start + lost * 32))
+    call.at(1102 + lost)
+    call.reconnect()
+    _send_sound_between(call, 1150 + lost, 1500 + lost)
+    call.at(1550 + lost)
+    call.vad(False)
+    call.at(1600 + lost)
+    call.receive("look below it", idx=0, bounds=(0, 12800))
+    call.at(7140)
+    words = _finish_user_words(call)
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.records("final")) == 2
+    assert words == "open the other hatch look below it"
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == (
+        [2] if lost > 1000 else []
+    )
+    assert len(call.events("stt_repeat_requested")) == int(lost > 1000)
+
+
+def _reconnect_with_session_name(call, name):
+    # Only session.begin supplies the name. The two transcripts arrive
+    # without request_id, even on the fresh-connection control.
+    socket = manual.ScriptedSocket
+    with call.patch.context() as patch:
+        patch.setattr(manual, "ScriptedSocket", lambda _name, callback: socket(name, callback))
+        call.reconnect()
+
+
+@pytest.mark.parametrize("session", [
+    "fresh", "stale-named-first", "reuse-name", "empty-first", "empty-second", "empty-same",
+])
+def test_a_new_socket_can_restart_utterance_numbers_without_eating_a_digit(realtime, session):
+    call = realtime
+    _script_local_detector(call)
+    if session in ("empty-first", "empty-same"):
+        call.at(120)
+        _reconnect_with_session_name(call, "")
+    call.at(150)
+    call.vad(True)
+    _through_gate(call, 200)
+    _through_gate(call, 600, sound=False)
+    call.at(1000)
+    call.vad(False)
+    batch = _gate_second_pass(call, 1050, 0, 0, "ஏழு", "seven", 1350)
+    call.at(1150)
+    previous = call.socket
+    if session == "reuse-name":
+        _reconnect_with_session_name(call, previous.request_id)
+    elif session == "empty-second":
+        _reconnect_with_session_name(call, "")
+    elif session != "empty-same":
+        call.reconnect()
+    call.at(1300)
+    start = call.socket.received
+    call.vad(True)
+    _through_gate(call, 1350)
+    _through_gate(call, 1750, sound=False)
+    call.at(2150)
+    call.vad(False)
+    call.at(2210)
+    if session == "stale-named-first":
+        stale = previous.message("stale marker", idx=4, bounds=(0, 12800), named=True)
+        call.socket.inbox.put_nowait(stale)
+        call.loop.drain()
+    call.receive("seven five", idx=int(previous is call.socket), bounds=(start, start + 12800))
+    call.at(7710)
+    words = _finish_user_words(call)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["stale_connection"] if session == "stale-named-first" else []
+    )
+    assert batch == [(24000, RATE), "returned"]
+    assert call.pipeline.brain._audio_gate.segments_started == 2
+    assert len(call.records("final")) == 2
+    assert not call.events("stt_final_late")
+    assert words == "seven seven five"
+    assert not call.events("stt_cumulative_final_merged")
+
+
+@pytest.mark.parametrize("pieces", [
+    pytest.param(("Set probe no.", "+ twenty", "per cent"), id="sign-with-word"),
+    pytest.param(("Set probe no. +", "twenty", "per cent"), id="sign-before-word"),
+    pytest.param(("Set probe no.", "+20", "per cent"), id="written-amount"),
+])
+@pytest.mark.parametrize("changed", [False, True], ids=["same", "opposite"])
+def test_signed_measure_after_an_abbreviation_retains_its_proof(realtime, pieces, changed):
+    _joined_return(
+        realtime, pieces, "Set probe no. " + ("-20%" if changed else "+20%"),
+        evidence="renewed", echo=not changed,
+    )
+
+
+@pytest.mark.parametrize("pieces", [
+    pytest.param(("Guard hatana mana.", "+40 mm gap chahiye"), id="whole-measure"),
+    pytest.param(("Guard hatana mana.", "+40", "mm gap chahiye"), id="completed-measure"),
+    pytest.param(("Guard hatana mana.", "plus forty", "mm gap chahiye"), id="spelled-sign"),
+    pytest.param(("Guard hatana mana!", "+40", "mm gap chahiye"), id="hard-end"),
+])
+def test_completing_a_signed_measure_restores_the_preceding_sentence_boundary(realtime, pieces):
+    # Cover the whole reply. The second piece alone could be a dialling
+    # prefix. With the unit present the parsed measure begins with "plus".
+    _joined_return(realtime, pieces, "Guard hatana", echo=False)
+
+
+@pytest.mark.parametrize("label", ["no.", "ref."])
+def test_an_abbreviation_keeps_its_original_polarity_for_older_audio(assembled, label):
+    call = assembled
+    reference = call.stt._spoken_text
+    call.at(220)
+    reference.add("panel " + label, reply="measure")
+    capture = call.loop.time()
+    earlier = reference.as_of()
+    call.at(510)
+    reference.add("40 per", reply="measure")
+    call.at(680)
+    reference.add("cent", reply="measure")
+    previous = reference.as_of(moment=capture)
+    call.finish()
+    # Exclude the validity interval itself. Resolving an abbreviation
+    # cannot turn an ordinary noun into a negation at an earlier instant.
+    assert [entry[:6] for entry in previous] == [entry[:6] for entry in earlier]
