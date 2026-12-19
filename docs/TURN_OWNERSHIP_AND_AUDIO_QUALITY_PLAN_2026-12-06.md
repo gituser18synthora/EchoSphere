@@ -11052,3 +11052,131 @@ env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 12
+
+**Verdict — changes requested. Keep the supervised manual diagnostic at 350 ms. Hold native for now.** The original six sets of failures are green. Two ordinary native paths still lose the caller's contribution. One drops a fresh quiet answer. The other silently retires a repeat needed for missing words. Neither requires a disconnect, a serializer fault or a 1 ms coincidence. I would clear neither mode for general traffic.
+
+At the default pause, **the changes reviewed here have zero manual A1 failures and eight native A1 failures in two findings**. For the end-to-end call, after setting aside only R6B7, R7S2, R8S2, R11B4, R11B6 and pause-zero R9S2, **A1 is still nonempty in both modes**. The other inherited interruption and late-result paths are listed below. The supervised activity I recommend is an isolated diagnostic with no external actions, subject to owner approval. No mode, setting or server was changed.
+
+Reviewed `effed813` against `1cb9677b`. All evidence is local. The workers use the real realtime adapter, input processors, Pipecat queues, brain and a virtual clock. The speech detector or second pass is scripted where indicated. Echo tests use the existing router and scripted audio output. All text and PCM are synthetic. There was no live socket, customer recording or external service.
+
+N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`. In `voice_runtime/`, R = `sarvam_realtime_stt.py`, B = `brain.py`, H = `turn_recovery.py`, G = `audio_gate.py`, T = `spoken_text.py`. Times are virtual ms. L+/L− denote local speech, P/F the partial/final by provider index, and M the missing report by local generation. “Red” counts individual pytest cases.
+
+#### Retest of round 11
+
+The exact same 42 prior failures remain out of the previous 62. All 20 requested failing rows now pass without edits. Status distinguishes the reproduced symptom from adjacent failures of the same guarantee.
+
+| Item | Status | Evidence |
+|---|---|---|
+| R11B1 | Repaired for the reported sequence | N:7777,8255. The open edge at 2650 survives the close at 3410 for both 311 and 730 ms reads. G:171–173,328–335,504–506 and B:4286–4295 preserve that evidence. An interval with no edge of its own is a different case, R12B1. |
+| R11B2 | Partly repaired | N:7715. Earlier local speech with generation 2 no longer pays for generation 3, including both delayed reads. The actual third answer still cancels the wait. N:8327,8382 expose the remaining cases when the earlier words have no owner yet or share the reported ID. R12B2. |
+| R11B3 | Repaired on the observed session contract | N:7814,8425. Different indices on the same named connection retain both occurrences at 1300 and 1800. Distinct connections restarting at index zero also work. The separate clarification duplication at 2570 is R11B4. Missing or recycled session names remain a B risk, R12S1. |
+| R11B5 | Repaired for earlier speech decisions | N:8151. All four prior delayed returns preserve the earlier prohibition. The older reading of `no.` now survives the following number. See R12S3 for the current reading after two joins and R12N1 for historical metadata. |
+| R11S1 | Partly repaired | N:7845,8288. All 16-entry cases now pass. Correctness still depends on the number of newer callbacks, R12S2. |
+| R11S6 | Repaired | N:8168 and N:8478. A plus with the number, just before it, and a written signed amount with a following two-word unit give the same result. In both modes all six matching returns are suppressed and all six opposite signs are delivered in the new control. T:326–340,667–669. |
+
+#### Findings and reproductions
+
+**R12B1 · A fresh provider-only answer can need a later gate edge to survive. Blocking A1, native, 2 red.** N:8206–8267, especially N:8255. This reproduces on the parent too. L1 150–620, F0 at 680, logical stop at 1120. Open the real energy gate at 300. Keep that opening alive with one 50 ms above-threshold packet every 300 ms, with quiet Silero decisions. No new local speech decision is made. The provider starts a new episode at 2500. Eight sounding frames at 2550–2900 cover a fresh 400 ms. The positioned provider end is at 3040. Silence closes the gate at 3250.
+
+| Same second answer | At 3249 | At 3251 |
+|---|---|---|
+| Continuous gate, direct result | Dropped late | Dispatched |
+| Continuous gate, successful 550 ms re-read | Dropped late | Dispatched |
+| Gate closes at 1000 and reopens at 2650, both delivery paths | Dispatched | Dispatched |
+
+All eight cases have two adapter finals, no M. The dropped cases leave only the first instruction in history. The 3249 decision uses a 2129 ms age since logical stop even though the second recording ends at 2900. In a separate replay F1 at 2990 with the first gate still open also failed, both directly and after a successful 600 ms re-read. The earlier R11B1 case concerned an open edge that *was* between close and receipt and was subsequently overwritten.
+
+R:1545–1572,1626–1636 admits a quiet, positioned, fresh result. G:328–335,486–506 reports edges, not the interval of actual sound. B:3611–3631,4267–4296 has no post-close evidence when the gate was already open and has yet to close. **Smallest fix.** Carry the last known sounding capture time for an admitted, positioned provider-only final from the adapter's marks (R:660–675,1041–1046,1739–1742). Allow it as evidence only between the relevant close and receipt. Keep the existing freshness, overlap, provider and session checks. An open gate by itself, unpositioned text or later silence must not rescue an old result. This adds no provider turn strategy.
+
+**R12B2 · A received prefix can retire the repeat for a missing continuation. Blocking A1, native, 6 red. A disconnect exposes the same defect in both modes, B, 4 more red.** All ten cases also fail on the parent. Generation ordering fixes the original earlier-local-turn case. It cannot identify *which portion* of one generation an accepted final paid for.
+
+N:8327–8378. L1 150–620, F0 at 680 begins a second pass. The next prefix took three paths.
+
+| Prefix provenance | Timeline | Generation on F1 |
+|---|---|---|
+| Provider only at receipt | Provider 690–995 with 300 ms sound, F1 at 1030, local start at 1100 | None |
+| Same provider audio, now claimed | Withhold F1 until 1450, after the local start | 2 |
+| Local split | L2 at 1100, F1 at 1450 covers its first 350 ms | 2 |
+
+In every arm the later 1150 ms belong to a distinct provider utterance. L2 ends at 2660, P2 arrives at 2700, M2 at 3960 identifies the missing words. The first two instructions reach one user turn, with no late drop. A 3279 ms re-read ends at 3959 and the bot asks once. At 3281 or 3710 ms it asks **zero** times. In the latter order the observed sequence is F0 append, M2 parked with earlier text, F1 append clearing M2. The report still exists at the adapter. A real F2 at 4110 correctly removes the need to ask in all three arms. The short-tail controls never report.
+
+Two additional checks used the same worker without changes to runtime files. With F0 retained through the real input gate and an explicit blank final at 2750, all three prefixes still gave one repeat at 3279 and none at 3281 or 3710. In the split arm, moving the prefix result itself 60 ms before or after M2 left 1150 ms unanswered in both cases. At a 3710 ms read neither asked. An arrival watermark alone would miss the latter case.
+
+**Disconnect variant.** N:8382–8410. Keep L2 open through a socket change. The old connection returned a partial for 1150 ms and no final. The new connection answered just 400 ms. L2 ends at 2700 and M2 is due at 4000. Ending the read at 3999 yields one repeat in each mode. At 4001 or 4370 both lose it. A 950 ms lost prefix stays below the remainder policy. R:1339–1359 retained the loss correctly. The network swap is the additional premise for these four rows. I did not assume multiple provider finals on one uninterrupted manual wire utterance.
+
+R:987–1025,1094–1116,1178–1207 computes actual coverage and issues M. R:1601–1672 names the leader or local owner, sometimes neither. H:143–183 can sequence M behind an active re-read before F1 has reached the brain's regular queue consumer. B:3611,3639,2606,5246–5247 and H:293–307 keep only a strictly smaller, known generation. R:1223–1242,1832–1833 silently updates evidence on a delivered final. **Smallest fix.** Give M the adapter's last admitted final sequence. Treat any final already accounted for at M as earlier words, including an unbound one. For later same-generation results pass whether their coverage actually resolved the reported deficit, using the existing `_unheard` after `_answered`. Keep the wait bound to the answer to earlier words as today. Retire it on a covering accepted result or a genuine replacement. Keep rejection and newer-speech suppression intact. Keep the same deadline.
+
+#### Other findings
+
+**R12S1 · A reused or empty session name can still cost a digit. Should fix, B, both modes, 6 red.** N:8425–8469. Run two distinct 400 ms recordings through the gate. L1 150–1000, F0 at 1050 with a 1350 ms read, swap at 1150 where indicated. L2 1300–2150, second result at 2210. The scripted session names appear only on session begin. The results themselves have no request ID. In the ordinary restart each connection uses index zero. The second digit group starts with the digit actually repeated by the caller.
+
+| Session names | Provider indices | Count of intended three digits reaching history, in each mode |
+|---|---|---:|
+| Distinct, including the extra stale named result control | 0 then 0 | 3 |
+| First named, second empty | 0 then 0 | 3 |
+| Same nonempty name reused after reconnect | 0 then 0 | 2 |
+| First empty, second named | 0 then 0 | 2 |
+| Same connection with an empty name | 0 then 1 | 2 |
+
+Both finals pass in every case. The stale named control also drops exactly that extra result. The short histories record `stt_cumulative_final_merged`. R:1392–1415,1588–1596 knows the actual connection epoch, but R:1663–1672 passes an index without the epoch for brain provenance. Installed Pipecat `services/sarvam/stt.py:1357–1359,1585–1586` supplies the session name. B:2482–2507,2566–2585 relies on it. A recycled name plus a reset counter looks cumulative. A blank first name allows the timing fallback when both serials were sampled at settlement. I have no live evidence of a bad session name. Use the local connection epoch plus index for realtime provenance, including the realtime identity used by `stt_events.py:48–62`. Leave the provider name intact for telemetry. Preserve other providers' fallback. All six failures also occur on the parent.
+
+**R12S2 · Three histories still forget facts for outstanding finals. Should fix, C, 5 red.** N:8271. Keep the timely second gate open at 2650, F1 at 3100, second pass 3420 ms. Four normal-paced close/open pairs and 31 accelerated pairs keep the result. At 32 accelerated pairs the only relevant open rolls out of G:173,328–335,506. F1 is now dropped late. These accelerated pairs feed 400 ms silence and 200 ms sound at 38 ms intervals.
+
+N:8288. In both modes, a logical close at 1220, F0 at 2760 and a 3210 ms read make a deliberately stale answer. Begin a queued burst at 2810, 40 ms apart. With 63 newer physical starts, the last still active, or 63 logical stops, stale stays stale. With 64 of either, F0 dispatches. B:1936–1940,2199–2203,4267–4281 loses the predecessor close or reads current activity against an empty history. All five stresses fail on the parent. I would keep an as-of verdict or pin the predecessor evidence for each outstanding result, including time waiting in upstream queues. Increasing capacity alone moves the boundary. No ordinary detector cadence was shown to reach this limit.
+
+**R12S3 · A completed signed unit can leave a previous prohibition misclassified. Should fix, C, 2 red.** N:8491 with N:7536–7600. In one streamed reply, end the first piece with a short postposed prohibition and a full stop. Supply a positive signed measurement followed by a unit and further words. A final covering all the pieces supplies the positive instruction without the prohibition. With amount and unit together it reaches the brain and cuts once. Separate the unit from the signed digits and the identical instruction is suppressed as `echo_text` in both modes. A spoken sign or hard exclamation end preserves the correction. Same on the parent.
+
+At T:329–333,415–451,659–665 a standalone positive digit token can be an identifier. It temporarily makes the preceding word an abbreviation. The next join changes that token into a sign word and a number, but T:644–658,670–686 only revises the tail after the previous hard end. The preceding word's abbreviation decision never follows the parse back. When the first parsed token changes, version the preceding abbreviation and the boundary it supplies together with that token. Keep the intermediate version available for audio that really ended there. The precise conjunction of short prohibition, punctuation, signed measure and flush location is synthetic. This test asks for consistency under chunking, independently of the policy for an inherently ambiguous omission.
+
+**R12N1 · The old version of an ordinary abbreviation gains a negation flag. Note, C, 1 red, new on this commit.** N:8498. Record a short label ending in `ref.` at 220, snapshot the reading, then add a number and complete a two-word unit at 510 and 680. The old snapshot now marks the label as a negation. T:663–665 discards the original flag and writes `True` on the retired version. Copy the existing entry with just its validity end changed. The `no.` control now passes. I did not find a changed caller decision from this metadata alone. In particular, the postposed check at T:904–907 also checks word membership.
+
+#### Release gate at 350 ms
+
+| Class | New red rows | Decision |
+|---|---:|---|
+| A1 · preventable on an ordinary call | 8 | Native R12B1 (2) and R12B2 (6). Manual has no new A1 in these tests. Hold native. |
+| A2 · text alone cannot establish intent | 0 | Keep R7N2's 8 omitted-word rows for the owner. Exact repetition, a dropped qualifier or negation, and intelligible background speech need paired listening tests. |
+| B · requires a connection or provider fault | 10 | R12B2 swap variant (4) and R12S1 (6). No observed frequency from a live session. |
+| C · defensive | 8 | R12S2 (5), R12S3 (2), R12N1 (1). The last is an observable flag error with no demonstrated call effect. |
+
+**Carry-over.** The 42 prior red IDs consist of the 8 A2 rows, the 13 shared rows and 4 pause-zero rows set aside in the question, plus 17 B/C transport rows. Shared R6B7 loses a second flush at pause zero (3 conditional A1). R7S2 holds the idle-context/watchdog cases (1 A1, 1 B). R8S2 remains a cancelled retry issue (4 B). R11B4 still duplicates a clarified fragment through a shared rewind (2 A1). That is an owner decision about the dialog recording. R11B6 still loses a last partial telephone packet (2 A1). R9S2 remains 2 conditional A1 within one flush and 2 B where a terminal is missing. R11S2–S5 are 6 B and 11 C across send/flush failures, an omitted clear, pacing, inactive packet options and protected PCM. Keep the packetizing FreeSWITCH and Vaani routes out of this trial.
+
+**Other end-to-end A1 risks remain outside that row count.** Replayed the earlier 27 schedules per mode. All 54 summaries matched round 11 for drops, cuts, dispatch, stops, recovery and reasons. In both modes sustained activity still cuts at 1210 after an echo veto at 505. A cut at 440 can precede `noise_duration` rejection. An old result at 800 can cut the successor reply. A stop request beginning at 865 can dispatch without a second cut, whereas one beginning at 915 cuts at 1195. Duplicating the local stop changes whether a correction at 475 cuts. With L−400 a repeat at 1700 can precede F at 1730. The later 2400/2401 cut boundary and 2900/2901 late/expired boundary are unchanged. See the round-11 controls, `barge_in.py:388–440,516–648`, `transcript_gate.py:672`, B:3372–3426,3611–3631 and R:148–174. The inherited risks matter even when the STT-specific tests are green.
+
+**Supervised recommendation.** Yes for manual, as in round 11, only as a diagnostic on an isolated browser test bot at 350 ms with the owner observing, synthetic data, no real tools, external actions or disposition writes, and immediate flag-off capability. If isolation or rollback is unavailable, wait. **No for native yet.** Its original quiet-answer reproduction is fixed, but R12B1 loses provider-only speech without any second pass and R12B2 loses the missing-word prompt with an explicit blank result. Require both ordinary sequences green, including the covering-answer controls, and a clean manual comparison first.
+
+1. Compare flag-off and manual on the same route. Correlate opaque session/utterance IDs, capture positions, gate edges, local starts and stops, final admission and settlement, recovery, dispatch, cut and far-end playback using offsets and counts only.
+2. Check first syllables, quiet replies, a stop over playback, sustained return audio alone, a correction over return audio, a repeated digit, a split signed measure and a quick second correction. Check that a valid answer survives a re-read, that lost words prompt once and that a real late answer cancels the pending prompt.
+3. Check the 400 ms onset ring, manual idle input and the strict one-second remainder rule. On a subsequent native trial compare quiet speech through a reopened gate and one held open by intermittent sound, a lead before and after local start, a provider split inside a local span and prompt resumption during padding. Test reconnection with an independent session identity.
+4. Stop on a changed answer, lost word, missed stop, self-cut, early close, repeated action, missing or repeated prompt, or truncated reply. These scripts do not establish acoustic rates, live message shapes beyond the supplied observations, billing, device timing or actual playout.
+
+#### Test changes and commands
+
+Appended **76 rows in nine tests** at N:8206–8513 plus this report. Only the scripted socket's session name is varied in the identity fault cases. The detector is scripted quiet for the gate tests so the actual gate and adapter see the packets without an extra local start. Other controls retain the existing real worker and synthetic batch fixtures. No earlier test, assertion, runtime, configuration, golden or status row changed. No exclusions or expected-failure markings. No staging or commit.
+
+| Selection | Result |
+|---|---|
+| Two realtime witness files before additions | 1787 passed, 42 failed, 3 warnings, exit 1 |
+| New rows against `1cb9677b` | 39 passed, 37 failed, 1 warning, exit 1 |
+| New rows against `effed813` | 50 passed, 26 failed, 1 warning, exit 1 |
+| All five equivalence files | 2049 passed, 68 failed, 3 warnings, exit 1 |
+| Seventeen named related files including gate and output cleanup | 961 passed, 4 warnings, exit 0 |
+| Four golden checks | 4 of 4 exited 0 |
+
+**Compared by full test ID.** The 68 failures are exactly the prior 42 plus the new 26. The 76 new rows split into 38 passing on both commits, 25 failing on both, 12 improved and one regression (R12N1 metadata only). The twelve improvements are one reopened-gate read, two gate-history controls, four 63-event controls, four positive sign placements and the historic negation of `no.`. The parent pass used the same selection through `pytest.main` with `git show 1cb9677b:<path>` in a process-local import loader for G, B, R, T and H. No checkout change, integration, timing suite, full run or re-record.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence_native_vad.py tests/unit/test_turn_enforce_equivalence_realtime_manual.py
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+K=$(awk 'NR > 8203 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+```
