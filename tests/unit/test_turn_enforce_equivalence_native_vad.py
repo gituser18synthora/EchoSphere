@@ -8805,3 +8805,386 @@ def test_a_fresh_correction_on_a_new_socket_supersedes_the_previous_loss(assembl
     assert len(call.records("final")) == 2
     assert not call.events("stt_final_late")
     assert not call.events("stt_repeat_requested")
+
+
+# Round 14. Compare the audio interval the server actually names, including
+# when only part of a web packet belongs to that interval.
+@pytest.mark.parametrize("split", [False, True], ids=["browser-packet", "split-at-silence"])
+@pytest.mark.parametrize("start,partial,changed", [
+    pytest.param(14, True, False, id="actual-overlap"),
+    pytest.param(16, True, False, id="first-silent-sample"),
+    pytest.param(20, False, False, id="inside-silence"),
+    pytest.param(32, False, False, id="next-packet"),
+    pytest.param(14, False, True, id="changed-answer"),
+])
+def test_the_sound_before_a_native_result_cannot_make_the_answer_echo(
+    assembled, split, start, partial, changed,
+):
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = assembled
+    _script_local_detector(call)
+    codec = RawPCMSerializer()
+
+    async def feed(packet):
+        await call.pipeline.worker.queue_frame(await codec.deserialize(packet))
+
+    def send(tick, packet):
+        call.at(tick)
+        call.run(feed(packet))
+
+    call.at(110)
+    call.stt._spoken_text.add("Choose silver lamp or copper tray")
+    call.at(120)
+    call.bot()
+    call.at(1950)
+    call.bot(False)  # return guard ends at 2550
+    earlier = (6500).to_bytes(2, "little") * 512
+    for i in range(8):
+        send(2278 + 32 * i, earlier)
+    call.at(2520)
+    call.vad(True)
+    head = (6200).to_bytes(2, "little") * 256
+    tail = bytes(512)
+    for packet in ((head, tail) if split else (head + tail,)):
+        send(2534, packet)
+    call.at(2544)
+    call.provider(True, idx=0)
+    later = (5400).to_bytes(2, "little") * 512
+    for i in range(16):
+        send(2566 + 32 * i, later)
+    call.at(3260)
+    call.vad(False)
+
+    # A single gate opening, identical bytes and timestamps either way.
+    # Earlier energy can end at the first sample of the provider range.
+    wire = b"".join(call.socket.chunks)
+    lo, hi = (256 + start) * 32, 800 * 32
+    assert call.pipeline.brain._audio_gate.segments_started == 1
+    assert wire[:hi] == 8 * earlier + head + tail + 16 * later
+    assert any(wire[lo:288 * 32]) == (start < 16)
+    call.at(3290)
+    call.provider(False, idx=0, at_byte=hi)
+    answer = "blue tray" if changed else "copper tray"
+    call.at(3320)
+    if partial:
+        call.receive(answer, idx=0, bounds=(lo, hi), partial=True)
+    call.receive(answer, idx=0, bounds=(lo, hi))
+    call.at(6030)
+    words = _finish_user_words(call)
+    echo = start < 16 and not changed
+    assert words == ("" if echo else answer)
+    assert len(call.records("final")) == int(not echo)
+    assert len(call.records("interim")) == int(partial and not echo)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["echo_text"] * (1 + int(partial)) if echo else []
+    )
+    assert not call.events("stt_final_missing")
+
+
+@pytest.mark.parametrize("piece,swaps", [
+    ("sent", 1), ("kept", 1), ("both", 1), ("sent", 2), ("kept", 2),
+])
+def test_only_sound_in_the_unsent_tail_moves_to_the_new_connection(realtime, piece, swaps):
+    call = realtime
+    answer = "copper tray"
+    call.at(110)
+    call.stt._spoken_text.add("Choose silver lamp or copper tray")
+    call.at(120)
+    call.bot()
+    call.at(950)
+    call.bot(False)
+    call.at(1450)
+    call.vad(True)
+    first = manual.SAMPLE[:32 * 32]
+    prefix = first[:18 * 32] if piece != "kept" else bytes(18 * 32)
+    suffix = first[18 * 32:] if piece != "sent" else bytes(14 * 32)
+    call.at(1486)
+    call.audio(first)
+    call.at(1518)
+    captured = call.loop.time()
+    call.audio(prefix + suffix)
+    # 50 ms went out, crossing the 32 ms packet boundary. The next
+    # connection must describe just the 14 ms from this packet it sends.
+    assert b"".join(call.socket.chunks) == first + prefix
+    for i in range(swaps):
+        call.at(1523 + 2 * i)
+        call.reconnect()
+    native_mode = isinstance(call, NativeCall)
+    if native_mode:
+        call.at(1528)
+        call.provider(True, idx=0)
+    for i in range(12):
+        call.at(1558 + 32 * i)
+        call.audio(first)
+    call.at(2130)
+    call.vad(False)
+    end = len(suffix) + 12 * len(first)
+    assert b"".join(call.socket.chunks)[:end] == suffix + first * 12
+    if native_mode:
+        call.at(2175)
+        call.provider(False, idx=0, at_byte=end)
+    last = call.stt._last_sound((0, len(suffix)))
+    call.at(2220)
+    call.receive(answer, idx=0, bounds=(0, end))
+    call.at(6100)
+    words = _finish_user_words(call)
+    assert (last, words) == (
+        (True, captured if any(suffix) else None), "" if any(suffix) else answer,
+    )
+    assert len(call.records("final")) == int(not any(suffix))
+
+
+@pytest.fixture
+def awaiting_session(monkeypatch, record_property):
+    yield from manual.worker_script(manual.DeferredBegin, monkeypatch, record_property)
+
+
+@pytest.mark.parametrize("sound", ["trimmed", "kept", "both"])
+def test_trimming_the_preconnect_buffer_rebases_the_first_retained_sample(awaiting_session, sound):
+    call = awaiting_session
+    call.at(1450)
+    call.vad(True)
+    call.at(1518)
+    captured = call.loop.time()
+    head = manual.SAMPLE[:18 * 32] if sound != "kept" else bytes(18 * 32)
+    tail = manual.SAMPLE[:14 * 32] if sound != "trimmed" else bytes(14 * 32)
+    call.audio(head + tail)
+    # Feed 6018 ms in total. The 6 s bound falls inside the first packet.
+    call.at(1558)
+    call.audio(manual.SAMPLE[:36 * 32])
+    _send_sound_between(call, 1608, 7508)
+    call.at(7530)
+    call.ready()
+    call.at(7680)
+    call.vad(False)
+    wire = b"".join(call.socket.chunks)
+    assert len(wire) == 6 * RATE * 2
+    assert wire[:len(tail)] == tail
+    last = call.stt._last_sound((0, len(tail)))
+    call.at(7750)
+    call.receive("move the marker", idx=0)
+    call.at(10800)
+    assert _finish_user_words(call) == "move the marker"
+    assert last == (True, captured if any(tail) else None)
+
+
+@pytest.mark.parametrize("socket", ["same", "fresh", "reused-name"])
+@pytest.mark.parametrize("replay", ["wire", "brain"])
+def test_replays_and_new_digits_while_two_rereads_settle(realtime, socket, replay):
+    from copy import copy
+
+    call = realtime
+    _script_local_detector(call)
+    digit = "ஐந்து"
+
+    def send(idx, offset):
+        event = call.socket.message(digit, idx=idx, bounds=(offset, offset + 12800))
+        event["language"] = "ta-IN"
+        call.socket.inbox.put_nowait(event)
+        call.loop.drain()
+
+    def repeat(frame, idx, offset):
+        if replay == "wire":
+            send(idx, offset)
+        else:
+            call.run(call.pipeline.brain.queue_frame(copy(frame)))
+
+    call.at(150)
+    call.vad(True)
+    _through_gate(call, 200)
+    _through_gate(call, 600, sound=False)
+    call.at(1000)
+    call.vad(False)
+    batch = _gate_second_pass(call, 1050, 0, 0, digit, "five", 1350)
+    call.at(1070)
+    first, = (x for x in call.audit.output if type(x) is frames.TranscriptionFrame)
+    call.run(call.pipeline.worker.queue_frame(frames.InterruptionFrame()))
+    repeat(first, 0, 0)
+
+    # Keep the first re-read outstanding while a fresh digit with identical
+    # raw spelling arrives. Replay each event within its own epoch.
+    call.at(1150)
+    if socket == "reused-name":
+        _reconnect_with_session_name(call, call.socket.request_id)
+    elif socket == "fresh":
+        call.reconnect()
+    start = call.socket.received
+    idx = int(socket == "same")
+    call.at(1300)
+    call.vad(True)
+    _through_gate(call, 1350)
+    _through_gate(call, 1750, sound=False)
+    call.at(2150)
+    call.vad(False)
+    call.at(2210)
+    send(idx, start)
+    second = [x for x in call.audit.output if type(x) is frames.TranscriptionFrame][-1]
+    settling = call.pipeline.brain._segments_settling
+    call.at(2220)
+    repeat(second, idx, start)
+    call.at(7910)
+    words = _finish_user_words(call)
+    assert first.utterance_identity != second.utterance_identity
+    assert settling == 2 and batch == [(24000, RATE), (25600, RATE), "returned", "returned"]
+    assert len(call.events("stt_segment_resumed_after_interruption")) == 1
+    assert len(call.events("stt_duplicate_final_dropped")) == (2 if replay == "brain" else 0)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["duplicate_final"] * 2 if replay == "wire" else []
+    )
+    assert len(call.records("final")) == 2
+    assert not call.events("stt_cumulative_final_merged")
+    assert not call.events("stt_final_late")
+    assert words == "five five"
+
+
+@pytest.mark.parametrize("owner", ["bound-first", "claimed-second", "neither"])
+@pytest.mark.parametrize("positioned", [False, True], ids=["known-end-only", "full-range"])
+@pytest.mark.parametrize("during", [True, False], ids=["local-open", "local-closed"])
+def test_a_provider_result_between_spans_cannot_pay_for_either_of_them(
+    assembled, owner, positioned, during,
+):
+    call = assembled
+    first, middle = "earlier panel", "extend the ladder"
+    call.at(130)
+    call.vad(True)
+    call.at(140)
+    call.provider(True, idx=0)
+    _send_sound_between(call, 180, 330)
+    call.at(350)
+    call.receive(first, idx=0, partial=True, bounds=(0, 6400))
+    call.at(380)
+    call.vad(False)
+    call.at(390)
+    call.provider(False, idx=0, at_byte=6400)
+    # Leave L1 owed. P1 is entirely after L1 and its native padding.
+    lo = call.socket.received
+    call.at(430)
+    call.provider(True, idx=1)
+    _send_sound_between(call, 480, 630)
+    hi = call.socket.received
+    assert (lo, hi) == (1400 * 32, 1600 * 32)
+    call.at(640)
+    call.receive(middle, idx=1, partial=True, bounds=(lo, hi))
+    call.at(650)
+    call.provider(False, idx=None, at_byte=hi)  # one open provider episode
+    lead = owner == "claimed-second"
+    if not lead:
+        for tick in range(680, 1231, 50):
+            call.at(tick)
+            call.audio(bytes(len(manual.SAMPLE)))
+    start = 740 if lead else 1250
+    call.at(start)
+    call.vad(True)
+    _send_sound_between(call, start + 50, start + 200)
+    if not during:
+        call.at(start + 250)
+        call.vad(False)
+    call.at(start + (210 if during else 290))
+    if owner == "bound-first":
+        call.receive(first, idx=0, bounds=(0, 6400), positions=positioned)
+    else:
+        call.receive(middle, idx=1, bounds=(lo, hi), positions=positioned)
+    if during:
+        call.at(start + 250)
+        call.vad(False)
+
+    call.at(6320)
+    words = _finish_user_words(call)
+    delivered = [
+        (x.speech_generation, x.text) for x in call.audit.output
+        if type(x) is frames.TranscriptionFrame
+    ]
+    expected = {"bound-first": [(1, first)], "claimed-second": [(2, middle)], "neither": []}
+    assert delivered == expected[owner]
+    assert words == " ".join(text for _, text in expected[owner])
+    assert [x.generation for x in call.audit.output if type(x) is manual.MISSING] == (
+        [] if lead else [2]
+    )
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["no_vad_speech"] if owner == "neither" else []
+    )
+
+
+@pytest.mark.parametrize("shape", ["one-packet", "two-edges", "split-at-sound"])
+def test_an_interior_silence_has_no_last_sounding_sample(native, shape):
+    # The two boundary samples have energy in opposite bytes of 16-bit PCM.
+    # Sliding either edge by one sample must include exactly that sample.
+    head = b"\x00\x01" * 128
+    gap = bytes(512)
+    tail = b"\x01\x00" * 128
+    packets = {
+        "one-packet": [head + gap + tail],
+        "two-edges": [head + gap[:256], gap[256:] + tail],
+        "split-at-sound": [head, gap, tail],
+    }[shape]
+    times = []
+    for i, part in enumerate(packets):
+        native.at(150 + 32 * i)
+        times.append(native.loop.time())
+        native.audio(part)
+    native.at(250)
+    native.audio(bytes(576))
+    wire = b"".join(native.socket.chunks)
+    assert wire == head + gap + tail + bytes(576)
+    lo, hi = len(head), len(head + gap)
+    assert not any(wire[lo:hi])
+    last = native.stt._last_sound
+    assert last((lo - 2, hi)) == (True, times[0])
+    assert last((lo, hi + 2)) == (True, times[-1])
+    assert last((lo - 2, hi + 2)) == (True, times[-1])
+    assert last((lo, hi)) == (True, None)
+
+
+@pytest.mark.parametrize("end,overlap", [
+    pytest.param(448, False, id="before-next-packet"),
+    pytest.param(450, False, id="wire-ends-in-silence"),
+    pytest.param(450, True, id="wire-ends-in-sound"),
+])
+def test_buffered_audio_beyond_the_socket_cannot_veto_a_stable_interruption(
+    realtime, end, overlap,
+):
+    call = realtime
+    answer = "copper tray"
+    call.at(120)
+    call.bot()
+    call.at(150)
+    call.stt._spoken_text.add("Choose silver lamp or copper tray")
+    call.at(950)
+    call.bot(False)
+    # The answer starts in quiet. The local edge arrives just after
+    # another stretch of bot audio begins.
+    for i in range(14):
+        call.at(1580 + i * 32)
+        call.audio(manual.SAMPLE[:1024])
+    call.at(2034)
+    call.bot()
+    call.at(2038)
+    call.vad(True)
+    call.at(2040)
+    call.stt._spoken_text.add("Finish with the other choices")
+    call.at(2050)
+    prefix = manual.SAMPLE[:512] if overlap else bytes(512)
+    call.audio(prefix + (2000).to_bytes(2, "little") * 256)
+    call.at(2140)
+    call.receive(answer, idx=0, partial=True, bounds=(0, 400 * 32))
+    call.at(2370)
+    # Nine 50 ms sends. Only the first 2 ms of the mixed packet
+    # have crossed the wire. Its final 16 ms cannot explain P0.
+    wire = b"".join(call.socket.chunks)
+    assert len(wire) == 450 * 32
+    assert any(wire[448 * 32:]) == overlap
+    call.receive(answer, idx=0, partial=True, bounds=(0, end * 32))
+    call.at(2450)
+    call.vad(False)
+    call.at(2650)
+    call.receive(answer + " instead", idx=0, bounds=(0, 480 * 32))
+    call.at(2850)
+    call.bot(False)
+    call.at(5700)
+    assert _finish_user_words(call) == answer + " instead"
+    assert call.audit.cuts == [(2650 if overlap else 2370) * MS]
+    assert len(call.records("interim")) == (1 if overlap else 2)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["echo_text"] if overlap else []
+    )

@@ -3875,3 +3875,65 @@ class TestRound13:
             await call.stt._handle_message(message)
         finally:
             await call.close()
+
+
+class TestRound14:
+    @pytest.mark.parametrize("voiced,start,end,inside", [
+        ((0, 16), 100, 102, True),       # sound at the front of the range
+        ((16, 32), 100, 116, False),     # only silence of this packet is in the range
+        ((16, 32), 100, 117, True),
+        ((0, 16), 116, 140, False),      # the range starts after the packet's sound
+        (True, 131, 140, True),          # where in the packet is unknown: all of it
+        (False, 100, 140, False),
+    ])
+    def test_sound_inside_a_range(self, voiced, start, end, inside):
+        assert rt._sounds_within(voiced, 100, 132, start, end) is inside
+
+    @pytest.mark.parametrize("voiced,lo,hi,left", [
+        ((0, 36), 0, 18, (0, 18)),
+        ((18, 32), 0, 18, (0, 14)),
+        ((0, 18), 0, 18, False),
+        ((4, 8), 10, 20, (4, 8)),
+        ((12, 30), 10, 20, (10, 20)),
+        (True, 0, 18, True),
+    ])
+    def test_a_sound_span_after_bytes_are_gone(self, voiced, lo, hi, left):
+        assert rt._span_without(voiced, lo, hi) == left
+
+    @staticmethod
+    def bare(marks, handed):
+        from collections import deque
+
+        stt = object.__new__(rt.RealtimeSarvamSTTService)
+        stt._marks = deque(marks)
+        stt._handed_bytes = handed
+        stt._last_span_end_pos = 0
+        stt._guarded_ranges = deque(maxlen=8)
+        stt._delivered_ranges = deque(maxlen=8)
+        stt._spans = []
+        stt._span = None
+        stt._ends = []
+        stt._epoch = 0
+        return stt
+
+    def test_the_bot_overlap_and_last_sound_look_only_inside_the_range(self):
+        stt = self.bare([(1.0, 0, True, (0, 16)), (1.1, 32, False, (16, 32))], 64)
+        assert stt._captured_under_bot((0, 16))                      # the sound under the bot
+        assert not stt._captured_under_bot((16, 32))                 # only that packet's silence
+        assert stt._last_sound((32, 48)) == (True, None)             # silence of the next packet only
+        assert stt._last_sound((32, 49)) == (True, 1.1)
+
+    def test_resent_audio_keeps_only_the_sound_of_what_is_resent(self):
+        stt = self.bare([(1.0, 0, False, (0, 36)), (1.1, 40, False, (0, 32))], 72)
+        stt._remove_positions(0, 18)                                # the first 18 bytes dropped
+        assert list(stt._marks)[0] == (1.0, 0, False, (0, 18))
+        assert list(stt._marks)[1] == (1.1, 22, False, (0, 32))
+
+
+def test_resent_audio_keeps_only_the_sound_of_its_resent_part():
+    marks = [(1.0, 0, True, (0, 32)), (1.1, 32, True, (0, 18)), (1.2, 64, False, (0, 32))]
+    # The old connection took the first 50 bytes: the second packet's first
+    # 18 bytes went with it, and with them all of its sound.
+    assert rt._marks_from(marks, 50, 96) == [(1.1, 0, True, False), (1.2, 14, False, (0, 32))]
+    assert rt._marks_from([(1.0, 0, True, (18, 32))], 18, 32) == [(1.0, 0, True, (0, 14))]
+    assert rt._marks_from([(1.0, 0, True, True)], 10, 32) == [(1.0, 0, True, True)]

@@ -307,12 +307,56 @@ def normalize_stream_type(value: object) -> str:
 
 def _sound_span(audio: bytes) -> tuple[int, int] | bool:
     """Where a packet's sound is: (first sounding byte, end of the last), on
-    sample boundaries; False when it is all zeros."""
+    sample boundaries; False when it is all zeros. An envelope: silence
+    wholly inside it is not told apart."""
     lead = len(audio) - len(audio.lstrip(b"\x00"))
     if lead == len(audio):
         return False
     end = len(audio.rstrip(b"\x00"))
     return lead - lead % 2, end + end % 2
+
+
+def _sounds_within(voiced: Any, at: int, upper: int, start: int, end: int) -> bool:
+    """Whether the packet at ``[at, upper)`` (its mark's ``voiced``) has
+    sound inside ``[start, end)``."""
+    if not voiced:
+        return False
+    lo, hi = max(start, at) - at, min(end, upper) - at
+    if hi <= lo:
+        return False
+    if not isinstance(voiced, tuple):
+        return True                  # where in the packet is not known: all of it
+    first, last = voiced
+    return first < hi and last > lo
+
+
+def _marks_from(marks: list, moved_by: int, handed: int) -> list:
+    """Capture marks of the audio from position ``moved_by`` on (of
+    ``handed`` bytes), renumbered from zero: a mark whose first part went
+    out before keeps only the sound of the rest."""
+    out = []
+    ends = [mark[1] for mark in marks][1:] + [handed]
+    for (when, at, under, voiced), end in zip(marks, ends):
+        if end <= moved_by:
+            continue                     # sent on the old connection
+        if at < moved_by:
+            out.append((when, 0, under, _span_without(voiced, 0, moved_by - at)))
+            continue
+        out.append((when, at - moved_by, under, voiced))
+    return out
+
+
+def _span_without(voiced: Any, lo: int, hi: int) -> Any:
+    """A packet's sound span once its bytes ``[lo, hi)`` are gone (what
+    follows moves down); False when no sound is left."""
+    if not isinstance(voiced, tuple) or hi <= lo:
+        return voiced
+    first, last = voiced
+    gone = hi - lo
+    parts = [(a, b) for a, b in ((first, min(last, lo)), (max(first, hi) - gone, last - gone)) if b > a]
+    if not parts:
+        return False
+    return parts[0][0], parts[-1][1]
 
 
 class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
@@ -592,9 +636,17 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         def moved(position: int) -> int:
             return position if position <= at else max(at, position - count)
 
+        marks, ends = list(self._marks), [m[1] for m in self._marks][1:] + [self._handed_bytes]
         self._handed_bytes -= count
         self._last_span_end_pos = moved(self._last_span_end_pos)
-        self._marks = deque((when, moved(position), under, voiced) for when, position, under, voiced in self._marks)
+        self._marks = deque()
+        for (when, position, under, voiced), end in zip(marks, ends):
+            lo, hi = max(position, at), min(end, at + count)
+            if lo <= position and hi >= end and end > position:
+                continue                 # wholly dropped
+            if hi > lo:
+                voiced = _span_without(voiced, lo - position, hi - position)
+            self._marks.append((when, moved(position), under, voiced))
         self._guarded_ranges = deque(
             ((moved(a), moved(b)) for a, b in self._guarded_ranges), maxlen=self._guarded_ranges.maxlen,
         )
@@ -663,7 +715,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         start, end = positions
         upper = self._handed_bytes
         for _, at, under, voiced in reversed(self._marks):
-            if at < end and upper > start and under and voiced:
+            if at < end and upper > start and under and _sounds_within(voiced, at, upper, start, end):
                 return True
             if at <= start:
                 break
@@ -678,15 +730,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         start, end = positions
         upper = self._handed_bytes
         for when, at, _, voiced in reversed(self._marks):
-            if at < end and upper > start and voiced:
-                if not isinstance(voiced, tuple):
-                    return True, when
-                # A packet at the edge of the range counts only if its sound
-                # lies inside the range: silence then sound after the
-                # result's end is not this result's sound.
-                first, last = voiced
-                if first < min(end, upper) - at and last > max(start, at) - at:
-                    return True, when
+            # A packet at the edge of the range counts only if its sound
+            # lies inside the range: silence then sound after the result's
+            # end is not this result's sound.
+            if at < end and upper > start and _sounds_within(voiced, at, upper, start, end):
+                return True, when
             if at <= start:
                 return True, None
             upper = at
@@ -1379,17 +1427,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._audio_buffer.extend(kept)
         # When the kept audio was captured, and under what, stays known.
         moved_by = self._handed_bytes - len(kept)
-        before = None
-        for when, at, under, voiced in marks:
-            if at < moved_by:
-                before = (when, 0, under, voiced)
-                continue
-            if before is not None and at > moved_by and kept:
-                self._marks.append(before)
-            before = None
-            self._marks.append((when, at - moved_by, under, voiced))
-        if before is not None and kept:
-            self._marks.append(before)
+        if kept:
+            self._marks.extend(_marks_from(marks, moved_by, self._handed_bytes))
         for a, b in guarded_ranges:
             if b > moved_by:
                 self._guarded_ranges.append((max(0, a - moved_by), b - moved_by))
