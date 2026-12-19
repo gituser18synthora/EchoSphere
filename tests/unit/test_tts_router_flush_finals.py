@@ -445,7 +445,7 @@ async def test_a_text_joins_the_reference_when_the_output_reaches_its_sound():
         assert sounding.audio == b"\x01\x00" * 80 and callable(sounding.echo_played)
         assert spoken.is_echo("open the brass gate") is False      # queued, not played
         await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x00" * 80))
-        assert not hasattr(router.appended[-1][1], "echo_played")  # one entry per text
+        assert router.appended[-1][1].echo_played is sounding.echo_played   # more of it carries the same entry
         sounding.echo_played()
         sounding.echo_played()                                     # an output may hand it on: once only
         assert spoken.is_echo("open the brass gate") is True

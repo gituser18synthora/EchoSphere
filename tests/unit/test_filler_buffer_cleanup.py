@@ -200,12 +200,12 @@ async def test_interruption_clears_partial_pcm_before_bot_speaking(monkeypatch, 
 
 
 async def test_a_text_is_on_the_line_only_when_the_output_reaches_its_audio():
-    """The router's reference entry rides on the first sounding audio of a
-    text; the sender queues it in front of that audio and runs it when the
-    audio ahead of it has been written. A clear takes it along unrun."""
+    """The router's reference entry rides on the sound of a text; the sender
+    queues a mark in front of that audio, arms it when the audio ahead of it
+    is written and runs it once the next chunk has left the serializer."""
     from voice_runtime.frames import EchoPlayedFrame
 
-    _, sender = make_sender(20)
+    transport, sender = make_sender(20)
     played = []
     earlier = response(value=3000, ms=40)
     text = response(value=12000, ms=40)
@@ -214,9 +214,60 @@ async def test_a_text_is_on_the_line_only_when_the_output_reaches_its_audio():
     await sender.handle_audio_frame(text)
     frames = queued(sender)
     marks = [n for n, frame in enumerate(frames) if isinstance(frame, EchoPlayedFrame)]
-    assert marks == [2] and played == []                  # behind the earlier audio, not run yet
-    await sender._handle_frame(frames[2])                 # reached once the two chunks ahead are written
+    assert marks == [2] and played == []                  # behind the earlier audio
+    await sender._handle_frame(frames[2])
+    assert played == [] and transport._echo_armed         # armed, nothing written yet
+    held = [len(frames[3].audio)]
+    transport._packet_backlog = lambda: held[0]           # a packetizing serializer holds it
+    transport._echo_wrote(len(frames[3].audio))
+    assert played == []
+    held[0] = 0                                           # the packet left
+    transport._echo_due()
     assert played == ["text"]
+
+
+async def test_a_written_but_held_text_is_lost_with_a_clear():
+    transport, sender = make_sender(20)
+    played = []
+    transport._echo_armed.append((lambda: played.append("text"), True))
+    transport._packet_backlog = lambda: 640
+    transport._echo_wrote(640)
+    left_before = transport._echo_handed - 640
+    transport._echo_lost(left_before)                     # the serializer dropped what it held
+    transport._packet_backlog = lambda: 0
+    transport._echo_due()
+    assert played == []
+
+
+async def test_an_interruption_drops_armed_marks_but_keeps_protected_ones():
+    transport, sender = make_sender(20)
+    transport._echo_armed[:] = [("cut", True), ("kept", False)]
+
+    async def no_task():
+        pass
+
+    sender._cancel_audio_task = sender._cancel_video_task = sender._cancel_clock_task = no_task
+    sender._bot_stopped_speaking = no_task
+    sender._create_audio_task = sender._create_video_task = sender._create_clock_task = lambda: None
+    sender._clock_queue, sender._clock_frame = FrameQueue(), None
+    sender._audio_task = object()
+    await sender.handle_interruptions(InterruptionFrame())
+    assert transport._echo_armed == [("kept", False)]
+
+
+async def test_only_reply_audio_written_counts():
+    from unittest.mock import AsyncMock
+
+    transport, sender = make_sender(20)
+    transport.write_audio_frame = AsyncMock(return_value=True)
+    owner = FillerAudioOwner(turn_id=1)
+    await sender._internal_write_audio_frame(owned(owner, ms=20))
+    assert transport._echo_handed == 0
+    await sender._internal_write_audio_frame(response(ms=20))
+    assert transport._echo_handed == len(pcm(0, 20))
+    transport.write_audio_frame = AsyncMock(return_value=False)
+    await sender._internal_write_audio_frame(response(ms=20))   # not taken: nothing handed
+    assert transport._echo_handed == len(pcm(0, 20))
 
 
 async def test_a_cleared_queue_never_plays_the_text():
@@ -238,3 +289,81 @@ async def test_filler_audio_carries_no_text():
     frame.echo_played = lambda: None
     await sender.handle_audio_frame(frame)
     assert not any(isinstance(f, EchoPlayedFrame) for f in queued(sender))
+
+
+def _websocket_output():
+    from pipecat.frames.frames import BotStoppedSpeakingFrame
+    from pipecat.serializers.base_serializer import FrameSerializer
+    from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+
+    from voice_runtime.filler_transport import FillerWebsocketOutputTransport
+
+    class Holding(FrameSerializer):
+        """A packetizing serializer: holds audio, lets it go at a flush."""
+
+        def __init__(self):
+            super().__init__()
+            self._pending_audio = bytearray()
+            self.stale_audio_dropped = 0
+
+        async def serialize(self, frame):
+            if isinstance(frame, InterruptionFrame):
+                self._pending_audio.clear()
+                return None
+            if isinstance(frame, BotStoppedSpeakingFrame):
+                self._pending_audio.clear()
+                return b"flush"
+            if isinstance(frame, OutputAudioRawFrame):
+                self._pending_audio.extend(frame.audio)
+            return None
+
+        async def deserialize(self, data):
+            return None
+
+    class Client:
+        is_connected = True
+        is_closing = False
+
+        async def send(self, data):
+            pass
+
+    serializer = Holding()
+    output = FillerWebsocketOutputTransport(Client(), Client(), FastAPIWebsocketParams(
+        serializer=serializer, audio_out_sample_rate=16000, audio_out_enabled=True,
+        audio_out_10ms_chunks=2, audio_out_end_silence_secs=0,
+    ))
+    return output, serializer
+
+
+async def test_a_held_text_goes_on_the_line_when_the_serializer_lets_it_go():
+    from pipecat.frames.frames import BotStoppedSpeakingFrame
+
+    output, serializer = _websocket_output()
+    played = []
+    serializer._pending_audio.extend(bytes(640))
+    output._echo_handed, output._echo_pending = 640, [(640, lambda: played.append("text"))]
+    output._echo_due()
+    assert played == []                                   # still in the packet buffer
+    await output._write_frame(BotStoppedSpeakingFrame())  # the end of the reply flushes it
+    assert played == ["text"]
+
+
+async def test_a_clear_at_the_serializer_drops_what_it_held():
+    output, serializer = _websocket_output()
+    played = []
+    serializer._pending_audio.extend(bytes(640))
+    output._echo_handed, output._echo_pending = 640, [(640, lambda: played.append("text"))]
+    await output._write_frame(InterruptionFrame())
+    assert played == [] and output._echo_pending == []
+
+
+async def test_the_mark_keeps_the_protection_of_its_audio():
+    from voice_runtime.frames import EchoPlayedFrame
+
+    _, sender = make_sender(20)
+    text = response(value=12000, ms=40)
+    text.interruptible = False
+    text.echo_played = lambda: None
+    await sender.handle_audio_frame(text)
+    [mark] = [frame for frame in queued(sender) if isinstance(frame, EchoPlayedFrame)]
+    assert mark.interruptible is False

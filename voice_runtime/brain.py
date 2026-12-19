@@ -1680,6 +1680,10 @@ class ConversationBrain(FrameProcessor):
         # A missing-final report weighed after waiting in that chain, while
         # newer physical speech began meanwhile (turn_recovery.on_missing_final).
         self._report_after_speech = False
+        # Physical speech episodes [start, stop] (stop None while going on),
+        # for evidence as of an earlier moment (``_final_is_late``).
+        self._vad_history: list[list] = []
+        self._turn_closes: list[float] = []      # when turns closed, latest last
         # Human speech naturalness: how the reply is DELIVERED (occasional
         # fillers/acknowledgements, tool-lookup prefaces, sparse backchannels).
         # Semantic content is never changed and history stays clean — prefaces
@@ -1928,6 +1932,8 @@ class ConversationBrain(FrameProcessor):
         self._vad_episode += 1
         self._vad_started_at = time.monotonic()
         self._last_vad_started_at = self._vad_started_at
+        self._vad_history.append([self._vad_started_at, None])
+        del self._vad_history[:-16]
         self._smart_turn_closed = False
         await self._on_physical_speech_resumed()
         await self.push_frame(frame, direction)
@@ -1936,6 +1942,8 @@ class ConversationBrain(FrameProcessor):
         self._transcript_timing.speech_stopped()
         self._physical_speech_active = False
         self._last_vad_stopped_at = time.monotonic()
+        if self._vad_history and self._vad_history[-1][1] is None:
+            self._vad_history[-1][1] = self._last_vad_stopped_at
         self._last_vad_stop_secs = max(0.0, float(getattr(frame, "stop_secs", 0.0) or 0.0))
         if self._vad_started_at is not None:
             # Physical speech duration of the segment whose final is
@@ -2187,6 +2195,8 @@ class ConversationBrain(FrameProcessor):
         self._speech_start_open = False
         was_active, self._turn_active = self._turn_active, False
         self._last_turn_closed_at = time.monotonic()
+        self._turn_closes.append(self._last_turn_closed_at)
+        del self._turn_closes[:-16]
         await self._stop_backchannel_monitor()
         await self.push_frame(frame, direction)
         if not self._pending_segments:
@@ -3360,6 +3370,11 @@ class ConversationBrain(FrameProcessor):
         await self._say(question)
 
     async def _on_transcription(self, frame: TranscriptionFrame) -> None:
+        # A final may come marked to survive interruptions while it waits in
+        # a queue (the realtime adapter does). Once its handling has begun an
+        # interruption may cancel that handling as always: a re-read in
+        # progress then finishes in a task of its own.
+        frame.interruptible = True
         text = (frame.text or "").strip()
         if not text:
             return
@@ -3412,7 +3427,8 @@ class ConversationBrain(FrameProcessor):
             return
         # Whether it arrived in time is decided by its arrival, not by how
         # long its re-read or the one before it took.
-        frame.arrived_at = time.monotonic()
+        if getattr(frame, "arrived_at", None) is None:
+            frame.arrived_at = time.monotonic()
         # A re-read runs, or a final that arrived earlier is still being
         # settled: this one is taken in after it, in arrival order (an older
         # re-read must not land behind a newer correction).
@@ -3591,8 +3607,13 @@ class ConversationBrain(FrameProcessor):
                 language_follow.held(self._held_multiword[-1], label, text, first_text)
                 return
             await self._supersede_held_multiword()
-        if not self._turn_active:
-            late_by = self._final_is_late(getattr(frame, "arrived_at", None) or time.monotonic())
+        arrived = getattr(frame, "arrived_at", None)
+        if not self._turn_active or (
+            # The turn open now began with speech after this final arrived:
+            # the final is not that turn's; it is judged as it arrived.
+            arrived is not None and self._vad_history and self._vad_history[-1][0] > arrived
+        ):
+            late_by = self._final_is_late(arrived or time.monotonic())
             if late_by is not None:
                 # Old speech delivered long after its turn closed, with no
                 # caller audio since: it would answer a newer question.
@@ -4236,20 +4257,35 @@ class ConversationBrain(FrameProcessor):
     def _final_is_late(self, now: float) -> float | None:
         """Seconds since the last turn closed, when a final with no open turn
         arrives too late to be that turn's — or None when it is recent enough,
-        or when the VAD or the caller-audio gate saw caller audio since."""
+        or when the VAD or the caller-audio gate saw caller audio since.
+
+        ``now`` is when the final arrived: evidence from after that moment
+        (speech that began or ended later) says nothing about it — later
+        speech may replace an old result, never make it timely."""
         closed_at = self._last_turn_closed_at
-        if closed_at is None or self._physical_speech_active:
+        if closed_at is not None and closed_at > now:
+            # A turn closed after it arrived: it is judged against the turn
+            # that had closed by then.
+            closed_at = next((t for t in reversed(self._turn_closes) if t <= now), None)
+        if closed_at is None:
             return None
+        history = [(start, stop) for start, stop in self._vad_history if start <= now]
+        if (self._physical_speech_active and not history) or any(
+            stop is None or stop >= now for _, stop in history[-1:]
+        ):
+            return None                          # the caller was speaking when it arrived
         delay = now - closed_at
         if delay <= _LATE_FINAL_WINDOW_S:
             return None
-        if self._last_vad_stopped_at is not None and self._last_vad_stopped_at > closed_at:
+        if any(stop is not None and closed_at < stop <= now for _, stop in history):
+            return None
+        if not self._vad_history and self._last_vad_stopped_at is not None and closed_at < self._last_vad_stopped_at <= now:
             return None
         gate = self._audio_gate
         last_speech_at = getattr(gate, "last_speech_at", None)
         if callable(last_speech_at):
             seen_at = last_speech_at()
-            if seen_at is not None and seen_at > closed_at:
+            if seen_at is not None and closed_at < seen_at <= now:
                 return None
         return delay
 

@@ -227,6 +227,7 @@ class _Generation:
     # (see _reference_spoken), on a retry or a fallback that of the attempt
     # that made it.
     referenced: int = 0
+    reference_token: object = None
     # Stream mode: how many texts each provider flush covered, and how many
     # flushes have ended (their final). The provider speaks in order and
     # ends each flush's audio with a final, so audio before the final of the
@@ -1211,7 +1212,10 @@ class StreamingTTSRouter(TTSService):
             idx = max(first, min(idx, last))
             todo = list(range(max(state.referenced, first), min(idx + 1, len(state.texts))))
         if not todo:
-            return None
+            # More sound of the text(s) already on their way: it carries the
+            # same entry, so the first of it that really plays publishes them
+            # even if an earlier piece was dropped on the way.
+            return (0, state.reference_token) if state.reference_token is not None else None
         state.referenced = todo[-1] + 1
         texts, reference = [state.texts[n] for n in todo], self._spoken_text
 
@@ -1219,7 +1223,8 @@ class StreamingTTSRouter(TTSService):
             for text in texts:
                 reference.add(text, reply=context_id)
 
-        return sound - sound % 2, _Once(played)
+        state.reference_token = _Once(played)
+        return sound - sound % 2, state.reference_token
 
     async def _dispatch_next_sentence(self, context_id: str, state: _Generation):
         """Send exactly one queued sentence as its own provider generation.

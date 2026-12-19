@@ -47,6 +47,43 @@ class FillerOutputTransportMixin:
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._filler_owners = {}
+        # Realtime STT echo reference (see EchoPlayedFrame): bytes of reply
+        # audio handed to the serializer; entries whose sound is next to be
+        # written (armed); and entries written but possibly still held in a
+        # packet (target: where the handed stream must have left).
+        self._echo_handed = 0
+        self._echo_armed: list = []
+        self._echo_pending: list = []
+
+    def _packet_backlog(self) -> int | None:
+        """Bytes a packetizing serializer still holds (None: it holds none)."""
+        return None
+
+    def _echo_wrote(self, size: int) -> None:
+        """Reply audio was handed to the serializer: entries armed before it
+        go on the line once the serializer has let this audio go."""
+        self._echo_handed += size
+        if self._echo_armed:
+            self._echo_pending.extend((self._echo_handed, played) for played, _ in self._echo_armed)
+            self._echo_armed.clear()
+        self._echo_due()
+
+    def _echo_due(self) -> None:
+        if not self._echo_pending:
+            return
+        left = self._echo_handed - (self._packet_backlog() or 0)
+        keep = []
+        for target, played in self._echo_pending:
+            if target <= left:
+                played()
+            else:
+                keep.append((target, played))
+        self._echo_pending = keep
+
+    def _echo_lost(self, left_before: int) -> None:
+        """The serializer dropped what it held (a clear, a stale remnant):
+        entries whose sound was in it never went on the line."""
+        self._echo_pending = [(t, p) for t, p in self._echo_pending if t <= left_before]
 
     class MediaSender(BaseOutputTransport.MediaSender):
         def __init__(self, *args, **kwargs):
@@ -111,6 +148,9 @@ class FillerOutputTransportMixin:
                 self._playback_paused = False
                 self._playback_gate.set()
             await super().handle_interruptions(frame)
+            # Marks waiting for audio that was just cleared go with it; one
+            # riding on protected (uninterruptible) audio stays with it.
+            self._transport._echo_armed = [entry for entry in self._transport._echo_armed if not entry[1]]
             if not self._audio_task:
                 self._create_audio_task()
 
@@ -118,10 +158,12 @@ class FillerOutputTransportMixin:
             if not isinstance(frame, FillerAudioRawFrame):
                 played = getattr(frame, "echo_played", None)
                 if played is not None and self._params.audio_out_enabled:
-                    # A text of the bot's begins with this audio: it is on
-                    # the line once the audio queued before it is written.
-                    # Cleared or never written, it never was.
-                    await self._audio_queue.put(EchoPlayedFrame(played=played))
+                    # Sound of a text of the bot's: the text is on the line
+                    # once the first chunk written after this mark has left
+                    # the serializer. Cleared or never sent, it never was.
+                    mark = EchoPlayedFrame(played=played)
+                    mark.interruptible = frame.interruptible
+                    await self._audio_queue.put(mark)
                 await super().handle_audio_frame(frame)
                 return
             owner = frame.owner
@@ -143,9 +185,15 @@ class FillerOutputTransportMixin:
 
         async def _handle_frame(self, frame):
             if isinstance(frame, EchoPlayedFrame):
-                frame.played()
+                self._transport._echo_armed.append((frame.played, frame.interruptible))
                 return
             await super()._handle_frame(frame)
+
+        async def _internal_write_audio_frame(self, frame) -> bool:
+            taken = await super()._internal_write_audio_frame(frame)
+            if taken and frame.audio and not isinstance(frame, (FillerAudioRawFrame, AmbienceAudioRawFrame)):
+                self._transport._echo_wrote(len(frame.audio))
+            return taken
 
         async def clear_filler(self, owner):
             # Drain/requeue without yielding, preserving order and unfinished
@@ -579,6 +627,17 @@ class FillerWebsocketOutputTransport(FillerOutputTransportMixin, FastAPIWebsocke
                     END_PLAYOUT_TAIL_S * 1000.0, END_PLAYOUT_MAX_WAIT_S * 1000.0)
 
     async def _write_frame(self, frame) -> bool:
+        serializer = self._params.serializer
+        left = self._echo_handed - (self._packet_backlog() or 0)
+        stale = getattr(serializer, "stale_audio_dropped", 0)
+        try:
+            return await self._write_frame_unwatched(frame)
+        finally:
+            if isinstance(frame, InterruptionFrame) or getattr(serializer, "stale_audio_dropped", 0) != stale:
+                self._echo_lost(left)
+            self._echo_due()                 # a flush (end of the reply) lets held audio go
+
+    async def _write_frame_unwatched(self, frame) -> bool:
         # Returns whether the transport took the frame. pipecat >= 1.7 reads
         # this in ``write_audio_frame``: a falsy result skips the realtime
         # pacing sleep AND tells the media sender not to push the frame

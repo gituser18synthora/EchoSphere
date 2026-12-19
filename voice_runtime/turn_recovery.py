@@ -295,7 +295,7 @@ def reply_started(brain) -> None:
     they are the older words of a report (``older_text``), this reply is
     their answer (``older_reply``): the recovery waits for it, as for the
     reply it was reported under, and is tried again when it ends."""
-    parked = _parked(brain)
+    parked = brain._missing_stt_parked or {}       # waiting, dormant or set aside alike
     if parked.get("older_text") and parked.get("older_reply") is None and brain._generation is not None:
         parked["older_reply"] = task = brain._generation
         task.add_done_callback(lambda done: _waited_reply_done(brain, done))
@@ -360,8 +360,11 @@ async def revise_missing_stt_final(brain, frame) -> None:
     if not parked or parked["generation"] != frame.generation:
         return
     if parked.get("suspended"):
-        if not getattr(frame, "restore", False):
-            return                   # fresh speech came since: not this episode's evidence any more
+        if not getattr(frame, "restore", False) or brain._report_after_speech:
+            # Fresh speech came since: not this episode's evidence any more.
+            # A no-sound restore that waited while newer speech began says
+            # nothing about that speech.
+            return
         parked["suspended"] = False
         parked["dormant"] = True
     cut = bool(brain._interrupted_reply or brain._caller_cut_reply)

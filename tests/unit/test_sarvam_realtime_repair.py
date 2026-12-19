@@ -3659,3 +3659,65 @@ class TestRound9Adapter:
             assert lead.heard_by                               # quiet audio: the caller's words
         finally:
             await call.close()
+
+
+class TestReferenceVersionsRound10:
+    def test_a_capture_before_a_join_keeps_the_earlier_reading(self):
+        import time as real
+
+        ref = SpokenTextReference()
+        ref.add("raise to 40 per", reply="r1")
+        before = real.monotonic()
+        real.sleep(0.002)
+        ref.add("cent", reply="r1")
+        earlier = [entry[0] for entry in ref.as_of(moment=before)]
+        later = [entry[0] for entry in ref.as_of()]
+        assert earlier[-2:] == ["40", "per"]                       # what had played by then
+        assert later[-2:] == ["40", "percent"]                     # completed by the second piece
+        old = {entry[0]: entry[3] for entry in ref.as_of(moment=before)}
+        new = {entry[0]: entry[3] for entry in ref.as_of()}
+        assert old["40"] == new["40"]                              # the number keeps its identity
+
+    def test_a_proof_of_the_number_survives_its_unit_being_completed(self):
+        ref = SpokenTextReference()
+        ref.add("set it to forty per", reply="r1")
+        proof = ref.echo_match("set it to forty per")
+        ref.add("cent now", reply="r1")
+        assert ref.is_echo("set it to 40% now", numbers_as_spoken=proof, whole=True)
+
+    def test_words_heard_after_a_capture_do_not_push_it_out(self):
+        import time as real
+
+        ref = SpokenTextReference()
+        ref.add("open the brass gate", reply="r1")
+        captured = real.monotonic()
+        real.sleep(0.002)
+        ref.add(" ".join(f"word{n}" for n in range(70)) + ".", reply="r1")
+        window = [entry[0] for entry in ref.as_of(moment=captured)]
+        assert window == ["open", "the", "bras", "gate"]
+        assert ref.is_echo("open the brass gate", ref.as_of(moment=captured))
+
+    @pytest.mark.parametrize("pieces,final,echo", [
+        (["Take tray 2 -", "5 mm next."], "take tray 2 -5 mm next", True),
+        (["Take tray 2 -", "5 mm next."], "take tray -2 -5 mm next", False),
+        (["reserve +40", "kilowatt", "hours"], "reserve +40kWh", True),
+        (["reserve +40", "kilowatt", "hours"], "reserve +40kW", False),
+    ])
+    def test_a_sign_is_used_once_and_a_unit_may_take_three_pieces(self, pieces, final, echo):
+        ref = SpokenTextReference()
+        for piece in pieces:
+            ref.add(piece, reply="r1")
+        assert ref.is_echo(final, whole=True) is echo
+
+
+class TestRound10Adapter:
+    async def test_an_admitted_final_carries_its_arrival_and_survives_interruptions(self, clock, monkeypatch):
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)
+            clock.t += 0.2
+            await call.say("नमस्ते जी", 0)
+            [final] = [f for f in call.pushed if isinstance(f, TranscriptionFrame)]
+            assert final.arrived_at == clock.t and final.interruptible is False
+        finally:
+            await call.close()

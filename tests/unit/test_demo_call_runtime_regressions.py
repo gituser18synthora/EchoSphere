@@ -1032,3 +1032,137 @@ async def test_a_final_waiting_behind_a_re_read_is_judged_late_by_its_arrival(mo
     await task
     assert brain._pending_segments == ["violet door instead"]
     await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_final_is_handled_as_interruptible_and_keeps_an_ingress_arrival(monkeypatch):
+    brain = make_brain()
+    stub_turn_handler(brain)
+    frame = transcript("violet door instead")
+    frame.interruptible, frame.arrived_at = False, 1.5
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older                           # it has to wait: the slow path
+    task = asyncio.ensure_future(brain._on_transcription(frame))
+    await settle()
+    assert frame.interruptible is True                    # its own handling may be cancelled
+    assert frame.arrived_at == 1.5                        # the ingress time is kept
+    older.set_result(None)
+    await task
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_lateness_is_judged_by_evidence_up_to_the_arrival():
+    brain = make_brain()
+    brain._last_turn_closed_at = 10.0
+    brain._turn_closes = [10.0]
+    brain._vad_history = [[9.0, 9.5]]
+    assert brain._final_is_late(11.0) is None             # within the window
+    assert brain._final_is_late(11.6) == pytest.approx(1.6)
+    brain._vad_history.append([12.0, 12.4])               # speech after it arrived ...
+    assert brain._final_is_late(11.6) == pytest.approx(1.6)   # ... does not make it timely
+    brain._vad_history = [[9.0, 9.5], [11.2, 11.4]]       # speech before it arrived does
+    assert brain._final_is_late(11.6) is None
+    brain._vad_history = [[11.5, None]]                   # the caller was speaking when it arrived
+    assert brain._final_is_late(11.6) is None
+    brain._vad_history = [[9.0, 9.5]]
+    brain._last_turn_closed_at = 13.0                     # a newer turn closed after it arrived
+    brain._turn_closes = [10.0, 13.0]
+    assert brain._final_is_late(11.6) == pytest.approx(1.6)    # judged against the earlier close
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_final_older_than_the_open_turn_is_judged_late_as_it_arrived(monkeypatch):
+    import time as real
+    import types
+
+    import voice_runtime.brain as brain_module
+
+    now = [100.0]
+    clock = types.SimpleNamespace(
+        monotonic=lambda: now[0], time=real.time, perf_counter=real.perf_counter, sleep=real.sleep,
+    )
+    monkeypatch.setattr(brain_module, "time", clock)
+    brain = make_brain()
+    stub_turn_handler(brain)
+    brain._last_turn_closed_at = 97.0
+    brain._turn_closes = [97.0]
+    brain._vad_history = [[96.0, 96.5], [100.5, None]]   # newer speech began after it arrived
+    brain._turn_active = True
+    frame = transcript("open the other hatch")
+    frame.arrived_at = 98.6                               # 1.6 s after the turn closed
+    now[0] = 101.0
+    await brain._on_transcription(frame)
+    assert brain._pending_segments == []                  # late at arrival: not the open turn's words
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_the_older_answer_binds_a_report_that_is_set_aside():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    brain._pending_segments = ["open the other hatch"]
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    parked = brain._missing_stt_parked
+    turn_recovery.suspend_missing_stt_final(brain)        # new speech set it aside
+    assert brain._pending_missing_stt_generation is None
+    brain._pending_segments = []
+
+    async def answer():
+        pass
+
+    brain._generation = asyncio.ensure_future(answer())
+    turn_recovery.reply_started(brain)
+    assert parked["older_reply"] is brain._generation     # bound all the same
+    await brain._generation
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_waited_through_new_speech_is_ignored():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    brain._missing_stt_parked = {"generation": 1, "realtime": True, "suspended": True, "during_reply": False,
+                                 "under_audio": False, "dormant": False}
+    brain._report_after_speech = True
+    await turn_recovery.revise_missing_stt_final(brain, STTFinalMissingRevisedFrame(
+        generation=1, during_reply=False, heard="", restore=True,
+    ))
+    assert brain._missing_stt_parked["suspended"]          # newer speech came: no restore
+    brain._report_after_speech = False
+    await turn_recovery.revise_missing_stt_final(brain, STTFinalMissingRevisedFrame(
+        generation=1, during_reply=False, heard="", restore=True,
+    ))
+    assert not brain._missing_stt_parked["suspended"]
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_turn_closes_are_remembered_and_gate_speech_after_arrival_does_not_count():
+    from pipecat.frames.frames import UserStartedSpeakingFrame, UserStoppedSpeakingFrame
+
+    brain = make_brain()
+    await frame_in(brain, UserStartedSpeakingFrame())
+    await frame_in(brain, UserStoppedSpeakingFrame())
+    assert brain._turn_closes and brain._turn_closes[-1] == brain._last_turn_closed_at
+
+    class Gate:
+        seen = 0.0
+
+        def last_speech_at(self):
+            return self.seen
+
+    saved = brain._audio_gate
+    brain._audio_gate = Gate()
+    brain._last_turn_closed_at, brain._turn_closes, brain._vad_history = 10.0, [10.0], []
+    Gate.seen = 12.0                                      # caller audio after it arrived
+    assert brain._final_is_late(11.6) == pytest.approx(1.6)
+    Gate.seen = 11.0                                      # ... before it arrived
+    assert brain._final_is_late(11.6) is None
+    brain._audio_gate = saved
+    await brain.cleanup()

@@ -597,10 +597,15 @@ class SpokenTextReference:
     """The most recent words the bot was given to speak, for echo matching."""
 
     def __init__(self, window_words: int = DEFAULT_WINDOW_WORDS) -> None:
-        # (key, recorded at, number part, serial, boundary before it, negation)
-        self._words: deque[tuple[str, float, tuple[str, str] | None, int, int, bool]] = deque(
-            maxlen=max(1, int(window_words)),
-        )
+        # (key, recorded at, number part, serial, boundary before it,
+        # negation, valid from, valid until). A word read again with the
+        # next piece of its sentence ("40 per" + "cent") gets a new version;
+        # the old one stays, valid until then, for audio captured before.
+        # Judging takes the last ``window`` words valid at the moment that
+        # matters (``as_of``); more are kept, so words recorded after a
+        # capture never push it out.
+        self._window = max(1, int(window_words))
+        self._words: deque[tuple] = deque(maxlen=self._window * 4)
         self._added = 0
         self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
         self._tail_at = -math.inf
@@ -630,7 +635,8 @@ class SpokenTextReference:
         words, sign = _raw_words_and_sign(text, after_number)
         raws = caller_text(text or "").split()
         kept = []
-        if continues and before == 0 and self._tail_raw and words:
+        unfinished = continues and before == 0       # this text goes on the sentence before it
+        if unfinished and self._tail_raw and words:
             # The end of the unfinished sentence and this text may make one
             # thing ("40 per" + "cent", "40 kilowatt" + "hours", "+40" +
             # "mm"): they are read together. Words that stay what they were
@@ -640,39 +646,62 @@ class SpokenTextReference:
             joined, joined_sign = _raw_words_and_sign(self._tail_raw + " " + text)
             keys = [key for key in (echo_word(w) for w in alone) if key]
             count = len(keys)
+            current = [n for n, entry in enumerate(self._words) if entry[7] == math.inf][-count:] if count else []
             if (
-                count and joined != alone + words and count <= len(self._words)
-                and [entry[0] for entry in list(self._words)[-count:]] == keys
+                count and joined != alone + words and len(current) == count
+                and [self._words[n][0] for n in current] == keys
             ):
-                kept = [self._words.pop() for _ in range(count)][::-1]
+                kept = [self._words[n] for n in current]
+                for n in current:
+                    self._words[n] = self._words[n][:7] + (now,)   # valid until now: the earlier view
                 before = kept[0][4]
                 words, sign = joined, joined_sign
         if continues and self._open_abbreviation and words and _is_number(words[0]) and self._words:
             # "box no." at the end of the last text, the number at the start of this one.
-            key, at, part, serial, boundary, _ = self._words[-1]
-            self._words[-1] = (key, at, part, serial, boundary, False)
+            key, at, part, serial, boundary, _, since, until = self._words[-1]
+            self._words[-1] = (key, at, part, serial, boundary, False, since, until)
             before = 0
-        if continues and self._open_sign and words and _is_number(words[0]):
+        if continues and self._open_sign and words and _is_number(words[0]) and not kept:
             # "set the value at -" at the end of the last text: this number's sign.
             words = [_MINUS_WORD if self._open_sign == "-" else "plus"] + words
         entries, tail = _entries(words, now, before)
+        same = 0                                     # how many words the join left as they were
+        while same < min(len(kept), len(entries)) and kept[same][0] == entries[same][0]:
+            same += 1
         for n, (key, at, part, boundary, negation) in enumerate(entries):
-            if n < len(kept) and kept[n][0] == key and all(k[0] == e[0] for k, e in zip(kept[:n], entries)):
-                at = kept[n][1]
-            self._words.append((key, at, part, self._added, boundary, negation))
+            if n < same:
+                # Unchanged: the same word, heard when it was, with the same
+                # identity (what a partial vouched for stays vouched).
+                self._words.append((key, kept[n][1], part, kept[n][3], boundary, negation, now, math.inf))
+                continue
+            self._words.append((key, at, part, self._added, boundary, negation, now, math.inf))
             self._added += 1
         self._tail = tail if entries else max(before, tail)
         self._tail_at = now
-        self._tail_raw = " ".join(((self._tail_raw.split() if continues and before == 0 else []) + raws)[-2:])
+        self._tail_raw = " ".join(((self._tail_raw.split() if unfinished else []) + raws)[-2:])
         self._reply = reply
         self._open_sign = sign
         if words:
             last = words[-1]
             self._open_abbreviation = _maybe_abbreviation(last, echo_word(last), _trailing_mark(last))
 
+    def as_of(self, entries=None, moment: float | None = None) -> tuple:
+        """The words to judge against: the last ``window`` of ``entries``
+        (default: all kept) heard by ``moment`` and in the version valid
+        then (default: the current one)."""
+        pool = self._words if entries is None else entries
+        if moment is None:
+            chosen = [entry for entry in pool if len(entry) < 8 or entry[7] == math.inf]
+        else:
+            chosen = [
+                entry for entry in pool
+                if entry[1] <= moment and (len(entry) < 8 or entry[6] <= moment < entry[7])
+            ]
+        return tuple(chosen[-self._window:])
+
     @property
     def words(self) -> list[str]:
-        return [entry[0] for entry in self._words]
+        return [entry[0] for entry in self.as_of()]
 
     @property
     def added(self) -> int:
@@ -698,7 +727,7 @@ class SpokenTextReference:
     def overlap(self, text: str) -> float:
         """Share of ``text``'s words that are among the recently spoken words."""
         words = echo_words(text)
-        if not words or not self._words:
+        if not words or not self.as_of():
             return 0.0
         spoken = set(self.words)
         return sum(1 for w in words if w in spoken) / len(words)
@@ -747,7 +776,7 @@ class SpokenTextReference:
                 int(item[4]) if len(item) > 4 else 0,
                 bool(item[5]) if len(item) > 5 else item[0] in _NEGATION_KEYS,
             )
-            for item in (self._words if words is None else words)
+            for item in (self.as_of() if words is None else words)
         ]
         count, size = len(heard), len(reference)
         if not size:

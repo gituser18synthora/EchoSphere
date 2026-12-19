@@ -1044,9 +1044,10 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             known, heard_by = self._last_sound(positions)
             if known and heard_by is None:
                 return ()
-        if heard_by is not None:
-            entries = tuple(entry for entry in entries if entry[1] <= heard_by)
-        return entries
+        # The last words of the reply as they were when that sound was
+        # captured (default: now): words recorded or completed later neither
+        # add evidence nor push it out.
+        return self._spoken_text.as_of(entries, heard_by if heard_by is not None else now)
 
     def _gaps(self, span: _Span, upto: int | None = None) -> list[tuple[int, int]]:
         """The stretches of the span's audio on this connection (up to
@@ -1817,6 +1818,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 # before this one: not the end of what is being said (same
                 # marker the legacy adapter sets on its barge-in flush finals).
                 setattr(frame, "_echosphere_mid_utterance", bool(self._vad_open))
+                # Admitted here: whether it came in time is judged by this
+                # moment, however long it then waits for the turn logic (a
+                # re-read ahead of it); and an interruption must not drop it
+                # from a queue on its way: the caller said it.
+                frame.arrived_at = time.monotonic()
+                frame.interruptible = False
             await super().push_frame(frame, direction)
             await self._revise_reports(tell=isinstance(frame, InterimTranscriptionFrame))
             return

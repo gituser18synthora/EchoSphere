@@ -7010,3 +7010,700 @@ def test_a_quiet_lead_keeps_its_heard_range_when_a_new_reply_starts_before_the_p
     assert len(call.records("interim")) == 2 and not call.records("final")
     assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == ["echo_text"]
     assert len(call.events("stt_final_missing")) == len(call.events("stt_repeat_requested")) == 1
+
+
+# Round 10. Real speech may resume while an earlier final is still in the
+# brain's input worker. No direct interruption or turn callback is needed.
+
+
+def _quiet_second_pass(call, *, arrival=680, delay=3000, accepted=True):
+    brain = call.pipeline.brain
+    call.at(150)
+    call.vad(True)
+    for t in range(200, 551, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(620)
+    call.vad(False)
+    batch = []
+
+    async def reread(audio, rate, language):
+        batch.append((len(audio), rate))
+        await asyncio.sleep(delay / 1000)
+        batch.append("returned")
+        return "open the other hatch" if accepted else ""
+
+    call.patch.setattr(brain, "_batch_transcriber", reread)
+    call.at(arrival)
+    brain._audio_gate._retain(manual.SAMPLE * 8, RATE)
+    result = call.socket.message("மற்ற கதவைத் திறக்கவும்", idx=0, bounds=(0, 12800))
+    result["language"] = "ta-IN"
+    call.socket.inbox.put_nowait(result)
+    call.loop.drain()
+    return batch
+
+
+def _finish_user_words(call):
+    brain = call.pipeline.brain
+    words = [r["content"] for r in brain._history if r["role"] == "user"]
+    call.finish()
+    assert not brain._segments_settling and not brain._detached_segment_tasks
+    return " ".join(words)
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["rejected", "accepted"])
+@pytest.mark.parametrize("delay", [2639, 2641, 3900])
+def test_a_timely_correction_waiting_in_the_brain_inbox_keeps_its_receipt(realtime, accepted, delay):
+    call = realtime
+    batch = _quiet_second_pass(call, delay=delay, accepted=accepted)
+    bounds = _next_episode(call, 850, 1)
+    correction = "move to the violet door instead"
+    call.at(1370)
+    call.receive(correction, idx=1, bounds=bounds)
+    assert len(call.records("final")) == 2
+    call.at(6200)
+    words = _finish_user_words(call)
+    # At 3319 and 3321 only the previous read's completion crosses the
+    # deadline. The second result was received before the 1820 stop.
+    assert batch == [(12800, RATE), "returned"]
+    assert call.audit.stops == [1820 * MS]
+    assert not call.events("stt_final_late")
+    assert words == ("open the other hatch " if accepted else "") + correction
+    assert not call.events("stt_repeat_requested")
+
+
+@pytest.mark.parametrize("delay", [940, 3880])
+@pytest.mark.parametrize("third", [1880, 3100])
+def test_a_real_third_start_cannot_erase_the_second_accepted_final(realtime, delay, third):
+    call = realtime
+    batch = _quiet_second_pass(call, delay=delay)
+    bounds = _next_episode(call, 850, 1)
+    call.at(1370)
+    call.receive("move to the violet door instead", idx=1, bounds=bounds)
+    bounds = _next_episode(call, third, 2)
+    call.at(third + 540)
+    call.receive("try the purple binder", idx=2, bounds=bounds)
+    call.at(6900)
+    words = _finish_user_words(call)
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.records("final")) == 3
+    assert call.audit.cuts == [150 * MS, third * MS]
+    assert not call.events("stt_final_late")
+    assert words == "open the other hatch move to the violet door instead try the purple binder"
+    assert not call.events("stt_repeat_requested")
+
+
+@pytest.mark.parametrize("arrival", [2719, 2721])
+@pytest.mark.parametrize("following", ["none", "silent", "answered"])
+def test_later_vad_does_not_make_an_already_late_result_timely(realtime, arrival, following):
+    call = realtime
+    batch = _quiet_second_pass(call, arrival=arrival, delay=1050)
+    expected = ["open the other hatch"] if arrival == 2719 else []
+    if following == "answered":
+        bounds = _next_episode(call, 2800, 1)
+        call.at(3380)
+        call.receive("move to the violet door instead", idx=1, bounds=bounds)
+        expected.append("move to the violet door instead")
+    elif following == "silent":
+        call.at(2800)
+        call.vad(True)
+        for t in range(2850, 3201, 50):
+            call.at(t)
+            call.audio(bytes(len(manual.SAMPLE)))
+        call.at(3270)
+        call.vad(False)
+    call.at(6200)
+    words = _finish_user_words(call)
+    assert call.audit.stops[0] == 1220 * MS
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.events("stt_final_late")) == int(arrival == 2721)
+    assert words == " ".join(expected)
+
+
+@pytest.mark.parametrize("delay", [2669, 2671])
+@pytest.mark.parametrize("fourth", ["silent", "lost", "answered"])
+def test_the_restore_already_queued_before_more_speech_can_only_restore_its_own_gap(
+    realtime, delay, fourth,
+):
+    call = realtime
+    batch = _blocked_first_final(call, delay, False)
+    _next_episode(call, 2110, 1)  # M2 at 3880
+    call.at(4000)
+    call.vad(True)
+    call.at(4100)
+    call.audio(bytes(3200))
+    call.at(4200)
+    call.vad(False)             # restore for M2 is now queued behind the read
+    if fourth == "silent":
+        call.at(4260)
+        call.vad(True)
+        for t in range(4310, 4661, 50):
+            call.at(t)
+            call.audio(bytes(len(manual.SAMPLE)))
+        call.at(4730)
+        call.vad(False)
+    else:
+        bounds = _next_episode(call, 4260, 2)
+    # F0 settles one ms before/after the 4730 physical stop.
+    call.at(5440)
+    early = len(call.events("stt_repeat_requested"))
+    if fourth == "answered":
+        call.at(5500)
+        call.receive("try the purple binder", idx=2, bounds=bounds)
+    call.at(8000)
+    words = _finish_user_words(call)
+    assert batch == [(12800, RATE), "returned"]
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == (
+        [1, 2, 4] if fourth == "lost" else [1, 2]
+    )
+    assert [f.generation for f in call.audit.output if getattr(f, "restore", False)] == (
+        [2, 2] if fourth == "silent" else [2]
+    )
+    assert words == ("try the purple binder" if fourth == "answered" else "")
+    assert early == int(fourth == "silent")
+    assert len(call.events("stt_repeat_requested")) == int(fourth != "answered")
+
+
+@pytest.mark.parametrize("held", ["green", "hmm"], ids=["answered", "discarded"])
+@pytest.mark.parametrize("when", ["active", "silent", "early", "late"])
+def test_the_older_reply_is_identified_even_while_the_report_cannot_speak(realtime, held, when):
+    call = realtime
+    call.at(110)
+    call.bot()
+    call.at(180)
+    call.vad(True)
+    for tick in range(230, 581, 50):
+        call.at(tick)
+        call.audio(manual.SAMPLE)
+    call.at(650)
+    call.vad(False)
+    call.at(695)
+    call.receive(held, idx=0, bounds=(0, 12800))
+
+    start = call.socket.received
+    call.at(1040)
+    call.vad(True)
+    for tick in range(1090, 1441, 50):
+        call.at(tick)
+        call.audio(manual.SAMPLE)
+    call.at(1510)
+    call.vad(False)
+    # The partial makes the report actionable, before the dispatch of
+    # the older words, or just after it. The caller sends no newer words.
+    part = dict(active=1520, silent=1520, early=3259, late=3261)[when]
+    for t in sorted([part, 3260] + ([3150, 3500, 3750] if when == "silent" else [])):
+        call.at(t)
+        if t == part:
+            call.receive("move to the violet door instead", idx=1, partial=True, bounds=(start, start + 12800))
+        elif t == 3260:
+            call.bot(False)
+        elif t == 3500:
+            call.audio(bytes(len(manual.SAMPLE) * 5))
+        else:
+            call.vad(t == 3150)
+    call.at(6900)
+    _finish_user_words(call)
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [2]
+    assert len(call.events("orchestration_turn")) == int(held == "green")
+    assert len(call.events("stt_repeat_requested")) == 1
+
+
+@pytest.mark.parametrize("outcome", ["saved", "cancelled", "error", "second-loss", "answered"])
+def test_a_lost_final_waits_for_the_bound_producer_and_yields_to_a_new_episode(realtime, outcome):
+    call = realtime
+    brain = call.pipeline.brain
+    _older_word_and_new_loss(call, "green")
+    original = brain._say
+    started = []
+
+    async def scripted(*args, **kwargs):
+        started.append(asyncio.current_task())
+        if len(started) == 1:
+            await asyncio.sleep(1.46)
+            if outcome == "error":
+                raise RuntimeError("scripted first synthesis failure")
+        return await original(*args, **kwargs)
+
+    call.patch.setattr(brain, "_say", scripted)
+    call.at(3260)
+    call.bot(False)
+    call.at(3760)
+    producer = brain._generation
+    assert started == [producer] and not producer.done() and not call.events("stt_repeat_requested")
+    if outcome == "cancelled":
+        producer.cancel()
+        call.loop.drain()
+    if outcome in ("second-loss", "answered"):
+        bounds = _next_episode(call, 4000, 2)
+        if outcome == "answered":
+            call.at(4600)
+            call.receive("try the purple binder", idx=2, bounds=bounds)
+        call.at(5769)
+        assert not call.events("stt_repeat_requested")
+    call.at(7000)
+    words = _finish_user_words(call)
+    assert producer.done()
+    if outcome == "cancelled":
+        assert producer.cancelled()
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == (
+        [2, 3] if outcome == "second-loss" else [2]
+    )
+    assert words.count("try the purple binder") == int(outcome == "answered")
+    assert len(call.events("stt_repeat_requested")) == int(outcome != "answered")
+
+
+# Observe PCM at the last output boundary, including the packetizers. A
+# client write of a clear message or a later packet of zeros is not speech.
+
+
+def _tagged_output(call, serializer=None):
+    import numpy as np
+
+    speaker, _, audio = _paced_reply(call)
+    speaker.sink._params.audio_out_10ms_chunks = 4
+    if serializer is not None:
+        speaker.sink._params.serializer = serializer
+    second_on_wire = []
+
+    def wire_audio(data, rate):
+        assert rate == speaker.sink._params.audio_out_sample_rate
+        if np.any(np.frombuffer(data, dtype="<i2") > 180):
+            second_on_wire.append(round((call.loop.time() - call.loop.origin) * 1000))
+
+    speaker.sink.attach_wire_recorder(SimpleNamespace(wire_audio=wire_audio, wire_flush=lambda: None))
+    return speaker, second_on_wire, audio
+
+
+def _send_two_sentences(call, tts, audio):
+    call.at(220)
+    tts.put(frames.LLMFullResponseStartFrame())
+    tts.put(frames.TextFrame("The catch is orange. Move the spare latch"))
+    tts.put(frames.LLMFullResponseEndFrame())
+    call.at(560)
+    audio(75, 370)       # 370 + 350 ms pause = 18 complete 40 ms chunks
+    call.at(590)
+    call.bot()
+    call.at(735)
+    tts.final()
+
+
+@pytest.mark.parametrize("action", [
+    "clear", "flush-early", "flush-late", "complete-late", "held-release", "held-clear", "lead",
+])
+def test_an_incomplete_chunk_is_evidence_only_if_flushed_before_the_last_sound(realtime, action):
+    call = realtime
+    speaker, wire, audio = _tagged_output(call)
+    with speaker as tts:
+        _send_two_sentences(call, tts, audio)
+        call.at(1150)
+        call.vad(True)
+        for t in range(1200, 1551, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+            if t == 1250:
+                if action.startswith("held"):
+                    tts.sink.pause_playback()
+                call.at(1290)
+                audio(230, 20, lead=20 if action == "lead" else 0)
+            if t == 1350 and action in ("flush-early", "held-release", "held-clear"):
+                tts.final()
+        call.at(1570)
+        if action == "flush-late":
+            tts.final()
+        if action == "complete-late":
+            audio(230, 20)
+        if action in ("clear", "held-clear"):
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        if action.startswith("held"):
+            tts.sink.resume_playback()
+        call.at(1610)
+        call.vad(False)
+        call.at(1700)
+        call.receive("Move the spare latch", idx=0, bounds=(0, 12800))
+        if action not in ("clear", "held-clear"):
+            call.at(1740)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        call.at(4300)
+    assert bool(wire) == (action not in ("clear", "held-clear"))
+    heard = bool(wire and wire[0] < 1550)
+    assert heard == (action in ("flush-early", "lead"))
+    _check_output_credit(call, echo=heard)
+
+
+@pytest.mark.parametrize("route", ["stream", "fork", "vaani"])
+@pytest.mark.parametrize("packet_ms", [40, 80, 240])
+def test_the_packetizer_must_send_the_second_sentence_before_a_clear(realtime, route, packet_ms):
+    import sys
+
+    from voice_runtime.telephony import (
+        FreeSwitchAudioForkSerializer, FreeSwitchAudioStreamSerializer, VaaniFrameSerializer,
+    )
+
+    call = realtime
+    serializer = {
+        "stream": FreeSwitchAudioStreamSerializer,
+        "fork": FreeSwitchAudioForkSerializer,
+        "vaani": lambda: VaaniFrameSerializer(stream_sid="synthetic-line"),
+    }[route]()
+    # Only the second worker and its generated audio use the phone rate.
+    # The first worker and the STT socket keep their original input rate.
+    with call.patch.context() as output:
+        output.setattr(sys.modules[__name__], "RATE", 8000)
+        speaker, wire, audio = _tagged_output(call, serializer)
+        with speaker as tts:
+            _send_two_sentences(call, tts, audio)
+            call.at(1300)
+            audio(230, packet_ms)
+            call.at(1400)
+            pending = len(serializer._pending_audio)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+            call.at(1410)
+            call.vad(True)
+            for t in range(1460, 1811, 50):
+                call.at(t)
+                call.audio(manual.SAMPLE)
+            call.at(1870)
+            call.vad(False)
+            call.at(1960)
+            call.receive("Move the spare latch", idx=0, bounds=(0, 12800))
+            call.at(4250)
+            tts.put(frames.EndWorkerFrame(reason="complete"))
+            call.at(4950)
+    assert tts.provider.settings.sample_rate == 8000
+    assert not serializer._pending_audio
+    assert bool(wire) == (route == "fork" or packet_ms == 240)
+    if not wire:
+        assert pending >= packet_ms * 16
+    _check_output_credit(call, echo=bool(wire))
+
+
+@pytest.mark.parametrize("send", ["immediate", "released", "still-pending", "failed"])
+def test_a_dequeued_marker_does_not_mean_that_the_client_write_succeeded(realtime, send):
+    call = realtime
+    speaker, wire, audio = _tagged_output(call)
+    client = speaker.sink._client
+    original = client.send
+    gate = asyncio.Event()
+
+    async def send_packet(data):
+        if data.startswith(bytes([230, 0])):
+            if send == "failed":
+                raise OSError("synthetic output write failure")
+            if send != "immediate":
+                await gate.wait()
+        await original(data)
+
+    call.patch.setattr(client, "send", send_packet)
+    with speaker as tts:
+        _send_two_sentences(call, tts, audio)
+        call.at(1000)
+        call.vad(True)
+        for t in range(1050, 1401, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+            if t == 1250:
+                call.at(1270)
+                audio(230, 40)
+            if t == 1300 and send == "released":
+                gate.set()
+        call.at(1460)
+        call.vad(False)
+        call.at(1550)
+        call.receive("Move the spare latch", idx=0, bounds=(0, 12800))
+        gate.set()
+        call.at(1650)
+        tts.put(frames.InterruptionFrame())
+        call.bot(False)
+        call.at(4500)
+    assert len(wire) == int(send != "failed")
+    assert bool(wire and wire[0] < 1400) == (send in ("immediate", "released"))
+    _check_output_credit(call, echo=send in ("immediate", "released"))
+
+
+@pytest.mark.parametrize("path", ["resume", "clear", "overflow", "ordinary", "protected"])
+def test_the_text_and_the_first_sound_that_survives_a_duck_or_clear_stay_together(realtime, path):
+    from voice_runtime.playback_duck import PlaybackDuck
+
+    call = realtime
+    speaker, wire, audio = _tagged_output(call)
+    duck = PlaybackDuck(playback_control=speaker.sink)
+    router = speaker.router
+    if path == "protected":
+        push_frame = router.push_frame
+
+        async def protect(frame, *args, **kwargs):
+            # Test Pipecat's contract for protected PCM at the output boundary.
+            if isinstance(frame, frames.TTSAudioRawFrame) and frame.audio.startswith(bytes([230, 0])):
+                frame.interruptible = False
+            await push_frame(frame, *args, **kwargs)
+
+        call.patch.setattr(router, "push_frame", protect)
+    credited_while_paused = False
+    speaker.router = Pipeline([router, duck])
+    with speaker as tts:
+        _send_two_sentences(call, tts, audio)
+        if path in ("ordinary", "protected"):
+            call.at(830)
+            audio(230, 40)
+            call.at(890)
+            tts.put(frames.InterruptionFrame())
+        else:
+            call.at(1230)
+            call.run(duck.pause())
+            call.at(1260)
+            audio(230, 40)
+            if path == "overflow":
+                # The regular 30 s cap retires just the first sounding frame.
+                call.at(1270)
+                audio(230, 30000)
+            call.at(1310)
+            credited_while_paused = bool(wire) or call.stt._spoken_text.is_echo("Move the spare latch")
+            if path == "clear":
+                tts.put(frames.InterruptionFrame())
+            else:
+                call.run(duck.resume())
+        _return_while_queued(call, 1410, "Move the spare latch")
+        tts.put(frames.InterruptionFrame())
+        call.bot(False)
+        call.at(4250)
+    _check_output_credit(call, echo=bool(wire))
+    assert not credited_while_paused
+    assert duck.stats()["cap_drops"] == int(path == "overflow")
+    assert bool(wire) == (path in ("resume", "overflow", "protected"))
+    if wire:
+        assert wire[0] < 1410
+
+
+@pytest.mark.parametrize("room", [False, True])
+@pytest.mark.parametrize("path", ["queued", "cancel-filler", "resume", "clear"])
+def test_filler_and_room_audio_cannot_either_credit_or_consume_the_next_text(realtime, room, path):
+    import numpy as np
+
+    from voice_runtime.ambience import AmbienceBed, AmbienceMixer
+    from voice_runtime.frames import FillerAudioOwner, FillerAudioRawFrame
+
+    call = realtime
+    speaker, wire, audio = _tagged_output(call)
+    if room:
+        samples = np.full(48000, 3, dtype=np.int16)
+        speaker.sink.attach_ambience(AmbienceMixer(
+            AmbienceBed(samples, np.tile(samples, 2), RATE, "synthetic", -80.0),
+            lead_s=0.1, start_after_s=0, clock=call.loop.time, start_offset=0,
+        ))
+    with speaker as tts:
+        _send_two_sentences(call, tts, audio)
+        if path in ("resume", "clear"):
+            tts.sink.pause_playback()
+        call.at(750)
+        owner = FillerAudioOwner(turn_id=2)
+        # Latency filler joins downstream of the router, before the next
+        # piece of TTS. The mixed cue never reaches tag 230.
+        call.run(tts.router.push_frame(FillerAudioRawFrame(
+            audio=bytes([120, 0]) * (RATE * 320 // 1000), sample_rate=RATE, num_channels=1,
+            owner=owner,
+        )))
+        call.at(800)
+        audio(230, 340)
+        call.at(815)
+        tts.final()
+        if path == "cancel-filler":
+            call.at(900)
+            owner.cancel()
+            call.run(tts.sink.clear_filler(owner))
+        if path == "resume":
+            call.at(990)
+            tts.sink.resume_playback()
+            call.loop.drain()
+        call.at(1300)
+        if path == "clear":
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        call.at(1410)
+        reached = call.stt._spoken_text.is_echo("Move the spare latch")
+        _return_while_queued(call, 2350, "Move the spare latch")
+        tts.put(frames.InterruptionFrame())
+        call.at(4300)
+        tts.put(frames.EndWorkerFrame(reason="complete"))
+        call.at(5000)
+    _check_output_credit(call, echo=bool(wire))
+    assert bool(wire) == (path != "clear")
+    assert reached == bool(wire and wire[0] <= 1410) == (path == "cancel-filler")
+
+
+def _joined_return(call, pieces, answer, *, evidence="none", coverage="all", echo):
+    """Send two or three length/pause pieces of one real TTS context.
+
+    For the two prefix schedules F has the same 400 ms of audio. Only the
+    delivery time differs relative to the last piece's first sound.
+    """
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    offset = 1600 * (len(pieces) - 2)
+    with _StreamingReply(call) as tts:
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(pieces[0] + " "))
+        call.at(900)
+        tts.put(TTSFlushHintFrame())
+        call.at(970)
+        tts.audio(101)
+        call.at(980)
+        call.bot()
+        call.at(1050)
+        tts.final()
+        if len(pieces) == 3:
+            call.at(1680)
+            tts.put(frames.TextFrame(pieces[1] + " "))
+            call.at(2600)
+            tts.put(TTSFlushHintFrame())
+            call.at(2660)
+            tts.audio(103)
+            call.at(2750)
+            tts.final()
+
+        call.at(offset + 1530)
+        call.vad(True)
+        for tick in range(1580, 1931, 50):
+            call.at(offset + tick)
+            call.audio(manual.SAMPLE)
+        if evidence != "none":
+            call.at(offset + 1950)
+            call.receive(pieces[0], idx=0, partial=True, bounds=(0, 12800))
+        if coverage == "early":
+            call.at(offset + 1970)
+            call.receive(answer, idx=0, bounds=(0, 12800))
+        call.at(offset + 2000)
+        tts.put(frames.TextFrame(pieces[-1]))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(offset + 2050)
+        tts.audio(102)
+        for tick in range(2100, 2351, 50):
+            call.at(offset + tick)
+            call.audio(manual.SAMPLE)
+        if evidence == "renewed":
+            call.at(offset + 2360)
+            call.receive(" ".join(pieces), idx=0, partial=True, bounds=(0, 22400))
+        call.at(offset + 2370)
+        call.vad(False)
+        if coverage != "early":
+            call.at(offset + 2420)
+            call.receive(answer, idx=0, bounds=(0, 22400 if coverage == "all" else 12800))
+        call.at(offset + 2450)
+        tts.final()
+        call.at(offset + 2500)
+        call.bot(False)
+        call.at(offset + 5050)
+    assert tts.sent == list(pieces)
+    assert tts.output == ([101, 102] if len(pieces) == 2 else [101, 103, 102])
+    _check_output_credit(call, echo=echo)
+
+
+@pytest.mark.parametrize("left,right,answer,echo", [
+    pytest.param("restore forty per", "cent", "restore 40%", True, id="percent"),
+    pytest.param("reserve forty kilowatt", "hours", "reserve 40kWh", True, id="energy"),
+    pytest.param("restore forty per", "cent", "restore 41%", False, id="correction"),
+    pytest.param("restore twenty six per", "cent", "restore 26%", True, id="longer-run"),
+])
+@pytest.mark.parametrize("evidence", ["first", "renewed"])
+def test_completing_the_unit_does_not_change_the_identity_of_a_proven_amount(
+    realtime, left, right, answer, echo, evidence,
+):
+    _joined_return(realtime, (left, right), answer, evidence=evidence, echo=echo)
+
+
+@pytest.mark.parametrize("left,right,answer,echo", [
+    pytest.param("reserve 40 kilowatt", "hours", "reserve 40kW", True, id="earlier-power"),
+    pytest.param("reserve 40 kilowatt", "hours", "reserve 41kW", False, id="different-amount"),
+    pytest.param("reserve 40 kilowatt", "hours", "reserve 40kWh", False, id="later-unit"),
+    pytest.param("set the dial +40", "mm", "set the dial +40", True, id="earlier-number"),
+    pytest.param("keep 40 per", "cent", "keep 40 per", True, id="earlier-words"),
+])
+@pytest.mark.parametrize("coverage", ["early", "delayed"])
+def test_later_unit_audio_cannot_rewrite_the_reference_for_an_earlier_capture(
+    realtime, left, right, answer, echo, coverage,
+):
+    _joined_return(realtime, (left, right), answer, coverage=coverage, echo=echo)
+
+
+@pytest.mark.parametrize("pieces,answer,echo", [
+    pytest.param(("take tray 2 -", "5 mm"), "take tray 2 -5mm", True, id="sign-on-next"),
+    pytest.param(("take tray 2 -", "5 mm"), "take tray -2 -5mm", False, id="sign-on-both"),
+    pytest.param(("take tray 2 -", "5 mm"), "take tray 2 5mm", False, id="sign-omitted"),
+    pytest.param(("lift -", "5 mm"), "lift -5mm", True, id="leading-sign"),
+    pytest.param(("lift -", "5 mm"), "lift 5mm", False, id="positive-instead"),
+    pytest.param(("use bay no.", "26"), "use bay no 26", True, id="abbreviation"),
+    pytest.param(("use bay no.", "26"), "use bay no 27", False, id="changed-bay"),
+])
+def test_a_lone_sign_or_an_abbreviation_at_a_flush_belongs_to_the_next_value(
+    realtime, pieces, answer, echo,
+):
+    _joined_return(realtime, pieces, answer, echo=echo)
+
+
+@pytest.mark.parametrize("pieces,answer,echo", [
+    pytest.param(("reserve +40", "kilowatt", "hours"), "reserve +40kWh", True, id="three"),
+    pytest.param(("reserve +40", "kilowatt", "hours"), "reserve +41kWh", False, id="new-value"),
+    pytest.param(("reserve +40", "kilowatt hours"), "reserve +40kWh", True, id="two"),
+    pytest.param(("reserve 40", "kilowatt", "hours"), "reserve 40kWh", True, id="unsigned"),
+    pytest.param(("reserve +40", "per", "cent"), "reserve +40%", True, id="percentage"),
+])
+def test_a_signed_measure_can_finish_on_a_third_short_piece(realtime, pieces, answer, echo):
+    _joined_return(realtime, pieces, answer, echo=echo)
+
+
+@pytest.mark.parametrize("future_words", [56, 57])
+@pytest.mark.parametrize("schedule", ["cleared", "before-stop", "after-stop"])
+def test_the_reference_for_captured_audio_precedes_the_next_sentence_window(
+    realtime, future_words, schedule,
+):
+    call = realtime
+    speaker, wire, audio = _tagged_output(call)
+    first = "Spin the outer wheel"
+    following = (
+        "follow the red ribbon and carry the basket along the little path under the tower then open "
+        "the blue window once you find the silver flower painted above the window on the left and turn "
+        "down the next alley to the market where the old clock ticks one beat at a time and the brass "
+        "doors face the kitchen"
+    ).split()
+    second = " ".join(following[:future_words])
+    with speaker as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + ". " + second))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(560)
+        audio(75, 370)
+        call.at(590)
+        call.bot()
+        call.at(735)
+        tts.final()
+        call.at(840)
+        call.vad(True)
+        for t in range(890, 1241, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+        if schedule != "after-stop":
+            call.at(1300)
+            audio(230, 20 if schedule == "cleared" else 240)
+        if schedule == "cleared":
+            call.at(1340)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        call.at(1370)
+        call.vad(False)
+        if schedule == "after-stop":
+            call.at(1400)
+            audio(230, 240)
+        call.at(1450)
+        call.receive(first, idx=0, bounds=(0, 12800))
+        if schedule != "cleared":
+            call.at(1490)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        call.at(4250)
+    assert [len(line.split()) for line in tts.sent] == [4, future_words]
+    assert bool(wire) == (schedule != "cleared")
+    assert all(t > 1240 for t in wire)
+    _check_output_credit(call, echo=True)
