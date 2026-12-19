@@ -227,6 +227,34 @@ async def test_missing_final_while_reply_keeps_playing_never_replaces_the_questi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case,ignored", [
+    ("wordless", True),             # sound under a reply that played through
+    ("contact", True),              # ... or only a contact check was heard
+    ("heard_words", False),         # the recogniser heard words, then lost them
+    ("cut", False),                 # the reply was cut, with no text saved yet
+    ("legacy", False),              # the legacy adapter never sets the field
+])
+async def test_missing_final_under_a_reply_that_played_through(case, ignored):
+    """The realtime adapter reports wordless speech that began and ended under
+    a reply. Whether that report lands a moment before or after the reply's
+    last sample must not decide between nothing and a repeat request; a cut
+    reply and heard-then-lost words are still owed a recovery."""
+    brain = make_brain()
+    if case == "cut":
+        brain._caller_cut_reply = True
+    frame = STTFinalMissingFrame(generation=1, during_reply=case != "legacy")
+    if case == "contact":
+        frame.heard = "hello?"
+    elif case == "heard_words":
+        frame.heard = "cover the glass"
+    await frame_in(brain, frame)
+    events = brain._recorder.events_of("stt_final_missing_ignored")
+    assert events == ([{"generation": 1, "reason": "reply_played_through"}] if ignored else [])
+    assert brain._stt_repeat_prompts == (0 if ignored else 1)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
 async def test_missing_final_that_cut_a_reply_resumes_that_reply():
     """DEMO cv_c337303f00bb 13:17:24Z: the docket confirmation was cut after
     1.15 s by speech that produced no transcript, then replaced by a generic

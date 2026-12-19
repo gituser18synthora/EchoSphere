@@ -274,6 +274,93 @@ def is_number_word(token: str) -> bool:
     )
 
 
+# ── one spoken number and the digits it may be written as ──────────────────
+
+def spoken_number_part(token: str) -> tuple[str, str] | None:
+    """One token as a part of a spoken number, or None.
+
+    ``("unit", "7")`` a digit word or one written digit; ``("value", "40")``
+    a word for a larger value; ``("digits", "0098")`` written digits, kept as
+    written; ``("magnitude", "100")``. Repetition words are not parts.
+    """
+    word = _clean(normalize_script_digits(token or ""))
+    if not word:
+        return None
+    plain = word.replace(",", "")
+    if plain.isdigit():
+        return ("unit" if len(plain) == 1 else "digits", plain)
+    if word in _SINGLE_DIGITS:
+        return ("unit", str(_SINGLE_DIGITS[word]))
+    if word in _MULTI_DIGIT:
+        return ("value", str(_MULTI_DIGIT[word]))
+    if word in _MAGNITUDES:
+        return ("magnitude", str(_MAGNITUDES[word]))
+    return None
+
+
+def _composed_number(parts: list[tuple[str, str]]) -> int | None:
+    """The one value the parts name together ("forty seven", "बारह सौ
+    चौंतीस", "दो हज़ार पाँच सौ"), or None when they are not one number."""
+    total = current = 0
+    if len(parts) > 1 and any(kind != "magnitude" and not int(text) for kind, text in parts):
+        return None                  # "zero five" is two digits, not five
+    for kind, text in parts:
+        value = int(text)
+        if kind == "magnitude":
+            if value == 100:
+                if current >= 100:
+                    return None
+                current = (current or 1) * 100
+            else:
+                total += (current or 1) * value
+                current = 0
+        elif value >= 1000:
+            if current:
+                return None
+            total += value
+        elif value >= 100:
+            if current:
+                return None
+            current = value
+        else:
+            low = current % 100
+            if low and not (low >= 20 and low % 10 == 0 and 0 < value < 10):
+                return None          # "seven four", "twelve thirty": not one value
+            current += value
+    return total + current
+
+
+def spoken_number_readings(parts) -> frozenset[str]:
+    """The digit strings a run of spoken-number parts may be written as.
+
+    One value when the parts compose ("forty seven" → 47, never 407); the
+    digits in a row when every part is a digit or written digits ("zero zero
+    nine eight" → 0098); the values in a row otherwise ("twelve thirty four"
+    → 1234). Used to check that digits a recogniser wrote are the number
+    someone spoke — a different value is in none of the readings.
+    """
+    parts = list(parts)
+    if not parts:
+        return frozenset()
+    readings: set[str] = set()
+    composed = _composed_number(parts)
+    if composed is not None:
+        readings.add(str(composed))
+    if all(kind in ("unit", "digits") for kind, _ in parts):
+        readings.add("".join(text for _, text in parts))
+    elif composed is None and all(kind != "magnitude" for kind, _ in parts):
+        groups: list[str] = []
+        group: list[tuple[str, str]] = []
+        for part in parts:
+            if group and _composed_number(group + [part]) is None:
+                groups.append(str(_composed_number(group)))
+                group = []
+            group.append(part)
+        groups.append(str(_composed_number(group)))
+        readings.add("".join(groups))
+    return frozenset(readings)
+
+
 # ── words → digit strings (reference/OTP/phone capture) ─────────────────────
 
 def _flush_group(value: int | None, out: list[str]) -> None:

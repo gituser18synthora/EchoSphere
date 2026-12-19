@@ -1387,6 +1387,10 @@ class ConversationBrain(FrameProcessor):
         # The bot reply a barge-in cut short, remembered until the speech that
         # caused it is classified: a telephony recording notice restores it.
         self._interrupted_reply: str | None = None
+        # Whether a reply was cut by the caller and nothing has been said
+        # since. Unlike ``_interrupted_reply`` it does not depend on a saved
+        # text: a reply cut while its stream was still open has none yet.
+        self._caller_cut_reply = False
         # Workflow delivery feedback. ``_heard_nodes`` = workflow node ids
         # whose reply the caller heard to completion (reported to the engine
         # every turn so grounded steps can word themselves accordingly —
@@ -1744,7 +1748,7 @@ class ConversationBrain(FrameProcessor):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, STTFinalMissingFrame):
-            await self._recover_missing_stt_final(frame.generation, frame.during_reply)
+            await self._recover_missing_stt_final(frame.generation, frame.during_reply, frame.heard)
             return
 
         if isinstance(frame, StartFrame):
@@ -2106,6 +2110,7 @@ class ConversationBrain(FrameProcessor):
                 self._policy.interruption_detected = True
             self._recorder.add_event("barge_in", during_bot_audio=True)
             self._interrupted_reply = self._last_bot_reply or None
+            self._caller_cut_reply = True
             self._on_reply_interrupted()
         if superseded_unheard:
             self._supersede_unheard_reply(claimed, gap)
@@ -2240,6 +2245,7 @@ class ConversationBrain(FrameProcessor):
             opening["audio_seen"] = True
         self._disarm_silence_timer()
         self._interrupted_reply = None
+        self._caller_cut_reply = False
         self._latency.mark_bot_started_speaking()
         await self._report_latency()
         await self.push_frame(frame, direction)
@@ -4947,6 +4953,7 @@ class ConversationBrain(FrameProcessor):
         # A real caller turn supersedes whatever reply a barge-in cut: it is
         # answered, not re-spoken.
         self._interrupted_reply = None
+        self._caller_cut_reply = False
         clarify = self._clarify_rollback
         after_goodbye = recorded or (
             self._close_intent is not None and self._close_intent.kind not in ("policy", "no_response")
@@ -5117,18 +5124,28 @@ class ConversationBrain(FrameProcessor):
         self._pending_missing_stt_generation = None
         self._disarm_silence_timer()
 
-    async def _recover_missing_stt_final(self, generation: int, during_reply: bool = False) -> None:
+    async def _recover_missing_stt_final(
+        self, generation: int, during_reply: bool = False, heard: str = "",
+    ) -> None:
         """Ask for a repeat without inventing text or advancing a workflow."""
         if self._closing or generation == self._last_missing_stt_generation:
             return
         self._last_missing_stt_generation = generation
-        if during_reply and not self._bot_speaking and not self._interrupted_reply:
+        if (
+            during_reply and not self._bot_speaking
+            and not self._interrupted_reply and not self._caller_cut_reply
+            and (not heard.strip() or _contact_check_only_reply(heard))
+        ):
             # The same episode as below, reported a moment after the reply
-            # finished instead of a moment before: it began under the reply,
-            # produced no text and did not cut it, so the caller heard the
-            # whole reply. Whether the signal lands before or after the last
-            # sample must not decide between nothing and a repeat request
-            # that also cancels a goodbye already spoken.
+            # finished instead of a moment before: it began and ended under
+            # the reply, the recogniser heard nothing in it (or a contact
+            # check, which asks for nothing) and it did not cut the reply,
+            # so the caller heard the whole reply. Whether the signal lands
+            # before or after the last sample must not decide between
+            # nothing and a repeat request that also cancels a goodbye
+            # already spoken. A reply that WAS cut is not this case, saved
+            # text or not, and neither are words that were heard and then
+            # lost: the caller is owed a recovery.
             self._recorder.add_event(
                 "stt_final_missing_ignored", generation=generation,
                 reason="reply_played_through",
@@ -5664,6 +5681,7 @@ class ConversationBrain(FrameProcessor):
         """Finish the committed journey after a content-free closing reaction."""
         await self._cancel_generation("closing_acknowledgement")
         self._interrupted_reply = None
+        self._caller_cut_reply = False
         self._pending_level_samples.clear()
         self._pending_turn_audio.clear()
         self._pending_language = None
@@ -6278,6 +6296,7 @@ class ConversationBrain(FrameProcessor):
         self._unheard_reply = None
         self._unheard_repeated = ()
         self._interrupted_reply = None
+        self._caller_cut_reply = False
         self._pending_language = None
         self._pending_level_samples.clear()
         self._pending_turn_audio.clear()

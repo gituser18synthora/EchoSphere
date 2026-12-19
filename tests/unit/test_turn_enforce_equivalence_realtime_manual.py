@@ -43,7 +43,6 @@ KNOWN_DIFFERENCES = {
     "echo_tail_repeat": "A repeat that began in the echo window drops even when its final arrives later.",
     "owed_during_next_speech": "The adapter settles the first span, but downstream attributes its final to span 2.",
     "owed_outside_lookback": "The adapter admits a positioned final for 2.5 s, but the interruption join ends at 2 s.",
-    "old_socket_final": "An injected callback with a conflicting session id can still cut the next socket's reply.",
 }
 
 
@@ -52,7 +51,7 @@ def test_known_difference_names():
         "probe_contact", "questioning_yes", "hum_yes", "gate_changed", "close_committed",
         "second_stop", "queued_final", "expired_short_final", "double_talk_identical",
         "repeated_confirmation", "owed_during_next_speech", "owed_outside_lookback",
-        "old_socket_final", "echo_tail_repeat",
+        "echo_tail_repeat",
     }
 
 
@@ -195,12 +194,18 @@ class ScriptedSocket:
             self.closed.append((self.open_at, self.received))
             self.open_at = self.received
 
-    def stall_next_send(self):
+    def stall_next_send(self, event=None, *, after=0):
         """Pause after receipt, before send returns. The reader can reconnect meanwhile."""
         release = asyncio.Event()
         send = self.send
 
         async def paused(raw):
+            nonlocal after
+            if event is not None and json.loads(raw)["event"] != event:
+                return await send(raw)
+            if after:
+                after -= 1
+                return await send(raw)
             self.send = send
             await send(raw)
             await release.wait()
@@ -208,13 +213,28 @@ class ScriptedSocket:
         self.send = paused
         return release
 
+    def fail_once(self, event, *, after=0):
+        """One failed write before receipt. The same peer remains writable."""
+        send = self.send
+
+        async def fail(raw):
+            nonlocal after
+            if json.loads(raw)["event"] == event:
+                if not after:
+                    self.send = send
+                    raise OSError("scripted write failure")
+                after -= 1
+            await send(raw)
+
+        self.send = fail
+
     async def ping(self):
         assert self.state == State.OPEN
 
     async def close(self):
         self.state = State.CLOSED
 
-    def message(self, text, *, partial=False, idx=None, bounds=None, positions=True):
+    def message(self, text, *, partial=False, idx=None, bounds=None, positions=True, named=False):
         # Measure from the bytes received on this socket, never the adapter's
         # counters, the virtual wall clock or the time of transcript delivery.
         # In native mode the script supplies the provider range explicitly.
@@ -222,8 +242,12 @@ class ScriptedSocket:
             idx = len(self.closed) if self.received > self.open_at else max(0, len(self.closed) - 1)
         data = {
             "event": "transcript.partial" if partial else "transcript.final",
-            "request_id": self.request_id, "language": "en-IN", "text": text, "utterance_idx": idx,
+            "language": "en-IN", "text": text, "utterance_idx": idx,
         }
+        # The live transcript has no request id. Pipecat supplies it on
+        # the resulting frame. Only adversarial session conflicts name it.
+        if named:
+            data["request_id"] = self.request_id
         if positions:
             if bounds is None:
                 bounds = self.closed[idx] if idx < len(self.closed) else (self.open_at, self.received)
@@ -242,15 +266,19 @@ class ScriptedSocket:
 
 
 class Audit(BaseObserver):
-    def __init__(self, adapter):
+    def __init__(self, adapter, *, reply_source=None):
         super().__init__(observe_every_push=True)
         self.adapter = adapter
+        self.reply_source = reply_source
+        self.reply_lengths = []
         self.output = []
         self.errors = []
         self.cuts = []
         self.stops = []
 
     async def on_push_frame(self, data):
+        if self.reply_source is not None and data.source is self.reply_source and type(data.frame) is frames.TextFrame:
+            self.reply_lengths.append(len(data.frame.text.strip()))
         if isinstance(data.frame, frames.ErrorFrame):
             self.errors.append(data.frame)
         if data.source is self.adapter:
@@ -315,7 +343,7 @@ class ManualCall:
     async def start_worker(self):
         assert self.pipeline.admission.policy == "shadow"
         self.stt = self.pipeline.stt
-        self.audit = Audit(self.stt)
+        self.audit = Audit(self.stt, reply_source=self.pipeline.brain)
         self.sink = self.pipeline.recorder.turn_shadow
         self.patch.setattr(self.stt, "_websocket_connect", self.connect)
         self.running = await local.clips.start_worker(
@@ -877,11 +905,11 @@ def test_old_socket_final(call, channel):
     # serial receive loop does not read the closed socket a second time.
     call.at(450)
     if channel == "saved_callback":
-        call.run(old.callback(old.message("stop")))
+        call.run(old.callback(old.message("stop", named=True)))
     else:
         # Same conflict through the production reader. The two sockets
         # share a valid audio range, but have different session ids.
-        call.socket.inbox.put_nowait(old.message("stop"))
+        call.socket.inbox.put_nowait(old.message("stop", named=True))
         call.loop.drain()
     call.at(540)
     call.receive("cobalt receipt")
@@ -912,7 +940,7 @@ def test_reconnect_clears_old_debt_without_a_new_speech_end(call):
     assert not span.owed
     call.at(540)
     # Even when there is no new debt, the recorded reason should identify the stale session.
-    call.run(old.callback(old.message("stop")))
+    call.run(old.callback(old.message("stop", named=True)))
     call.at(900)
     call.bot(False)
     call.at(1900)
@@ -1060,6 +1088,151 @@ def test_before_session_begin(call, begin):
     assert [block[0] for block in sent] == [block[0] for block in expected]
     assert sent == expected and wire_before_end == wire(len(expected))
     assert not call.stt._held_audio
+
+
+@pytest.mark.parametrize("trim_ms", [0, 20, 50, 100])
+@pytest.mark.parametrize("call", ["deferred"], indirect=True)
+def test_preconnect_trim_never_closes_an_empty_utterance(call, trim_ms):
+    # One short utterance followed by a long one before session.begin.
+    # The six-second bound can remove part or all of the first utterance.
+    first = bytes([11]) * len(SAMPLE)
+    second = bytes([12]) * ((5950 + trim_ms) * RATE * 2 // 1000)
+    call.at(150)
+    call.vad(True)
+    call.at(200)
+    call.audio(first)
+    call.at(285)
+    call.vad(False)
+    call.at(335)
+    call.vad(True)
+    for index, offset in enumerate(range(0, len(second), len(SAMPLE))):
+        call.at(390 + 50 * index)
+        call.audio(second[offset:offset + len(SAMPLE)])
+    call.at(6500)
+    call.vad(False)
+    call.ready()
+    sent = b"".join(call.socket.chunks)
+    call.finish()
+
+    held, = call.events("stt_audio_buffered_before_connect")
+    assert (held["buffered_ms"], held["dropped_ms"]) == (6000, trim_ms)
+    assert sent == (first + second)[-6 * RATE * 2:]
+    boundary = max(0, 50 - trim_ms) * RATE * 2 // 1000
+    assert call.socket.closed == ([(0, boundary)] if boundary else []) + [(boundary, len(sent))]
+    assert call.stt._audio_position_bytes == call.stt._handed_bytes == len(sent)
+
+
+@pytest.mark.parametrize("call", ["deferred"], indirect=True)
+@pytest.mark.parametrize("end", [frames.EndWorkerFrame, frames.CancelFrame])
+def test_shutdown_during_reader_drain_never_sends_the_first_packet_twice(call, end):
+    first, last = [bytes([i]) * len(SAMPLE) for i in (11, 12)]
+    call.at(150)
+    call.vad(True)
+    call.at(230)
+    call.audio(first + last)
+    call.at(280)
+    call.vad(False)
+    call.at(350)
+    release = call.socket.stall_next_send("audio_input")
+    try:
+        call.ready()  # the reader, rather than the frame task, now holds the writer
+        assert call.socket.chunks == [first]
+        call.at(390)
+        call.run(call.pipeline.worker.queue_frame(end()))
+        call.at(925)
+    finally:
+        release.set()
+        call.loop.drain()
+    call.finish()
+    # Cancellation may abandon the unsent tail. Neither path may duplicate
+    # the prefix the peer received before the write suspended.
+    assert call.socket.received in (len(first), len(first + last))
+    assert b"".join(call.socket.chunks) == (first + last)[:call.socket.received]
+    assert call.socket.received == call.stt._audio_position_bytes
+
+
+def test_failed_manual_end_retries_even_if_only_silence_follows(call):
+    call.at(170)
+    call.vad(True)
+    call.at(220)
+    call.audio(SAMPLE)
+    call.socket.fail_once("speech_end")
+    call.at(400)
+    call.vad(False)
+    # No second speech should be required for the first to get its words.
+    for ms in range(450, 1651, 50):
+        call.at(ms)
+        call.audio(bytes(len(SAMPLE)))
+    sent = call.socket.events
+    if call.socket.closed:
+        call.receive("move the copper latch")
+    call.at(2050)
+    call.finish()
+    assert sent == MANUAL
+    assert len(call.records("final")) == 1 and not call.events("stt_final_missing")
+
+
+def test_unpositioned_manual_finals_use_the_owed_spans_in_order(call):
+    for start in (150, 500):
+        call.at(start)
+        call.vad(True)
+        call.at(start + 50)
+        call.audio(SAMPLE)
+        call.at(start + 150)
+        call.vad(False)
+    call.at(720)
+    call.vad(True)
+    call.at(800)
+    call.audio(SAMPLE)
+    first, second = call.stt._spans
+    third = call.stt._span
+    claimed = []
+    for idx, words in enumerate(("lift the latch", "move the ruler")):
+        call.at(850 + idx * 50)
+        call.receive(words, idx=idx, positions=False)
+        claimed.append((first.finals, second.finals, third.finals))
+    call.at(1000)
+    call.vad(False)
+    call.at(1120)
+    call.receive("set the screw", idx=2)
+    call.at(2500)
+    call.finish()
+    assert claimed == [(1, 0, 0), (1, 1, 0)]
+    assert third.finals == 1 and not call.events("stt_final_missing")
+    assert len(call.records("final")) == 3
+
+
+@pytest.mark.parametrize("arrival", [1649, 1651], ids=["before_watch", "after_watch"])
+@pytest.mark.parametrize("next_start", [False, True], ids=["alone", "next_open"])
+def test_manual_fallback_preserves_wire_order_when_the_watch_ends(call, arrival, next_start):
+    # No earlier partial. Index zero still belongs to the first and only
+    # speech_end on the wire, even once the missing-report timer has run.
+    call.bot()
+    call.at(150)
+    call.vad(True)
+    call.at(240)
+    call.audio(SAMPLE)
+    call.at(350)
+    call.vad(False)
+    if next_start:
+        call.at(1420)
+        call.vad(True)
+        call.at(1480)
+        call.audio(SAMPLE)
+    call.at(arrival)
+    call.receive("stop", idx=0, positions=False)
+    if next_start:
+        call.at(1820)
+        call.vad(False)
+        call.at(1910)
+        call.receive("hold the lever", idx=1)
+    call.at(2070)
+    call.bot(False)
+    call.at(3500)
+    call.finish()
+    assert [s.finals for s in call.stt._spans] == ([1, 1] if next_start else [1])
+    assert len(call.records("final")) == 1 + int(next_start)
+    assert len(call.events("stt_final_missing")) == int(not next_start and arrival == 1651)
 
 
 def test_idle_audio_cannot_fund_a_later_empty_span(call):
