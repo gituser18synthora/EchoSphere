@@ -138,7 +138,7 @@ async def on_missing_final(brain, frame) -> None:
     """A speech episode the recogniser gave no words for: its report, or
     later evidence about one already reported."""
     if isinstance(frame, STTFinalMissingRevisedFrame):
-        revise_missing_stt_final(brain, frame)
+        await revise_missing_stt_final(brain, frame)
         return
     await brain._recover_missing_stt_final(
         frame.generation, frame.during_reply, frame.heard, frame.recover_when_quiet,
@@ -152,16 +152,25 @@ def _parked(brain) -> dict:
     return parked
 
 
-def park_missing_stt_final(brain, generation, during_reply, under_audio, recover_when_quiet) -> None:
+def park_missing_stt_final(brain, generation, during_reply, under_audio, recover_when_quiet, waits=True) -> None:
     """Keep a lost episode's recovery for the next quiet moment, with what
-    it was reported with. ``under_audio``: it waits only because the bot was
-    audible and the caller is owed a recovery.
+    it was reported with. ``under_audio``: the bot was audible at the
+    report, so it waits (or was let go) for what was heard.
+
+    ``waits`` False: the report asked for nothing yet (nothing was heard
+    that is owed). A realtime report is still kept, dormant, until it is
+    superseded (fresh speech, the caller's words, shutdown) or replaced by
+    a newer report: later evidence may still make it owed
+    (``revise_missing_stt_final``). A legacy report is not kept.
 
     A realtime report (``recover_when_quiet``) also names the reply that was
     already being produced when the episode began (dispatched before it):
     that reply finishing is not a replacement response, so the recovery
     waits for it and is tried again when it ends."""
-    brain._pending_missing_stt_generation = generation
+    if waits:
+        brain._pending_missing_stt_generation = generation
+    elif not recover_when_quiet:
+        return
     wait_for = None
     if (recover_when_quiet and brain._generation_in_flight()
             and brain._vad_episode > brain._open_turn.vad_episode):
@@ -169,7 +178,7 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
         wait_for.add_done_callback(lambda task: _waited_reply_done(brain, task))
     brain._missing_stt_parked = {
         "generation": generation, "during_reply": during_reply,
-        "under_audio": under_audio, "wait_for": wait_for,
+        "under_audio": under_audio, "wait_for": wait_for, "dormant": not waits,
     }
 
 
@@ -181,25 +190,52 @@ def _waited_reply_done(brain, task) -> None:
     brain.create_task(brain._resume_missing_stt_final())
 
 
-def revise_missing_stt_final(brain, frame) -> None:
-    """Later evidence about an episode already reported: a result reached it
-    after all (``answered``: it was the bot's own words), or what had been
-    heard in it was taken back. A waiting recovery that rested on those
-    words is withdrawn, as it would not have waited had the evidence been
-    known at the report; a cut reply is owed whatever the words were."""
-    parked = _parked(brain)
-    if parked.get("generation") != frame.generation or brain._pending_missing_stt_generation is None:
-        return
-    if brain._interrupted_reply or brain._caller_cut_reply:
-        return
-    words = bool(frame.heard.strip()) and not contact_check_only(frame.heard)
-    if not frame.answered and (words or not (parked["during_reply"] or parked["under_audio"])):
-        return
+def suspend_missing_stt_final(brain) -> None:
+    """Fresh speech began: a waiting (or dormant) recovery stands aside. The
+    caller's words, a report of that speech's own or a newer reply drop it;
+    only the adapter's word that the start had no sound at all
+    (``restore``) lets it stand again. A legacy record is never restored."""
     brain._pending_missing_stt_generation = None
-    brain._recorder.add_event(
-        "stt_final_missing_ignored", generation=frame.generation,
-        reason="answered_after_report" if frame.answered else "heard_withdrawn",
-    )
+    if brain._missing_stt_parked is not None:
+        brain._missing_stt_parked["suspended"] = True
+
+
+async def revise_missing_stt_final(brain, frame) -> None:
+    """Later evidence about an episode already reported, weighed both ways
+    while its recovery is still possible.
+
+    It is owed when the reply was cut, or words that are not a contact
+    check were heard in it and no result reached all of it, or it is quiet
+    speech (neither during the reply nor reported under its audio). A
+    waiting recovery that is no longer owed goes dormant; a dormant one that
+    is owed now waits again — the same report, no second report and no
+    second charge on the budget. Fresh speech, the caller's words and
+    shutdown drop the record (``ConversationBrain`` clears it with the
+    waiting generation)."""
+    parked = brain._missing_stt_parked
+    if not parked or parked["generation"] != frame.generation:
+        return
+    if parked.get("suspended"):
+        if not getattr(frame, "restore", False):
+            return                   # fresh speech came since: not this episode's evidence any more
+        parked["suspended"] = False
+        parked["dormant"] = True
+    cut = bool(brain._interrupted_reply or brain._caller_cut_reply)
+    words = bool(frame.heard.strip()) and not contact_check_only(frame.heard)
+    owed = cut or (not frame.answered and (words or not (parked["during_reply"] or parked["under_audio"])))
+    waiting = brain._pending_missing_stt_generation == frame.generation
+    if waiting and not owed:
+        brain._pending_missing_stt_generation = None
+        parked["dormant"] = True
+        brain._recorder.add_event(
+            "stt_final_missing_ignored", generation=frame.generation,
+            reason="answered_after_report" if frame.answered else "heard_withdrawn",
+        )
+    elif not waiting and parked.get("dormant") and owed and not brain._closing:
+        parked["dormant"] = False
+        brain._pending_missing_stt_generation = frame.generation
+        brain._recorder.add_event("stt_final_missing_rearmed", generation=frame.generation)
+        await brain._resume_missing_stt_final()
 
 
 async def resume_missing_stt_final(brain) -> bool:
@@ -210,12 +246,12 @@ async def resume_missing_stt_final(brain) -> bool:
     # the episode was reported under (``park_missing_stt_final``) does not.
     replaced = producing and brain._generation is not _parked(brain).get("wait_for")
     if brain._closing or brain._physical_speech_active or brain._pending_segments or replaced:
-        brain._pending_missing_stt_generation = None
+        brain._pending_missing_stt_generation = brain._missing_stt_parked = None
         return False
     if producing or brain._bot_speaking or brain._turn_active:
         return False
     generation = brain._pending_missing_stt_generation
-    brain._pending_missing_stt_generation = None
+    brain._pending_missing_stt_generation = brain._missing_stt_parked = None
     if brain._hold_active():
         # The caller asked for time and is doing something else (talking
         # to someone, turning pages). Speech that produced no transcript

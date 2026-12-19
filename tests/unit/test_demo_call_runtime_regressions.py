@@ -526,3 +526,90 @@ async def test_a_reply_saved_as_the_very_same_text_counts_as_saved():
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later,asks", [
+    ("words", True),                # words come after the report: owed now
+    ("contact", False),             # a contact check asks for nothing
+    ("answered", False),            # the bot's own words came back
+])
+async def test_a_report_let_go_waits_again_when_words_come_after_it(later, asks):
+    """The report found nothing owed (no words yet, the reply still playing):
+    words heard a moment later make it owed after all — the same report, no
+    second charge."""
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(generation=1, during_reply=True, recover_when_quiet=True))
+    assert brain._pending_missing_stt_generation is None
+    heard = {"words": "cover the glass", "contact": "hello?"}.get(later, "")
+    await frame_in(brain, STTFinalMissingRevisedFrame(
+        generation=1, during_reply=True, heard=heard, answered=later == "answered",
+    ))
+    assert brain._pending_missing_stt_generation == (1 if asks else None)
+    assert bool(brain._recorder.events_of("stt_final_missing_rearmed")) is asks
+    brain._bot_speaking = False
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == (1 if asks else 0)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_report_let_go_is_not_kept():
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(generation=1, during_reply=True))
+    assert brain._missing_stt_parked is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restore,asks", [(False, False), (True, True)])
+async def test_fresh_speech_sets_the_recovery_aside_until_it_proves_silent(restore, asks):
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=True, heard="cover the glass", recover_when_quiet=True,
+    ))
+    assert brain._pending_missing_stt_generation == 1
+    await frame_in(brain, VADUserStartedSpeakingFrame())
+    assert brain._pending_missing_stt_generation is None and brain._missing_stt_parked["suspended"]
+    brain._physical_speech_active = False
+    # Words for the earlier speech while it is set aside change nothing ...
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="cover the lid"))
+    assert brain._pending_missing_stt_generation is None
+    # ... only the word that the new start had no sound at all brings it back.
+    await frame_in(brain, STTFinalMissingRevisedFrame(
+        generation=1, during_reply=True, heard="cover the glass", restore=restore,
+    ))
+    assert brain._pending_missing_stt_generation == (1 if asks else None)
+    brain._bot_speaking = False
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == (1 if asks else 0)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_spent_cannot_come_back():
+    brain = make_brain()
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    assert brain._stt_repeat_prompts == 1 and brain._missing_stt_parked is None
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="cover the lid"))
+    assert brain._pending_missing_stt_generation is None and brain._stt_repeat_prompts == 1
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_words_taken_back_and_heard_again_bring_the_recovery_back():
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=True, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard=""))
+    assert brain._pending_missing_stt_generation is None
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="cover the lid"))
+    assert brain._pending_missing_stt_generation == 1
+    await brain.cleanup()

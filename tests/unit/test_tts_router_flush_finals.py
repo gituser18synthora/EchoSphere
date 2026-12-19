@@ -333,3 +333,45 @@ async def test_interrupted_generation_never_reports_completion():
         mod.TTSService.on_audio_context_interrupted = original
     assert "ctx-cut" not in router._generations
     assert not [f for f in pushed if isinstance(f, ReplyTTSCompleteFrame)]
+
+
+async def test_a_pause_hint_speaks_the_buffered_words_as_a_continuation():
+    """A stalled reply stream sends a pause hint: the words still in the
+    aggregator are spoken at once, in the reply's context, as the middle of a
+    sentence (no sentence pause before what follows). They used to be lost:
+    the router called a method Pipecat 1.13 no longer has."""
+    from pipecat.frames.frames import TextFrame
+    from pipecat.processors.frame_processor import FrameDirection
+
+    from voice_runtime.frames import TTSFlushHintFrame
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = _Generation(engine=ENGINE, provider=provider)
+    seen = []
+    run_tts = router.run_tts
+
+    async def watching(text, context_id):
+        seen.append((text.strip(), router._mid_turn_flush))
+        async for frame in run_tts(text, context_id):
+            yield frame
+
+    async def discard(*args, **kwargs):
+        pass
+
+    router.run_tts = watching
+    router.push_frame = discard
+    try:
+        await router._handle_text(TextFrame("Pick the green lever"))
+        assert seen == []                                     # still waiting for the end of the sentence
+        await router.process_frame(TTSFlushHintFrame(), FrameDirection.DOWNSTREAM)
+        assert seen == [("Pick the green lever", True)]
+        assert spoken.is_echo("pick the green lever")
+        assert router._mid_turn_flush is False
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)

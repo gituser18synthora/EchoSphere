@@ -59,13 +59,14 @@ older identity keys other modules import; they are unchanged.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import unicodedata
 from collections import deque
 
 from shared.orchestration import lang as _lang
-from shared.orchestration.spoken_numbers import spoken_number_part, spoken_number_readings
+from shared.orchestration.spoken_numbers import spoken_number_part, spoken_number_readings, spoken_number_value
 from shared.transcript_text import caller_text
 
 #: How far apart the matched words may lie in the bot's sentence: a stretch
@@ -74,6 +75,10 @@ from shared.transcript_text import caller_text
 #: carries the meaning — of a number, a sign, a negation — is never the one
 #: passed over.
 ECHO_STRETCH_EXTRA = 3
+#: A text the TTS is given continues the one before when that did not end
+#: a sentence and came this recently (a length flush, a pause in the
+#: stream); after longer it is the next reply.
+CONTINUATION_S = 3.0
 #: A one-word transcript ("haan", "nahi") is too short to call echo.
 ECHO_TEXT_MIN_WORDS = 2
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
@@ -136,7 +141,9 @@ _GROUPING = re.compile(r"(?<=\d),(?=\d)")
 _WRITTEN = re.compile(r"-?\d+")
 _LEADING = "\"'`([{<,;:!?*_~ \t"
 _TRAILING = "\"'`)]}>.,;:!?*_~ \t"
-_LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "+": "+"}
+_LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "+": "+"}
+# Dashes that stand for a minus inside or before a written number.
+_DASHES = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-"})
 _CONNECTOR = "and"
 
 
@@ -176,14 +183,26 @@ def echo_word(word: str) -> str:
     """
     folded = _ascii_digits(transliterate(unicodedata.normalize("NFKC", word).casefold()))
     if any(ch.isdigit() for ch in folded):
-        body = _strip_edges(folded.replace("\u2212", "-"))
+        body = _strip_edges(folded.translate(_DASHES))
         while body[:1] in ".-+" and not body[1:2].isdigit() and body[1:2] != ".":
             body = body[1:]
         if body.startswith(".") and not body[1:2].isdigit():
             body = body.lstrip(".")
-        # Letters inside stay as written: "22mm" is not "22m", "AA12" is not "A12".
-        return _GROUPING.sub("", body.rstrip("-+"))
+        # Letters inside stay as written ("22mm" is not "22m", "AA12" is not
+        # "A12"), and so does a trailing plus ("60+" is not "60").
+        return _GROUPING.sub("", body.rstrip("-"))
     return _LETTER_REPEATS.sub(r"\1", "".join(ch for ch in folded if _kept(ch)))
+
+
+def _number_word(raw: str) -> tuple[str, str] | None:
+    """``spoken_number_part`` of a word without the punctuation of any
+    script around it ("six،", "छब्बीस।")."""
+    start, end = 0, len(raw)
+    while start < end and unicodedata.category(raw[start])[0] in "PZ":
+        start += 1
+    while end > start and unicodedata.category(raw[end - 1])[0] in "PZ":
+        end -= 1
+    return spoken_number_part(raw[start:end]) if end > start else None
 
 
 def _compound(raw: str) -> list[str]:
@@ -192,7 +211,7 @@ def _compound(raw: str) -> list[str]:
     if "-" not in raw or any(ch.isdigit() for ch in raw):
         return [raw]
     pieces = raw.split("-")
-    if all(piece and spoken_number_part(piece) is not None for piece in pieces):
+    if all(piece and _number_word(piece) is not None for piece in pieces):
         return pieces
     return [raw]
 
@@ -211,7 +230,7 @@ def _raw_words(text: str) -> list[str]:
             key = echo_word(raw)
             if key[:1].isdigit() or (key[:1] == "." and key[1:2].isdigit()):
                 raw = sign + raw
-            elif sign == "-" and all(spoken_number_part(piece) is not None for piece in _compound(raw)):
+            elif sign == "-" and all(_number_word(piece) is not None for piece in _compound(raw)):
                 out.append(_MINUS_WORD)
             sign = ""
         out.extend(_compound(raw))
@@ -243,33 +262,64 @@ def _number_part(raw: str, key: str) -> tuple[str, str] | None:
         return ("digits", key) if key.isdigit() else None
     if key in _SIGN_KEYS:
         return _SIGN
-    return spoken_number_part(raw)
+    return _number_word(raw)
 
 
-def _ends_clause(raw: str) -> bool:
-    """Whether a clause ends with this word: it carries a comma, a full
-    stop or any other script's mark of that kind after it."""
+_HARD, _SOFT = 2, 1
+# Marks that end a sentence (the language packs' and other scripts').
+_TERMINATORS = frozenset(".!?\u06d4\u061f\u3002\uff01\uff1f") | frozenset(_lang.sentence_terminators())
+_PAUSES = frozenset(",;:")
+
+
+def _trailing_mark(raw: str) -> int:
+    """What the punctuation after a word says: a sentence ends (``_HARD``),
+    a pause (``_SOFT``: a comma, or another script's mark of that kind), or
+    nothing (0)."""
     end = len(raw)
     while end and (raw[end - 1] in _CLOSERS or unicodedata.category(raw[end - 1]) in ("Pe", "Pf", "Pi")):
         end -= 1
     last = raw[end - 1:end]
-    return bool(last) and (last in ".,;:!?" or (not last.isascii() and unicodedata.category(last) == "Po"))
+    if not last:
+        return 0
+    if last in _TERMINATORS:
+        return _HARD
+    if last in _PAUSES or (not last.isascii() and unicodedata.category(last) == "Po"):
+        return _SOFT
+    return 0
 
 
-def _entries(text: str, at: float) -> list[tuple[str, float, tuple[str, str] | None, bool]]:
-    """``(key, recorded at, part of a number or None, opens a clause)`` per
-    word. The first word of a text opens a clause, and so does the word
-    after a comma or a full stop: a number never reaches across either."""
+def _is_number(raw: str) -> bool:
+    key = echo_word(raw)
+    return any(ch.isdigit() for ch in key) or _number_word(raw) is not None
+
+
+def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
+    """``(key, recorded at, part of a number or None, boundary before it,
+    a negation)`` per word, and the boundary its last word leaves.
+
+    ``boundary`` is what comes before the first word: a text the TTS is
+    given after one that did not end a sentence (a length flush inside a
+    long sentence, a pause in the stream) continues it. A full stop after a
+    word that is followed by a number is an abbreviation ("box no. 26"):
+    neither the end of a sentence nor, for "no.", a negation. A number
+    word with a full stop after it ends its sentence ("twenty six. Do...")."""
+    words = _raw_words(text)
     out = []
-    opens = True
-    for raw in _raw_words(text):
+    for n, raw in enumerate(words):
         key = echo_word(raw)
+        mark = _trailing_mark(raw)
+        abbreviation = (
+            mark == _HARD and raw.rstrip(_CLOSERS).endswith(".") and key.isalpha() and len(key) <= 4
+            and not _is_number(raw) and n + 1 < len(words) and _is_number(words[n + 1])
+        )
+        if abbreviation:
+            mark = 0
         if key:
-            out.append((key, at, _number_part(raw, key), opens))
-            opens = False
-        if not key or _ends_clause(raw):
-            opens = True
-    return out
+            out.append((key, at, _number_part(raw, key), boundary, key in _NEGATION_KEYS and not abbreviation))
+            boundary = mark
+        else:
+            boundary = max(boundary, mark or _SOFT)     # a dash or a mark standing alone is a pause
+    return out, boundary
 
 
 class _Run:
@@ -287,36 +337,65 @@ class _Run:
         return (self.serial, self.value)
 
 
+def _digit_like(parts) -> bool:
+    return bool(parts) and all(kind in ("unit", "digits", "repeat") for kind, _ in parts)
+
+
 def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
-    """Per reference word ``(key, part, serial, opens a clause)``: the
-    number run it belongs to (or None), and whether it is a connector inside
-    one, which carries no value and may be left out. A run stays inside its
-    clause; the sign word right before it, in the same clause, is its sign."""
+    """Per reference word ``(key, part, serial, boundary before it, negation)``:
+    the number run it belongs to (or None), and whether it is a connector
+    inside one, which carries no value and may be left out.
+
+    A run never crosses the end of a sentence. It goes on across a pause
+    only where the pause is inside one number: digits read one by one
+    ("zero, four, seven"), or a grouped amount ("one lakh, twenty
+    thousand"); "twenty six, two keys" is two numbers. The sign word right
+    before a run, with nothing between, is its sign."""
     size = len(reference)
     run_at: list = [None] * size
     connector = [False] * size
+
+    def segment(j: int) -> tuple[list, int]:
+        """The number words from ``j`` up to the next boundary."""
+        parts, k = [], j
+        while k < size and (k == j or reference[k][3] == 0) and reference[k][1] not in (None, _SIGN):
+            parts.append(reference[k][1])
+            k += 1
+        return parts, k
+
     i = 0
     while i < size:
         if reference[i][1] is None or reference[i][1] == _SIGN:
             i += 1
             continue
         parts = [reference[i][1]]
+        since_pause = 0
         j = i + 1
-        while j < size and not reference[j][3]:
-            part = reference[j][1]
-            if part is not None and part != _SIGN:
+        while j < size:
+            boundary, part = reference[j][3], reference[j][1]
+            if boundary == 0 and part is not None and part != _SIGN:
                 parts.append(part)
                 j += 1
             elif (
-                part is None and reference[j][0] == _CONNECTOR and parts[-1][0] == "magnitude"
-                and j + 1 < size and not reference[j + 1][3]
+                boundary == 0 and part is None and reference[j][0] == _CONNECTOR and parts[-1][0] == "magnitude"
+                and j + 1 < size and reference[j + 1][3] == 0
                 and reference[j + 1][1] not in (None, _SIGN)
                 and reference[j + 1][1][0] != "magnitude"
             ):
                 j += 1               # "one hundred and five": carries no value
+            elif boundary == _SOFT and part is not None and part != _SIGN:
+                following, end = segment(j)
+                if (_digit_like(parts[since_pause:]) and _digit_like(following)) or (
+                    parts[-1][0] == "magnitude" and spoken_number_value(parts + following) is not None
+                ):
+                    since_pause = len(parts)
+                    parts.extend(following)
+                    j = end
+                else:
+                    break
             else:
                 break
-        sign = i - 1 if i and reference[i - 1][1] == _SIGN and not reference[i][3] else None
+        sign = i - 1 if i and reference[i - 1][1] == _SIGN and reference[i][3] == 0 else None
         readings = spoken_number_readings(parts)
         value = next(iter(readings)) if len(readings) == 1 else None
         if value is not None and sign is not None:
@@ -333,17 +412,24 @@ class SpokenTextReference:
     """The most recent words the bot was given to speak, for echo matching."""
 
     def __init__(self, window_words: int = DEFAULT_WINDOW_WORDS) -> None:
-        # (key, recorded at, number part, serial, opens a clause)
-        self._words: deque[tuple[str, float, tuple[str, str] | None, int, bool]] = deque(
+        # (key, recorded at, number part, serial, boundary before it, negation)
+        self._words: deque[tuple[str, float, tuple[str, str] | None, int, int, bool]] = deque(
             maxlen=max(1, int(window_words)),
         )
         self._added = 0
+        self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
+        self._tail_at = -math.inf
 
     def add(self, text: str) -> None:
         """Record the words of a text the TTS is about to speak."""
-        for key, at, part, opens in _entries(text, time.monotonic()):
-            self._words.append((key, at, part, self._added, opens))
+        now = time.monotonic()
+        before = self._tail if now - self._tail_at <= CONTINUATION_S else _HARD
+        entries, tail = _entries(text, now, before)
+        for key, at, part, boundary, negation in entries:
+            self._words.append((key, at, part, self._added, boundary, negation))
             self._added += 1
+        self._tail = tail if entries else max(before, tail)
+        self._tail_at = now
 
     @property
     def words(self) -> list[str]:
@@ -378,12 +464,12 @@ class SpokenTextReference:
         spoken = set(self.words)
         return sum(1 for w in words if w in spoken) / len(words)
 
-    def is_echo(self, text: str, words=None, *, numbers_as_spoken=False) -> bool:
+    def is_echo(self, text: str, words=None, *, numbers_as_spoken=False, whole=False) -> bool:
         """Whether ``text`` is the bot's own words and nothing else (see
         ``echo_match``)."""
-        return self.echo_match(text, words, numbers_as_spoken=numbers_as_spoken) is not None
+        return self.echo_match(text, words, numbers_as_spoken=numbers_as_spoken, whole=whole) is not None
 
-    def echo_match(self, text: str, words=None, *, numbers_as_spoken=False) -> frozenset | None:
+    def echo_match(self, text: str, words=None, *, numbers_as_spoken=False, whole=False) -> frozenset | None:
         """None when ``text`` is not the bot's own sentence; otherwise the
         numbers of the bot's sentence it vouches for.
 
@@ -392,15 +478,22 @@ class SpokenTextReference:
         word of the transcript must be found, in order, inside one stretch of
         the reference no longer than the transcript plus a third. A word
         passed over is never one that carries the meaning: a word of a
-        number, a sign, a negation ("do not stop" is not "do stop"). The
-        "and" inside a number carries nothing. Fewer than two words of the
-        bot's are never called echo.
+        number, a sign, a negation ("do not stop" is not "do stop"), a word
+        with a digit in it ("10%", "22mm"). The "and" inside a number carries
+        nothing. Fewer than two words of the bot's are never called echo.
+
+        ``whole``: the transcript is a final, all that was heard. It is then
+        not the bot's sentence when it leaves out a negation right next to
+        it in the same sentence, before it ("do not | end the call") or
+        after it ("band karna | nahin"): that is the opposite instruction. A
+        partial may still be growing toward the word after it.
 
         ``numbers_as_spoken``: which of the bot's spoken numbers a written
         number of the transcript may stand for — what an earlier
         ``echo_match`` of the same utterance returned (True: any; the
         default: none). It must be the whole number, with its sign, and the
-        number must still be what it was when it was vouched for.
+        number must still be what it was when it was vouched for. Digits
+        written in groups ("0 4 7 1 6") stand for it together.
 
         A transcript vouches for a number when it has all of its words, or
         ends inside it having had it from its first word on.
@@ -410,8 +503,10 @@ class SpokenTextReference:
         if not heard:
             return None
         reference = [
-            (item, None, -1, False) if isinstance(item, str) else (
-                item[0], item[2], item[3] if len(item) > 3 else -1, bool(item[4]) if len(item) > 4 else False,
+            (item, None, -1, 0, item in _NEGATION_KEYS) if isinstance(item, str) else (
+                item[0], item[2], item[3] if len(item) > 3 else -1,
+                int(item[4]) if len(item) > 4 else 0,
+                bool(item[5]) if len(item) > 5 else item[0] in _NEGATION_KEYS,
             )
             for item in (self._words if words is None else words)
         ]
@@ -420,37 +515,58 @@ class SpokenTextReference:
             return None
         run_at, connector = _number_runs(reference)
         skippable = [
-            run_at[k] is None and reference[k][0] not in _NEGATION_KEYS for k in range(size)
+            run_at[k] is None and reference[k][1] != _SIGN and not reference[k][4]
+            and not any(ch.isdigit() for ch in reference[k][0])
+            for k in range(size)
         ]
         allowed = numbers_as_spoken
         spare = count // ECHO_STRETCH_EXTRA
         failed: set[tuple[int, int, int]] = set()
 
         def same_word(i: int, at: int) -> bool:
-            (key, part), (ref_key, ref_part, _, _) = heard[i], reference[at]
+            (key, part), (ref_key, ref_part) = heard[i], reference[at][:2]
             if key != ref_key:
                 return False
             # "teen" (three) and "ten" share a key and are not one number.
             return part is None or ref_part is None or part[1] == ref_part[1] or "digits" in (part[0], ref_part[0])
 
-        def written_for(i: int, at: int):
-            """The run a written number of the transcript stands for here."""
-            key = heard[i][0]
+        def spoken_run(at: int):
+            """The run at ``at`` a written number may stand for, or None."""
             run = run_at[at]
-            if not allowed or run is None or run.value is None or not _WRITTEN.fullmatch(key):
+            if not allowed or run is None or run.value is None:
                 return None
             if allowed is not True and run.proof not in allowed:
                 return None
             if all(reference[k][1] is None or reference[k][1][0] == "digits" for k in range(run.first, run.end)):
                 return None              # the bot's text had digits there: literal only
+            return run
+
+        def written_for(i: int, at: int):
+            """The run a written number of the transcript stands for here,
+            and how many of the transcript's words it takes."""
+            key = heard[i][0]
+            run = spoken_run(at)
+            if run is None or not _WRITTEN.fullmatch(key):
+                return None
             if run.sign is not None:
                 # "-17" for "minus seventeen"; or "17" right after a heard "minus".
                 if at == run.sign and key == run.value:
-                    return run
+                    return run, 1
                 if at == run.first and i and key == run.value[1:]:
-                    return run
+                    return run, 1
                 return None
-            return run if at == run.first and key == run.value else None
+            if at != run.first:
+                return None
+            if key == run.value:
+                return run, 1
+            joined = key
+            for n in range(i + 1, count):        # "0 4 7 1 6" for "zero, four, seven, one, six"
+                if not heard[n][0].isdigit() or len(joined) >= len(run.value):
+                    break
+                joined += heard[n][0]
+                if joined == run.value:
+                    return run, n + 1 - i
+            return None
 
         def follows(i: int, at: int, left: int):
             """The reference places matched from here on, or None."""
@@ -462,9 +578,10 @@ class SpokenTextReference:
                 rest = follows(i + 1, at + 1, left)
                 if rest is not None:
                     return [(at, at + 1)] + rest
-            run = written_for(i, at)
-            if run is not None:
-                rest = follows(i + 1, run.end, left)
+            hit = written_for(i, at)
+            if hit is not None:
+                run, taken = hit
+                rest = follows(i + taken, run.end, left)
                 if rest is not None:
                     return [(at, run.end)] + rest
             if i and connector[at]:
@@ -478,6 +595,14 @@ class SpokenTextReference:
             failed.add((i, at, left))
             return None
 
+        def governed(first: int, last: int) -> bool:
+            """A negation right next to the stretch, in the same sentence."""
+            before = first - 1
+            after = last + 1
+            return (before >= 0 and reference[first][3] == 0 and reference[before][4]) or (
+                after < size and reference[after][3] == 0 and reference[after][4]
+            )
+
         for start in range(size):
             if count == 1 and written_for(0, start) is None:
                 continue                 # one plain word is never called echo
@@ -485,6 +610,8 @@ class SpokenTextReference:
             if path is None:
                 continue
             if sum(b - a for a, b in path) < ECHO_TEXT_MIN_WORDS:
+                continue
+            if whole and governed(path[0][0], path[-1][1] - 1):
                 continue
             matched = {k for a, b in path for k in range(a, b)}
             last = path[-1][1] - 1
@@ -502,6 +629,7 @@ class SpokenTextReference:
 
     def clear(self) -> None:
         self._words.clear()
+        self._tail = _HARD
 
 
 __all__ = [

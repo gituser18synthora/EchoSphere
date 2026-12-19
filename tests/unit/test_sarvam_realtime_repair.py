@@ -667,8 +667,21 @@ class TestMissingFinal:
             await call.say("बारह सौ चौंतीस है")                       # the bot's own voice
             await speak(call, i=60)                                 # no final for this one ...
             await call.vad(True)                                    # ... but the caller speaks again
+            await call.feed(tone(90))
             await asyncio.sleep(0.05)
             assert call.missing == []
+        finally:
+            await call.close()
+
+    async def test_a_start_with_no_sound_does_not_mean_the_caller_spoke_again(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)                                       # no final for it ...
+            await call.vad(True)                                    # ... and a start with only silence
+            await call.feed(ZEROS)
+            await asyncio.sleep(0.05)
+            assert call.missing == [1]
         finally:
             await call.close()
 
@@ -2370,7 +2383,7 @@ class TestNumbersRound4:
         # the danda
         ("ताला नंबर छब्बीस\u0964", "दो चाबियाँ साथ हैं", True, "ताला नंबर 26", "ताला नंबर 262"),
         # the next text to speak, queued after the partial was judged
-        ("the lock is twenty six", "two keys come with it", False, "the lock is 26", "the lock is 262"),
+        ("the lock is twenty six.", "two keys come with it", False, "the lock is 26", "the lock is 262"),
     ])
     def test_a_number_stays_inside_its_clause(self, first, second, one_text, same, longer):
         ref = SpokenTextReference()
@@ -2382,14 +2395,20 @@ class TestNumbersRound4:
         assert ref.is_echo(same, numbers_as_spoken=proof) is True
         assert ref.is_echo(longer, numbers_as_spoken=proof) is False
 
-    def test_numbers_in_one_clause_are_still_one_number(self):
+    def test_a_text_that_did_not_end_a_sentence_goes_on_in_the_next(self, clock, monkeypatch):
+        monkeypatch.setattr("voice_runtime.spoken_text.time.monotonic", clock)
         ref = SpokenTextReference()
-        ref.add("the code is twelve")
-        ref.add("thirty four, thanks")                     # the same clause goes on in the next text ...
+        ref.add("the code is twelve")                      # a length flush: no full stop
+        ref.add("thirty four, thanks")
         proof = ref.echo_match("the code is twelve thirty four thanks")
-        # ... and is NOT joined: each text is its own clause, so the digits pass as speech.
-        assert ref.is_echo("the code is 1234 thanks", numbers_as_spoken=proof) is False
+        assert ref.is_echo("the code is 1234 thanks", numbers_as_spoken=proof) is True
         assert ref.is_echo("the code is 12 34 thanks", numbers_as_spoken=proof) is True
+        later = SpokenTextReference()
+        later.add("the code is twelve")
+        clock.t += 5                                       # long after: the next reply
+        later.add("thirty four, thanks")
+        proof = later.echo_match("the code is twelve thirty four thanks")
+        assert later.is_echo("the code is 1234 thanks", numbers_as_spoken=proof) is False
 
     def test_proof_names_the_value_it_was_given_for(self):
         ref = SpokenTextReference()
@@ -2718,5 +2737,364 @@ class TestRound4Survivors:
             await call.bot(False)
             await asyncio.sleep(0.05)
             assert call.finals == ["try sapphire and use the green lever"] and call.missing == []
+        finally:
+            await call.close()
+
+
+class TestNumbersRound5:
+    @staticmethod
+    def proof_then(texts, partial, final, *, whole=True):
+        ref = SpokenTextReference()
+        for text in texts:
+            ref.add(text)
+        proof = ref.echo_match(partial) if partial else None
+        return ref.is_echo(final, numbers_as_spoken=proof or False, whole=whole)
+
+    @pytest.mark.parametrize("final,echo", [
+        ("the label is 04716", True), ("the label is 0 4 7 1 6", True), ("the label is 04717", False),
+        ("the label is 4716", False),
+    ])
+    def test_the_apps_own_digit_readback_is_one_number(self, final, echo):
+        from shared.orchestration.identifier_confirmation import spoken_readback
+        text = "The label is " + spoken_readback("04716") + "."
+        assert self.proof_then([text], "the label is zero four seven one six", final) is echo
+
+    @pytest.mark.parametrize("text,partial,final,echo", [
+        ("The price is one lakh, twenty thousand.", "the price is one lakh twenty thousand", "the price is 120000", True),
+        ("The price is one lakh, twenty thousand.", "the price is one lakh twenty thousand", "the price is 100000", False),
+        ("The price is one lakh, twenty thousand.", "the price is one lakh twenty thousand", "the price is 1,20,000", True),
+        ("the lock is twenty six, two keys come with it", "the lock is twenty six", "the lock is 26", True),
+        ("the lock is twenty six, two keys come with it", "the lock is twenty six two", "the lock is 262", False),
+    ])
+    def test_a_pause_joins_only_the_parts_of_one_number(self, text, partial, final, echo):
+        assert self.proof_then([text], partial, final) is echo
+
+    def test_hindi_grouped_amount(self):
+        assert self.proof_then(
+            ["कीमत एक लाख, बीस हज़ार है"], "कीमत एक लाख बीस हज़ार है", "कीमत 120000 है",
+        ) is True
+
+    @pytest.mark.parametrize("whole,echo", [(True, False), (False, True)])
+    def test_a_final_that_leaves_out_the_negation_next_to_it_is_the_opposite(self, whole, echo):
+        assert self.proof_then(["Do not end the call."], None, "end the call", whole=whole) is echo
+        assert self.proof_then(["अभी बंद करना नहीं"], None, "अभी बंद करना", whole=whole) is echo
+
+    def test_a_negation_in_another_sentence_governs_nothing(self):
+        assert self.proof_then(["I could not hear. End the call now."], None, "end the call now") is True
+        assert self.proof_then(["No, end the call now."], None, "end the call now") is True
+
+    @pytest.mark.parametrize("line,answer", [
+        ("Set –5 degrees here.", "set 5 degrees here"),
+        ("Set ‒ 5 degrees here.", "set 5 degrees here"),
+        ("We accept 60+ passengers.", "we accept 60 passengers"),
+        ("Apply the 10% discount now.", "apply the discount now"),
+        ("Use 22mm guide pins here.", "use guide pins here"),
+        ("Pay within 7 working days.", "pay within working days"),
+    ])
+    def test_a_written_number_is_never_dropped_or_stripped(self, line, answer):
+        assert self.proof_then([line], None, answer) is False
+        assert self.proof_then([line], None, line) is True
+
+    @pytest.mark.parametrize("text,partial,final,echo", [
+        ("Please keep box no. twenty six open.", "please keep box no twenty six open", "please keep box 26 open", True),
+        ("There are no twenty six inch covers.", None, "there are twenty six inch covers", False),
+        ("The lock is twenty six. Do you need a spare?", "the lock is twenty six", "the lock is 26", True),
+        ("The lock is twenty six. Do you need a spare?", "the lock is twenty six", "the lock is 262", False),
+    ])
+    def test_an_abbreviation_is_not_a_sentence_end_or_a_negation(self, text, partial, final, echo):
+        assert self.proof_then([text], partial, final) is echo
+
+    def test_a_sign_word_is_never_passed_over(self):
+        assert self.proof_then(["turn it minus left now please"], None, "turn it left now please") is False
+
+
+class TestRound5Adapter:
+    async def test_silence_under_the_bot_does_not_make_earlier_sound_its_return(self, clock, monkeypatch):
+        spoken = SpokenTextReference()
+        monkeypatch.setattr("voice_runtime.spoken_text.time.monotonic", clock)
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.feed(tone(1, 10))                      # the caller, before the bot
+            clock.t += 0.02
+            spoken.add("brass hinge")
+            clock.t += 0.02
+            await call.bot(True)
+            clock.t += 0.03
+            await call.vad(True)                              # detected late, under the reply
+            await call.feed(ZEROS)                            # only the gate's silence under the bot
+            await call.vad(False)
+            await call.say("brass hinge", 0, span=(0, 11 * FRAME))
+            assert call.finals == ["brass hinge"]
+            assert not call.stt._captured_under_bot((0, 11 * FRAME))
+        finally:
+            await call.close()
+
+    async def test_a_contact_check_of_one_utterance_does_not_hide_another_ones_words(self, monkeypatch):
+        spoken = SpokenTextReference()
+        spoken.add("thanks copper group")
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 10))
+            await call.say("sky blue", 0, final=False, span=(0, 5 * FRAME))
+            await call.say("hello", 1, final=False, span=(5 * FRAME, 10 * FRAME))
+            assert call.stt._span.heard == "sky blue hello"
+        finally:
+            await call.close()
+
+    async def test_words_heard_after_the_stop_can_still_make_the_speech_owed(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("rotate the copper dial")
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 28))
+            await call.say("try sapphire", 0, final=False, span=(0, 28 * FRAME))
+            await call.say("", 0, span=(0, 28 * FRAME))
+            await call.feed(tone(2, 10))
+            await call.say("rotate the copper dial", 1, span=(28 * FRAME, 38 * FRAME))
+            await call.feed(tone(3, 28))
+            await call.vad(False)                             # not owed yet: 560 ms heard and lost
+            assert not call.stt._unheard(call.stt._spans[-1])
+            await call.say("use the green lever", 2, final=False, span=(38 * FRAME, 66 * FRAME))
+            await call.say("", 2, span=(38 * FRAME, 66 * FRAME))
+            await call.bot(False)
+            await asyncio.sleep(0.05)
+            assert call.missing == [1]
+        finally:
+            await call.close()
+
+    async def test_what_changes_while_the_report_is_on_its_way_follows_it(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("close the copper roof now")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            order, release = [], asyncio.Event()
+            push = rt.SarvamRealtimeSTTService.push_frame
+
+            async def slow(self_inner, frame, direction=FrameDirection.DOWNSTREAM):
+                if isinstance(frame, STTFinalMissingFrame):
+                    await release.wait()                      # the report is still on its way ...
+                order.append(type(frame).__name__)
+                await push(self_inner, frame, direction)
+
+            monkeypatch.setattr(rt.SarvamRealtimeSTTService, "push_frame", slow)
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 10))
+            await call.say("copper dome", 0, final=False, span=(0, 10 * FRAME))
+            await call.vad(False)
+            await asyncio.sleep(0.05)
+            await call.say("close the copper roof now", 0, span=(0, 10 * FRAME))   # ... when the echo answers it
+            release.set()
+            await asyncio.sleep(0.01)
+            assert [name for name in order if name.startswith("STTFinalMissing")] == [
+                "STTFinalMissingFrame", "STTFinalMissingRevisedFrame",
+            ]
+            assert call.revisions == [(1, "", True)]
+        finally:
+            await call.close()
+
+    async def test_words_heard_in_audio_sent_again_are_counted_once(self, monkeypatch):
+        call = await Call(monkeypatch).begin()
+        gate = asyncio.Event()
+        writer = None
+        try:
+            await call.vad(True)
+            await call.feed(tone(1, 10))                      # written
+            send = call.stt._send_audio_chunk
+
+            async def stalled(chunk):
+                await gate.wait()
+                return await send(chunk)
+
+            monkeypatch.setattr(call.stt, "_send_audio_chunk", stalled)
+            writer = asyncio.get_running_loop().create_task(call.feed(tone(2, 10)))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert call.stt._in_flight                         # the server may have it already
+            await call.say("pick the silver key", 0, final=False, span=(0, 20 * FRAME))
+            span = call.stt._span
+            call.stt._epoch += 1
+            call.stt._begin_connection()                      # the connection goes; the in-flight audio is sent again
+            assert span.lost_heard == 10 * FRAME              # only what will not be heard again
+        finally:
+            gate.set()
+            if writer is not None:
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+            await call.close()
+
+    @pytest.mark.parametrize("end_ms", [100, 350])
+    async def test_a_lead_is_credited_only_with_the_audio_its_words_reach(self, clock, monkeypatch, end_ms):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0)
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.feed(tone(1, 5))                       # 100 ms the local VAD never claims
+            clock.t += 0.6
+            await provider(call, True)
+            await call.feed(tone(2, 13))                      # 250 ms the server hears
+            await provider(call, False, end=350 * BPS // 1000)
+            clock.t += 0.01
+            await call.vad(True)
+            span = call.stt._span
+            assert span.led_by == 0 and span.start_pos < 350 * BPS // 1000
+            await call.feed(tone(3, 5))
+            await call.say("lower the box", 0, span=(0, end_ms * BPS // 1000))
+            await call.vad(False)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert call.finals == (["lower the box"] if end_ms == 350 else [])
+            assert call.missing == ([] if end_ms == 350 else [1])
+        finally:
+            await call.close()
+
+    async def test_a_lead_captured_before_the_bot_counts_after_the_bot_starts(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            await call.bot(True)                              # the bot starts after the lead ended
+            await call.feed(tone(2, 5))
+            await call.say("release the catch", 0, span=(0, 5 * FRAME))
+            assert call.finals == ["release the catch"]
+        finally:
+            await call.close()
+
+    async def test_a_silent_start_does_not_open_the_door_for_server_only_words(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await speak(call, frames=3)                       # owed its own words
+            assert call.stt._spans[-1].owed
+            clock.t += 0.6
+            await provider(call, True, idx=1)
+            await call.feed(tone(40, 5))
+            await provider(call, False, idx=1)
+            await call.vad(True)                              # a start with no sound
+            late = (call.stt._handed_bytes - 5 * FRAME, call.stt._handed_bytes)
+            await call.say("turn it off", 1, span=late)
+            assert call.finals == [] and call.drops() == ["no_vad_speech"]
+        finally:
+            await call.close()
+
+    async def test_a_silent_start_hands_the_earlier_recovery_back(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        call = await Call(monkeypatch).begin()
+        try:
+            await speak(call)
+            await asyncio.sleep(0.05)
+            assert call.missing == [1]
+            await call.vad(True)
+            await call.feed(ZEROS)
+            await call.vad(False)
+            restored = [f for f in call.pushed if isinstance(f, STTFinalMissingRevisedFrame) and f.restore]
+            assert [(f.generation, f.answered) for f in restored] == [(1, False)]
+            await call.vad(True)
+            await call.feed(tone(5))                          # sound: nothing is handed back
+            await call.vad(False)
+            assert len([f for f in call.pushed if isinstance(f, STTFinalMissingRevisedFrame) and f.restore]) == 1
+        finally:
+            await call.close()
+
+
+class TestRound5Survivors:
+    def test_a_sentence_end_of_any_pack_stops_a_digit_run(self):
+        ref = SpokenTextReference()
+        ref.add("विकल्प एक। दो बार दबाइए")
+        proof = ref.echo_match("विकल्प एक")
+        assert ref.is_echo("विकल्प 1", numbers_as_spoken=proof, whole=True) is True
+
+    def test_another_scripts_pause_separates_two_numbers(self):
+        ref = SpokenTextReference()
+        ref.add("the lock is twenty six، two keys come with it")
+        proof = ref.echo_match("the lock is twenty six")
+        assert ref.is_echo("the lock is 26", numbers_as_spoken=proof, whole=True) is True
+
+    def test_audio_older_than_the_marks_kept_is_held_against_nobody(self, monkeypatch):
+        call = Call(monkeypatch)
+        stt = call.stt
+        span = rt._Span(id=1, epoch=stt._epoch, started_at=0.0, start_pos=0, began_under=True)
+        stt._handed_bytes = 40 * FRAME
+        stt._marks.extend([(5.0, 20 * FRAME, False, True), (5.1, 30 * FRAME, False, True)])
+        assert stt._last_sound((0, 10 * FRAME)) == (False, None)
+        assert stt._met_the_bot(span, (0, 10 * FRAME)) is True       # unknown: as before
+        assert stt._last_sound((20 * FRAME, 25 * FRAME)) == (True, 5.0)
+
+    async def test_digits_for_words_next_to_a_negation_are_the_opposite(self, monkeypatch):
+        spoken = SpokenTextReference()
+        spoken.add("Please do not set twenty six now.")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 20))
+            await call.say("set twenty six now", 0, final=False, span=(0, 20 * FRAME))   # a growing partial
+            await call.say("set 26 now", 0, span=(0, 20 * FRAME))
+            assert call.finals == ["set 26 now"]
+        finally:
+            await call.close()
+
+    async def test_a_final_that_leaves_out_the_negation_reaches_the_brain(self, monkeypatch):
+        spoken = SpokenTextReference()
+        spoken.add("Do not end the call.")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 20))
+            await call.say("end the call", 0, final=False, span=(0, 20 * FRAME))   # a partial may still grow
+            assert call.interims == [] and call.drops() == ["echo_text"]
+            await call.say("end the call", 0, span=(0, 20 * FRAME))
+            assert call.finals == ["end the call"]
+        finally:
+            await call.close()
+
+    async def test_a_lead_answers_only_up_to_where_its_words_end(self, clock, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0)
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.feed(tone(1, 5))                       # 100 ms the local VAD never claims
+            clock.t += 0.6
+            await provider(call, True)
+            await call.feed(tone(2, 13))                      # 260 ms the server hears
+            await provider(call, False, end=350 * BPS // 1000)
+            clock.t += 0.01
+            await call.vad(True)
+            span = call.stt._span
+            assert (span.start_pos, span.lead_end, span.led_by) == (100 * BPS // 1000, 350 * BPS // 1000, 0)
+            await call.feed(tone(3, 48))                      # the speech goes on to 1320 ms
+            await call.say("lower the box", 0, span=(0, 300 * BPS // 1000))    # the lead's words end at 300
+            await call.vad(False)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # 1020 ms after its words is more than a remainder: still owed.
+            assert call.finals == ["lower the box"] and call.missing == [1]
+        finally:
+            await call.close()
+
+    async def test_speech_answered_after_its_report_is_not_handed_back(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("close the copper roof now")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 10))
+            await call.say("copper dome", 0, final=False, span=(0, 10 * FRAME))
+            await call.vad(False)
+            await asyncio.sleep(0.05)
+            await call.say("close the copper roof now", 0, span=(0, 10 * FRAME))   # answered after all
+            await call.vad(True)
+            await call.feed(ZEROS)
+            await call.vad(False)
+            assert [f for f in call.pushed if isinstance(f, STTFinalMissingRevisedFrame) and f.restore] == []
         finally:
             await call.close()

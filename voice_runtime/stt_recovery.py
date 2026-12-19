@@ -35,3 +35,6 @@ class STTFinalMissingRevisedFrame(SystemFrame):
     during_reply: bool = False
     heard: str = ""
     answered: bool = False
+    #: The speech that started after it had no sound at all: it superseded
+    #: nothing, and the episode's recovery may stand again.
+    restore: bool = False

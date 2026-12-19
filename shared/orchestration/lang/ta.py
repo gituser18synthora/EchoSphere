@@ -5,7 +5,7 @@ from shared.orchestration.lang.base import LanguagePack
 PACK = LanguagePack(
     code='ta',
     negative_number_words=frozenset({"மைனஸ்", "கழித்தல்"}),
-    negation_words=frozenset({"இல்லை", "வேண்டாம்", "அல்ல", "illai", "vendam"}),
+    negation_words=frozenset({"இல்லை", "வேண்டாம்", "அல்ல", "illai", "vendam", "கூடாது", "தடை", "koodathu", "thadai"}),
     label='Tamil',
     letters='\u0b80-\u0bff',
     bare_yes=frozenset({"ஆமா", "ஆமாங்க", "ஆமாம்", "ஆம்", "ஓகே", "கண்டிப்பா", "சரி", "சரிங்க"}),

@@ -305,6 +305,15 @@ def spoken_number_part(token: str) -> tuple[str, str] | None:
     return None
 
 
+def spoken_number_value(parts) -> int | None:
+    """The one value spoken number words name together, or None: "one lakh
+    twenty thousand" is 120000; "twelve thirty four" is not one value."""
+    parts = list(parts)
+    if not parts or any(kind not in ("unit", "value", "magnitude") for kind, _ in parts):
+        return None
+    return _composed_number(parts)
+
+
 def _composed_number(parts: list[tuple[str, str]]) -> int | None:
     """The one value number WORDS name together ("forty seven", "बारह सौ
     चौंतीस", "दो हज़ार पाँच सौ"), or None when they are not one number."""

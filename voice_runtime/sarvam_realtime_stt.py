@@ -241,8 +241,10 @@ class _Span:
 
     @property
     def heard(self) -> str:
-        """What the recogniser heard in this speech that got no final."""
-        return next(reversed(self.heard_by.values()), ("", None))[0]
+        """What the recogniser heard in this speech that got no final: the
+        latest partial of every utterance still without words, in order. A
+        contact check of one utterance does not hide another's words."""
+        return " ".join(text for text, _ in self.heard_by.values() if text.strip())
 
     @property
     def covered_to(self) -> int:
@@ -632,18 +634,34 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         return False
 
     def _captured_under_bot(self, positions: tuple[int, int]) -> bool:
-        """Whether any of the audio from ``positions[0]`` to ``positions[1]``
-        was captured while the bot (or its tail) was audible. Audio older
-        than the marks kept is not known to be: nothing is held against it."""
+        """Whether any audio with sound in it from ``positions[0]`` to
+        ``positions[1]`` was captured while the bot (or its tail) was
+        audible. The gate's silence met nothing. Audio older than the marks
+        kept is not known to be: nothing is held against it."""
         start, end = positions
         upper = self._handed_bytes
-        for _, at, under, _ in reversed(self._marks):
-            if at < end and upper > start and under:
+        for _, at, under, voiced in reversed(self._marks):
+            if at < end and upper > start and under and voiced:
                 return True
             if at <= start:
                 break
             upper = at
         return False
+
+    def _last_sound(self, positions: tuple[int, int]) -> tuple[bool, float | None]:
+        """When the last audio with sound in it from ``positions[0]`` to
+        ``positions[1]`` was captured: ``(True, time)``; ``(True, None)``
+        when the marks kept show only silence there; ``(False, None)`` when
+        the range is older than the marks kept."""
+        start, end = positions
+        upper = self._handed_bytes
+        for when, at, _, voiced in reversed(self._marks):
+            if at < end and upper > start and voiced:
+                return True, when
+            if at <= start:
+                return True, None
+            upper = at
+        return False, None
 
     def _capture_time(self, position: int) -> float | None:
         """When the audio that ends at ``position`` was captured (None when
@@ -1035,12 +1053,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             longest = max(longest, b - a + (span.lost_tail if a == span.start_pos else 0))
         return longest
 
-    def _heard_unanswered(self, span: _Span) -> int:
-        """How much of the span's audio on its connection the recogniser
-        heard words in (the latest partial of an utterance that then got no
-        words) and no final reached. Separate stretches add up: each is
-        evidence of something said. Silence and pre-roll never count."""
+    def _heard_unanswered(self, span: _Span, upto: int | None = None) -> int:
+        """How much of the span's audio on its connection (up to ``upto``)
+        the recogniser heard words in (the latest partial of an utterance
+        that then got no words) and no final reached. Separate stretches add
+        up: each is evidence of something said. Silence and pre-roll never
+        count."""
         end = span.end_pos if span.end_pos is not None else self._handed_bytes
+        if upto is not None:
+            end = min(end, upto)
         heard = [
             (max(positions[0], span.start_pos), min(positions[1], end))
             for (epoch, _), (_, positions) in span.heard_by.items()
@@ -1102,6 +1123,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         return span
 
     async def _end_span(self, span: _Span) -> None:
+        if not span.voiced:
+            await self._restore_report(span)
         if span.end_pos <= span.start_pos:
             # No audio on this connection is this episode's (only the gate's
             # silence, or audio sent long before). Closing the utterance
@@ -1112,7 +1135,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 self._note_empty(span)
             return
         self._ends.append(span)
-        if span.owed or self._unheard(span):
+        if span.voiced or span.owed or self._unheard(span):
+            # Weighed at its deadline: words heard after the stop (a late
+            # partial with no final) can still make it owed.
             self._watch_for_final(span)
         await self._pump()
 
@@ -1133,10 +1158,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         owed, span.owed, span.waited = self._unheard(span), False, True
         if not owed or span.reported_missing:
             return                   # every part of it was answered
-        if self._span is not None or self._span_seq != span.id:
-            return                   # the caller has spoken again since
+        if any(other.voiced for other in self._local_spans() if other.id > span.id):
+            return                   # the caller has spoken again since (a start with no sound is not that)
         span.reported_missing = True
-        span.reported = (span.heard, False)
         self._guard_stats["finals_missing"] += 1
         logger.warning(
             "sarvam-realtime: no words for a local speech episode (%s)",
@@ -1150,10 +1174,28 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # Speech that began and ended while the bot was audible is the kind
         # the brain leaves alone while the reply plays, unless it cut the
         # reply; it is told so, since the reply may have ended a moment ago.
+        heard = span.heard
         await self.push_frame(STTFinalMissingFrame(
             generation=span.id, during_reply=span.under_bot and not span.left_bot,
-            heard=span.heard, recover_when_quiet=True,
+            heard=heard, recover_when_quiet=True,
         ))
+        # What changed while the report was on its way follows it, never
+        # overtakes it.
+        span.reported = (heard, False)
+        await self._revise_reports()
+
+    async def _restore_report(self, successor: _Span) -> None:
+        """A local start that turned out to have no sound at all superseded
+        nothing: the speech reported before it, still without words, may be
+        recovered again (the brain set it aside when that start came)."""
+        for span in reversed(list(self._all_spans())):
+            if span.id < successor.id and span.reported is not None:
+                if self._unheard(span):
+                    await self.push_frame(STTFinalMissingRevisedFrame(
+                        generation=span.id, during_reply=span.under_bot and not span.left_bot,
+                        heard=span.reported[0], answered=False, restore=True,
+                    ))
+                return
 
     async def _revise_reports(self, tell: bool = True) -> None:
         """Speech already reported missing whose evidence changed since: a
@@ -1272,7 +1314,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # remembers it, so its loss is reported if no words come.
         first_waiting = self._handed_bytes - len(waiting)
         answered_to = max(span.start_pos, span.covered_to)
-        span.lost_heard += self._heard_unanswered(span)
+        # Words heard in audio that goes out again on the new connection are
+        # heard there again: only what will not be is lost.
+        span.lost_heard += self._heard_unanswered(span, upto=max(first_waiting, answered_to))
         if first_waiting > span.start_pos:
             # What the old connection took of it and did not answer: the
             # stretch still open at its end goes on on the new one.
@@ -1460,7 +1504,20 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         if self._endpointing != "vad":
             return False
         episode = self._provider_episodes.get(idx)
-        if episode is None or not episode.quiet or self._echo_guarded(now):
+        if episode is None:
+            return False
+        if positions is not None:
+            for local in self._local_spans():
+                if local.led_by == idx and positions[1] <= local.start_pos:
+                    # Its words are for audio before this speech began: it is
+                    # not its leading part after all.
+                    local.led_by = local.lead_end = None
+        if positions is not None and any(local.led_by == idx for local in self._local_spans()):
+            # The leading part of local speech is judged by when its audio
+            # was captured, not by whether a bot start came before its end.
+            if self._captured_under_bot(positions):
+                return False
+        elif not episode.quiet or self._echo_guarded(now):
             return False
         if self._superseded(idx, positions):
             return False                 # local speech came since: not what is said now
@@ -1474,12 +1531,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 return False             # it covers audio kept under the bot
         elif now - episode.last_at > _PENDING_FINAL_S:
             return False                 # an old utterance, not what is said now
-        local = self._span or self._oldest_owed()
-        if local is not None and local.led_by != idx and local.voiced:
-            # Local speech is going on or awaiting its words: an unrelated
-            # utterance only the server heard cannot answer for it. A local
-            # start with no sound yet (only the gate's silence) is not that.
-            return False
+        for local in (self._span, self._oldest_owed()):
+            if local is not None and local.led_by != idx and local.voiced:
+                # Local speech is going on or awaiting its words: an unrelated
+                # utterance only the server heard cannot answer for it. A local
+                # start with no sound yet (only the gate's silence) is not that.
+                return False
         return True
 
     def _transcript_drop_reason(self, frame) -> str | None:
@@ -1566,8 +1623,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         for span in self._local_spans():
             if span.epoch == self._epoch and span.led_by == idx:
                 span.lead_answered = True
-                if span.lead_end is not None and span.lead_end > span.start_pos:
-                    span.answered.append((span.start_pos, span.lead_end))
+                if span.lead_end is not None:
+                    lo, hi = positions if positions is not None else (span.start_pos, span.lead_end)
+                    lo, hi = max(lo, span.start_pos), min(hi, span.lead_end)
+                    if hi > lo:
+                        span.answered.append((lo, hi))   # only the audio its words reach
                 self._settle(span)
 
     def _met_the_bot(self, span: _Span, positions: tuple[int, int] | None) -> bool:
@@ -1581,11 +1641,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         floor = int(self._bytes_per_s() * _MIN_ATTRIBUTION_S)
         if not (span.began_under and span.epoch == self._epoch and positions[0] <= span.start_pos + floor):
             return False
-        # The return follows the bot's audio, it never comes before it: audio
+        # The return follows the bot's audio, it never comes before it: sound
         # known to be captured before that reply started did not meet it,
-        # however late the speech in it was detected.
-        captured = self._capture_time(positions[1])
-        return captured is None or span.bot_from is None or captured >= span.bot_from
+        # however late the speech in it was detected (silence after it
+        # proves nothing).
+        known, sounded = self._last_sound(positions)
+        if not known:
+            return True
+        return sounded is not None and (span.bot_from is None or sounded >= span.bot_from)
 
     def _is_echo(
         self, span: _Span, idx: Any, positions: tuple[int, int] | None,
@@ -1594,7 +1657,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Whether a transcript of speech that overlapped the bot is the
         bot's own sentence and nothing else."""
         reference = self._reference_for(span, positions, now)
-        vouched = self._spoken_text.echo_match(text, reference)
+        vouched = self._spoken_text.echo_match(text, reference, whole=is_final)
         if not is_final:
             if vouched is not None:
                 if idx is not None:
@@ -1610,7 +1673,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # caller's words, only for a number the latest partial of this very
         # utterance had as the bot's words, and only when they are that
         # whole number.
-        return bool(proof) and self._spoken_text.is_echo(text, reference, numbers_as_spoken=proof)
+        return bool(proof) and self._spoken_text.is_echo(text, reference, numbers_as_spoken=proof, whole=True)
 
     def _bots_words_only(
         self, span: _Span, positions: tuple[int, int] | None, text: str, now: float,

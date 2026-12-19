@@ -30,7 +30,6 @@ from collections import deque
 from dataclasses import dataclass, field as dc_field
 
 from pipecat.frames.frames import (
-    AggregatedTextFrame,
     EndWorkerFrame,
     ErrorFrame,
     Frame,
@@ -641,11 +640,11 @@ class StreamingTTSRouter(TTSService):
             # sentence pause in front of it.
             self._mid_turn_flush = True
             try:
-                await self._push_tts_frames(
-                    AggregatedTextFrame(
-                        remaining.text, remaining.type, raw_text=remaining.text
-                    )
-                )
+                # The route Pipecat 1.13 itself takes for an aggregation
+                # (``TTSService._handle_text``), in the turn's context. The
+                # old ``_push_tts_frames`` no longer exists: calling it raised
+                # and the buffered words were never spoken.
+                await self._handle_aggregated_text(self._aggregated_text_frame(remaining))
             finally:
                 self._mid_turn_flush = False
         context_id = self._turn_context_id

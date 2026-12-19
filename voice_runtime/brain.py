@@ -1902,7 +1902,7 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _on_vad_speech_started(self, frame: Frame, direction: FrameDirection):
-        self._pending_missing_stt_generation = None
+        turn_recovery.suspend_missing_stt_final(self)
         self._transcript_timing.speech_started(frame.timestamp, frame.start_secs)
         self._physical_speech_active = True
         self._vad_episode += 1
@@ -1933,7 +1933,7 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _on_user_started_speaking(self, frame: Frame, direction: FrameDirection):
-        self._pending_missing_stt_generation = None
+        turn_recovery.suspend_missing_stt_final(self)
         # One PHYSICAL speech start arrives as up to two frames of
         # DIFFERENT types (InterruptionFrame + UserStartedSpeakingFrame
         # within moments). The first one owns the barge-in bookkeeping;
@@ -5150,7 +5150,7 @@ class ConversationBrain(FrameProcessor):
             self._cancel_workflow_close("caller_transcript")
         self._silence_prompts = 0
         self._stt_repeat_prompts = 0
-        self._pending_missing_stt_generation = None
+        self._pending_missing_stt_generation = self._missing_stt_parked = None
         self._disarm_silence_timer()
 
     async def _recover_missing_stt_final(
@@ -5182,6 +5182,7 @@ class ConversationBrain(FrameProcessor):
                 "stt_final_missing_ignored", generation=generation,
                 reason="reply_played_through",
             )
+            turn_recovery.park_missing_stt_final(self, generation, during_reply, False, recover_when_quiet, waits=False)
             return
         if self._bot_speaking and not self._interrupted_reply:
             if recover_when_quiet and owed:
@@ -5203,6 +5204,7 @@ class ConversationBrain(FrameProcessor):
                 "stt_final_missing_ignored", generation=generation,
                 reason="reply_still_playing",
             )
+            turn_recovery.park_missing_stt_final(self, generation, during_reply, True, recover_when_quiet, waits=False)
             return
         turn_recovery.park_missing_stt_final(self, generation, during_reply, False, recover_when_quiet)
         await self._resume_missing_stt_final()
@@ -6926,7 +6928,7 @@ class ConversationBrain(FrameProcessor):
         self._cancel_workflow_close("shutdown")
         if was_open:
             closing_lifecycle.settle_on_shutdown(self)
-        self._pending_missing_stt_generation = None
+        self._pending_missing_stt_generation = self._missing_stt_parked = None
         return was_open
 
     async def cleanup(self):
