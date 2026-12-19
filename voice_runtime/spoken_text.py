@@ -39,9 +39,9 @@ never passes over a word that carries the meaning: a word of a number, its
 sign, a repetition word ("double"), or a negation ("do not stop" is not
 "do stop"). Negation and sign words come from the language packs
 (``negation_words``, ``negative_number_words``), repetition words from the
-number vocabulary. A negation fused into another word (as in Dravidian
-verbs) is that word: it is never skipped either, since only whole words of
-the bot's sentence are passed over. Two number words with the same
+number vocabulary. A negation fused into a verb (as in Dravidian languages)
+is not protected: leaving that whole word out drops the verb with it, so
+the return does not say the opposite. Two number words with the same
 comparison key but different values ("teen" three, "ten") are different
 words.
 
