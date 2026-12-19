@@ -120,3 +120,8 @@ class LanguagePack:
     directed_stop_words: frozenset[str] = frozenset()
     # Words that may stand beside a directed stop without making it content.
     directed_stop_companions: frozenset[str] = frozenset()
+    # Words that make the number spoken after them negative ("minus seventeen").
+    negative_number_words: frozenset[str] = frozenset()
+    # Words that turn what is said around ("not", "never", "nahi", "mat"): a
+    # return of the bot's sentence that lacks one is not the bot's sentence.
+    negation_words: frozenset[str] = frozenset()

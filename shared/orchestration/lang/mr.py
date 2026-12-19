@@ -5,6 +5,8 @@ _AFFIRM = ("होय", "बरं", "चालेल")
 
 PACK = LanguagePack(
     code="mr",
+    negative_number_words=frozenset({"मायनस", "माइनस", "उणे", "वजा", "ऋण"}),
+    negation_words=frozenset({"नाही", "नको", "नका", "नाहीत", "न", "nahi", "nako", "naka"}),
     label="Marathi",
     script="hi",
     bare_yes=frozenset({"चालेल", "नक्की", "बरं", "बरे", "व्हय", "होय"}),

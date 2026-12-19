@@ -5,6 +5,8 @@ _AFFIRM = ("ಹೌದು", "ಸರಿ", "ಆಯ್ತು", "ಓಕೆ", "ಹೂ�
 
 PACK = LanguagePack(
     code="kn",
+    negative_number_words=frozenset({"ಮೈನಸ್", "ಋಣ"}),
+    negation_words=frozenset({"ಇಲ್ಲ", "ಬೇಡ", "ಅಲ್ಲ", "illa", "beda"}),
     label="Kannada",
     letters="\u0c80-\u0cff",
     bare_yes=frozenset({"ಆಗಲಿ", "ಆಯ್ತು", "ಓಕೆ", "ಖಂಡಿತ", "ಸರಿ", "ಹಾ", "ಹಾಂ", "ಹೂ", "ಹೂಂ", "ಹೌದು"}),

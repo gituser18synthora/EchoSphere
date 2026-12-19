@@ -246,6 +246,8 @@ _EMERGENCY_WEAK_SUPPORT = (
 
 PACK = LanguagePack(
     code='hi',
+    negative_number_words=frozenset({"माइनस", "मायनस", "ऋण", "ऋणात्मक", "minus", "negative"}),
+    negation_words=frozenset({"नहीं", "नही", "मत", "न", "ना", "बिना", "nahi", "nahin", "nhi", "nai", "mat", "na", "bina"}),
     label='Hindi / Hinglish (Devanagari + Roman, with the English glue words callers mix in)',
     letters='ऀ-ॿ',
     value_readback_request=(r"(?<![\wऀ-ॿ])(?:batao|bataye|bataiye|bata\s+(?:do|phir|sakt[ei])|(?:kya|kaunsa|kaun\s*sa)\b.{0,60}\b(?:note|likha|likhe)|dobara|phir\s+se|दोबारा|फिर\s+से|बताओ|बताइए|बता\s+(?:दो|सकते|सकती)|(?:क्या|कौन\s*सा).{0,60}(?:नोट|लिखा)|पुष्टि|कन्फर्म|रिपीट)(?![\wऀ-ॿ])",),

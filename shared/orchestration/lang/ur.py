@@ -5,6 +5,8 @@ _AFFIRM = ("ہاں", "جی ہاں", "ٹھیک ہے", "بالکل")
 
 PACK = LanguagePack(
     code="ur",
+    negative_number_words=frozenset({"مائنس", "منفی"}),
+    negation_words=frozenset({"نہیں", "نہ", "مت", "بغیر", "nahi", "mat", "na"}),
     label="Urdu",
     letters="\u0600-\u06ff",
     bare_yes=frozenset({"اوکے", "بالکل", "جی", "صحیح", "ضرور", "ٹھیک", "ہاں"}),

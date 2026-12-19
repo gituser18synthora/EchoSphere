@@ -281,9 +281,10 @@ def spoken_number_part(token: str) -> tuple[str, str] | None:
 
     ``("unit", "7")`` a digit word; ``("value", "40")`` a word for a larger
     value; ``("magnitude", "100")``; ``("digits", "0098")`` written decimal
-    digits, kept exactly as written (leading zeros included). Repetition
-    words are not parts, and neither is a numeric character that is not a
-    decimal digit.
+    digits, kept exactly as written (leading zeros included);
+    ``("repeat", "2")`` a repetition word ("double"), which says the digit
+    word after it that many times. A numeric character that is not a decimal
+    digit is not a part.
     """
     import unicodedata
 
@@ -299,6 +300,8 @@ def spoken_number_part(token: str) -> tuple[str, str] | None:
         return ("value", str(_MULTI_DIGIT[word]))
     if word in _MAGNITUDES:
         return ("magnitude", str(_MAGNITUDES[word]))
+    if word in _REPEAT_WORDS:
+        return ("repeat", str(_REPEAT_WORDS[word]))
     return None
 
 
@@ -344,10 +347,25 @@ def spoken_number_readings(parts) -> frozenset[str]:
     around them ("100 5" → 1005, "0098" → 0098) and never added up or
     shortened. Used to check that digits a recogniser wrote are the number
     someone spoke: a different value is in none of the readings, and a run
-    with no single reading has none.
+    with no single reading has none. A repetition word repeats the digit
+    word after it ("double seven" → 77); before anything else the run has no
+    reading.
     """
-    parts = list(parts)
-    if not parts:
+    spoken, repeat = [], 0
+    for part in parts:
+        if part[0] == "repeat":
+            if repeat:
+                return frozenset()
+            repeat = int(part[1])
+        elif repeat:
+            if part[0] != "unit":
+                return frozenset()
+            spoken.extend([part] * repeat)
+            repeat = 0
+        else:
+            spoken.append(part)
+    parts = spoken
+    if not parts or repeat:
         return frozenset()
     if any(kind == "digits" for kind, _ in parts):
         if all(kind in ("unit", "digits") for kind, _ in parts):

@@ -5,6 +5,8 @@ _AFFIRM = ("হ্যাঁ", "হ্যা", "আচ্ছা", "ঠিক আ�
 
 PACK = LanguagePack(
     code="bn",
+    negative_number_words=frozenset({"মাইনাস", "ঋণ", "ঋণাত্মক"}),
+    negation_words=frozenset({"না", "নয়", "নেই", "নি", "na", "noy", "nei"}),
     label="Bengali",
     letters="\u0980-\u09ff",
     bare_yes=frozenset({

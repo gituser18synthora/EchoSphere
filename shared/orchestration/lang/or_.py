@@ -5,6 +5,8 @@ _AFFIRM = ("ହଁ", "ହଉ", "ଠିକ୍ ଅଛି")
 
 PACK = LanguagePack(
     code="or",
+    negative_number_words=frozenset({"ମାଇନସ୍", "ମାଇନସ", "ଋଣ"}),
+    negation_words=frozenset({"ନାହିଁ", "ନା", "ନ", "ନାହି", "nahin", "na"}),
     label="Odia",
     letters="\u0b00-\u0b7f",
     bare_yes=frozenset({"ଆଚ୍ଛା", "ଓକେ", "ଠିକ", "ଠିକ୍", "ହଁ", "ହଉ"}),

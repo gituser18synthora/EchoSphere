@@ -28,8 +28,12 @@ async def test_brain_awaits_recovery_with_itself(monkeypatch, method, result):
 
 # cefe20f8 brain.py, inclusive lines 5283–5330 and 5994–6020 respectively.
 # The pins include comments and final newlines, with only the self identifier renamed.
+# ``resume_missing_stt_final`` was then changed on purpose (Sarvam realtime
+# repair, review round 4): a recovery waits for the reply that was already
+# being produced when the speech was lost, instead of taking it for a
+# replacement response. The legacy path (nothing waited for) is unchanged.
 @pytest.mark.parametrize(("function", "expected"), [
-    (turn_recovery.resume_missing_stt_final, "00b3b9b220acc3bf65c4eea3bd84757f5f4e93870883161c5e76accdf2c7f311"),
+    (turn_recovery.resume_missing_stt_final, "92ac782904c16e33fea58870feb971dd66477aab225cbec2dfbaf13e3c8ffe44"),
     (turn_recovery.maybe_resume_interrupted_reply, "e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5"),
 ])
 def test_recovery_body_matches_original(function, expected):

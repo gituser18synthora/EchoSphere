@@ -32,7 +32,7 @@ from pipecat.transcriptions.language import Language
 from voice_runtime import sarvam_realtime_stt as rt
 from voice_runtime.spoken_text import SpokenTextReference
 from voice_runtime.stt_events import final_event_key
-from voice_runtime.stt_recovery import STTFinalMissingFrame
+from voice_runtime.stt_recovery import STTFinalMissingFrame, STTFinalMissingRevisedFrame
 
 RATE = 8000
 BPS = RATE * 2
@@ -112,7 +112,9 @@ class Call:
             return True
 
         async def push(self_inner, frame, direction=FrameDirection.DOWNSTREAM):
-            if isinstance(frame, (InterimTranscriptionFrame, TranscriptionFrame, STTFinalMissingFrame)):
+            if isinstance(frame, (
+                InterimTranscriptionFrame, TranscriptionFrame, STTFinalMissingFrame, STTFinalMissingRevisedFrame,
+            )):
                 self.pushed.append(frame)
 
         async def broadcast(frame_cls, **kwargs):
@@ -182,6 +184,10 @@ class Call:
     def missing(self) -> list[int]:
         return [f.generation for f in self.pushed if isinstance(f, STTFinalMissingFrame)]
 
+    @property
+    def revisions(self) -> list[tuple]:
+        return [(f.generation, f.heard, f.answered) for f in self.pushed if isinstance(f, STTFinalMissingRevisedFrame)]
+
     def events(self, name: str) -> list[str]:
         return [j["event"] for j in self.jsons if j["event"] == name]
 
@@ -242,7 +248,7 @@ class TestManualWire:
             [event] = call.recorder.of("stt_realtime_empty_span")
             assert event["span"] == 1
             await call.say("हाँ।", span=(0, 0), utterance=0)        # the server's invention
-            assert call.finals == [] and call.drops() == ["no_vad_speech"]
+            assert call.finals == [] and call.drops() == ["invalid_positions"]     # it covers no audio at all
         finally:
             await call.close()
 
@@ -533,6 +539,29 @@ class TestEcho:
         assert ref.is_echo("move blue kite") is True
         assert ref.is_echo("move kite stop") is False
         assert ref.is_echo("move stop") is False
+
+    @pytest.mark.parametrize("reference,said", [
+        ("please do not stop now", "please do stop now"),            # the word left out reverses it
+        ("कृपया अभी मत रुकिए", "कृपया अभी रुकिए"),
+        ("pay without the late fee", "pay the late fee"),
+        ("you will not be charged twice", "you will be charged twice"),
+        ("आपको मत रुकना है", "आपको रुकना है"),
+        ("ನೀವು ಇಲ್ಲ ಹೇಳಿದ್ದೀರಿ ಈಗ", "ನೀವು ಹೇಳಿದ್ದೀರಿ ಈಗ"),
+    ])
+    def test_a_word_left_out_is_not_the_bots_sentence(self, reference, said):
+        ref = SpokenTextReference()
+        ref.add(reference)
+        assert ref.is_echo(reference) is True
+        assert ref.is_echo(said) is False
+
+    @pytest.mark.parametrize("reference,said", [
+        ("please select the bronze handle from the list", "please select bronze handle from the list"),
+        ("आप अपना ऑर्डर नंबर बताइए", "आप ऑर्डर नंबर बताइए"),
+    ])
+    def test_an_ordinary_word_dropped_from_the_return_is_still_the_return(self, reference, said):
+        ref = SpokenTextReference()
+        ref.add(reference)
+        assert ref.is_echo(said) is True
 
 
 # ── a final that never comes ────────────────────────────────────────────────
@@ -976,7 +1005,9 @@ class TestNativeProviderEpisodes:
             await call.say("दूसरा हिस्सा", utterance=1, span=(FRAME, 2 * FRAME))
             span = call.stt._span
             assert call.finals == ["पहला हिस्सा", "दूसरा हिस्सा"]
-            assert (span.start_pos, span.led_by, span.finals) == (FRAME, 0, 1)
+            # The span keeps the lead's audio; the lead's words answered it.
+            assert (span.start_pos, span.lead_end, span.led_by, span.finals) == (0, FRAME, 0, 1)
+            assert span.lead_answered and span.answered[0] == (0, FRAME)
         finally:
             await call.close()
 
@@ -1072,7 +1103,12 @@ class TestWrittenNumbers:
         ("twelve thirty four", {"1234"}),             # two values in a row
         ("seven four", {"74"}),
         ("1 2 3 4", {"1234"}),
-        ("double nine", set()),                       # not understood: nothing is excused
+        ("double nine", {"99"}),                      # a repetition word says the digit again
+        ("six zero double one", {"6011"}),
+        ("triple two five", {"2225"}),
+        ("double", set()),                            # nothing to repeat
+        ("double forty", set()),                      # only a digit word is repeated
+        ("double double nine", set()),
     ])
     def test_the_ways_a_spoken_number_is_written(self, words, readings):
         from shared.orchestration.spoken_numbers import spoken_number_part, spoken_number_readings
@@ -1318,7 +1354,7 @@ class TestLead:
                 await call.vad(False)
                 span = call.stt._spans[-1]
                 assert call.finals == ["switch the latch"], end_event
-                assert span.lead_answered and span.start_pos == 5 * FRAME and not span.owed, end_event
+                assert span.lead_answered and span.lead_end == 5 * FRAME and not span.owed, end_event
             finally:
                 await call.close()
 
@@ -1366,7 +1402,7 @@ class TestLead:
                 {"event": "transcript.final", "text": "switch the latch", "language": "hi-IN", "utterance_idx": 0})
             span = call.stt._span
             assert call.finals == ["switch the latch"] and span.finals == 0
-            assert span.led_by == 0 and span.lead_answered and span.start_pos == 5 * FRAME
+            assert span.led_by == 0 and span.lead_answered and span.lead_end == 5 * FRAME
         finally:
             await call.close()
 
@@ -2175,12 +2211,13 @@ class TestWireRound3:
             await call.feed(tone(1, 5))
             stop = asyncio.get_running_loop().create_task(call.vad(False))
             await stalled.wait()
-            assert call.stt._pad_in_flight and call.received > call.stt._handed_bytes
+            # The padding being written already has its place: the server has it.
+            assert call.received > 5 * FRAME and call.received <= call.stt._handed_bytes
             await call.say("adjust the latch", 0, span=(0, 5 * FRAME + BPS // 5))     # 200 ms into the padding
             assert call.finals == ["adjust the latch"] and call.drops() == []
             release.set()
             await stop
-            assert call.stt._pad_in_flight == 0 and call.received == call.stt._handed_bytes
+            assert call.received == call.stt._handed_bytes
         finally:
             release.set()
             await call.close()
@@ -2319,5 +2356,367 @@ class TestRound3Survivors:
             await call.vad(False)
             await call.say("open the second drawer", 0, span=(0, 5 * FRAME))
             assert call.finals == ["open the second drawer"]
+        finally:
+            await call.close()
+
+
+class TestNumbersRound4:
+    @pytest.mark.parametrize("first,second,one_text,same,longer", [
+        # "do" is also a number word (two)
+        ("The lock is twenty six.", "Do you need a spare?", True, "the lock is 26", "the lock is 262"),
+        ("The lock is twenty six.", "Do you need a spare?", False, "the lock is 26", "the lock is 262"),
+        # a comma ends the number too
+        ("the lock is twenty six,", "two keys come with it", True, "the lock is 26", "the lock is 262"),
+        # the danda
+        ("ताला नंबर छब्बीस\u0964", "दो चाबियाँ साथ हैं", True, "ताला नंबर 26", "ताला नंबर 262"),
+        # the next text to speak, queued after the partial was judged
+        ("the lock is twenty six", "two keys come with it", False, "the lock is 26", "the lock is 262"),
+    ])
+    def test_a_number_stays_inside_its_clause(self, first, second, one_text, same, longer):
+        ref = SpokenTextReference()
+        ref.add(first + " " + second if one_text else first)
+        proof = ref.echo_match(first)
+        assert proof
+        if not one_text:
+            ref.add(second)
+        assert ref.is_echo(same, numbers_as_spoken=proof) is True
+        assert ref.is_echo(longer, numbers_as_spoken=proof) is False
+
+    def test_numbers_in_one_clause_are_still_one_number(self):
+        ref = SpokenTextReference()
+        ref.add("the code is twelve")
+        ref.add("thirty four, thanks")                     # the same clause goes on in the next text ...
+        proof = ref.echo_match("the code is twelve thirty four thanks")
+        # ... and is NOT joined: each text is its own clause, so the digits pass as speech.
+        assert ref.is_echo("the code is 1234 thanks", numbers_as_spoken=proof) is False
+        assert ref.is_echo("the code is 12 34 thanks", numbers_as_spoken=proof) is True
+
+    def test_proof_names_the_value_it_was_given_for(self):
+        ref = SpokenTextReference()
+        ref.add("the lock is twenty")
+        proof = ref.echo_match("the lock is twenty")
+        assert ref.is_echo("the lock is 20", numbers_as_spoken=proof) is True
+        longer = SpokenTextReference()
+        longer.add("the lock is twenty six")               # the same place, another number
+        assert longer.is_echo("the lock is 26", numbers_as_spoken=proof) is False
+        assert longer.is_echo("the lock is 26", numbers_as_spoken=longer.echo_match("the lock is twenty six"))
+
+    @pytest.mark.parametrize("reference,partial,final,echo", [
+        ("set minus twenty six", "set minus", "set -26", False),             # the sign alone vouches for nothing
+        ("set minus twenty six", "set minus twenty", "set -26", True),
+        ("set minus twenty six", "set minus twenty", "set 26", False),
+        ("माप माइनस सत्रह है", None, "माप 17 है", False),
+        ("माप माइनस सत्रह है", None, "माप -17 है", True),
+        ("माप माइनस सत्रह है", None, "माप माइनस 17 है", True),
+        ("অঙ্ক মাইনাস পাঁচ আছে", None, "অঙ্ক মাইনাস পাঁচ আছে", True),          # a sign word of another pack: word for word
+        ("set - seventeen pins", None, "set 17 pins", False),                # a symbol before a spoken number
+        ("set - seventeen pins", None, "set -17 pins", True),
+        ("set - .5 pins", None, "set .5 pins", False),
+        ("set - .5 pins", None, "set -.5 pins", True),
+        ("choose 22mm spacers", None, "choose 22m spacers", False),          # letters in a written word are literal
+        ("place the A12 label", None, "place the AA12 label", False),
+        ("select double seven here", None, "select 7 here", False),
+        ("select double seven here", None, "select 77 here", True),
+        ("select double seven here", None, "select double 7 here", False),   # not the whole number
+        ("use pin seventy-two", None, "use pin 72", True),
+        ("use pin seventy-two", None, "use pin 70", False),
+        ("use pin seventy-two", None, "use pin seventy two", True),
+        ("use the well-known pin", None, "use the well known pin", False),   # only a number is taken apart
+        ("six minus two is four", None, "6 -2 is 4", True),                  # the sign is the second number's
+        ("six minus two is four", None, "62 is 4", False),                   # ... and ends the first
+    ])
+    def test_signs_repeats_and_compounds(self, reference, partial, final, echo):
+        ref = SpokenTextReference()
+        ref.add(reference)
+        proof = ref.echo_match(partial or reference)
+        assert bool(proof is not None and ref.is_echo(final, numbers_as_spoken=proof or False)) is echo
+
+
+class TestRound4Adapter:
+    async def reported(self, monkeypatch, *, heard="copper dome"):
+        """Speech under the bot whose final went missing, with words heard."""
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("close the copper roof now")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        await call.bot(True)
+        await call.vad(True)
+        for n in range(10):
+            await call.feed(tone(n + 1))
+        await call.say(heard, 0, final=False, span=(0, 10 * FRAME))
+        await call.vad(False)
+        await asyncio.sleep(0.05)
+        assert call.missing == [1]
+        return call
+
+    async def test_the_bots_words_after_the_report_revise_it(self, monkeypatch):
+        call = await self.reported(monkeypatch)
+        try:
+            await call.say("close the copper roof now", 0, span=(0, 10 * FRAME))
+            assert call.drops() == ["echo_text"] and call.revisions == [(1, "", True)]
+        finally:
+            await call.close()
+
+    async def test_a_partial_revised_to_the_bots_words_takes_back_what_was_heard(self, monkeypatch):
+        call = await self.reported(monkeypatch)
+        try:
+            await call.say("close the copper roof", 0, final=False, span=(0, 10 * FRAME))
+            assert call.revisions == [(1, "", False)]
+            await call.say("close the copper roof", 0, final=False, span=(0, 10 * FRAME))
+            assert call.revisions == [(1, "", False)]         # nothing changed since: nothing told
+        finally:
+            await call.close()
+
+    async def test_the_callers_own_late_words_need_no_revision(self, monkeypatch):
+        call = await self.reported(monkeypatch)
+        try:
+            await call.say("copper dome please", 0, span=(0, 10 * FRAME))
+            assert call.finals == ["copper dome please"] and call.revisions == []
+            span = call.stt._spans[-1]
+            assert span.reported == ("", True)                # kept up to date all the same
+        finally:
+            await call.close()
+
+    async def test_what_was_heard_belongs_to_its_own_connection(self, monkeypatch):
+        spoken = SpokenTextReference()
+        spoken.add("close the copper roof now")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 10))
+            await call.say("copper dome", 0, final=False, span=(0, 10 * FRAME))
+            await reconnect(call)
+            await call.feed(tone(2, 10))
+            # The new connection numbers its utterances from 0 again.
+            await call.say("close the copper roof", 0, final=False, span=(0, 10 * FRAME))
+            assert call.stt._span.heard == "copper dome"
+            await call.say("close the copper", 0, span=(0, 10 * FRAME))
+            assert call.stt._span.heard == "copper dome"
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("between,echo", [
+        (None, True),                                         # the partial vouches for the number
+        ({"text": ""}, False),                                # a blank revision never reaches a frame
+        ({"speech_start_s": 0.4, "speech_end_s": 0.2}, False),  # a malformed one is dropped
+        ({"utterance_idx": 5}, True),                         # another utterance leaves it
+    ])
+    async def test_any_message_of_the_utterance_retires_what_its_partial_vouched(self, monkeypatch, between, echo):
+        spoken = SpokenTextReference()
+        spoken.add("use twenty six bolts")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 20))
+            await call.say("use twenty six", 0, final=False, span=(0, 20 * FRAME))
+            if between is not None:
+                message = call.message("use twenty six", 0, final=False, span=(0, 20 * FRAME))
+                message.update(between)
+                await call.stt._handle_message(message)
+            await call.say("use 26 bolts", 0, span=(0, 20 * FRAME))
+            assert call.finals == ([] if echo else ["use 26 bolts"])
+        finally:
+            await call.close()
+
+    async def test_the_lead_keeps_its_audio_until_its_words_come(self, clock, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0)        # the clock is frozen: no timed waits
+        for words in (False, True):
+            call = await Call(monkeypatch, endpointing="vad").begin()
+            try:
+                await call.feed(tone(1, 5))                   # the server hears the beginning first
+                await provider(call, True)
+                await provider(call, False)
+                clock.t += 0.1
+                await call.vad(True)
+                span = call.stt._span
+                assert (span.start_pos, span.lead_end, span.led_by) == (0, 5 * FRAME, 0)
+                await call.vad(False)                         # no more sound: only the lead
+                if words:
+                    await call.say("open the hatch", 0, span=(0, 5 * FRAME))
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                assert call.finals == (["open the hatch"] if words else [])
+                assert call.missing == ([] if words else [1])
+            finally:
+                await call.close()
+
+    async def test_speech_with_no_sound_owes_nothing_and_stands_in_for_nothing(self, clock, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0)        # the clock is frozen: no timed waits
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.feed(tone(1))
+            await provider(call, True)
+            await provider(call, False)
+            clock.t += 0.6
+            await call.vad(True)                              # only the gate's silence follows
+            await call.feed(ZEROS)
+            assert not call.stt._span.voiced
+            await call.say("turn the wheel", 0, span=(0, FRAME))
+            assert call.finals == ["turn the wheel"]          # not held off by a start with no sound
+            await call.vad(False)
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert call.missing == [] and not call.stt._unheard(call.stt._spans[-1])
+        finally:
+            await call.close()
+
+    async def test_padding_takes_its_place_before_it_is_written_and_gives_it_back(self, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            wire = call.stt._wire_audio
+            fail = {"pad": True}
+
+            async def flaky(chunk):
+                if not any(chunk) and fail["pad"]:
+                    fail["pad"] = False
+                    assert call.stt._handed_bytes > 5 * FRAME          # its place is taken already
+                    return False                                      # ... and it never got there
+                return await wire(chunk)
+
+            monkeypatch.setattr(call.stt, "_wire_audio", flaky)
+            await call.vad(True)
+            await call.feed(tone(1, 5))
+            await call.vad(False)
+            span = call.stt._spans[-1]
+            # Given back: the positions match what the server got.
+            assert call.received == call.stt._handed_bytes == 5 * FRAME and span.pad_sent == 0
+            await call.stt._pump()                            # written on the next turn of the writer
+            assert span.pad_sent > 0 and call.received == call.stt._handed_bytes
+            assert (span.start_pos, span.end_pos) == (0, 5 * FRAME)
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("second", ["heard", "silent"])
+    async def test_separate_heard_stretches_with_no_words_add_up(self, monkeypatch, second):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("rotate the copper dial")
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 28))                      # 560 ms
+            await call.say("try sapphire", 0, final=False, span=(0, 28 * FRAME))
+            await call.say("", 0, span=(0, 28 * FRAME))       # its final: no words
+            await call.feed(tone(2, 10))
+            await call.say("rotate the copper dial", 1, span=(28 * FRAME, 38 * FRAME))   # the bot's return
+            await call.feed(tone(3, 28))
+            if second == "heard":
+                await call.say("use the green lever", 2, final=False, span=(38 * FRAME, 66 * FRAME))
+                await call.say("", 2, span=(38 * FRAME, 66 * FRAME))
+            await call.vad(False)
+            await call.bot(False)
+            await asyncio.sleep(0.05)
+            # Each stretch is less than the remainder that counts after an
+            # answer; two of words heard and lost are more.
+            assert call.missing == ([1] if second == "heard" else [])
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("value,expected", [
+        (0.5, BPS // 2), (0, 0), (True, None), (-0.1, None), (float("inf"), None), (float("nan"), None),
+        (1e308, None), (10 ** 400, None), ("0.5", None),
+    ])
+    def test_a_time_on_the_session_audio(self, monkeypatch, value, expected):
+        call = Call(monkeypatch)
+        assert call.stt._audio_bytes(value) == expected
+
+    @pytest.mark.parametrize("start,end,valid", [
+        (0.1, 0.2, True), (0.1, 0.1, False), (0.0, 1e-6, False), (0.2, 0.1, False), (0, 1e308, False),
+    ])
+    def test_a_range_must_hold_audio(self, monkeypatch, start, end, valid):
+        call = Call(monkeypatch)
+        positions = call.stt._positions({"speech_start_s": start, "speech_end_s": end})
+        assert (positions is not rt._INVALID) is valid
+
+    @pytest.mark.parametrize("captured", ["before_the_reply", "under_the_reply"])
+    async def test_speech_detected_under_a_reply_is_not_its_return_when_captured_before_it(
+        self, clock, monkeypatch, captured,
+    ):
+        spoken = SpokenTextReference()
+        monkeypatch.setattr("voice_runtime.spoken_text.time.monotonic", clock)
+        spoken.add("brass hinge")
+        call = await Call(monkeypatch, spoken=spoken).begin()
+        try:
+            if captured == "before_the_reply":
+                await call.feed(tone(1, 10))                  # the caller's words, before the bot
+                clock.t += 0.05
+                await call.bot(True)
+            else:
+                await call.bot(True)
+                clock.t += 0.05
+                await call.feed(tone(1, 10))
+            clock.t += 0.03
+            await call.vad(True)                              # detected late, under the reply
+            await call.vad(False)
+            await call.say("brass hinge", 0, span=(0, 10 * FRAME))
+            assert call.finals == (["brass hinge"] if captured == "before_the_reply" else [])
+        finally:
+            await call.close()
+
+
+class TestRound4Survivors:
+    def test_padding_ahead_of_closed_speech_moves_where_the_last_speech_ended(self, monkeypatch):
+        call = Call(monkeypatch, endpointing="vad")
+        stt = call.stt
+        first = rt._Span(id=1, epoch=stt._epoch, started_at=0.0, start_pos=0, end_pos=5 * FRAME)
+        second = rt._Span(id=2, epoch=stt._epoch, started_at=0.0, start_pos=5 * FRAME, end_pos=10 * FRAME)
+        stt._spans.extend([first, second])
+        stt._handed_bytes = stt._last_span_end_pos = 10 * FRAME
+        stt._insert_positions(5 * FRAME, 50 * FRAME, first)     # the first one's padding goes out now
+        assert (second.start_pos, second.end_pos) == (55 * FRAME, 60 * FRAME)
+        assert stt._last_span_end_pos == 60 * FRAME             # not the padding's end: the second's
+
+    @pytest.mark.parametrize("closed", [True, False])
+    async def test_heard_stretches_lost_with_a_connection_are_still_counted(self, monkeypatch, closed):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("rotate the copper dial")
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 28))
+            await call.say("try sapphire", 0, final=False, span=(0, 28 * FRAME))
+            await call.say("", 0, span=(0, 28 * FRAME))
+            await call.feed(tone(2, 10))
+            await call.say("rotate the copper dial", 1, span=(28 * FRAME, 38 * FRAME))
+            await call.feed(tone(3, 28))
+            await call.say("use the green lever", 2, final=False, span=(38 * FRAME, 66 * FRAME))
+            await call.say("", 2, span=(38 * FRAME, 66 * FRAME))
+            if closed:
+                await call.vad(False)
+                await reconnect(call)                     # before the wait for its words is over
+            else:
+                await reconnect(call)                     # while it goes on
+                await call.vad(False)
+            await call.bot(False)
+            await asyncio.sleep(0.05)
+            assert call.missing == [1]
+        finally:
+            await call.close()
+
+    async def test_heard_stretches_a_later_final_reached_are_answered(self, monkeypatch):
+        monkeypatch.setattr(rt, "_MISSING_FINAL_S", 0.01)
+        spoken = SpokenTextReference()
+        spoken.add("rotate the copper dial")
+        call = await Call(monkeypatch, endpointing="vad", spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            await call.feed(tone(1, 28))
+            await call.say("try sapphire", 0, final=False, span=(0, 28 * FRAME))
+            await call.say("", 0, span=(0, 28 * FRAME))
+            await call.feed(tone(3, 28))
+            await call.say("use the green lever", 2, final=False, span=(28 * FRAME, 56 * FRAME))
+            await call.say("", 2, span=(28 * FRAME, 56 * FRAME))
+            # The server then answers all of it as one utterance.
+            await call.say("try sapphire and use the green lever", 3, span=(0, 56 * FRAME))
+            await call.vad(False)
+            await call.bot(False)
+            await asyncio.sleep(0.05)
+            assert call.finals == ["try sapphire and use the green lever"] and call.missing == []
         finally:
             await call.close()

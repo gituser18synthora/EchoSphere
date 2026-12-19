@@ -5,6 +5,8 @@ _AFFIRM = ("હા", "હાજી", "સારું", "ઠીક છે", "ચ
 
 PACK = LanguagePack(
     code="gu",
+    negative_number_words=frozenset({"માઇનસ", "માઈનસ", "ઋણ"}),
+    negation_words=frozenset({"નથી", "નહીં", "નહિ", "ના", "મત", "nathi", "nahi", "na"}),
     label="Gujarati",
     letters="\u0a80-\u0aff",
     bare_yes=frozenset({

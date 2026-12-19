@@ -5,6 +5,8 @@ _AFFIRM = ("అవును", "ఔను", "అవునండి", "సరే",
 
 PACK = LanguagePack(
     code="te",
+    negative_number_words=frozenset({"మైనస్", "ఋణ"}),
+    negation_words=frozenset({"లేదు", "కాదు", "వద్దు", "ledu", "kaadu", "vaddu"}),
     label="Telugu",
     letters="\u0c00-\u0c7f",
     bare_yes=frozenset({

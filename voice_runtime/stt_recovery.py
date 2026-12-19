@@ -21,3 +21,17 @@ class STTFinalMissingFrame(SystemFrame):
     #: dropped because audio is still playing. Set by the realtime adapter;
     #: the legacy adapter leaves it False and keeps its behaviour.
     recover_when_quiet: bool = False
+
+
+@dataclass
+class STTFinalMissingRevisedFrame(SystemFrame):
+    """Later evidence about an episode already reported missing (same
+    ``generation``), not a new report: ``heard`` is what is left of its
+    words now, and ``answered`` says a result of the recogniser reached all
+    of it after all (the bot's own words came back). Sent by the realtime
+    adapter; a recovery still waiting for the episode is weighed again."""
+
+    generation: int = 0
+    during_reply: bool = False
+    heard: str = ""
+    answered: bool = False

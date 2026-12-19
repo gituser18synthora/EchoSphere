@@ -17,7 +17,7 @@ from pipecat.frames.frames import (
 
 from tests.unit.test_identifier_capture_runtime import capture_for, frame_in, make_brain, stub_turn_handler, transcript
 from voice_runtime.recording import SessionRecorder
-from voice_runtime.stt_recovery import STTFinalMissingFrame
+from voice_runtime.stt_recovery import STTFinalMissingFrame, STTFinalMissingRevisedFrame
 from voice_runtime.turn_metrics import TurnLatencyTracker
 
 
@@ -295,11 +295,13 @@ async def test_a_repeated_bot_start_does_not_forget_that_the_reply_was_cut():
     brain = make_brain()
     brain._bot_speaking = True
     brain._caller_cut_reply = True
+    brain._interrupted_reply = "Select a bronze handle from the list."
     await frame_in(brain, BotStartedSpeakingFrame())             # the same audio, still running
     assert brain._caller_cut_reply is True
+    assert brain._interrupted_reply == "Select a bronze handle from the list."
     await frame_in(brain, BotStoppedSpeakingFrame())
     await frame_in(brain, BotStartedSpeakingFrame())             # something new is being said
-    assert brain._caller_cut_reply is False
+    assert brain._caller_cut_reply is False and brain._interrupted_reply is None
     await brain.cleanup()
 
 
@@ -322,9 +324,9 @@ async def test_a_cut_unfinished_stream_never_resumes_the_previous_answer(stream,
                 await asyncio.Event().wait()
         task = asyncio.get_running_loop().create_task(streaming())
         await asyncio.sleep(0)
-        brain._unsaved_stream, brain._unsaved_stream_audible = (task, brain._last_bot_reply), audible
+        brain._unsaved_stream, brain._unsaved_stream_audible = (task, brain._reply_saves), audible
         if stream == "saved":
-            brain._last_bot_reply = "".join(["Select a bronze handle ", "from the list."])     # equal text, saved anew
+            brain._reply_saves += 1          # its text was saved (it may equal the one before)
     await frame_in(brain, UserStartedSpeakingFrame())
     assert brain._recorder.events_of("barge_in")
     assert brain._interrupted_reply == (brain._last_bot_reply if resumable else None)
@@ -409,3 +411,118 @@ def test_workflow_tool_span_populates_real_timing_instead_of_zero():
     tracker.mark_tool_span(now - 90, now)
     assert tracker.tool_started_at is not None
     assert tracker.tool_done_at - tracker.tool_started_at == pytest.approx(0.09, abs=0.001)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case,withdrawn", [
+    ("answered", True),             # the bot's own words came back after the report
+    ("answered_cut", False),        # ... but the reply was cut: that is still owed
+    ("heard_taken_back", True),     # what was heard was the bot's words after all
+    ("heard_still", False),         # other words are still heard
+    ("contact_left", True),         # only a contact check is left: it asks for nothing
+    ("other_generation", False),
+    ("answered_with_words", True),  # all of it was answered, whatever partial is still on record
+])
+async def test_later_evidence_revises_a_waiting_recovery(case, withdrawn):
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=True, heard="cover the glass", recover_when_quiet=True,
+    ))
+    assert brain._pending_missing_stt_generation == 1
+    if case == "answered_cut":
+        brain._caller_cut_reply = True
+    heard = {"heard_still": "cover the lid", "contact_left": "hello?", "answered_with_words": "cover the lid"}.get(case, "")
+    await frame_in(brain, STTFinalMissingRevisedFrame(
+        generation=2 if case == "other_generation" else 1, during_reply=True,
+        heard=heard, answered=case.startswith("answered"),
+    ))
+    assert brain._pending_missing_stt_generation == (None if withdrawn else 1)
+    reasons = [e["reason"] for e in brain._recorder.events_of("stt_final_missing_ignored")]
+    expected = "answered_after_report" if case.startswith("answered") else "heard_withdrawn"
+    assert reasons == ([expected] if withdrawn else [])
+    brain._bot_speaking = False
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == (0 if withdrawn else 1)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_quiet_speech_is_still_owed_when_its_words_are_taken_back():
+    """Speech in quiet with no words is owed a repeat by itself: taking back
+    what was heard in it does not withdraw that."""
+    brain = make_brain()
+    brain._turn_active = True                    # the turn is still open: it waits
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard=""))
+    assert brain._pending_missing_stt_generation == 1
+    brain._turn_active = False
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == 1
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_quiet_speech_answered_after_the_report_is_not_asked_again():
+    brain = make_brain()
+    brain._turn_active = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="", answered=True))
+    assert brain._pending_missing_stt_generation is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dispatched", ["before_the_speech", "after_the_speech", "legacy"])
+async def test_the_reply_being_produced_is_waited_for_not_taken_for_a_replacement(dispatched):
+    brain = make_brain()
+    release = asyncio.Event()
+
+    async def producing():
+        await release.wait()
+
+    brain._open_turn.vad_episode = brain._vad_episode
+    if dispatched != "after_the_speech":
+        brain._vad_episode += 1                  # the lost speech began after the reply was dispatched
+    brain._generation = asyncio.get_running_loop().create_task(producing())
+    await asyncio.sleep(0)
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=True, heard="cover the glass",
+        recover_when_quiet=dispatched != "legacy",
+    ))
+    waits = dispatched == "before_the_speech"
+    brain._bot_speaking = False                  # a gap: the reply is still being produced
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == 0
+    assert brain._pending_missing_stt_generation == (1 if waits else None)
+    release.set()
+    for _ in range(5):
+        await asyncio.sleep(0)                   # the reply ended with nothing more to say
+    assert brain._stt_repeat_prompts == (1 if waits else 0)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_saved_as_the_very_same_text_counts_as_saved():
+    brain = make_brain()
+    previous = "Select a bronze handle from the list."
+    await brain._record_bot_text(previous)
+
+    async def streaming():
+        await asyncio.Event().wait()
+
+    task = asyncio.get_running_loop().create_task(streaming())
+    await asyncio.sleep(0)
+    brain._unsaved_stream, brain._unsaved_stream_audible = (task, brain._reply_saves), True
+    await brain._record_bot_text(previous)       # the same string object, saved again
+    brain._bot_speaking = True
+    await frame_in(brain, UserStartedSpeakingFrame())
+    assert brain._interrupted_reply is previous
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await brain.cleanup()

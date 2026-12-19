@@ -5,6 +5,8 @@ from shared.orchestration.lang.base import LanguagePack
 
 PACK = LanguagePack(
     code='ml',
+    negative_number_words=frozenset({"മൈനസ്", "ഋണ"}),
+    negation_words=frozenset({"ഇല്ല", "വേണ്ട", "അല്ല", "illa", "venda"}),
     label='Malayalam',
     letters='ഀ-ൿ',
     bare_yes=frozenset({
