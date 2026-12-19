@@ -10554,3 +10554,176 @@ env/bin/python -B -m tests.golden.assembly.record --check
 env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 9
+
+**Verdict — hold supervised DEMO in both modes. A1 remains open in manual and native.** Even after excluding R6B7, R7S2 and R8S2, two timely finals can both disappear while the first is being re-read. A queued report can interrupt a newer answer with an unnecessary repeat. A completed synthesis can veto a caller with words that the transport cleared before sending. These do not depend on a provider fault or an owner decision about ambiguous text. I found **eight blocking findings and three should-fix items**.
+
+Reviewed `3f1bbc46` against `94178874` locally. I used synthetic text, scripted STT and TTS sockets, tagged PCM, real workers and the virtual clock. No live socket, server access, private audio, stored call text or configuration changes. In the output tests a second worker drives the real Sarvam TTS handler and, where specified, the websocket output transport. Bot edges and the cut sent to this worker are scripted. A tag establishes which audio left the local transport and when. There is no device playout receipt.
+
+N = `tests/unit/test_turn_enforce_equivalence_native_vad.py`. Its `realtime` fixture runs both modes and `assembled` runs native (N:710–717). Under `voice_runtime/`, B = `brain.py`, H = `turn_recovery.py`, R = `sarvam_realtime_stt.py`, Q = `tts_router.py`, T = `spoken_text.py`. Line numbers refer to this commit and N with the additions below. Times are virtual ms, with 32 bytes per ms of STT audio. L±, S±, B± are local VAD, provider VAD and bot edges. P/F denote interim and final by server index. M/V denote missing report and revision by local speech generation. A dispatch is an `orchestration_turn`.
+
+#### Retest of round 8
+
+All 165 round-8 cases in scope now pass, including the previous 78 failures. The four R8S2 failures remain. The table distinguishes the specific repair from counterexamples in adjacent schedules.
+
+| ID | Status | Evidence |
+|---|---|---|
+| R8B1 | Repaired | N:5822, B:6415–6444. The played fence waits on both sides of the original 409/411 boundary. With the same receipt at 1720 and F0 at 2060, I also ran 1500, 2100, 2550, 2900, 3750, 3998 and 4120 ms in both modes. The first six reopen and dispatch once. At 4120 the 4 s timeout cancels the read and one repeat wins. |
+| R8B2 | Repaired | N:5865, B:1921–1937,1952ff, H:316–334. A logical start belonging to the reported speech no longer suspends it. Rejection after the cut gives one repeat. Acceptance consumes it, including at goodbye. |
+| R8B3 | Partly | N:5889,5913. The original short and detached corrections stay in order and do not satisfy the newer loss. Receipt age, newer physical speech and the disposition of older words are still lost in some schedules. See R9B1–B3 and R9S1. |
+| R8B4 | Partly | N:5961. The original positive and negative playback boundaries pass for one reply. Completion, queued contexts, pauses and future reference entries still diverge from the actual writes. See R9B4–B6. |
+| R8B5 | Repaired | N:5661,5709, T:265–268,288–291,604–606. Number joins and unit lookahead now stop at the tested sentence boundaries, within one piece and across pieces. |
+| R8B6 | Partly | N:5738,5755. Ordinary two-word units, the spaced signed length and the decimal sign pass. A split inside a unit, an explicit plus combined with a two-word unit and a non-ASCII terminator still break equivalence. See R9B7. |
+| R8B7 | Partly | N:5783. The fourth digit counts, and a single disjunction stops the original merge. A second connector can re-enter the absorption branch. See R9B8. |
+| R8S1 | Partly | N:6058,6128. A further packet of flush one cannot credit flush two in those schedules. Empty and all-zero predecessors stay out. See R9B5 for a partly silent packet and R9S2 for group attribution. |
+| R8S2 | Not repaired by decision | N:6176. The four early/late cancelled-open cases at pauses 0 and 350 still fail. This remains a separate shared TTS item. |
+| R8S3 | Repaired | N:6247,6269, R:1602–1661. A worded final 1 ms past expiry no longer retires the partial on ordinary speech or a claimed lead. Blank, absent and admitted controls pass. |
+| R8S4 | Repaired | N:6306, R:1689–1716. The evicted unpositioned result stops at the same-epoch lead end. The next lost speech retains its own report. |
+| R8S5 | Partly | N:6340, R:987–1009,1632–1637. At 385, 395 and 480, the original 250 + 800 ms now count. An older reply sharing the lead's words exposes a remaining callback-order dependency, R9S3. |
+
+#### Blocking findings
+
+**R9B1 · An on-time correction ages out inside the queue. A1, both modes, 4 red.** N:6392–6446. B+102, L+180, L−700, B−1720, M1@2000, P0 and F0 covering 0–400 arrive at 2060. F0 requires a second pass. L2+2110 detaches it. L2−2580, P1@2590 and a clear correction F1@2630. Both finals reach the brain before the logical stop at 3080. I also interrupted the waiting F1 at 2710. The resume event count is one without that cut and two with it.
+
+| Batch delay | Completion | Parent | HEAD |
+|---|---:|---|---|
+| 2519 | 4579 | Correction dispatched at 3080, older instruction separately at 4699 | One ordered dispatch at 4699 |
+| 2521 | 4581 | Correction dispatched at 3080, only the older result late | Two `stt_final_late` events, zero dispatches, zero repeats |
+
+I also reproduced the double loss without a goodbye. L+150 L−620 F0@680, L+850 L−1320 F1@1370, logical stop 1820. At 2600 ms batch time both words survive. At 3000 both vanish. B:3399–3459 waits in order, but B:3517,3545,3585–3599,4227–4245 uses completion time against the 1.5 s limit (B:481). The re-read itself can run 4 s (B:580,3806). Record arrival eligibility and the owning speech/turn before the await. Preserve that eligibility across detachment and ordering. Still reject an actually late arrival, a superseded turn or shutdown. Widening the late window would also admit stale speech.
+
+**R9B2 · The ordered report forgets intervening speech. A1, both modes, 8 red.** N:6452–6476. Same start, withhold F1. M2 arrives at 3880 behind F0. L3+4000, 400 ms of positive audio, L3−4470, P2@4480. With F0 completing at 4469 the new episode supersedes M2 correctly. At 4471, M2 asks at 5070. If F2 arrives at 5350 it still dispatches, after the unnecessary prompt. With no F2 the caller gets repeat requests at **5070 and 5770**. This happens with either a usable F0 or `stt_segment_rejected`. All eight failing arms pass on the parent.
+
+H:143–178 defers the report but carries no episode snapshot. B:1921–1937 already set aside the previous record and cleared physical activity before H:224–245 consults it. H:395–403 sees quiet. Give the queued report its receipt episode, track subsequent physical starts while it waits, and leave it suspended across a newer voiced stop. Re-enable it on the matching no-sound restore only. Do not treat the reported final's own logical confirmation as a new onset.
+
+**Ordering controls.** N:6481–6524 queues F0, M2 and a third item. Add evidence at 3970 or withdraw it, return echo or supply usable words at 4000. At 4060 the counter is three with no prompt. Tested F0 acceptance, rejection and `CancelWorkerFrame` at 4060. All 24 pass. The eight shutdown arms cancel the batch, finish the chain, empty the detached set and emit no repeat. Accepted newer words clear the recovery. A late addition of heard evidence without a final prompts once. H:181–200 and B:3410–3459 correctly shield the ordered wait through ordinary interruption in the short-delay arms.
+
+**R9B3 · Dropping held words strands the newer loss. A1, both modes, 4 red.** N:6527–6569. B+110, L+180 L−650, held contact check or filler F0@695. L2+1040 L2−1510 P1@1520, M2@2810. At B−3260 the recorder shows `stale_held_short_dropped` or `filler_only_dropped`. No older words remain to answer, but no recovery occurs by 5500. Let the real 15 s silence timer fire. A silence prompt is followed by the old `stt_repeat_requested` at its B−19310. Without the older word, the repeat is immediate at 3260. A genuine older answer now dispatches and allows exactly one repeat.
+
+B:2345–2371 returns after B:2714–2717 or 2824–2832 clears text, before the recovery check. H:241,249–261,288–308,386–396 assumes one future save belongs to those older words. Re-evaluate the parked report on discard before arming silence. Bind the exemption to the actual dispatch of that buffer and its producer, and remove it if there is no such dispatch. This also addresses R9S1.
+
+**R9B4 · Completed synthesis leaves cancelled words in the reference. A1, both modes, 2 red.** N:6593–6715 uses `FillerWebsocketOutputTransport` and a scripted byte serializer. At 16 kHz, tag 101 arrives as two 800 ms packets at 560 and 740. B+590. Sentence one ends at the provider at 860. Sentence two's tag 102 arrives at 1030. Its estimated start is 2510 including the default 350 ms pause. Issue an interruption and B− at 2280, during the pause. L+2290, 400 ms of sound, L−2750, F@2840 matches only sentence two.
+
+| TTS and output | Wire | STT result |
+|---|---|---|
+| Second terminal still outstanding at cut | 101 then silence, no 102 | One caller dispatch |
+| Second terminal at 1090, same cut | Last 101 at 2120, silence at 2140–2280, no 102 ever | `echo_text`, no dispatch |
+| Second terminal at 1090, cut at 1900 | No 102 and capture ends before the projected start | One caller dispatch |
+| No early cut, L+2700 | First 102 at 2500 | Correct echo veto |
+
+Q:990–1001 can discard future serials only while the generation exists. Q:1326ff,1412–1430 retires it at synthesis completion. T:631–638 and R:1035–1049 still have the projected reference. Keep a cancellable record of unplayed output beyond provider completion. On clear, retire all affected unsounded entries, including completed contexts. Keep the already sent tail.
+
+**R9B5 · A per-generation clock cannot see what the transport is holding. Both modes, 8 A1 and 8 B red.** N:6665–6765. The following three schedules give credit ahead of the transport.
+
+- Start a new context at 910 while tag 101 is queued. Tag 102 at 1030 receives a fresh cursor. L+1120, F@1670, interrupt at 1710. Only 101 was written through 1700. The caller is vetoed whether the second provider terminal arrived or is still outstanding.
+- In a single context shorten 101 to 200 ms. Its terminal at 750 inserts the pause. Submit 102 at 1000, terminal at 1090. Unheld, 102 starts at 1100 and the veto is correct. Pause playback at 770 and clear at 1710. No 102 reaches the client, yet the same final disappears.
+- Instead of pausing, prepend 750 ms of zeros to the positive second packet. Only 101 and zeros reach the client before the cut. The whole packet is treated as sounded at its start. Both holds reproduced on the primary, after one scripted 503 retry and on fallback after two. The normal playback controls passed on all three routes.
+
+Q:1112–1114,1168–1199,1319 advances only the generation's cursor and accepts `any(audio)`. The transport can hold already queued bytes (`voice_runtime/filler_transport.py:71–115`, `playback_duck.py:80–91,248–262`). Publish credit for a specific piece at its first positive output, track clear and pause on the shared output queue, and retain the original piece identity across retries. At minimum offset by leading zero samples and abstain on an uncertain boundary. A later write cannot prove echo at earlier capture.
+
+I separately queued 1580 ms of tagged filler at 215. F@1290 was vetoed before the first reply write at 1330. Retiring the filler at 380 moved the first reply write to 560. This is a transport stress control (C). It deliberately preloads the queue and supplies B+ independently. `latency_filler.py:1319–1340,1406–1425` paces production filler and can hold the reply during handoff. I do not claim the production filler normally builds this backlog.
+
+**R9B6 · Future words evict the sentence still playing. A1, both modes, 2 red.** N:6769–6805. Queue a 15-word first sentence with 5200 ms of audio beginning at 560. Before L+3300 queue two or three more sentences, ending the last at 3250 in the four-sentence run. Only 101 is written before interruption. Return four contiguous words of the first sentence at F4150. At 54 total words all 15 current words survive and the echo is dropped. At 75, the 60 future words evict all 15. The return cuts and dispatches. An independent run at F4180 also cut. The first sentence's date and audio did not change. Q:1195–1199 inserts future entries into T:88,576–580,616–621 before T:649–659 filters by date. Keep bounded pending output separate from the last 60 eligible words, or advance the history on actual output. This is a fast-producer, long-answer risk. Its frequency is unknown.
+
+**R9B7 · Equivalent signed and split amounts still cut. Both modes, 20 A1 and 4 A2 red.** N:3405–3464,6876–6929. In the single-piece worker give the literal script as P@860 then its equivalent written amount at F1400. Unsigned `40 per cent` and `40 kilowatt hours` match their symbols. The following equal values pass to the caller path instead.
+
+- A leading plus before 40 followed by the two-word percentage in either direction, positive 2.5 per cent, and positive 40 kilowatt hours versus the compact signed units. These give eight A1 failures across the two modes.
+- A danda after the percentage, the energy unit or `mm` gives six. The length with an ASCII period works. A genuine change from millimetres to metres is still delivered.
+- In one context put a flush hint at 900 and sound both pieces at 970 and 2150. Splitting before the complete unit works. Splitting between the two words of the unit or between `+40` and `mm` causes an echo to cut on the ordinary P2670/F3080 path. Six A1 failures.
+
+In four more arms the shorter power value `40kW` is vetoed in place of energy `40kWh` when signed or split. The last word could have been lost in recognition. I count that direction as A2, separately from the exact equivalent spellings.
+
+T:246–269,287–311 looks for a single following token when deciding whether the plus belongs to an ID. It consumes the first unit word too early. The pair lookup strips only ASCII punctuation. T:599–628 carries the preceding number state but cannot complete a unit halfway through a flush. Use the longest same-sentence unit before the literal-ID decision, retaining its actual terminal mark. Carry an incomplete unit or positive quantity within that reply. Date the completed unit only when its finishing piece can sound. Keep telephone prefixes literal without unit evidence.
+
+**R9B8 · The removed alternative guard is reachable after a first conjunction. A1, both modes, 8 red.** N:6939–6948. Script four digit words with a join before the fourth, then a comma, a disjunction and a fifth. The same-index P states the whole list, F writes the concatenated five-digit number. It is suppressed as `echo_text`. Removing just the comma before the disjunction gives one cut and one dispatch. The single-connector controls keep a four-digit readback and a choice distinct. English, Hindi in both scripts and Roman Kannada reproduce through the workers.
+
+**Pause control for R9B7–B8.** N:3378 uses the isolated reference fixture with a synthetic positive packet. Its factory (`test_tts_router_flush_finals.py:78–84`, Q:280) defaults to zero pause. I separately ran the 12 single-piece quantity arms and eight compound-menu arms per mode through N:4267 at 350 ms with a Hindi locale, one submission and one positive output packet each. P@1110 and F@1620 reproduced all 24 failing and 16 passing outcomes. The split-unit tests already use 350 ms.
+
+T:489–506 looks only as far as the first connector. T:547–556 can iterate again. The first join absorbs digit four because a pause follows it. The next iteration accepts the disjunction in `_LIST_KEYS` and absorbs digit five too. Restore the exclusion of `_ALTERNATIVE_KEYS` at **each** absorption. A read-only in-memory comparison adding just that guard changed the bad matches from **49/49 to 0/49** for each of a leading-zero list and an ordinary four-digit prefix. With no comma the leading-zero control stayed 0/49. These are the within-pack join/alternative combinations, including both spellings where available.
+
+Across all 12 packs there were 27 alternative entries (25 distinct spellings, 22 comparison keys) and 21 additive entries by pack. With one connector, compacting three paused digits plus an additive final now matched 21/21 versus 0/21 on the parent. Compacting a leading-zero sequence through a disjunction matched 0/27 versus 27/27 on the parent. Runs with no pauses or an alternative followed by a noun instead of a number can still mean one identifier. Do not infer how to split them from those counts.
+
+#### Should-fix findings
+
+**R9S1 · An unrelated save can inherit the exemption. C, both modes, 2 red.** N:6573–6590. In the R9B3 setup begin a separate scripted hang-up at 2890. `closing_lifecycle.py:357–358` clears the held contact. With no older word the close commits. With the discarded word, `closing_cancelled` gives `stt_final_missing` and the brain asks again instead. The parent passes both. H:249–261 subtracts one without checking who saved it. Use the producer binding in R9B3. This deliberately calls the closing entry point and does not establish that a normal user turn can create that ordering.
+
+**R9S2 · Flush marks bound attribution only with a terminal per group. Pause 0, both modes, 2 conditional A1 and 2 B red.** N:6812–6859, Q:152–172,649–666,910–927,1102–1135,1185–1199 and `shared/providers/tts/sarvam_ws.py:219,498–519`.
+
+- Two texts in **one** flush. Both packets (1500 and 1545) carry 101, nothing of piece two has sounded and no completion precedes F2240. The byte share still grants credit for piece two and suppresses the caller. With real 102 in the second packet the veto is correct. Do not use a moving byte ratio alone to disqualify a caller. Use a piece boundary or serialize when exact ownership is required. Without a boundary the actual transition is unknown.
+- Two flushes, 101 at 850 and 102 at 1500. With no intervening terminal and one combined final at 1620 the sink gets both tags but only the first text is credited. Its successor's return cuts at 2240. This newly fails on HEAD. Another 101 instead of 102 correctly leaves the second text uncredited. An ordinary per-flush terminal, hint before any text and repeated empty hint all pass their audio checks. The repeated hint can still submit an empty wire flush. Establish the provider's terminal contract on an approved socket before relying on one final per flush. If absent, use unambiguous generation boundaries. This case has both tags at the sink, unlike R6B7.
+
+**R9S3 · Callback time changes the weight of a quiet native lead. C, native only, 1 red.** N:6953–7006. B+100, earlier reference at 300, B−880. S+1610, 250 ms captured in quiet, S−1890, L+1900, B+1910 with different words. A short P0 matching part of the previous reply arrives at 1885 or 1905 and counts. At 1930 the same P0 is still emitted but no longer counts. Blank F0, a real echo F1 at 2124, and another 800 ms of heard speech with blank F2 give one missing report and one repeat in the first two arms, neither in the third. Distinct P0 words work at all three times.
+
+R:1006–1008 inherits the early P. R:1624,1677–1687,1763–1773 filters a later P by span-wide overlap even though its positioned audio was entirely quiet. Credited heard time falls from 1050 to 800 ms at the strict 1000 ms floor (R:1077–1115). Apply the same capture-time test to both, as for the lead's own echo at R:1607–1618. This depends on an unusually short server episode ending before local onset and two missing worded finals. Its frequency is unverified.
+
+#### Release gate
+
+**Manual A1 is not empty. Native A1 is not empty.** Exclude R6B7, R7S2 and R8S2, cases requiring zero pause, forced errors and ambiguous choices. Each mode still has 28 new A1 failing schedules, eight of them in R9B1–B3 alone, with no need for a disputed text comparison. I would hold both supervised trials. The counts are boundary cases, not incident rates.
+
+| Class | New red rows | Scope |
+|---|---:|---|
+| A1 · plausible and structurally avoidable | 58 | R9B1 4, B2 8, B3 4, B4 2, B5 8, B6 2, B7 20, B8 8. R9S2 adds two conditional rows at pause 0. |
+| A2 · same text evidence supports both readings | 4 | R9B7 shorter power value versus incomplete return of the energy unit. No new policy choice is assumed. |
+| B · exceptional provider/network behaviour | 10 | R9B5 forced 503 retry/fallback 8. R9S2 combined terminal 2. |
+| C · defensive schedules | 3 | R9S1 directly entered close 2, R9S3 native short episode 1. |
+
+**Seventeen existing failures, separate from those counts.** R7N2 (8 A2, N:5372) is still open for the owner. Scope of a nearby negative, a deliberately omitted word and clipped recognition cannot reliably be decided by token distance. Each of the three shared TTS faults can also occur with realtime STT disabled.
+
+- R6B7 (3 conditional A1, N:4347, Q:876–938,1102ff). At pause 0 an earlier terminal after the next text or response end can lose the second piece. Check terminal semantics before changing ownership. Default pause controls pass.
+- R7S2 (1 A1 slow primary, 1 B fallback, N:5581). First packet at 2999 reaches the sink, at 3000 it can miss Pipecat 1.13's context even though the router watchdog allows 4 s. Align the lifetimes.
+- R8S2 (4 B, N:6176, Q:990–1005,1470–1552, `shared/providers/tts/sarvam_ws.py:173–236,498–532`). An in-progress reconnect can send the cancelled attempt. At 3170 a stale response can occupy the next reply. Recheck attempt ownership across awaits and quarantine an unresolved socket.
+
+**Earlier open risks.** I replayed 27 prior schedules per mode on HEAD and parent. All 54 pairs agree on the inspected cut, dispatch, stop, prompt and reason outputs.
+
+- **A1, shared.** Sustained local VAD still cuts at 1210 after an echo veto at 505. A cut at 440 can precede `noise_duration` rejection. An old F@800 can cut the second reply, and a fresh stop at 865 can dispatch without a second cut while one at 915 cuts. With L−400 the 1700 repeat can precede F1730. F2400 can cut, F2401 can dispatch without cutting, F2900 reaches the late check and F2901 expires. Keep reply identity, quality and supersession checks ahead of irreversible effects. See `barge_in.py:388–440,516–648`, `transcript_gate.py:672`, B:3351–3406,3585–3599 and R:148–174,1178–1193,1639–1642.
+- **Evidence limits and A2.** True repetition under bot audio or its tail, background voices, ambiguous grouping, fused forms and partial revisions need paired audio evidence. The 400 ms onset ring, strict remainder floor, open manual utterance including idle audio, native quiet-only exceptions and padding ahead of immediate resumption are unchanged. No device mode, identity or billing was inferred.
+- **B/C.** Track inconsistent positions, silent or missing session identifiers, reused indices, fallback order, backlog, swaps and uncertain receipt of cancelled writes. A duplicate local stop can still suppress a cut. Keep atypical callbacks, shadow-only discrepancies, raw filler preload and empty flushes distinct from demonstrated phone behaviour.
+
+**First supervised calls after fixes and owner approval.**
+
+1. Compare flag-off and manual at the default pause, then native separately. Record relative times and opaque IDs for local speech, provider evidence, ingress, re-read, dispatch, recovery, close and actual output. Check one turn owner, one intended action, correct correction order, first-word retention, no early goodbye and no repeat on top of newer speech.
+2. Test an immediate correction during a long re-read, a rejected re-read followed by a missing final, an interim revision and a held contact check. Stop on lost valid input, stale action or double recovery.
+3. Measure audible stop at the far end and compare output writes and clears with overlap. Include a queued second reply, a cut in the pause, hold/resume, leading silence, filler, long scripted replies, quiet speech, echo alone, background speech and true overlap. Confirm provider flush behaviour separately before zero pause.
+4. Exercise equivalent signed quantities and their genuine corrections, split units, local punctuation, digit readbacks, compound menus and both A2 arms. For native also check short leads, real endpoint padding, immediate resumption and late results across reconnect. Measure missed cuts and self-cuts separately. Retain timings, outcomes and reason counts without caller content. No rollout or flag change is part of this review.
+
+#### Test changes and results
+
+Only N:6387–7006 and this report were added. Thirteen tests expand to **182 new rows**. The first 6386 lines of N are unchanged. No production edits, caller fixtures, skips, xfails, relaxed assertions, staging or commit. The committed diff from the handover parent `git diff --numstat 94178874..3f1bbc46 -- 'tests/unit/test_turn_enforce_equivalence*.py'` is 740 additions and zero deletions in N. I verified the additions are exactly the preceding round's tests and helper.
+
+| New group | Pass | Fail |
+|---|---:|---:|
+| Final age including cancelled waiter | 4 | 4 |
+| Newer speech during a queued report | 8 | 8 |
+| Revision, rejection and shutdown chain | 24 | 0 |
+| Older held word and silence | 4 | 4 |
+| Unrelated farewell | 2 | 2 |
+| Played, cleared and next context | 6 | 6 |
+| Primary, retry and fallback timing | 6 | 12 |
+| Future queue and reference capacity | 2 | 2 |
+| Stream groups and empty hints | 10 | 4 |
+| Signed units and terminal marks | 8 | 16 |
+| Split unit | 4 | 8 |
+| Mixed connectors | 24 | 8 |
+| Native quiet lead | 5 | 1 |
+| **Total** | **107** | **75** |
+
+I ran the same new selection with the changed production modules loaded in memory from `git show 94178874:<path>`, without checkout. Parent **77 passed, 105 failed** (1215 deselected, 1 warning, 33.33 s). There are 53 common red IDs, 52 newly green and **22 newly red**. The latter are eight newer-speech arms, two unrelated farewells, two combined terminals, two signed power/energy omissions and eight mixed connectors. Counting transitions alone would miss the worsening of R9B1 at 2521. Also, 22 of the 24 parent failures in N:6481 reach the missing chain-state assertion after the visible checks. Two fail the prompt count. The newly green IDs are not 52 independent caller improvements.
+
+#### Commands and results
+
+Initial unchanged manual/native pair **1285 passed, 17 failed** (3 warnings, 65.02 s). Final focused run **107 passed, 75 failed** (1215 deselected, 1 warning, 30.27 s). All five witness files **1604 passed, 92 failed** (3 warnings, 128.06 s, exit 1). I compared test IDs. The 92 are exactly the disjoint union of the initial 17 and the new 75. No setup or teardown errors. The other 15 files **866 passed** (4 warnings, 14.32 s, exit 0). Combined disjoint selection **2470 passed, 92 failed**. All four golden checks exited 0. No full suite, integration, timing or recording run.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence_native_vad.py tests/unit/test_turn_enforce_equivalence_realtime_manual.py
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+K=$(awk 'NR > 6386 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+```
