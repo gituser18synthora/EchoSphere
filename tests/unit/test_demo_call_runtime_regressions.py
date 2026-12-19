@@ -7,8 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from pipecat.frames.frames import (
-    BotStoppedSpeakingFrame, TextFrame,
-    UserStoppedSpeakingFrame, VADUserStartedSpeakingFrame,
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    TextFrame,
+    UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
+    VADUserStartedSpeakingFrame,
 )
 
 from tests.unit.test_identifier_capture_runtime import capture_for, frame_in, make_brain, stub_turn_handler, transcript
@@ -251,6 +255,83 @@ async def test_missing_final_under_a_reply_that_played_through(case, ignored):
     events = brain._recorder.events_of("stt_final_missing_ignored")
     assert events == ([{"generation": 1, "reason": "reply_played_through"}] if ignored else [])
     assert brain._stt_repeat_prompts == (0 if ignored else 1)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case,waits", [
+    ("cut", True),                  # the reply was cut; its audio is still running
+    ("heard_words", True),          # words were heard and lost
+    ("wordless", False),            # nothing owed: the reply plays on
+    ("contact", False),
+    ("legacy_cut", False),          # the legacy adapter keeps its behaviour
+])
+async def test_missing_final_while_audio_still_runs_waits_for_quiet(case, waits):
+    """The other side of the same edge: the report lands while audio is still
+    running. A recovery that is owed waits for the line to fall quiet; it is
+    never spoken over the audio and never dropped for arriving early."""
+    brain = make_brain()
+    brain._bot_speaking = True
+    if case in ("cut", "legacy_cut"):
+        brain._caller_cut_reply = True
+    frame = STTFinalMissingFrame(generation=1, during_reply=True, recover_when_quiet=case != "legacy_cut")
+    if case == "contact":
+        frame.heard = "hello?"
+    elif case == "heard_words":
+        frame.heard = "cover the glass"
+    await frame_in(brain, frame)
+    assert brain._stt_repeat_prompts == 0                        # nothing over the audio
+    assert brain._pending_missing_stt_generation == (1 if waits else None)
+    ignored = brain._recorder.events_of("stt_final_missing_ignored")
+    assert ignored == ([] if waits else [{"generation": 1, "reason": "reply_still_playing"}])
+    brain._bot_speaking = False
+    await brain._resume_missing_stt_final()
+    assert brain._stt_repeat_prompts == (1 if waits else 0)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_bot_start_does_not_forget_that_the_reply_was_cut():
+    brain = make_brain()
+    brain._bot_speaking = True
+    brain._caller_cut_reply = True
+    await frame_in(brain, BotStartedSpeakingFrame())             # the same audio, still running
+    assert brain._caller_cut_reply is True
+    await frame_in(brain, BotStoppedSpeakingFrame())
+    await frame_in(brain, BotStartedSpeakingFrame())             # something new is being said
+    assert brain._caller_cut_reply is False
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream,audible,resumable", [
+    ("open", True, False),          # the reply being cut has no complete text yet
+    ("open", False, True),          # its audio has not started: the previous reply is what is heard
+    ("saved", True, True),          # its text was saved, the task is still tidying up
+    ("done", True, True),
+    (None, False, True),
+])
+async def test_a_cut_unfinished_stream_never_resumes_the_previous_answer(stream, audible, resumable):
+    brain = make_brain()
+    brain._last_bot_reply = "Select a bronze handle from the list."
+    brain._bot_speaking = True
+    task = None
+    if stream is not None:
+        async def streaming():
+            if stream != "done":
+                await asyncio.Event().wait()
+        task = asyncio.get_running_loop().create_task(streaming())
+        await asyncio.sleep(0)
+        brain._unsaved_stream, brain._unsaved_stream_audible = (task, brain._last_bot_reply), audible
+        if stream == "saved":
+            brain._last_bot_reply = "".join(["Select a bronze handle ", "from the list."])     # equal text, saved anew
+    await frame_in(brain, UserStartedSpeakingFrame())
+    assert brain._recorder.events_of("barge_in")
+    assert brain._interrupted_reply == (brain._last_bot_reply if resumable else None)
+    assert brain._caller_cut_reply is True
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
     await brain.cleanup()
 
 

@@ -1448,3 +1448,98 @@ def test_readers_during_goodbye(case, call, decision):
     assert bool(call.events("barge_in_contact_check_held")) == (case in ("probe_contact", "questioning_yes"))
     assert bool(call.events("post_hangup_transcript_dropped")) == (case == "close_committed")
     assert bool(call.events("stt_segment_rejected")) == (case == "hum_yes")
+
+
+# Round 3. Manual wire order when an interim arrives late or the socket
+# acknowledges the session after more spans than fit in the result history.
+
+
+@pytest.mark.parametrize("partial", ["none", "positioned", "unpositioned"])
+def test_unpositioned_manual_final_after_a_late_partial(call, partial):
+    call.at(150)
+    call.vad(True)
+    call.at(200)
+    call.audio(SAMPLE)
+    call.at(350)
+    call.vad(False)
+    call.at(860)
+    call.vad(True)
+    call.at(960)
+    call.audio(SAMPLE)
+    if partial != "none":
+        call.at(1080)
+        call.receive("check the", idx=0, partial=True, positions=partial == "positioned")
+    call.at(1130)
+    # Only one utterance has ended. A provisional interim cannot give
+    # that final to a second utterance still open on the wire.
+    assert call.socket.closed == [(0, len(SAMPLE))]
+    call.receive("check the brass clamp", idx=0, positions=False)
+    call.at(1215)
+    call.vad(False)
+    call.at(1340)
+    call.receive("fold the handle", idx=1)
+    call.at(3000)
+    call.finish()
+    assert [span.finals for span in call.stt._spans] == [1, 1]
+    assert len(call.records("final")) == 2 and not call.events("stt_final_missing")
+
+
+@pytest.mark.parametrize("call", ["deferred"], indirect=True)
+@pytest.mark.parametrize("short_spans", [16, 17])
+def test_all_evicted_ends_retire_even_after_result_history_fills(call, short_spans):
+    t = 110
+    for index in range(short_spans):
+        call.at(t + 40)
+        call.vad(True)
+        for offset in (90, 140):
+            call.at(t + offset)
+            call.audio(bytes([21 + index]) * len(SAMPLE))
+        t += 445
+        call.at(t)
+        call.vad(False)
+
+    # The last utterance fills the whole six-second startup buffer.
+    call.at(t + 200)
+    call.vad(True)
+    kept = bytes([46]) * len(SAMPLE)
+    for index in range(120):
+        call.at(t + 250 + index * 50)
+        call.audio(kept)
+    call.at(t + 6550)
+    call.vad(False)
+    call.ready()
+    call.finish()
+    held, = call.events("stt_audio_buffered_before_connect")
+    assert (held["buffered_ms"], held["dropped_ms"]) == (6000, short_spans * 100)
+    assert call.socket.chunks == [kept] * 120
+    assert call.socket.closed == [(0, len(kept) * 120)]
+    assert call.socket.events.count("speech_end") == 1
+
+
+def test_replacement_writer_can_drain_while_the_old_send_waits(call):
+    call.at(130)
+    call.vad(True)
+    old = call.socket
+    release = old.stall_next_send("audio_input")
+    try:
+        call.at(215)
+        call.audio(SAMPLE)
+        call.at(340)
+        assert call.reconnect() is old
+        call.at(460)
+        # No result ever acknowledged the old write. A new session can
+        # submit the unanswered input while that write is still suspended.
+        submitted = call.socket.events
+        call.at(525)
+        call.receive("attach the spring", idx=0, bounds=(0, len(SAMPLE)))
+        received = len(call.records("final"))
+    finally:
+        release.set()
+        call.loop.drain()
+    call.at(650)
+    call.vad(False)
+    call.at(2050)
+    call.finish()
+    assert submitted == ["speech_start", "audio_input"] and received == 1
+    assert call.socket.events == [*MANUAL, "end"]
+    assert call.socket.chunks == [SAMPLE] and not call.events("stt_final_missing")

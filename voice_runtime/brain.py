@@ -1391,6 +1391,14 @@ class ConversationBrain(FrameProcessor):
         # since. Unlike ``_interrupted_reply`` it does not depend on a saved
         # text: a reply cut while its stream was still open has none yet.
         self._caller_cut_reply = False
+        # The task streaming a reply, the saved reply text as it stood when
+        # the stream opened, and whether the stream's audio has started.
+        # While that text is still the saved one, a cut of the streamed
+        # reply has no complete text to resume: ``_last_bot_reply`` is the
+        # answer BEFORE it, which the caller heard out and must not be
+        # spoken again in its place.
+        self._unsaved_stream: tuple[asyncio.Task | None, str] | None = None
+        self._unsaved_stream_audible = False
         # Workflow delivery feedback. ``_heard_nodes`` = workflow node ids
         # whose reply the caller heard to completion (reported to the engine
         # every turn so grounded steps can word themselves accordingly —
@@ -1748,7 +1756,7 @@ class ConversationBrain(FrameProcessor):
         await super().process_frame(frame, direction)
 
         if isinstance(frame, STTFinalMissingFrame):
-            await self._recover_missing_stt_final(frame.generation, frame.during_reply, frame.heard)
+            await self._recover_missing_stt_final(frame.generation, frame.during_reply, frame.heard, frame.recover_when_quiet)
             return
 
         if isinstance(frame, StartFrame):
@@ -2109,7 +2117,17 @@ class ConversationBrain(FrameProcessor):
             if self._policy is not None:
                 self._policy.interruption_detected = True
             self._recorder.add_event("barge_in", during_bot_audio=True)
-            self._interrupted_reply = self._last_bot_reply or None
+            stream, before = self._unsaved_stream or (None, "")
+            if (
+                stream is not None and not stream.done() and self._unsaved_stream_audible
+                and self._last_bot_reply is before
+            ):
+                # The reply being cut is still streaming: there is no
+                # complete text of it to resume, and the saved one is the
+                # previous answer.
+                self._interrupted_reply = None
+            else:
+                self._interrupted_reply = self._last_bot_reply or None
             self._caller_cut_reply = True
             self._on_reply_interrupted()
         if superseded_unheard:
@@ -2211,7 +2229,9 @@ class ConversationBrain(FrameProcessor):
         # First audio of the reply reached the wire: this is the moment the
         # caller stops waiting, so it closes the turn's latency measurement.
         self._reply_audio_started = True
-        self._bot_speaking = True
+        already_speaking, self._bot_speaking = self._bot_speaking, True
+        if self._unsaved_stream is not None and not self._unsaved_stream[0].done():
+            self._unsaved_stream_audible = True
         self._open_turn.completed_at = None
         if not self._generation_in_flight():
             # The turn's reply is audible now: speech from here is a
@@ -2245,7 +2265,10 @@ class ConversationBrain(FrameProcessor):
             opening["audio_seen"] = True
         self._disarm_silence_timer()
         self._interrupted_reply = None
-        self._caller_cut_reply = False
+        if not already_speaking:
+            # New audio after the line was quiet. A repeated start while the
+            # cut reply's audio is still running is not something said since.
+            self._caller_cut_reply = False
         self._latency.mark_bot_started_speaking()
         await self._report_latency()
         await self.push_frame(frame, direction)
@@ -5126,16 +5149,19 @@ class ConversationBrain(FrameProcessor):
 
     async def _recover_missing_stt_final(
         self, generation: int, during_reply: bool = False, heard: str = "",
+        recover_when_quiet: bool = False,
     ) -> None:
         """Ask for a repeat without inventing text or advancing a workflow."""
         if self._closing or generation == self._last_missing_stt_generation:
             return
         self._last_missing_stt_generation = generation
-        if (
-            during_reply and not self._bot_speaking
-            and not self._interrupted_reply and not self._caller_cut_reply
-            and (not heard.strip() or _contact_check_only_reply(heard))
-        ):
+        # What makes the episode the caller's and not the reply's own return:
+        # it cut the reply, or the recogniser heard words in it that are not
+        # a contact check.
+        owed = bool(self._interrupted_reply or self._caller_cut_reply) or bool(
+            heard.strip() and not _contact_check_only_reply(heard)
+        )
+        if during_reply and not self._bot_speaking and not owed:
             # The same episode as below, reported a moment after the reply
             # finished instead of a moment before: it began and ended under
             # the reply, the recogniser heard nothing in it (or a contact
@@ -5152,6 +5178,13 @@ class ConversationBrain(FrameProcessor):
             )
             return
         if self._bot_speaking and not self._interrupted_reply:
+            if recover_when_quiet and owed:
+                # The other side of the same edge: audio is still running,
+                # and the caller is owed a recovery. It waits for the line
+                # to fall quiet (never over the audio); fresh speech, a new
+                # reply or shutdown supersede it there.
+                self._pending_missing_stt_generation = generation
+                return
             # The episode produced no text and did not cut the reply, which
             # is still playing: the caller is about to hear the complete
             # question. Asking for a repeat the moment it ends replaced that
@@ -10660,6 +10693,7 @@ class ConversationBrain(FrameProcessor):
             # of reply_parts — history keeps only the semantic reply.
             await self.push_frame(TextFrame(preface + " "))
             await self.push_frame(TTSFlushHintFrame())
+        self._unsaved_stream, self._unsaved_stream_audible = (asyncio.current_task(), self._last_bot_reply), False
         try:
             first_token_ms = await self._stream_llm_tokens(
                 reply_parts, system, started, turn_instruction=turn_instruction,

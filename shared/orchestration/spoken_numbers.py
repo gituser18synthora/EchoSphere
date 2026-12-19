@@ -279,16 +279,20 @@ def is_number_word(token: str) -> bool:
 def spoken_number_part(token: str) -> tuple[str, str] | None:
     """One token as a part of a spoken number, or None.
 
-    ``("unit", "7")`` a digit word or one written digit; ``("value", "40")``
-    a word for a larger value; ``("digits", "0098")`` written digits, kept as
-    written; ``("magnitude", "100")``. Repetition words are not parts.
+    ``("unit", "7")`` a digit word; ``("value", "40")`` a word for a larger
+    value; ``("magnitude", "100")``; ``("digits", "0098")`` written decimal
+    digits, kept exactly as written (leading zeros included). Repetition
+    words are not parts, and neither is a numeric character that is not a
+    decimal digit.
     """
-    word = _clean(normalize_script_digits(token or ""))
+    import unicodedata
+
+    word = _clean(normalize_script_digits(unicodedata.normalize("NFKC", token or "")))
     if not word:
         return None
     plain = word.replace(",", "")
-    if plain.isdigit():
-        return ("unit" if len(plain) == 1 else "digits", plain)
+    if plain.isascii() and plain.isdigit():
+        return ("digits", plain)
     if word in _SINGLE_DIGITS:
         return ("unit", str(_SINGLE_DIGITS[word]))
     if word in _MULTI_DIGIT:
@@ -299,7 +303,7 @@ def spoken_number_part(token: str) -> tuple[str, str] | None:
 
 
 def _composed_number(parts: list[tuple[str, str]]) -> int | None:
-    """The one value the parts name together ("forty seven", "बारह सौ
+    """The one value number WORDS name together ("forty seven", "बारह सौ
     चौंतीस", "दो हज़ार पाँच सौ"), or None when they are not one number."""
     total = current = 0
     if len(parts) > 1 and any(kind != "magnitude" and not int(text) for kind, text in parts):
@@ -333,20 +337,27 @@ def _composed_number(parts: list[tuple[str, str]]) -> int | None:
 def spoken_number_readings(parts) -> frozenset[str]:
     """The digit strings a run of spoken-number parts may be written as.
 
-    One value when the parts compose ("forty seven" → 47, never 407); the
-    digits in a row when every part is a digit or written digits ("zero zero
-    nine eight" → 0098); the values in a row otherwise ("twelve thirty four"
-    → 1234). Used to check that digits a recogniser wrote are the number
-    someone spoke — a different value is in none of the readings.
+    Words: one value when they compose ("forty seven" → 47, never 407); the
+    digits in a row when every word is a digit ("zero zero nine eight" →
+    0098); the values in a row otherwise ("twelve thirty four" → 1234).
+    Written digits are literal: they are joined as written with digit words
+    around them ("100 5" → 1005, "0098" → 0098) and never added up or
+    shortened. Used to check that digits a recogniser wrote are the number
+    someone spoke: a different value is in none of the readings, and a run
+    with no single reading has none.
     """
     parts = list(parts)
     if not parts:
+        return frozenset()
+    if any(kind == "digits" for kind, _ in parts):
+        if all(kind in ("unit", "digits") for kind, _ in parts):
+            return frozenset({"".join(text for _, text in parts)})
         return frozenset()
     readings: set[str] = set()
     composed = _composed_number(parts)
     if composed is not None:
         readings.add(str(composed))
-    if all(kind in ("unit", "digits") for kind, _ in parts):
+    if all(kind == "unit" for kind, _ in parts):
         readings.add("".join(text for _, text in parts))
     elif composed is None and all(kind != "magnitude" for kind, _ in parts):
         groups: list[str] = []

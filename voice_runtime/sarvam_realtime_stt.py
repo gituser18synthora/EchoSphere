@@ -85,7 +85,7 @@ import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pipecat.frames.frames import (
@@ -175,8 +175,15 @@ _SPLIT_REMAINDER_S = 1.0
 # the pre-roll lookup, and when the audio a transcript covers was captured.
 _MARKS_KEPT_S = 20.0
 
+# One write to the socket may wait this long. A send returns at once unless
+# the connection's buffer is full, so a longer wait is a peer that has
+# stopped taking data: the connection is given up, not the call's audio path.
+_WIRE_TIMEOUT_S = 3.0
+
 # A provider utterance that is nobody's local speech.
 _PROVIDER_ONLY = object()
+# Positions a message supplied that cannot be a range of audio.
+_INVALID = object()
 
 
 @dataclass(eq=False)
@@ -190,20 +197,34 @@ class _Span:
     stopped_at: float | None = None
     end_pos: int | None = None
     bot_overlap: bool = False       # the bot (or its tail) was audible during it
+    began_under: bool = False       # ... already when it was detected
+    voiced: bool = False            # it holds sound (not only the gate's silence)
     under_bot: bool = False         # the bot itself was speaking during it
     left_bot: bool = False          # ... and it also went on while the bot was not audible
     owed: bool = False              # closed, with audio no final has answered
     waited: bool = False            # the wait for its words is over
     finals: int = 0                 # finals passed on
     partials: int = 0               # partials passed on
-    heard: str = ""                 # ... and the text of the latest one
+    # ... and, per utterance, the text of its latest one (its final retires it)
+    heard_by: dict = field(default_factory=dict)
     echo: int = 0                   # finals dropped as the bot's own voice
     answers: int = 0                # finals of any kind, blank ones included
     blank: bool = False             # the server answered with no words
     reported_missing: bool = False
-    covered_to: int = 0             # audio position the finals so far reach
+    answered: list = field(default_factory=list)   # audio ranges finals reached, on this connection
+    lost: int = 0                   # longest stretch a connection that is gone took and never answered
+    lost_tail: int = 0              # ... and the unanswered stretch that ran up to the connection's end
     pad_sent: int = 0               # native: silence sent after it so far
-    carried: bool = False           # audio of it went to a connection that is gone, unanswered
+
+    @property
+    def heard(self) -> str:
+        """What the recogniser heard in this speech that got no final."""
+        return next(reversed(self.heard_by.values()), "")
+
+    @property
+    def covered_to(self) -> int:
+        """How far into the connection's audio the finals so far reach."""
+        return max((b for _, b in self.answered), default=0)
     led_by: Any = None              # native: provider utterance ended just before it
     lead_answered: bool = False     # ... and its words were passed on
     ref_from: float | None = None   # echo reference: words recorded from here
@@ -217,11 +238,11 @@ class _ProviderEpisode:
     idx: Any
     quiet: bool                     # the bot was never audible during it
     last_at: float
+    first_at: float = 0.0           # when the server first reported it
     ended: bool = False
     end_pos: int | None = None
     end_s: float | None = None
     delivered: bool = False         # its final was passed on
-    superseded: bool = False        # local speech began after it, and it is not that speech's lead
 
 
 def realtime_model_for(model: str | None) -> str | None:
@@ -293,11 +314,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._held_dropped_bytes = 0
         self._handed_bytes = 0
         self._in_flight = b""                       # the audio message being written right now
+        self._pad_in_flight = 0                     # native: bytes of silence being written right now
+        self._stalled_socket = None                 # a connection that stopped taking data
         self._wire_lock = asyncio.Lock()            # one per connection
         self._ends: deque[_Span] = deque()          # closed speech whose end is not on the wire yet
-        self._marks: deque[tuple[float, int]] = deque()      # (accepted at, position before)
+        # (captured at, position before, the bot or its tail was audible, it was not silence)
+        self._marks: deque[tuple[float, int, bool, bool]] = deque()
         self._guarded_ranges: deque[tuple[int, int]] = deque(maxlen=16)   # kept onset sent later
         self._last_span_end_pos = 0
+        self._last_span_stopped_at = -math.inf
         # Echo / silence guard state (see the module constants).
         self._spoken_text = spoken_text
         self._bot_speaking = False
@@ -318,10 +343,13 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._span_seq = 0
         # Provider utterances: which local speech each belongs to, and which
         # already had their final (one per utterance, whatever its text).
-        self._idx_span: dict[Any, Any] = {}
+        # A binding is firm when the audio (or a lead) made it, provisional
+        # when it was a guess for a message that named no audio.
+        self._idx_span: dict[Any, tuple[Any, bool]] = {}
         self._terminal: deque[tuple[int, Any]] = deque(maxlen=64)
-        # Whether the latest partial of an utterance was the bot's sentence.
-        self._partial_echo: dict[Any, bool] = {}
+        # The latest partial of an utterance, when it was the bot's sentence:
+        # the bot's spoken numbers it vouches for (spoken_text.echo_match).
+        self._partial_proof: dict[Any, frozenset] = {}
         # Audio whose words were passed on with no local speech (native).
         self._delivered_ranges: deque[tuple[int, int]] = deque(maxlen=8)
         # Native endpointing: utterances the server's own VAD reported
@@ -449,12 +477,13 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._clear_ring()
         return pieces
 
-    def _accept(self, audio: bytes, when: float, *, guarded: bool = False) -> None:
+    def _accept(self, audio: bytes, when: float, *, under: bool, guarded: bool = False) -> None:
         """Give ``audio`` (captured at ``when``) the next positions on this
-        connection and queue it."""
+        connection and queue it. ``under``: the bot (or its tail) was audible
+        when it was captured. ``guarded``: it was kept back and is sent later."""
         position = self._handed_bytes
         self._handed_bytes += len(audio)
-        self._marks.append((when, position))
+        self._marks.append((when, position, under, any(audio)))
         while self._marks and when - self._marks[0][0] > _MARKS_KEPT_S:
             self._marks.popleft()
         if guarded:
@@ -500,6 +529,16 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             yield self._span
         yield from self._spans
 
+    def _all_spans(self):
+        """Every span that still has a place on this connection: the open
+        one, the closed ones kept, and those whose end is not written yet
+        (more of those may wait for the socket than are kept)."""
+        seen = set()
+        for span in (*self._local_spans(), *self._ends):
+            if id(span) not in seen:
+                seen.add(id(span))
+                yield span
+
     def _remove_positions(self, at: int, count: int) -> None:
         """``count`` waiting bytes at ``at`` were dropped: what follows moves down."""
         def moved(position: int) -> int:
@@ -507,18 +546,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
         self._handed_bytes -= count
         self._last_span_end_pos = moved(self._last_span_end_pos)
-        self._marks = deque((when, moved(position)) for when, position in self._marks)
+        self._marks = deque((when, moved(position), under, voiced) for when, position, under, voiced in self._marks)
         self._guarded_ranges = deque(
             ((moved(a), moved(b)) for a, b in self._guarded_ranges), maxlen=self._guarded_ranges.maxlen,
         )
         self._delivered_ranges = deque(
             ((moved(a), moved(b)) for a, b in self._delivered_ranges), maxlen=self._delivered_ranges.maxlen,
         )
-        for span in self._local_spans():
+        for span in self._all_spans():
             if span.epoch != self._epoch:
                 continue
             span.start_pos = moved(span.start_pos)
-            span.covered_to = moved(span.covered_to)
+            span.answered = [(moved(a), moved(b)) for a, b in span.answered]
             if span.end_pos is not None:
                 span.end_pos = moved(span.end_pos)
 
@@ -529,19 +568,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return position + count if position >= at else position
 
         self._handed_bytes += count
-        self._marks = deque((when, moved(position)) for when, position in self._marks)
+        self._marks = deque((when, moved(position), under, voiced) for when, position, under, voiced in self._marks)
         self._guarded_ranges = deque(
             ((moved(a), moved(b)) for a, b in self._guarded_ranges), maxlen=self._guarded_ranges.maxlen,
         )
         self._delivered_ranges = deque(
             ((moved(a), moved(b)) for a, b in self._delivered_ranges), maxlen=self._delivered_ranges.maxlen,
         )
-        for span in self._local_spans():
+        for span in self._all_spans():
             if span is ending or span.epoch != self._epoch or span.start_pos < at:
                 continue
             span.start_pos += count
-            if span.covered_to >= at:
-                span.covered_to += count
+            span.answered = [(a + count, b + count) for a, b in span.answered]
             if span.end_pos is not None:
                 span.end_pos += count
         self._last_span_end_pos = max(self._last_span_end_pos, at + count)
@@ -553,16 +591,40 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         onset of speech that starts now, however little was sent since.
         """
         position = self._handed_bytes
-        for when, at in reversed(self._marks):
+        for when, at, _, _ in reversed(self._marks):
             if now - when > _PRE_VAD_RING_S:
                 break
             position = at
         return position
 
+    def _quiet_audio_from(self, position: int) -> bool:
+        """Whether sound captured with the bot not audible lies at or after
+        ``position`` on this connection."""
+        for _, at, under, voiced in reversed(self._marks):
+            if at < position:
+                break
+            if voiced and not under:
+                return True
+        return False
+
+    def _captured_under_bot(self, positions: tuple[int, int]) -> bool:
+        """Whether any of the audio from ``positions[0]`` to ``positions[1]``
+        was captured while the bot (or its tail) was audible. Audio older
+        than the marks kept is not known to be: nothing is held against it."""
+        start, end = positions
+        upper = self._handed_bytes
+        for _, at, under, _ in reversed(self._marks):
+            if at < end and upper > start and under:
+                return True
+            if at <= start:
+                break
+            upper = at
+        return False
+
     def _capture_time(self, position: int) -> float | None:
         """When the audio that ends at ``position`` was captured (None when
         it is older than the marks kept)."""
-        for when, at in reversed(self._marks):
+        for when, at, _, _ in reversed(self._marks):
             if at < position:
                 return when
         return None
@@ -607,24 +669,68 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             await self._keep_alive_while_silent(now)
             yield None
             return
-        if self._span is not None and not silent and not self._echo_guarded(now):
-            self._span.left_bot = True       # it goes on with the bot quiet
+        under = self._echo_guarded(now)
+        if self._span is not None and not silent:
+            self._span.voiced = True
+            if not under:
+                self._span.left_bot = True   # it goes on with the bot quiet
         for at, piece in self._take_ring(now):
-            self._accept(piece, at, guarded=True)
+            self._accept(piece, at, under=True, guarded=True)
             if self._span is not None:
                 self._mark_overlap(self._span)
-        self._accept(audio, now)
+        self._accept(audio, now, under=under)
         await self._pump()
         yield None
 
     # ── audio out: one writer ───────────────────────────────────────────────
 
+    def _is_websocket_open(self) -> bool:
+        return self._websocket is not self._stalled_socket and super()._is_websocket_open()
+
+    async def _send_json(self, payload: dict[str, Any]) -> bool:
+        """Upstream's sender with a bound on the wait. False: it did not
+        reach the socket, or the socket accepted it and did not take it in
+        time — the connection is then given up (``_stalled_socket``)."""
+        if not self._is_websocket_open():
+            return False
+        socket = self._websocket
+        try:
+            await asyncio.wait_for(socket.send(json.dumps(payload)), _WIRE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            self._give_up_connection(socket, str(payload.get("event")))
+            return False
+        return True
+
+    def _give_up_connection(self, socket, event: str) -> None:
+        """The peer stopped taking data. Nothing more is written to this
+        connection (every further write would wait again, and the frame that
+        waits is the call's audio path). Its transport is dropped, so the
+        receive loop sees the connection end and upstream reconnects."""
+        if socket is self._stalled_socket:
+            return
+        self._stalled_socket = socket
+        logger.warning("sarvam-realtime: %s not taken by the socket in %.0f s; giving the connection up",
+                       event, _WIRE_TIMEOUT_S)
+        if self._recorder is not None:
+            self._recorder.add_event("stt_realtime_write_stalled", wire_event=event, waited_s=_WIRE_TIMEOUT_S)
+        abort = getattr(getattr(socket, "transport", None), "abort", None)
+        if callable(abort):
+            try:
+                abort()
+            except Exception:  # noqa: BLE001 — already gone
+                logger.debug("sarvam-realtime: transport abort failed", exc_info=True)
+
     async def _send_audio_chunk(self, chunk: bytes):
-        """Upstream's sender, counting only what reached this connection."""
-        epoch = self._epoch
+        """Upstream's sender, counting only what reached this connection. A
+        message the socket accepted and then did not drain in time counts:
+        it was handed over, and is never sent a second time."""
+        epoch, socket = self._epoch, self._websocket
+        given_up = socket is self._stalled_socket
         sent = await self._send_json(
             {"event": "audio_input", "audio": base64.b64encode(chunk).decode("utf-8")}
         )
+        if not sent and not given_up and socket is not None and socket is self._stalled_socket:
+            sent = True                  # handed over; the wait for it was given up just now
         if sent and epoch == self._epoch:
             self._audio_position_bytes += len(chunk)
         return sent
@@ -756,7 +862,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         total = int(self._bytes_per_s() * ms / 1000.0) // 2 * 2
         while span.pad_sent < total:
             size = min(_MAX_AUDIO_MESSAGE_BYTES, total - span.pad_sent)
-            if not await self._wire_audio(b"\x00" * size):
+            # While it is being written the server may already have it, and
+            # may end the utterance inside it.
+            self._pad_in_flight = size
+            try:
+                sent = await self._wire_audio(b"\x00" * size)
+            finally:
+                if epoch == self._epoch:
+                    self._pad_in_flight = 0
+            if not sent:
                 return False        # not on this connection: nothing is counted
             # Generated padding, not caller input: it takes positions on the
             # wire, message by message, and is never anyone's speech.
@@ -769,7 +883,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
     # ── local speech ────────────────────────────────────────────────────────
 
     def _binding(self, idx: Any) -> Any:
-        return self._idx_span.get(idx) if idx is not None else None
+        bound = self._idx_span.get(idx) if idx is not None else None
+        return bound[0] if bound is not None else None
 
     def _open_span(self, now: float) -> bool:
         """Local speech started. A repeated start changes nothing."""
@@ -777,50 +892,73 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return False
         lookback = self._lookback_position(now)
         onset_kept = any(now - at <= _PRE_VAD_RING_S for at, _ in self._ring_stamps)
-        # Audio of the last moments that no local speech has claimed yet.
-        unclaimed = max(self._last_span_end_pos, lookback)
-        # With a kept onset the speech begins there (it goes out next).
-        start = self._handed_bytes if onset_kept else unclaimed
+        # Audio of the last moments that no local speech has claimed yet is
+        # the beginning of this speech — whether or not more of it was kept
+        # back under the bot (that part goes out next, right after it).
+        start = unclaimed = max(self._last_span_end_pos, lookback)
         guarded = self._echo_guarded(now)
         self._span_seq += 1
         span = _Span(
             id=self._span_seq, epoch=self._epoch, started_at=now, start_pos=start,
-            under_bot=self._bot_speaking, left_bot=not guarded,
+            under_bot=self._bot_speaking, began_under=guarded,
+            # ... and if any of it sounded while the bot was not audible, the
+            # speech did not begin under the reply.
+            left_bot=not guarded or self._quiet_audio_from(start),
+            voiced=onset_kept or any(voiced and at >= start for _, at, _, voiced in self._marks),
         )
         if guarded or onset_kept or any(b > start for _, b in self._guarded_ranges):
             self._mark_overlap(span)
         if self._endpointing == "vad":
-            if not onset_kept:
-                self._take_lead(span, unclaimed)
-            for episode in self._provider_episodes.values():
-                # What the server heard before this speech, and is not its
-                # leading part, is not what is being said now — for good.
-                if episode.idx != span.led_by and not isinstance(self._binding(episode.idx), _Span):
-                    episode.superseded = True
+            self._take_lead(span, unclaimed)
         self._span = span
         return True
+
+    def _superseded(self, idx: Any, positions: tuple[int, int] | None) -> bool:
+        """Native: whether what the server heard lies before local speech
+        that came since — speech with sound in it — and is not that speech's
+        leading part. It is then not what is being said now, for good:
+        however late the server's own events for it arrive, and whether or
+        not that local speech is still awaiting its words. By the audio when
+        its end is known, by when the server first reported it otherwise."""
+        episode = self._provider_episodes.get(idx)
+        end = positions[1] if positions is not None else (
+            episode.end_pos if episode is not None and episode.ended else None
+        )
+        for span in self._local_spans():
+            if span.epoch != self._epoch or not span.voiced or (idx is not None and span.led_by == idx):
+                continue
+            if end is not None:
+                if end <= span.start_pos:
+                    return True
+            elif episode is not None and episode.first_at <= span.started_at:
+                return True
+        return False
 
     def _take_lead(self, span: _Span, unclaimed: int) -> None:
         """Native: speech the server heard in the unclaimed moments just
         before the local start is the leading part of this speech, with its
-        own final. The span begins after it. Speech that already belongs to
-        earlier local speech, or lies in its padding, leads nothing."""
+        own final. The span begins after it. Speech the server began to hear
+        before the previous local speech was over is that speech's, wherever
+        the server says it ended; so is one already attributed to it."""
         lead_end = None
         for episode in reversed(list(self._provider_episodes.values())):
             end = episode.end_pos
             if (
-                episode.ended and end is not None and unclaimed < end <= self._handed_bytes
-                and not episode.superseded and not isinstance(self._binding(episode.idx), _Span)
+                episode.idx is not None and episode.ended and end is not None
+                and unclaimed < end <= self._handed_bytes
+                and episode.first_at > self._last_span_stopped_at
+                and not isinstance(self._binding(episode.idx), _Span)
             ):
                 span.led_by = episode.idx
                 span.lead_answered = episode.delivered
-                self._idx_span[episode.idx] = _PROVIDER_ONLY
+                self._idx_span[episode.idx] = (_PROVIDER_ONLY, True)
                 lead_end = end
                 break
         for _, end in self._delivered_ranges:
-            # Its words were already passed on (the server's end event may
-            # come later, or name no utterance).
-            if unclaimed < end <= self._handed_bytes:
+            # Words already passed on for this very audio (the server's end
+            # event may come later). Words for audio before the lead are not
+            # the lead's.
+            if unclaimed < end <= self._handed_bytes and (lead_end is None or end >= lead_end):
                 span.lead_answered = True
                 lead_end = max(lead_end or 0, end)
         if lead_end is not None:
@@ -831,7 +969,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         speech starts — not with the next non-silent frame, which for a
         short word followed by the gate's silence never came."""
         for at, piece in self._take_ring(time.monotonic()):
-            self._accept(piece, at, guarded=True)
+            self._accept(piece, at, under=True, guarded=True)
         await self._pump()
 
     def _reference_for(self, span: _Span, positions: tuple[int, int] | None, now: float) -> tuple:
@@ -844,22 +982,51 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             entries = tuple(entry for entry in entries if entry[1] <= heard_by)
         return entries
 
+    def _gaps(self, span: _Span, upto: int | None = None) -> list[tuple[int, int]]:
+        """The stretches of the span's audio on this connection (up to
+        ``upto``) that no final has reached. A final answers the audio it
+        covers and no other: a hole before a later answer stays open."""
+        end = span.end_pos if span.end_pos is not None else self._handed_bytes
+        if upto is not None:
+            end = min(end, upto)
+        at, gaps = span.start_pos, []
+        for a, b in sorted(span.answered):
+            if min(a, end) > at:
+                gaps.append((at, min(a, end)))
+            at = max(at, b)
+        if end > at:
+            gaps.append((at, end))
+        return gaps
+
+    def _longest_unanswered(self, span: _Span, upto: int | None = None) -> int:
+        """The longest unbroken stretch of the span no final has reached,
+        on this connection. Speech that went on from a connection that is
+        gone continues the stretch that was open at its end."""
+        gaps = self._gaps(span, upto)
+        longest = 0 if gaps and gaps[0][0] == span.start_pos else span.lost_tail
+        for a, b in gaps:
+            longest = max(longest, b - a + (span.lost_tail if a == span.start_pos else 0))
+        return longest
+
+    def _remainder_floor(self, span: _Span) -> int:
+        """After a first answer (a final, the bot's echo, the leading part)
+        only a real remainder counts; less is a pause in the speech or the
+        one that ended it."""
+        answered = bool(span.finals or span.echo or span.lead_answered)
+        return int(self._bytes_per_s() * _SPLIT_REMAINDER_S) if answered else 0
+
     def _settle(self, span: _Span) -> None:
-        """Whether closed speech still awaits words: audio no final reaches.
-        After a first answer (a final, the bot's echo, the leading part) only
-        a real remainder counts; less is the pause that ended the speech."""
+        """Whether closed speech still awaits words on this connection."""
         if span.end_pos is None or span.waited:
             return
-        answered = bool(span.finals or span.echo or span.lead_answered)
-        floor = int(self._bytes_per_s() * _SPLIT_REMAINDER_S) if answered else 0
-        remainder = span.end_pos - max(span.start_pos, span.covered_to)
-        span.owed = remainder > floor
+        span.owed = bool(self._gaps(span)) and self._longest_unanswered(span) > self._remainder_floor(span)
 
-    @staticmethod
-    def _lost(span: _Span) -> bool:
-        """Audio of it went to a connection that is gone and nothing ever
-        answered it: no final can come, and the caller did speak."""
-        return span.carried and not (span.finals or span.echo or span.lead_answered)
+    def _unheard(self, span: _Span) -> bool:
+        """Whether the caller said something no final ever reached: on this
+        connection, or on one that is gone (no final can come for that). One
+        measure for both, so a reconnect neither hides a remainder nor makes
+        one."""
+        return max(span.lost, self._longest_unanswered(span)) > self._remainder_floor(span)
 
     def _note_empty(self, span: _Span) -> None:
         span.owed = False
@@ -883,6 +1050,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             # neither add evidence against this speech nor push it out.
             span.ref = self._spoken_text.entries_between(span.ref_from, now)
         self._last_span_end_pos = span.end_pos
+        self._last_span_stopped_at = now
         self._spans.append(span)
         # Reserved before anything is sent: the final may answer at once.
         self._settle(span)
@@ -893,13 +1061,13 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             # No audio on this connection is this episode's (only the gate's
             # silence, or audio sent long before). Closing the utterance
             # would make the server fail or invent a word.
-            if self._lost(span):
+            if self._unheard(span):
                 self._watch_for_final(span)
             else:
                 self._note_empty(span)
             return
         self._ends.append(span)
-        if span.owed or self._lost(span):
+        if span.owed or self._unheard(span):
             self._watch_for_final(span)
         await self._pump()
 
@@ -917,7 +1085,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     async def _report_missing_final(self, span: _Span) -> None:
         await asyncio.sleep(_MISSING_FINAL_S)
-        owed, span.owed, span.waited = span.owed or self._lost(span), False, True
+        owed, span.owed, span.waited = self._unheard(span), False, True
         if not owed or span.reported_missing:
             return                   # every part of it was answered
         if self._span is not None or self._span_seq != span.id:
@@ -938,7 +1106,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # reply; it is told so, since the reply may have ended a moment ago.
         await self.push_frame(STTFinalMissingFrame(
             generation=span.id, during_reply=span.under_bot and not span.left_bot,
-            heard=span.heard,
+            heard=span.heard, recover_when_quiet=True,
         ))
 
     async def _stop_missing_watch(self) -> None:
@@ -999,12 +1167,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._utterance_open = False
         self._wire_lock = asyncio.Lock()     # a write in flight keeps the old one
         self._last_span_end_pos = 0
+        self._last_span_stopped_at = -math.inf
+        marks, guarded_ranges = list(self._marks), list(self._guarded_ranges)
         self._marks.clear()
         self._guarded_ranges.clear()
         self._delivered_ranges.clear()
         self._ends.clear()
         self._idx_span.clear()
-        self._partial_echo.clear()
+        self._partial_proof.clear()
         self._provider_utterances.clear()
         self._provider_episodes.clear()
         self._speech_end_audio_position_s = None
@@ -1013,11 +1183,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # nothing by the new one, and what was unanswered is reported when
         # its wait ends.
         for span in self._spans:
-            span.carried = span.carried or span.owed
+            span.lost = max(span.lost, self._longest_unanswered(span))
+            span.lost_tail = 0
+            span.start_pos = span.end_pos = 0    # none of it is on the new connection
+            span.answered = []
             span.owed = False
         self._spans.clear()
         waiting = bytes(self._in_flight) + bytes(self._audio_buffer) + bytes(self._held_audio)
         self._in_flight = b""
+        self._pad_in_flight = 0
         self._audio_buffer.clear()
         self._held_audio.clear()
         self._held_dropped_bytes = 0
@@ -1031,13 +1205,42 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # remembers it, so its loss is reported if no words come.
         first_waiting = self._handed_bytes - len(waiting)
         answered_to = max(span.start_pos, span.covered_to)
-        span.carried = span.carried or first_waiting > answered_to
+        if first_waiting > span.start_pos:
+            # What the old connection took of it and did not answer: the
+            # stretch still open at its end goes on on the new one.
+            tail = 0
+            gaps = self._gaps(span, first_waiting)
+            if not gaps or gaps[0][0] != span.start_pos:
+                span.lost = max(span.lost, span.lost_tail)
+            for a, b in gaps:
+                size = b - a + (span.lost_tail if a == span.start_pos else 0)
+                if b >= first_waiting:
+                    tail = size
+                else:
+                    span.lost = max(span.lost, size)
+            span.lost_tail = tail
         kept = waiting[max(0, answered_to - first_waiting):]
         self._audio_buffer.extend(kept)
+        # When the kept audio was captured, and under what, stays known.
+        moved_by = self._handed_bytes - len(kept)
+        before = None
+        for when, at, under, voiced in marks:
+            if at < moved_by:
+                before = (when, 0, under, voiced)
+                continue
+            if before is not None and at > moved_by and kept:
+                self._marks.append(before)
+            before = None
+            self._marks.append((when, at - moved_by, under, voiced))
+        if before is not None and kept:
+            self._marks.append(before)
+        for a, b in guarded_ranges:
+            if b > moved_by:
+                self._guarded_ranges.append((max(0, a - moved_by), b - moved_by))
         self._handed_bytes = len(kept)
         span.epoch = self._epoch
         span.start_pos = 0
-        span.covered_to = 0
+        span.answered = []
         span.pad_sent = 0
         span.led_by = None
 
@@ -1068,18 +1271,27 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     # ── what the server says ────────────────────────────────────────────────
 
-    def _positions(self, result: dict) -> tuple[int, int] | None:
-        """The audio a transcript covers, in bytes sent on this session."""
+    def _positions(self, result: dict) -> Any:
+        """The audio a transcript covers, in bytes sent on this session;
+        None when it names none; ``_INVALID`` when what it names cannot be a
+        range of audio (such a message is not an unpositioned one)."""
         start, end = result.get("speech_start_s"), result.get("speech_end_s")
+        if start is None and end is None:
+            return None
         for value in (start, end):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                return None
+                return _INVALID
             if not math.isfinite(value) or value < 0:
-                return None
+                return _INVALID
         if end < start:
-            return None
+            return _INVALID
         rate = self._bytes_per_s()
         return int(start * rate), int(end * rate)
+
+    def _beyond_this_connection(self, positions: tuple[int, int]) -> bool:
+        """Whether a range reaches past the audio this connection was given
+        (silence being written right now included)."""
+        return positions[1] > self._handed_bytes + self._pad_in_flight + self._bytes_per_s() // 10
 
     @staticmethod
     def _utterance(result: dict) -> Any:
@@ -1123,24 +1335,33 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self, idx: Any, positions: tuple[int, int] | None, is_final: bool, now: float,
     ) -> _Span | None:
         """The local speech a transcript belongs to, or None."""
-        bound = self._binding(idx)
-        if bound is _PROVIDER_ONLY:
-            return None                  # the leading part of local speech: its own utterance
+        bound, firm = self._idx_span.get(idx, (None, False)) if idx is not None else (None, False)
         if positions is not None:
             # The audio it covers decides, also over an earlier binding: a
-            # long utterance may run on into the next local speech.
-            span = self._span_by_positions(positions)
-        elif bound is not None:
-            return bound                 # its utterance was identified before
+            # long utterance may run on into the next local speech, and
+            # what looked like the leading part of local speech may be the
+            # speech before it.
+            span, firm = self._span_by_positions(positions), True
+            if span is None and bound is _PROVIDER_ONLY:
+                return None
+        elif firm:
+            # Its utterance was identified before (the leading part of local
+            # speech is its own utterance).
+            return None if bound is _PROVIDER_ONLY else bound
         elif is_final and self._endpointing == "manual":
             # No positions. A manual final answers a closed utterance: the
-            # oldest speech still awaiting one, before the speech going on.
-            span = self._oldest_unanswered(now) or self._span
+            # oldest speech still awaiting one — before a guess made for a
+            # partial, and before the speech going on.
+            span = self._oldest_unanswered(now) or bound or self._span
         else:
-            span = self._span or self._oldest_unanswered(now)
+            span = bound or self._span or self._oldest_unanswered(now)
         if idx is not None:
             if span is not None:
-                self._idx_span[idx] = span
+                if bound is _PROVIDER_ONLY:
+                    for led in self._local_spans():
+                        if led.led_by == idx and led is not span:
+                            led.led_by = None        # it was not a lead after all
+                self._idx_span[idx] = (span, firm)
                 while len(self._idx_span) > 32:
                     self._idx_span.pop(next(iter(self._idx_span)))
             else:
@@ -1156,12 +1377,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         episode = self._provider_episodes.get(idx)
         if episode is None or not episode.quiet or self._echo_guarded(now):
             return False
-        if episode.superseded or now - episode.last_at > _PENDING_FINAL_S:
+        if self._superseded(idx, positions):
+            return False                 # local speech came since: not what is said now
+        if positions is not None:
+            # How old it is is how old its audio is, whenever the server's
+            # events for it came.
+            heard_at = self._capture_time(positions[1])
+            if heard_at is None or now - heard_at > _PENDING_FINAL_S:
+                return False
+            if any(min(positions[1], b) > max(positions[0], a) for a, b in self._guarded_ranges):
+                return False             # it covers audio kept under the bot
+        elif now - episode.last_at > _PENDING_FINAL_S:
             return False                 # an old utterance, not what is said now
-        if positions is not None and any(
-            min(positions[1], b) > max(positions[0], a) for a, b in self._guarded_ranges
-        ):
-            return False                 # it covers audio kept under the bot
         local = self._span or self._oldest_owed()
         if local is not None and local.led_by != idx:
             # Local speech is going on or awaiting its words: an unrelated
@@ -1177,7 +1404,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         text = frame.text or ""
         positions = self._positions(result)
         idx = self._utterance(result)
-        if positions is not None and positions[1] > self._handed_bytes + self._bytes_per_s() // 10:
+        if positions is _INVALID:
+            return "invalid_positions"   # it answers nothing and claims nothing
+        if positions is not None and self._beyond_this_connection(positions):
             # It covers audio this connection never sent.
             self._guard_stats["stale_dropped"] += 1
             return "stale_connection"
@@ -1190,6 +1419,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return "duplicate_final"
         if is_final and idx is not None:
             self._terminal.append(claim)
+        if is_final:
+            # The utterance has its final: what its partials had heard is
+            # answered, wherever a partial had been placed meanwhile.
+            for other in self._all_spans():
+                other.heard_by.pop(idx, None)
+        # Only the LATEST partial of the utterance speaks for its final: any
+        # newer one, wherever it lands and whatever it says, replaces it.
+        proof = self._partial_proof.pop(idx, None)
         span = self._span_for(idx, positions, is_final, now)
         if span is None:
             if not self._provider_only_ok(idx, positions, now):
@@ -1202,12 +1439,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 return "no_vad_speech"
             if (
                 span.bot_overlap and self._spoken_text is not None
-                and self._is_echo(span, idx, positions, text, is_final, now)
+                # The audio THIS transcript covers must have met the bot's:
+                # words spoken before the reply was audible, or after its
+                # tail, are not its return, whatever else the speech met.
+                and self._met_the_bot(span, positions)
+                and self._is_echo(span, idx, positions, text, is_final, now, proof)
             ):
                 if is_final:
                     span.echo += 1
                     span.answers += 1
-                    self._partial_echo.pop(idx, None)
                     self._answered(span, positions)
                 return "echo_text"
             if is_final:
@@ -1216,10 +1456,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 self._answered(span, positions)
             else:
                 span.partials += 1
+                # The latest partial of an utterance is its best reading.
+                span.heard_by.pop(idx, None)
                 if not self._bots_words_only(span, positions, text, now):
-                    span.heard = text
+                    span.heard_by[idx] = text
         if is_final and idx is not None:
-            self._partial_echo.pop(idx, None)
             # The identity the brain's duplicate and re-emission checks
             # already understand (voice_runtime.stt_events.final_event_key).
             result.setdefault("turn_index", idx)
@@ -1240,33 +1481,41 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 span.lead_answered = True
                 self._settle(span)
 
+    def _met_the_bot(self, span: _Span, positions: tuple[int, int] | None) -> bool:
+        """Whether the audio a transcript covers met the bot's audio: some of
+        it was captured while the bot (or its tail) was audible, or it is the
+        beginning of speech that was detected then (detection trails the
+        sound by the VAD's start time). Without positions the whole speech
+        stands for it."""
+        if positions is None or self._captured_under_bot(positions):
+            return True
+        floor = int(self._bytes_per_s() * _MIN_ATTRIBUTION_S)
+        return span.began_under and span.epoch == self._epoch and positions[0] <= span.start_pos + floor
+
     def _is_echo(
         self, span: _Span, idx: Any, positions: tuple[int, int] | None,
-        text: str, is_final: bool, now: float,
+        text: str, is_final: bool, now: float, proof: frozenset | None,
     ) -> bool:
         """Whether a transcript of speech that overlapped the bot is the
         bot's own sentence and nothing else."""
         reference = self._reference_for(span, positions, now)
-        echo = self._spoken_text.is_echo(text, reference)
+        vouched = self._spoken_text.echo_match(text, reference)
         if not is_final:
-            if idx is not None:
-                self._partial_echo[idx] = echo
-                while len(self._partial_echo) > 32:
-                    self._partial_echo.pop(next(iter(self._partial_echo)))
-            if echo:
-                span.heard = ""          # what was heard so far was the bot's sentence beginning
-            return echo
-        if echo:
+            if vouched is not None:
+                if idx is not None:
+                    self._partial_proof[idx] = vouched
+                    while len(self._partial_proof) > 32:
+                        self._partial_proof.pop(next(iter(self._partial_proof)))
+                span.heard_by.pop(idx, None)     # this utterance so far was the bot's sentence
+            return vouched is not None
+        if vouched is not None:
             return True
         # The final writes spoken numbers as digits; the partial before it
-        # keeps the words. Only when the latest partial of this very
-        # utterance was the bot's sentence word for word, and the digits are
-        # the number the bot said at that place, are they the recogniser's
-        # writing and not the caller's words.
-        return (
-            idx is not None and self._partial_echo.get(idx) is True
-            and self._spoken_text.is_echo(text, reference, numbers_as_spoken=True)
-        )
+        # keeps the words. Digits are the recogniser's writing, and not the
+        # caller's words, only for a number the latest partial of this very
+        # utterance had as the bot's words, and only when they are that
+        # whole number.
+        return bool(proof) and self._spoken_text.is_echo(text, reference, numbers_as_spoken=proof)
 
     def _bots_words_only(
         self, span: _Span, positions: tuple[int, int] | None, text: str, now: float,
@@ -1282,10 +1531,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     def _answered(self, span: _Span, positions: tuple[int, int] | None) -> None:
         """A final (words, or the bot's echo) reached this far into the span."""
-        reach = positions[1] if positions is not None else self._handed_bytes
+        start, reach = positions if positions is not None else (span.start_pos, self._handed_bytes)
         if span.end_pos is not None:
             reach = min(reach, span.end_pos)
-        span.covered_to = max(span.covered_to, reach)
+        start = max(start, span.start_pos)
+        if reach > start:
+            span.answered.append((start, reach))
         self._settle(span)
 
     def _record_drop(self, reason: str, is_final: bool, text: str, language: object) -> None:
@@ -1326,10 +1577,17 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Sarvam's own VAD (native endpointing): evidence, never a turn."""
         now = time.monotonic()
         idx = self._utterance(message)
+        if idx is None and event == "vad.speech_end":
+            # An end that names no utterance ends the only one that is open.
+            open_now = [e.idx for e in self._provider_episodes.values() if not e.ended and e.idx is not None]
+            if len(open_now) == 1:
+                idx = open_now[0]
         guarded = self._echo_guarded(now)
         episode = self._provider_episodes.get(idx)
         if episode is None:
-            episode = self._provider_episodes[idx] = _ProviderEpisode(idx=idx, quiet=not guarded, last_at=now)
+            episode = self._provider_episodes[idx] = _ProviderEpisode(
+                idx=idx, quiet=not guarded, last_at=now, first_at=now,
+            )
             while len(self._provider_episodes) > 8:
                 gone = next(iter(self._provider_episodes))
                 self._provider_episodes.pop(gone)
@@ -1365,14 +1623,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return
         self._guard_stats["blank_finals"] += 1
         positions = self._positions(message)
-        if positions is not None and positions[1] > self._handed_bytes + self._bytes_per_s() // 10:
-            return                         # audio this connection never sent: it answers nothing
+        if positions is _INVALID or (positions is not None and self._beyond_this_connection(positions)):
+            return                         # no audio of this connection: it answers nothing
         claim = (self._epoch, idx)
         if idx is not None:
             if claim in self._terminal:
                 return
             self._terminal.append(claim)
-            self._partial_echo.pop(idx, None)
+            self._partial_proof.pop(idx, None)
         span = self._span_for(idx, positions, True, time.monotonic())
         if span is not None:
             span.answers += 1              # its utterance was answered, with no words
