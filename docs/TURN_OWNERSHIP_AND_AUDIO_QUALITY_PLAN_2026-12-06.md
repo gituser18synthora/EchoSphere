@@ -11180,3 +11180,125 @@ env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 13
+
+**Verdict — changes requested for release. A supervised manual diagnostic at 350 ms still makes sense. Native can follow a clean manual comparison under the same isolation.** Neither mode is cleared for general traffic. All eight ordinary native failures from round 12 now pass. I found one narrower native A1 case where a late result becomes a second caller turn because a packet contains sound *outside* the result's range. The three other findings require a missing provider range, a recycled session name or a reconnect. The diagnostic must be disposable and have no external effects.
+
+Compared `0c1886e9` with `6c89ee96` locally. All offsets below are virtual ms unless noted. N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`. In `voice_runtime/`, R is `sarvam_realtime_stt.py`, B is `brain.py`, H is `turn_recovery.py` and T is `spoken_text.py`. L denotes local speech, P/F a partial/final by provider index, and M the missing report by local generation. Worker scripts use invented content, synthetic PCM and an offline socket. The detector and second pass are scripted where indicated. No live inputs, server calls or changes to deployment settings.
+
+#### Retest of round 12
+
+Of the prior 68 failing IDs, **20 now pass and 48 still fail**. No previously passing witness changed to red. A status below covers the contract as well as the original example.
+
+| Item | Status | Reproduction and result |
+|---|---|---|
+| R12B1 | Partly repaired | N:8255 now keeps the positioned answer at 3249 as well as 3251, direct and re-read. The 32-cycle case at N:8271 also survives. N:8520 protects the claimed and unclaimed paths. R:1682–1686 and B:3630,4297–4298 test the sounding capture against the close and receipt. R13B1 isolates false freshness inside a packet. R13S2 concerns missing positions before that check. |
+| R12B2 | Partly repaired | All six native and four disconnect failures at N:8327,8382 pass. The 1 s boundary and a second reconnect pass at N:8624,8671. R:1181–1206,1670–1681 and H:184–190,253–255,298–327 preserve a real gap. R13S3 shows the reverse error when a new socket has already supplied a later correction. |
+| R12S1 | Partly repaired | All six failures at N:8425 pass. Longer prefix matches retain the repeated digit across an empty or reused name. B:2512–2515,2577–2580 correctly consults the epoch and index. Exact repetitions can still be discarded before that code, R13S1. |
+| R12N1 | Repaired | N:8498. Both historical polarities survive the number and unit joins at 510 and 680. T:659–666 retains the old flag when expiring the old version. R12S3's separate current-reading boundary remains open as agreed. |
+
+#### Findings and small reproductions
+
+**R13B1 · Sound beyond a provider range can reopen a closed turn. A1, native, 3 red, new.** N:8557–8618. This needs no bad socket message. It does need a delayed result, one continuous gate opening and silence at the front of a packet that also contains later sound. It blocks a general release. Its narrow timing and visible signature make it reasonable to reproduce in an isolated diagnostic.
+
+Use the 512-sample browser packet from `src/services/voiceClient.ts:58,489` through `voice_runtime/serializer.py:90–94`. Local speech runs 150–620. F0 arrives at 680. The energy gate opened at 296. The logical stop is 1120. The next server episode starts at 714. Its last wholly sounding packet arrives at 1102. Send zero or five silent packets, then a 32 ms packet containing 20 ms of silence followed by 12 ms of sound. Later pulses keep that gate open without a new local edge. F1 arrives at 2860, 1740 ms after close. Compare one browser packet with the same two pieces delivered separately at the same clock tick.
+
+| Silent packets | End in mixed packet | Single packet, `sound_at` / user turns | Split, `sound_at` / user turns | Expected |
+|---:|---:|---|---|---|
+| 0 | 0 ms | 1102 / 1 | 1102 / 1 | Late |
+| 0 | 16 or 20 ms | 1134 / 2 | 1102 / 1 | Late |
+| 5 | 16 ms | 1294 / 2 | 1102 / 1 | Late |
+| 0 | 22 ms | 1134 / 2 | 1134 / 2 | Fresh |
+
+Both finals pass the adapter. In the three red cases the extra words reach user history instead of recording `stt_final_late`. The parent rejected both genuinely fresh 22 ms controls as well. A separate in-memory replay used the installed Silero analyzer's `_run_analyzer` inline to remove executor timing from the virtual clock, retaining the explicit first local edges. All detector decisions were quiet. In six paired comparisons, including eight silent packets, the **120,960 bytes received by the socket were identical within each pair**, as were the gate and stop times. With eight silent packets the two readings were 1390 and 1102. This checks packet handling, not acoustic recognition rates.
+
+R:518–526 assigns `any(audio)` to the entire packet. R:663–676 treats any intersection with that packet as sound. R:1682–1686 and B:4272–4309 then allow a later, unrelated sample to certify the earlier result. **Smallest fix.** For the edge packets of a positioned result, require a nonzero sample inside the half-open overlap before using the packet's capture time. Keep bounded sound offsets with the marks and rebase them on position changes. Preserve full-packet checks and the no-position fallback. Avoid discarding an entire mixed packet, which would lose the 22 ms case.
+
+**R13S1 · Exact repeated digits can be mistaken for one replay. Should fix, B, both modes, 2 red, also on parent.** N:8700–8727. L1 150–1000, F0 at 1060, swap at 1150, L2 1300–2150, F0 at 2210. Two distinct gate openings, two admitted finals, identical one-digit text. A fresh name and restarting the index work. So do indices 0 and 1 on one socket. Reuse the nonempty session name at the swap, and both modes record `stt_duplicate_final_dropped` and retain one digit. No cumulative merge occurs. The name is on session begin only, as in the supplied contract. Reuse itself has not been observed on a live call.
+
+R:1591–1599,1674–1679 distinguishes (0,0) from (1,0). B:607,2660–2677,3396–3399 tests for duplicates before the new cumulative check. `voice_runtime/stt_events.py:48–62` keys on session, index and text for both. **Smallest fix.** Prefer a namespaced realtime `utterance_identity` for exact duplicate detection too. Keep same-epoch duplicate suppression and all other provider fallbacks.
+
+**R13S2 · A final without positions can use an unrelated local span despite a known provider end. Should fix, B, native, 2 red, also on parent.** N:8733–8768. Server start 130, 350 ms of sound, positioned P0 at 490, indexed end at 500 with `speech_end_s=0.35`. With silence between episodes and L1 at 1200, the local pre-roll starts at audio position 650 ms. F0 arrives during local speech at 1450 or at 1650 after its 1580 stop. With positions, the adapter rejects the old result, reports the new loss and requests one repeat. Remove just the final's range and in both cases F0 is assigned to generation 1, the old words dispatch and there is no repeat. A true lead with L1 at 600 works in all four controls. This failure requires a range absent from a result, unlike the live examples.
+
+R:1490–1519 uses the open or oldest unanswered span when there is no firm binding. This bypasses R:969–988,1548–1558 even though the provider end excludes the candidate. **Smallest fix.** Before making the provisional native assignment, exclude a candidate whose start is at or beyond that index's known end. Respect real leads and prior firm ownership. Apply the existing supersession check to the remaining provider-only case. Keep manual wire order intact.
+
+**R13S3 · A fresh correction on a new socket can be followed by a repeat for the old socket. Should fix, B, native, 1 red, new.** N:8773–8807. F0 at 680 waits for a 2900 ms second pass. L2 1030–1430, P1 at 1490, swap at 1570. The replacement is captured entirely on the new socket from 1730 to 2080. Both accepted instructions reach one user turn. M2 is due at 2730 while the chain waits.
+
+| New answer | F at 2430 | F at 3030 |
+|---|---|---|
+| Provider only | One unnecessary `ask_repeat` after dispatch | None |
+| Same audio claimed at 2090, local stop 2160 | None | None |
+
+With the unclaimed result at 2430, F has sequence 2 and `sound_at` 2080, M2 records 2. At 3030, M2 records 1. The first schedule parks M2 before the pending second final is appended, then answers the correction and asks again at 3700. The parent did not ask in either order in this delayed-read case. A separate sweep at 2729 and 2731 gives the same split. A shorter 700 ms read can expose the stale watch on the parent too, when the new answer has already dispatched before M2 arrives.
+
+R:1321–1337 clears the earlier closed spans on swap, but their watches survive. R:1181–1206 checks only newer voiced *local* episodes. H:143–191,246–255,298–327 treats any sequence already emitted as earlier speech. This is correct for a prefix that left a gap, insufficient for an independent correction. **Smallest fix.** Distinguish a positively later, accepted, unowned result from a counted prefix. Compare its capture on the new connection to the old report's speech end and remember it across both orders of acceptance and parking. Suppress only the stale recovery. A partial, rejected text, uncertain timing or a continuation of the same open speech across reconnect must not cancel it.
+
+#### Controls that held
+
+- **Provider-only and claimed.** N:8520–8552. A positioned P1 at 3050 and F1 at 3170 with or without its own range, and no local start, an open claim, a closed claim or a start at 3220. All eight pass. Without a local owner, only F1's own positioned sound qualifies. Neither P1's range nor the later start revives an unlocated final. A real claim gets generation 2 with or without final positions. No second request or report.
+- **Coverage on the chain.** N:8624–8667. The partial precedes local start. The lead final arrives 60 ms either side of M, positioned or bound without a range. All 16 pass. With 950 or 1000 ms left there is no repeat, even when M already fired. With 1050 ms left there is exactly one unless the tail itself arrives. A separate same-span split sweep produced the same rule for 950, 1000, 1050 and 1150 ms. R:1097–1120 uses a strict greater-than threshold after an answer.
+- **Sequence across swaps.** N:8671–8696. All eight double-swap cases pass. In the one- and two-swap sweep (24 schedules), accepted sequences stay 1 then 2 as the index restarts at 0. M records 2 when the new final passed first and the gap still warrants M, or 1 when it comes later. Only the 1050 ms case delivered after M sets `leaves_owed`. That case and its before-M counterpart both ask once. The one-second floor intentionally excludes shorter losses and the equality case.
+- **Earlier priority rule.** Without the swap, a distinct provider-only final while a voiced local span is still owed is rejected at R:1569–1575. The same final just after the watch can pass. This preserves the local priority pinned at N:3793. It can still lose quiet speech in that interval. It is separate from R13S3, which has two *accepted* results.
+
+#### Release gate at 350 ms
+
+**Is A1 empty?** For the changes reviewed here, **manual yes, native no**. Across the full caller path, **no for either mode**, even after excluding the five named shared issues and pause zero. The older interruption and recovery controls below matter independently of the 56 failing IDs. The scripts establish mechanisms and outcomes under controlled inputs. They give no estimate of incidence.
+
+| Class | New failures | Still open |
+|---|---:|---|
+| A1 · preventable on a plausible line | 3 | R13B1, native. The 32 ms message is normal on the browser. The risk needs a late provider-only result and a mixed silence/sound packet while the gate stays open. The new outcome is a second dispatched turn. Outside the named exclusions, the inherited interruption and late-result issues below affect both modes. |
+| A2 · ambiguous from text alone | 0 | R7N2, 8 rows. The owner still needs to hear intentional repetition and omitted words against genuine returns. Keep number, sign, unit and polarity corrections in that comparison. |
+| B · provider or connection fault | 5 | R13S1 (2), R13S2 (2), R13S3 (1). R11S2–S5 retain six transport B rows. Shared and pause-zero exceptions are counted below. |
+| C · defensive schedules | 0 | The eleven transport C rows of R11S2–S5, R12S2's 64 queued edges (4) and R12S3's signed-measure join (2). |
+
+**Excluded from the 350 ms decision.** R6B7 loses the next flush at pause zero (3 conditional A1). R7S2 has one A1 and one B idle-context/watchdog case. R8S2 has four B cancelled-retry cases. R11B4 duplicates a clarification fragment (2 A1), R11B6 drops the last partial packet (2 A1). R9S2 has two within-flush conditional A1 and two combined-terminal B cases. These 17 failures remain visible. Including exclusions, the 56 red rows comprise 13 A1 including conditional cases, 8 A2, 18 B and 17 C.
+
+**Unchanged controls beyond the red rows.** All 27 earlier schedules per mode produced the same summaries as round 12. In both modes the sustained local detector can cut at 1210 after an echo veto at 505. A cut at 440 can precede a `noise_duration` rejection. A result for an earlier reply can cut the successor at 800. A second request starting at 865 dispatches without a new cut while the 915 control cuts at 1195. A duplicate local stop can suppress the cut at 475. Recovery at 1700 can precede F at 1730. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/transcript_gate.py:672`, B:3384–3426,3625–3643 and R:148–174. Manual retains the idle-input and 400 ms onset limits. Native retains quiet-only admission, silence cost and the padding delay. These shared trade-offs and defects are reasons to observe the trial directly.
+
+**Trial conditions.** The two routine native losses that held the previous trial are fixed. The remaining new native A1 needs a specific late packet overlap. I would allow a supervised diagnostic to measure that risk only with all of the following safeguards.
+
+1. Obtain owner approval. Use an isolated browser bot, 350 ms, synthetic inputs, no external tools, actions or disposition writes, a far-end observer and immediate flag-off rollback. Exclude packetizing phone routes. Compare flag-off and manual on the same route, then native only after manual behaves correctly.
+2. Correlate offsets and opaque IDs for audio ranges, gate edges, local starts/stops, epoch/index, final order, watch, repeat, dispatch, cut and actual playout. Check onset, sustained return alone, short interruption, correction, quick second stop, repeated digit, delayed read, reconnect and goodbye.
+3. On native, check quiet answers with an open and reopened gate, a silent tail followed by sound in the same packet, a lead crossing local start, a split with and without its covering final and immediate speech during padding. Stop on a false turn, lost or changed words, self-cut, missed stop, missing or extra repeat, duplicate action, premature close or truncation. No device, provider-latency, billing or playout claim follows from this offline review.
+
+#### Test changes and commands
+
+Appended 60 cases in seven tests at N:8514–8807 and this report. No earlier test or assertion, runtime, golden, configuration or board row changed. All eight new failures are ordinary assertions with no marks or exclusions. Nothing staged or committed.
+
+| Added cases | Rows | Passing on `6c89ee96` | Passing on `0c1886e9` |
+|---|---:|---:|---:|
+| Claimed and unclaimed partial | 8 | 6 | 8 |
+| Mixed packet and split controls | 10 | 8 | 7 |
+| Lead, remainder and covering answer | 16 | 12 | 16 |
+| Two swaps across the settlement chain | 8 | 4 | 8 |
+| Repeated identical digits | 6 | 4 | 4 |
+| Known end, optional final position | 8 | 6 | 6 |
+| Correction after a closed-span disconnect | 4 | 4 | 3 |
+| **Total** | **60** | **44** | **52** |
+
+By full test ID, 40 pass on both, 12 improved, 4 fail on both and 4 regressed. The parent trial used the same new tests through `pytest.main` with a process-local import loader reading `git show 6c89ee96:<path>` for B, R, T, H and `voice_runtime/stt_recovery.py`. The working tree stayed on the handover revision.
+
+| Run | Result |
+|---|---|
+| Original manual and native files before additions | 1857 passed, 48 failed, 3 warnings, exit 1 |
+| New rows, parent then handover | 44 passed / 16 failed, then 52 passed / 8 failed, 1 warning and exit 1 each |
+| Five equivalence files | 2121 passed, 56 failed, 3 warnings, exit 1. The 56 IDs exactly match the 48 retained and 8 new. |
+| Seventeen related files, including output cleanup and caller audio gate | 969 passed, 4 warnings, exit 0 |
+| Brain, assembly, reply, dialog | All four `--check` commands exited 0 |
+
+Final selections below. The focused run filtered the displayed traceback to IDs and line numbers and retained the pytest exit status. No re-record, full suite, integration or timing run.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence_native_vad.py tests/unit/test_turn_enforce_equivalence_realtime_manual.py
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+K=$(awk 'NR > 8513 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+```
