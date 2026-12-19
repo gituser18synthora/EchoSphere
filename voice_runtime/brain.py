@@ -1408,6 +1408,9 @@ class ConversationBrain(FrameProcessor):
         # same string as the one before it.
         self._reply_saves = 0
         self._reply_saved_by: asyncio.Task | None = None    # the task that saved the latest one
+        # Finals whose handling awaits a re-read: a recovery for lost words
+        # waits until they are settled (one of them may be those words).
+        self._segments_settling = 0
         self._unsaved_stream: tuple[asyncio.Task | None, int] | None = None
         self._unsaved_stream_audible = False
         # Workflow delivery feedback. ``_heard_nodes`` = workflow node ids
@@ -3393,14 +3396,24 @@ class ConversationBrain(FrameProcessor):
             else self._plan_short_mislabel_reread(text, quality)
         )
         outcome = None
-        if plan is not None:
-            reread = asyncio.ensure_future(plan)
+        if plan is None:
+            await self._settle_transcription(frame, text, quality, verdict, outcome)
+            return
+        reread = asyncio.ensure_future(plan)
+        self._segments_settling += 1
+        handed_on = False
+        try:
             try:
                 outcome = await asyncio.shield(reread)
             except asyncio.CancelledError:
+                handed_on = True             # the detached task settles it, and counts it
                 self._finish_interrupted_segment(reread, frame, text, quality, verdict)
                 raise
-        await self._settle_transcription(frame, text, quality, verdict, outcome)
+            await self._settle_transcription(frame, text, quality, verdict, outcome)
+        finally:
+            if not handed_on:
+                self._segments_settling -= 1
+        await turn_recovery.after_segment_settled(self)
 
     def _finish_interrupted_segment(self, reread, frame, text: str, quality, verdict) -> None:
         """Carry a segment to the end after the interruption it confirmed
@@ -3408,20 +3421,25 @@ class ConversationBrain(FrameProcessor):
         if self._closing:
             # The call itself is ending: nothing is carried on.
             reread.cancel()
+            self._segments_settling -= 1
             return
 
         async def finish() -> None:
             try:
-                outcome = await reread
-            except Exception:  # noqa: BLE001 — the segment stands as heard
-                outcome = None
-            if self._closing:
-                return
-            self._recorder.add_event(
-                "stt_segment_resumed_after_interruption", text=text[:120],
-                reread=outcome is not None,
-            )
-            await self._settle_transcription(frame, text, quality, verdict, outcome)
+                try:
+                    outcome = await reread
+                except Exception:  # noqa: BLE001 — the segment stands as heard
+                    outcome = None
+                if self._closing:
+                    return
+                self._recorder.add_event(
+                    "stt_segment_resumed_after_interruption", text=text[:120],
+                    reread=outcome is not None,
+                )
+                await self._settle_transcription(frame, text, quality, verdict, outcome)
+            finally:
+                self._segments_settling -= 1
+            await turn_recovery.after_segment_settled(self)
 
         task = asyncio.get_running_loop().create_task(finish())
         self._detached_segment_tasks.add(task)

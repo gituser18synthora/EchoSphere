@@ -173,7 +173,7 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
     already being produced when the episode began (dispatched before it):
     that reply finishing is not a replacement response, so the recovery
     waits for it and is tried again when it ends."""
-    suspended = bool(waits and recover_when_quiet and brain._physical_speech_active)
+    suspended = bool(recover_when_quiet and brain._physical_speech_active)
     if waits and not suspended:
         brain._pending_missing_stt_generation = generation
     elif not recover_when_quiet:
@@ -232,6 +232,13 @@ def _waited_reply_done(brain, task) -> None:
     if brain._closing or _parked(brain).get("wait_for") is not task:
         return
     brain.create_task(brain._resume_missing_stt_final())
+
+
+async def after_segment_settled(brain) -> None:
+    """A final that waited for a re-read was settled: a recovery that waited
+    for it is weighed now (its words, if they were these, already cleared it)."""
+    if not brain._segments_settling and brain._pending_missing_stt_generation is not None:
+        await brain._resume_missing_stt_final()
 
 
 def suspend_missing_stt_final(brain) -> None:
@@ -303,7 +310,7 @@ async def resume_missing_stt_final(brain) -> bool:
         # that turns out to have no sound at all gives it back.
         suspend_missing_stt_final(brain)
         return False
-    if producing or brain._bot_speaking or brain._turn_active:
+    if producing or brain._bot_speaking or brain._turn_active or brain._segments_settling:
         return False
     if parked.get("realtime") and not parked.get("settled"):
         # Results for this very episode may already be on their way (a

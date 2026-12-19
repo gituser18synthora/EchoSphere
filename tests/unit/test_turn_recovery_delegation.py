@@ -36,8 +36,9 @@ async def test_brain_awaits_recovery_with_itself(monkeypatch, method, result):
 # was kept with, so later evidence cannot bring it back. Round 6: a reply
 # saved since the report replaces it, speech going on sets it aside, and a
 # realtime recovery is spoken only after results already received are in.
+# Round 7: it also waits while a final is being re-read.
 @pytest.mark.parametrize(("function", "expected"), [
-    (turn_recovery.resume_missing_stt_final, "5d4d51b34a1b47b616bddd306b142d91040520d674d832cb416ae693f23515b2"),
+    (turn_recovery.resume_missing_stt_final, "09018e86ba5d0d034e447c8caa30367088d9bbd35fd3fc94a34d253e74bedbf9"),
     (turn_recovery.maybe_resume_interrupted_reply, "e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5"),
 ])
 def test_recovery_body_matches_original(function, expected):

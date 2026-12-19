@@ -749,3 +749,32 @@ async def test_a_wait_meets_new_speech_and_stands_aside(bot_speaking):
     await settle()
     assert brain._stt_repeat_prompts == 1                 # ... or it had none: it stands again
     await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_waits_for_a_final_being_re_read():
+    brain = make_brain()
+    brain._segments_settling = 1                          # a final is being re-read
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await settle()
+    assert brain._stt_repeat_prompts == 0 and brain._pending_missing_stt_generation == 1
+    brain._segments_settling = 0
+    from voice_runtime import turn_recovery
+    await turn_recovery.after_segment_settled(brain)      # it was not those words
+    await settle()
+    assert brain._stt_repeat_prompts == 1
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_let_go_report_during_new_speech_stands_aside_too():
+    brain = make_brain()
+    brain._bot_speaking = True
+    brain._physical_speech_active = True
+    await frame_in(brain, STTFinalMissingFrame(generation=1, during_reply=True, recover_when_quiet=True))
+    assert brain._missing_stt_parked["suspended"] and brain._missing_stt_parked["dormant"]
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="violet hinge"))
+    assert brain._pending_missing_stt_generation is None      # words for it while set aside change nothing
+    await brain.cleanup()

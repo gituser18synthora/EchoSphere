@@ -3387,6 +3387,18 @@ def _echo_reference_router(call):
         pass
 
     call.patch.setattr(router, "push_frame", discard_output)
+    synthesize = provider.synthesize_stream
+
+    async def sounding(text, *, generation_id):
+        # Round 7 (Claude, as the review asked): positive synthetic audio for
+        # every submitted piece. The router feeds the echo reference when a
+        # piece's own audio arrives, no longer at submission.
+        await synthesize(text, generation_id=generation_id)
+        await router._dispatch_event(tts.KEY, tts.TTSStreamEvent(
+            kind="audio", generation_id=generation_id, audio=b"\x01\x00" * 160,
+        ))
+
+    provider.synthesize_stream = sounding
     return router, provider
 
 
@@ -5060,3 +5072,575 @@ def test_replaying_a_packet_preserves_unanswered_words_until_actually_answered(a
     heard_ms = old_ms + 200 - (50 if transfer == "answered" else 0)
     assert len(call.events("stt_final_missing")) == int(heard_ms > 1000)
     assert len(call.events("stt_repeat_requested")) == int(heard_ms > 1000)
+
+
+# Round 7. All clocks are virtual. Keep the real frame routing, STT receive
+# task, turn decisions and brain. The transcriber and transports are local.
+
+
+@pytest.mark.parametrize("delay", ["inline", "yielding", "pending"])
+def test_a_final_already_being_re_read_precedes_its_own_recovery(realtime, delay):
+    call = realtime
+    _unresolved_during_audio(call, hangup=True)
+    call.at(1720)
+    call.bot(False)
+    call.at(2060)
+    brain = call.pipeline.brain
+    # This fixture feeds PCM at STT. Supply the same eight packets to the
+    # gate used for the brain's ordinary unsupported-language second pass.
+    brain._audio_gate._retain(manual.SAMPLE * 8, RATE)
+    batch = []
+
+    async def reread(audio, rate, language):
+        batch.append((len(audio), rate))
+        if delay == "yielding":
+            for _ in range(20):
+                await asyncio.sleep(0)
+        elif delay == "pending":
+            await asyncio.sleep(0.065)
+        return "open the other hatch"
+
+    call.patch.setattr(brain, "_batch_transcriber", reread)
+    socket = call.socket
+    partial = socket.message("change the red hinge", partial=True, idx=0, bounds=(0, 12800))
+    final = socket.message("நீல நிறத்தை மாற்றவும்", idx=0, bounds=(0, 12800))
+    final["language"] = "ta-IN"
+    # No intervening drain. The actual reader accepts the final before the
+    # brain can spend the report rearmed by the partial.
+    socket.inbox.put_nowait(partial)
+    socket.inbox.put_nowait(final)
+    call.loop.drain()
+    call.at(4600)
+    call.finish()
+    assert batch == [(12800, RATE)]
+    assert len(call.events("unsupported_language_retranscribed")) == 1
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == 1
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [1]
+    assert not call.events("stt_repeat_requested")
+
+
+@pytest.mark.parametrize("piece", ["before_write", "cancelled", "after_capture", "before_capture"])
+def test_only_the_piece_with_audio_by_capture_can_explain_the_return(realtime, piece):
+    import json
+
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    call = realtime
+    first, second = "The latch is under the chair.", "Use the smaller latch"
+    with _StreamingReply(call) as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        call.at(800)
+        tts.put(TTSFlushHintFrame())
+        call.at(850)
+        tts.audio(101)
+        call.at(900)
+        call.bot()
+        call.at(980)
+        tts.final()
+        blocked = asyncio.Event()
+        started = asyncio.Event()
+        if piece == "before_write":
+            send = tts.socket.send
+
+            async def wait_before_wire(raw):
+                if json.loads(raw)["type"] == "text":
+                    started.set()
+                    await blocked.wait()
+                await send(raw)
+
+            call.patch.setattr(tts.socket, "send", wait_before_wire)
+        call.at(1240)
+        tts.put(frames.TextFrame(second + " "))
+        call.at(1450)
+        tts.put(TTSFlushHintFrame())
+        if piece == "before_capture":
+            call.at(1500)
+            tts.audio(102)
+        cancelled = piece in ("before_write", "cancelled")
+        if cancelled:
+            call.at(1570)
+            tts.put(frames.InterruptionFrame())
+            blocked.set()
+            call.loop.drain()
+            call.at(1590)
+            call.bot(False)
+        call.at(1610)
+        call.vad(True)
+        for t in range(1660, 1961, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+        by_capture = tts.output.copy()
+        if piece == "after_capture":
+            call.at(2000)
+            tts.audio(102)
+        call.at(2020)
+        call.vad(False)
+        call.at(2120)
+        call.receive(second, idx=0, bounds=(0, 11200))
+        if not cancelled:
+            call.at(2200)
+            call.bot(False)
+            tts.final()
+            tts.put(frames.InterruptionFrame())
+        call.at(4200)
+    call.finish()
+    echo = piece == "before_capture"
+    assert started.is_set() == (piece == "before_write")
+    assert tts.sent == ([first] if piece == "before_write" else [first, second])
+    assert tts.output == ([101] if cancelled else [101, 102])
+    assert by_capture == ([101, 102] if echo else [101])
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(1610 if cancelled else 2120) * MS])
+
+
+def _locally_claimed_utterance(call):
+    _native_lead_packet_train(call, start_at=700, idx=0)
+    call.at(700)
+    call.vad(True)
+    for t in range(750, 951, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(1000)
+    call.vad(False)
+
+
+@pytest.mark.parametrize("end_ms", [350, 370, 371, None])
+@pytest.mark.parametrize("receipt", [3500, 3501])
+def test_a_locally_claimed_lead_expires_with_its_local_speech(assembled, end_ms, receipt):
+    call = assembled
+    _locally_claimed_utterance(call)
+    call.at(receipt)
+    evidence = {"positions": False} if end_ms is None else {"bounds": (0, end_ms * 32)}
+    call.receive("lift the front lever", idx=0, **evidence)
+    call.at(5200)
+    call.finish()
+    admitted = receipt == 3500
+    assert len(call.records("final")) == int(admitted)
+    assert len(call.events("stt_final_late")) == int(admitted)
+    assert len(call.events("stt_realtime_transcript_dropped")) == int(not admitted)
+    assert not call.events("orchestration_turn")
+
+
+@pytest.mark.parametrize("end_ms", [350, 370, 371])
+def test_an_expired_lead_cannot_borrow_a_new_turn_to_cut_and_dispatch(assembled, end_ms):
+    call = assembled
+    _locally_claimed_utterance(call)
+    start = call.socket.received
+    call.at(1240)
+    call.vad(True)
+    for t in range(1290, 1441, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(1500)
+    call.vad(False)
+    call.at(1660)
+    call.receive("fit the large handle", idx=1, bounds=(start, start + 6400))
+    call.at(2700)
+    call.bot()
+    call.at(3400)
+    call.vad(True)
+    call.at(3450)
+    call.audio(manual.SAMPLE)
+    call.at(3550)
+    call.receive("lift the front lever", idx=0, bounds=(0, end_ms * 32))
+    call.at(3650)
+    call.vad(False)
+    call.at(3955)
+    call.bot(False)
+    call.at(5350)
+    call.finish()
+    assert (call.audit.cuts, len(call.events("orchestration_turn"))) == ([700 * MS], 1)
+    assert len(call.records("final")) == 1
+
+
+@pytest.mark.parametrize("following,end_ms", [(7, 350), (8, 350), (8, 371)])
+def test_a_lead_outliving_the_provider_cache_does_not_restart_the_reader(assembled, following, end_ms):
+    call = assembled
+    _locally_claimed_utterance(call)
+    for idx in range(1, following + 1):
+        at = 1100 + 230 * idx
+        call.at(at)
+        call.provider(True, idx=idx)
+        for offset in (30, 80, 130, 180):
+            call.at(at + offset)
+            call.audio(manual.SAMPLE)
+        call.at(at + 190)
+        call.provider(False, idx=idx, at_byte=call.socket.received)
+    call.at(3200)
+    call.receive("lift the front lever", idx=0, bounds=(0, end_ms * 32))
+    call.at(5100)
+    call.finish()
+    assert len(call.sockets) == 1
+    # A present local owner and a valid interval still identify these words.
+    assert len(call.records("final")) == 1
+
+
+@pytest.mark.parametrize("start", [1990, 2020], ids=["already_open", "opened_after"])
+@pytest.mark.parametrize("audible", [True, False])
+def test_a_dormant_report_also_stands_aside_for_new_speech(realtime, start, audible):
+    call = realtime
+    _unresolved_during_audio(call)
+    if not audible:
+        call.at(1720)
+        call.bot(False)
+    start_byte = call.socket.received
+    call.at(start)
+    call.vad(True)
+    call.at(2070)
+    call.audio(manual.SAMPLE)
+    call.at(2120)
+    call.vad(False)
+    # The two results arrive in utterance order. The first changes the
+    # assessment of M1, but comes after a newer voiced span has finished.
+    call.at(2190)
+    call.receive("green hinge", partial=True, idx=0, bounds=(0, 12800))
+    call.at(2220)
+    call.receive("red latch", partial=True, idx=1, bounds=(start_byte, start_byte + 1600))
+    if audible:
+        call.at(2500)
+        call.bot(False)
+    call.at(5000)
+    attempts = call.pipeline.brain._stt_repeat_prompts
+    call.finish()
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [1, 2]
+    assert not call.records("final")
+    assert [e["action"] for e in call.events("stt_repeat_requested")] == ["ask_repeat"]
+    assert len(call.audit.reply_lengths) == attempts == 1
+    assert not call.events("stt_final_missing_rearmed")
+
+
+@pytest.mark.parametrize("line,partial,final,echo", [
+    pytest.param("Your code is zero, three, two, eight and two tickets remain.",
+                 "your code is zero three two eight", "your code is 0328", True, id="code_before_count"),
+    pytest.param("Your code is zero, three, two, eight and two tickets remain.",
+                 "your code is zero three two eight", "your code is 0", False, id="code_not_first_unit"),
+    pytest.param("Your code is zero, three, two, eight. Two tickets remain.",
+                 "your code is zero three two eight", "your code is 0328", True, id="separate_count"),
+    pytest.param("Your code is zero, three, two and eight.",
+                 "your code is zero three two and eight", "your code is 0328", True, id="last_digit"),
+    pytest.param("Your code is zero, three, two and eight.",
+                 "your code is zero three two and eight", "your code is 0329", False, id="changed_digit"),
+    pytest.param("Choose one, two, three, any of those sizes.",
+                 "choose one two three", "choose 123", False, id="separate_sizes"),
+    pytest.param("Choose one, two, three, any of those sizes.",
+                 "choose one", "choose 1", True, id="first_size"),
+    pytest.param("The price is one lakh, twenty thousand, six hundred and forty rupees.",
+                 "the price is one lakh twenty thousand six hundred and forty rupees",
+                 "the price is 120640 rupees", True, id="amount_with_and"),
+])
+def test_an_identifier_and_a_menu_do_not_trade_values_at_a_conjunction(
+    realtime, line, partial, final, echo,
+):
+    _check_router_return(realtime, line, partial, final, echo=echo)
+
+
+@pytest.mark.parametrize("line,partial,final,echo", [
+    pytest.param("Use the forty mm line.", "use the forty mm line",
+                 "use the 40 mm line", True, id="written_with_unit"),
+    pytest.param("Use the forty mm line.", "use the forty mm line",
+                 "use the 40mm line", True, id="joined_unit"),
+    pytest.param("Use the forty mm line.", "use the forty mm line",
+                 "use the 40 line", False, id="lost_unit"),
+    pytest.param("Use the forty mm line.", "use the forty mm line",
+                 "use the 40 cm line", False, id="other_unit"),
+    pytest.param("Use the forty mm line.", "use the forty mm line",
+                 "use the 41 mm line", False, id="other_quantity"),
+    pytest.param("Save the ten kg bag.", "save the ten kg bag",
+                 "save the 10 kg bag", True, id="spoken_mass"),
+    pytest.param("Save the ten kilogram bag.", "save the ten kilogram bag",
+                 "save the 10 kilogram bag", True, id="spelled_out"),
+    pytest.param("Use the 20 m line.", None, "use the 20m line", True, id="metres"),
+    pytest.param("Use the 20 V line.", None, "use the 20V line", True, id="volts"),
+    pytest.param("Use the 20 V line.", None, "use the 20 line", False, id="lost_volts"),
+    pytest.param("Use the 20 L tank.", None, "use the 20L tank", True, id="litres"),
+])
+def test_a_proved_quantity_keeps_both_the_value_and_the_unit(realtime, line, partial, final, echo):
+    _check_router_return(realtime, line, partial, final, echo=echo)
+
+
+@pytest.mark.parametrize("line,answer,echo", [
+    pytest.param("Without delay turn on the lamp.", "turn on the lamp", True, id="adverb"),
+    pytest.param("Without delay, turn on the lamp.", "turn on the lamp", True, id="adverb_with_comma"),
+    pytest.param("We charge no fee for this option.", "for this option", True, id="different_object"),
+    pytest.param("Do not press or hold the key.", "hold the key", False, id="coordinated_prohibition"),
+    pytest.param("Do not under any circumstances cancel my booking.",
+                 "cancel my booking", False, id="intervening_phrase"),
+    pytest.param("Do not ever cancel my booking.", "cancel my booking", False, id="short_modifier"),
+])
+def test_which_action_is_negated_matters_as_well_as_distance(realtime, line, answer, echo):
+    _check_router_return(realtime, line, answer if echo else None, answer, echo=echo)
+
+
+@pytest.mark.parametrize("first,second,partial,final,separate,echo", [
+    pytest.param("I counted one hundred, and ", "seven cards remain.", "seven cards remain",
+                 "7 cards remain", True, True, id="new_turn_seven"),
+    pytest.param("I counted one hundred, and ", "seven cards remain.", "one hundred and seven cards remain",
+                 "107 cards remain", True, False, id="cannot_compose_across_replies"),
+    pytest.param("I counted one hundred, and ", "seven cards remain.", "one hundred and seven cards remain",
+                 "107 cards remain", False, True, id="one_reply_composes"),
+    pytest.param("Your code ends zero, three, two, eight and ", "two tickets remain.",
+                 "your code ends zero three two eight", "your code ends 0328", True, True,
+                 id="no_list_across_replies"),
+    pytest.param("Fit the 40 ", "mm ring.", None, "fit the 40mm ring", False, True, id="unit"),
+    pytest.param("Fit the 40 ", "mm ring.", None, "fit the 40 ring", False, False, id="unit_removed"),
+    pytest.param("The total was 10 ", "% yesterday.", None, "the total was 10% yesterday",
+                 False, True, id="percent"),
+    pytest.param("The total was 10 ", "% yesterday.", None, "the total was 10 yesterday",
+                 False, False, id="percent_removed"),
+    pytest.param("Set the value at - ", "17 degrees.", None, "-17 degrees", False, True, id="sign"),
+    pytest.param("Set the value at - ", "17 degrees.", None, "17 degrees", False, False, id="sign_removed"),
+    pytest.param("Set the value at - ", "17 degrees.", None, "17 degrees", True, True, id="new_turn_no_sign"),
+])
+def test_numeric_binding_follows_the_reply_even_when_a_token_is_split(
+    realtime, first, second, partial, final, separate, echo,
+):
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    call = realtime
+    with _StreamingReply(call) as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        call.at(240)
+        tts.put(frames.TextFrame(first))
+        call.at(900)
+        tts.put(frames.LLMFullResponseEndFrame() if separate else TTSFlushHintFrame())
+        call.at(970)
+        tts.audio(101)
+        call.at(980)
+        call.bot()
+        call.at(1050)
+        tts.final()
+        if separate:
+            call.at(1850)
+            call.bot(False)
+            call.at(2000)
+            tts.put(frames.LLMFullResponseStartFrame())
+        call.at(2100)
+        tts.put(frames.TextFrame(second))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(2150)
+        tts.audio(102)
+        if separate:
+            call.at(2160)
+            call.bot()
+        call.at(2250)
+        call.vad(True)
+        for t in range(2300, 2951, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+            if partial and t == 2650:
+                call.at(2670)
+                call.receive(partial, partial=True, idx=0, bounds=(0, 12800))
+        call.at(3020)
+        call.vad(False)
+        call.at(3080)
+        call.receive(final, idx=0, bounds=(0, 22400))
+        call.at(3110)
+        tts.final()
+        call.at(3260)
+        call.bot(False)
+        call.at(4500)
+    call.finish()
+    assert tts.sent == [first.strip(), second.strip()]
+    assert tts.output == [101, 102]
+    assert sum(type(f) is frames.TTSStoppedFrame for f in tts.sink.received) == 1 + int(separate)
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [3080 * MS])
+
+
+@pytest.mark.parametrize("opening", [True, False], ids=["greeting", "two_answers"])
+def test_the_greeting_uses_one_reference_context_for_both_sentences(realtime, opening):
+    call = realtime
+    first = "The timer number is zero, three, two, eight."
+    second = "Two guides are available."
+    brain = call.pipeline.brain
+    ids = []
+    with _StreamingReply(call) as tts:
+        record = call.stt._spoken_text.add
+        push = brain.push_frame
+
+        def observe(text, *args, **kwargs):
+            ids.append(kwargs.get("reply", args[0] if args else None))
+            return record(text, *args, **kwargs)
+
+        async def feed_router(frame, *args, **kwargs):
+            if type(frame) in (frames.LLMFullResponseStartFrame, frames.LLMFullResponseEndFrame, frames.TextFrame):
+                await tts.worker.queue_frame(frame)
+            await push(frame, *args, **kwargs)
+
+        call.patch.setattr(call.stt._spoken_text, "add", observe)
+        call.patch.setattr(brain, "push_frame", feed_router)
+        call.at(260)
+        if opening:
+            call.run(brain._say_opening_greeting(first + " " + second))
+        else:
+            call.run(brain._say(first))
+        call.at(350)
+        tts.audio(101)
+        call.at(410)
+        call.bot()
+        call.at(780)
+        tts.final()
+        if not opening:
+            call.at(900)
+            call.bot(False)
+            call.at(1030)
+            call.run(brain._say(second))
+        call.at(1340)
+        tts.audio(102)
+        if not opening:
+            call.at(1350)
+            call.bot()
+        call.at(1370)
+        call.vad(True)
+        for t in range(1420, 2171, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+            if t == 1770:
+                call.at(1780)
+                call.receive("the timer number is zero three two eight", partial=True,
+                             idx=0, bounds=(0, 12800))
+        call.at(2220)
+        call.vad(False)
+        call.at(2310)
+        call.receive("the timer number is 0328", idx=0, bounds=(0, 25600))
+        call.at(2350)
+        tts.final()
+        call.at(2450)
+        call.bot(False)
+        call.at(3700)
+    call.finish()
+    assert tts.sent == [first, second]
+    assert [tag for tag in tts.output if tag] == [101, 102]
+    assert len(ids) == 2 and all(ids) and len(set(ids)) == (1 if opening else 2)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped") if e["final"]] == ["echo_text"]
+    assert not call.audit.cuts
+    assert not call.events("orchestration_turn")
+
+
+def _first_packet_after_replay(call, front, failures, delay):
+    """The first synthesis that makes audio does so at 900 + delay ms."""
+    alternate = _StreamingReply(call)
+    front.router._fallback_engine = {**front.router._default_engine, "voice": "rohan"}
+    front.router._provider_factory = (
+        lambda settings: alternate.provider if settings.voice == "rohan" else front.provider
+    )
+    line = "Tighten the top hinge"
+    call.at(210)
+    front.put(frames.LLMFullResponseStartFrame())
+    call.at(260)
+    front.put(frames.TextFrame(line))
+    call.at(900)
+    front.put(frames.LLMFullResponseEndFrame())
+    for i in range(failures):
+        call.at(900 + round((delay - 100) * (i + 1) / failures))
+        call.run(front.provider._handle_message({
+            "type": "error", "data": {"message": "upstream failure", "code": 503},
+        }))
+    successful = alternate if failures == 2 else front
+    call.at(900 + delay)
+    attempts = (front.sent, alternate.sent)
+    successful.audio(101)
+    call.at(920 + delay)
+    successful.final()
+    return line, attempts
+
+
+@pytest.mark.parametrize("failures", [0, 1, 2], ids=["first", "retry", "fallback"])
+@pytest.mark.parametrize("delay", [2970, 2971])
+def test_a_played_retry_keeps_its_reference_when_the_first_send_has_aged(realtime, failures, delay):
+    call = realtime
+    with _StreamingReply(call) as tts:
+        line, attempts = _first_packet_after_replay(call, tts, failures, delay)
+        end = 900 + delay
+        call.at(end + 30)
+        call.bot()
+        call.at(end + 90)
+        call.vad(True)
+        for t in range(140, 491, 50):
+            call.at(end + t)
+            call.audio(manual.SAMPLE)
+        call.at(end + 570)
+        call.vad(False)
+        call.at(end + 700)
+        call.receive(line, idx=0, bounds=(0, 12800))
+        call.at(end + 820)
+        call.bot(False)
+        call.at(end + 2150)
+    call.finish()
+    assert attempts == ([line] * (1 + int(failures > 0)), [line] * int(failures == 2))
+    assert tts.output == [101]
+    assert (len(call.records("final")), call.audit.cuts, len(call.events("orchestration_turn"))) == (0, [], 0)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == ["echo_text"]
+
+
+@pytest.mark.parametrize("failures", [0, 2], ids=["first", "fallback"])
+@pytest.mark.parametrize("delay", [2999, 3000])
+def test_the_audio_context_lives_through_a_valid_first_packet_before_the_watchdog(assembled, failures, delay):
+    # No fake bot start. This probes the shared output path itself, once.
+    call = assembled
+    with _StreamingReply(call) as tts:
+        line, attempts = _first_packet_after_replay(call, tts, failures, delay)
+        call.at(1100 + delay)
+        if failures == 0 and len(tts.sent) > 1:
+            # Exercise a real same-provider retry as well if the first
+            # result was treated as empty. Even that reply must be audible.
+            tts.audio(102)
+            tts.final()
+        call.at(1900 + delay)
+    call.finish()
+    assert attempts == ([line] * (1 + int(failures > 0)), [line] * int(failures == 2))
+    assert tts.output == [101]
+    assert sum(type(f) is frames.TTSStoppedFrame for f in tts.sink.received) == 1
+
+
+@pytest.mark.parametrize("end_ms", [200, 250, 270, 271])
+def test_accepted_lead_words_count_towards_the_same_unanswered_audio_floor(assembled, end_ms):
+    call = assembled
+    spoken = "try the coral handle"
+    call.at(100)
+    call.stt._spoken_text.add(spoken)
+    call.at(110)
+    call.provider(True, idx=0)
+    for t in range(130, 381, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(390)
+    call.provider(False, idx=0, at_byte=8000)
+    call.at(400)
+    call.vad(True)
+    call.at(410)
+    call.bot()
+    call.at(460)
+    call.audio(manual.SAMPLE)
+    call.at(480)
+    call.receive("silver latch", partial=True, idx=0, bounds=(0, end_ms * 32))
+    call.at(495)
+    call.receive("", idx=0, bounds=(0, end_ms * 32))
+    for t in (510, 560, 610):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(624)
+    call.receive(spoken, idx=1, bounds=(9600, 16000))
+    for t in range(660, 1411, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(1430)
+    call.receive("violet badge", partial=True, idx=2, bounds=(16000, 41600))
+    call.at(1460)
+    call.vad(False)
+    call.at(1510)
+    call.bot(False)
+    call.at(1630)
+    call.receive("", idx=2, bounds=(16000, 41600))
+    call.at(4600)
+    call.finish()
+    assert len(call.records("interim")) == 2 and not call.records("final")
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == ["echo_text"]
+    # Two disjoint heard ranges separated by an answered interval.
+    # Which side of the lead tolerance admitted P0 cannot change the sum.
+    owed = end_ms + 800 > 1000
+    assert len(call.events("stt_final_missing")) == int(owed)
+    assert len(call.events("stt_repeat_requested")) == int(owed)

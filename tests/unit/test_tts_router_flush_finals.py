@@ -369,6 +369,8 @@ async def test_a_pause_hint_speaks_the_buffered_words_as_a_continuation():
         assert seen == []                                     # still waiting for the end of the sentence
         await router.process_frame(TTSFlushHintFrame(), FrameDirection.DOWNSTREAM)
         assert seen == [("Pick the green lever", True)]
+        assert not spoken.is_echo("pick the green lever")     # sent, no audio yet
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id="probe", audio=b"\x01\x02" * 8))
         assert spoken.is_echo("pick the green lever")
         assert router._mid_turn_flush is False
     finally:
@@ -396,9 +398,19 @@ async def test_a_sentence_waiting_behind_the_spoken_one_is_not_yet_on_the_line()
         async for _ in router.run_tts("Lastly lock the silver box.", "probe"):
             pass
         assert len(state.pending) == 2                        # the others wait for the first
+        assert spoken.is_echo("open the brass gate") is False  # sent, no audio yet
+
+        async def sounds():
+            await router._dispatch_event(KEY, TTSStreamEvent(
+                kind="audio", generation_id=state.active, audio=b"\x01\x02" * 8,
+            ))
+
+        await sounds()
         assert spoken.is_echo("open the brass gate") is True
         assert spoken.is_echo("close the copper door") is False
         await router._dispatch_next_sentence("probe", state)  # the first finished: the second is sent
+        assert spoken.is_echo("close the copper door") is False   # ... and has no audio yet
+        await sounds()
         assert spoken.is_echo("close the copper door") is True
         assert spoken.is_echo("lock the silver box") is False  # the third still waits
     finally:

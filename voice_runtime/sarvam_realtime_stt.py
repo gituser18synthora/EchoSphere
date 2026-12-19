@@ -1597,9 +1597,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         span = self._span_for(idx, positions, is_final, now)
         lead = self._claimed_lead(idx, positions) if span is None else None
         if lead is not None:
-            # The leading part of local speech is that speech's: its own echo
-            # check by where its audio was captured, whatever other speech is
-            # still owed or whether a bot start came before its end.
+            # The leading part of local speech is that speech's: its expiry,
+            # its own echo check by where its audio was captured (whatever
+            # other speech is still owed or whether a bot start came before
+            # its end), and what its partials heard.
+            if lead.stopped_at is not None and now - lead.stopped_at > _PENDING_FINAL_S:
+                return "no_vad_speech"
             met = self._captured_under_bot(positions) if positions is not None else lead.bot_overlap
             if met and self._spoken_text is not None and self._is_echo(
                 lead, idx, positions, text, is_final, now, proof,
@@ -1612,6 +1615,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             self._guard_stats["provider_only"] += 1
             if is_final:
                 self._lead_delivered(idx, positions)
+            else:
+                self._note_partial(lead, idx, positions, text, now)
         elif span is None:
             if not self._provider_only_ok(idx, positions, now):
                 return "no_vad_speech"
@@ -1639,27 +1644,33 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 span.answers += 1
                 self._answered(span, positions)
             else:
-                span.partials += 1
-                # The latest partial of an utterance is its best reading.
-                span.heard_by.pop((self._epoch, idx), None)
-                if not self._bots_words_only(span, positions, text, now):
-                    span.heard_by[(self._epoch, idx)] = (text, positions)
-                    if span.waited and not span.reported_missing and self._unheard(span):
-                        # Its wait is over and nothing was owed then: these
-                        # words, still inside the window, make it owed now.
-                        self._watch_for_final(span, delay=0.0)
+                self._note_partial(span, idx, positions, text, now)
         if is_final and idx is not None:
             # The identity the brain's duplicate and re-emission checks
             # already understand (voice_runtime.stt_events.final_event_key).
             result.setdefault("turn_index", idx)
         return None
 
+    def _note_partial(self, span: _Span, idx: Any, positions: tuple[int, int] | None, text: str, now: float) -> None:
+        """A partial passed on for ``span``: the latest one of an utterance
+        is its best reading of what was heard."""
+        span.partials += 1
+        span.heard_by.pop((self._epoch, idx), None)
+        if not self._bots_words_only(span, positions, text, now):
+            span.heard_by[(self._epoch, idx)] = (text, positions)
+            if span.waited and not span.reported_missing and self._unheard(span):
+                # Its wait is over and nothing was owed then: these words,
+                # still inside the window, make it owed now.
+                self._watch_for_final(span, delay=0.0)
+
     def _lead_delivered(self, idx: Any, positions: tuple[int, int] | None) -> None:
         """Words only the server heard were passed on: local speech that
-        follows at once does not await them again."""
-        episode = self._provider_episodes[idx]
-        episode.delivered = True
-        end = positions[1] if positions is not None else episode.end_pos
+        follows at once does not await them again. The local owner is
+        credited even when the server's episode left the cache."""
+        episode = self._provider_episodes.get(idx)
+        if episode is not None:
+            episode.delivered = True
+        end = positions[1] if positions is not None else (episode.end_pos if episode is not None else None)
         self._delivered_ranges.append((
             positions[0] if positions is not None else 0,
             min(self._handed_bytes, end if end is not None else self._handed_bytes),

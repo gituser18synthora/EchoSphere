@@ -143,12 +143,31 @@ _WRITTEN = re.compile(r"-?\d+")
 _LEADING = "\"'`([{<,;:!?*_~ \t"
 _TRAILING = "\"'`)]}>.,;:!?*_~ \t"
 _LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-", "+": "+"}
-# What may follow a written number, spaced, and still be part of it ("60 +",
-# "10 %", "40 mm"): a qualifier or a unit.
-_QUALIFIERS = frozenset({
-    "+", "%", "\u00b0", "\u00b0c", "\u00b0f", "mm", "cm", "km", "kg", "mg", "ml", "gm", "ltr",
-    "kw", "kwh", "mah", "mb", "gb", "tb", "hz", "khz", "ghz",
-})
+# What may follow an amount and belong to it ("60+", "10 %", "40mm", "20 V"):
+# a qualifier or a unit, each its own word with one spelling, written joined
+# to the digits or not ("40mm" is "40 mm"). Next to a number it is never the
+# word passed over.
+# The one spelling is the unit's name, so that comparison keys stay apart
+# ("mm" and "m" would both fold to "m").
+_UNIT_NAMES = {
+    "plus": ("+", "plus"), "percent": ("%", "percent", "per cent"),
+    "millimetre": ("mm", "millimetre", "millimetres", "millimeter", "millimeters"),
+    "centimetre": ("cm", "centimetre", "centimetres", "centimeter", "centimeters"),
+    "metre": ("m", "metre", "metres", "meter", "meters"),
+    "kilometre": ("km", "kilometre", "kilometres", "kilometer", "kilometers"),
+    "kilogram": ("kg", "kgs", "kilogram", "kilograms", "kilo", "kilos"),
+    "gram": ("g", "gm", "gram", "grams"),
+    "milligram": ("mg", "milligram", "milligrams"),
+    "millilitre": ("ml", "millilitre", "millilitres", "milliliter", "milliliters"),
+    "litre": ("l", "ltr", "litre", "litres", "liter", "liters"),
+    "kilowatt": ("kw", "kilowatt", "kilowatts"), "kilowatthour": ("kwh",),
+    "watt": ("w", "watt", "watts"), "volt": ("v", "volt", "volts"),
+    "milliamphour": ("mah",), "megabyte": ("mb", "megabyte", "megabytes"),
+    "gigabyte": ("gb", "gigabyte", "gigabytes"), "terabyte": ("tb", "terabyte", "terabytes"),
+    "hertz": ("hz", "hertz"), "kilohertz": ("khz", "kilohertz"), "gigahertz": ("ghz", "gigahertz"),
+}
+_UNITS = {spelling: name for name, spellings in _UNIT_NAMES.items() for spelling in spellings}
+_AMOUNT = re.compile(r"([+-]?)(\.?\d[\d.,]*)([a-z%+]*)")
 # Dashes that stand for a minus inside or before a written number.
 _DASHES = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-"})
 _CONNECTOR = "and"
@@ -223,29 +242,65 @@ def _compound(raw: str) -> list[str]:
     return [raw]
 
 
-def _raw_words(text: str) -> list[str]:
-    """The words of ``text``. A sign standing alone before a number is that
-    number's: joined to a written one ("- 17" is "-17", "- .5" is "-.5"),
-    the word for it before a spoken one. A hyphenated number is its words."""
+def _split_amount(raw: str) -> list[str] | None:
+    """A written amount as its parts ("-17" is "minus 17", "40mm" is "40 mm",
+    "60+" is "60 plus"), or None when ``raw`` is not one: an identifier
+    ("A12", "2nd", "4-7") stays a word of its own."""
+    folded = _ascii_digits(unicodedata.normalize("NFKC", raw).casefold().translate(_DASHES))
+    match = _AMOUNT.fullmatch(_strip_edges(folded))
+    if match is None:
+        return None
+    sign, amount, unit = match.groups()
+    if unit and unit not in _UNITS:
+        return None
+    if sign == "+" and not unit:
+        return None                  # "+91": a written number, kept as it is
+    out = [_MINUS_WORD] if sign == "-" else (["plus"] if sign == "+" else [])
+    out.append(amount.rstrip(".,"))
+    if unit:
+        out.append(_UNITS[unit])
+    return out
+
+
+def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str], str]:
+    """The words of ``text``, and a sign standing alone at its very end (the
+    next text of the same sentence may bring its number).
+
+    A sign standing alone before a number is that number's ("- 17", "- .5",
+    "- seventeen" are "minus 17", "minus .5", "minus seventeen"). An amount
+    is its parts: sign, digits, unit. A unit or qualifier spelled out on its
+    own takes its one spelling. A hyphenated number is its words."""
     out: list[str] = []
     sign = ""
     for raw in caller_text(text or "").split():
         bare = raw.casefold().rstrip(".,;:!?")
-        if not sign and bare in _QUALIFIERS and out and any(ch.isdigit() for ch in echo_word(out[-1])):
-            out[-1] += raw               # "60 +" is "60+", "40 mm" is "40mm"
+        follows_number = (
+            any(ch.isdigit() for ch in out[-1]) or _number_word(out[-1]) is not None
+        ) if out else after_number
+        if not sign and bare in _UNITS and follows_number:
+            out.append(_UNITS[bare])     # "60 +", "10 %", "40 mm", "forty mm"
             continue
         if raw in _LONE_SIGNS:
             sign = _LONE_SIGNS[raw]
             continue
+        parts = _split_amount(raw)
         if sign:
-            key = echo_word(raw)
-            if key[:1].isdigit() or (key[:1] == "." and key[1:2].isdigit()):
-                raw = sign + raw
+            if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
+                if parts is None or parts[0] not in (_MINUS_WORD, "plus"):
+                    out.append(_MINUS_WORD if sign == "-" else "plus")
             elif sign == "-" and all(_number_word(piece) is not None for piece in _compound(raw)):
                 out.append(_MINUS_WORD)
             sign = ""
-        out.extend(_compound(raw))
-    return out
+        if parts is not None:
+            out.extend(parts)
+        else:
+            out.extend(_compound(raw))
+    return out, sign
+
+
+def _raw_words(text: str) -> list[str]:
+    """The words of ``text`` (see ``_raw_words_and_sign``)."""
+    return _raw_words_and_sign(text)[0]
 
 
 def echo_words(text: str) -> list[str]:
@@ -254,6 +309,7 @@ def echo_words(text: str) -> list[str]:
 
 
 _MINUS_WORD = "minus"
+_UNIT_KEYS = frozenset(echo_word(name) for name in _UNIT_NAMES)
 # Words that make the number after them negative, in every language pack.
 _SIGN_KEYS = frozenset(
     key for key in (echo_word(word) for word in (*_lang.union("negative_number_words"), _MINUS_WORD)) if key
@@ -321,7 +377,7 @@ def _maybe_abbreviation(raw: str, key: str, mark: int) -> bool:
     )
 
 
-def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
+def _entries(words: list[str], at: float, boundary: int) -> tuple[list[tuple], int]:
     """``(key, recorded at, part of a number or None, boundary before it,
     a negation)`` per word, and the boundary its last word leaves.
 
@@ -331,7 +387,6 @@ def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
     word that is followed by a number is an abbreviation ("box no. 26"):
     neither the end of a sentence nor, for "no.", a negation. A number
     word with a full stop after it ends its sentence ("twenty six. Do...")."""
-    words = _raw_words(text)
     out = []
     for n, raw in enumerate(words):
         key = echo_word(raw)
@@ -374,37 +429,46 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
     the number run it belongs to (or None), and whether it is a connector
     inside one, which carries no value and may be left out.
 
-    A run never crosses the end of a sentence. It goes on across a pause
-    only where the pause is inside one number: digits read one by one
-    ("zero, four, seven"), or a grouped amount ("one lakh, twenty
-    thousand"); "twenty six, two keys" is two numbers. The sign word right
-    before a run, with nothing between, is its sign."""
+    A run never crosses the end of a sentence (or of a reply). It goes on
+    across a pause only where the pause is inside one number: a grouped
+    amount ("one lakh, twenty thousand"; "one hundred, and twelve"), or
+    digits read one by one as an identifier — beginning with zero, or four
+    and more of them ("zero, three, two, eight"; a last "and eight" belongs
+    to it). Fewer digits read with pauses are choices ("one, two or three"),
+    and "twenty six, two keys" is two numbers. The sign word right before a
+    run, with nothing between, is its sign."""
     size = len(reference)
     run_at: list = [None] * size
     connector = [False] * size
 
+    def number(k: int) -> bool:
+        return k < size and reference[k][1] not in (None, _SIGN)
+
     def segment(j: int) -> tuple[list, int]:
         """The number words from ``j`` up to the next boundary (an "and"
-        right after a pause that follows a magnitude belongs to them)."""
+        right after a pause that follows a magnitude belongs to them). Never
+        across the end of a sentence or a reply."""
         parts, k = [], j
         if k < size and reference[k][0] == _CONNECTOR and reference[k][1] is None:
             k += 1                   # "one hundred, and twelve"
+            if k < size and reference[k][3] != 0:
+                return [], k
         start = k
-        while k < size and (k == start or reference[k][3] == 0) and reference[k][1] not in (None, _SIGN):
+        while number(k) and (k == start or reference[k][3] == 0):
             parts.append(reference[k][1])
             k += 1
         return parts, k
 
-    def listed(j: int) -> bool:
-        """Whether digit-like words from ``j`` on, separated by pauses, are
-        the items of a list: a list word and a number come after them."""
-        k = j
-        while k < size and reference[k][1] not in (None, _SIGN) and reference[k][3] != _HARD:
+    def identifier(j: int) -> bool:
+        """Whether digit-like words from ``j`` on, read with pauses, are an
+        identifier: it begins with zero, or has four digits or more."""
+        if reference[j][1] == ("unit", "0"):
+            return True
+        count, k = 0, j
+        while number(k) and (k == j or reference[k][3] != _HARD) and _digit_like([reference[k][1]]):
+            count += 1
             k += 1
-        return (
-            k + 1 < size and reference[k][0] in _LIST_KEYS and reference[k][3] != _HARD
-            and reference[k + 1][1] not in (None, _SIGN)
-        )
+        return count >= 4
 
     i = 0
     while i < size:
@@ -414,6 +478,7 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
         parts = [reference[i][1]]
         since_pause = 0
         joined = False
+        readback = _digit_like(parts) and identifier(i)
         j = i + 1
         while j < size:
             boundary, part = reference[j][3], reference[j][1]
@@ -433,7 +498,7 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
             ):
                 following, end = segment(j)
                 if following and (
-                    (_digit_like(parts[since_pause:]) and _digit_like(following) and not listed(i))
+                    (readback and _digit_like(parts[since_pause:]) and _digit_like(following))
                     or (parts[-1][0] == "magnitude" and spoken_number_value(parts + following) is not None)
                 ):
                     since_pause = len(parts)
@@ -444,6 +509,14 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
                     j = end
                 else:
                     break
+            elif (
+                readback and joined and reference[j][0] in _LIST_KEYS and reference[j][1] is None
+                and reference[j][3] != _HARD and number(j + 1) and reference[j + 1][3] == 0
+                and _digit_like([reference[j + 1][1]]) and (j + 2 >= size or reference[j + 2][3] != 0)
+            ):
+                connector[j] = True  # "zero, three, two and eight": its last digit
+                parts.append(reference[j + 1][1])
+                j += 2
             else:
                 break
         sign = i - 1 if i and reference[i - 1][1] == _SIGN and reference[i][3] == 0 else None
@@ -473,6 +546,7 @@ class SpokenTextReference:
         self._tail_at = -math.inf
         self._reply: Any = None      # the reply the last text belonged to (the TTS context)
         self._open_abbreviation = False   # the last word may be an abbreviation the next text completes
+        self._open_sign = ""              # ... or a sign standing alone, whose number the next text brings
 
     def add(self, text: str, reply: Any = None) -> None:
         """Record the words of a text the TTS is about to speak.
@@ -488,19 +562,26 @@ class SpokenTextReference:
         else:
             continues = now - self._tail_at <= CONTINUATION_S
         before = self._tail if continues else _HARD
-        words = _raw_words(text)
+        after_number = bool(continues and self._words and before == 0 and (
+            self._words[-1][2] not in (None, _SIGN) or any(ch.isdigit() for ch in self._words[-1][0])
+        ))
+        words, sign = _raw_words_and_sign(text, after_number)
         if continues and self._open_abbreviation and words and _is_number(words[0]) and self._words:
             # "box no." at the end of the last text, the number at the start of this one.
             key, at, part, serial, boundary, _ = self._words[-1]
             self._words[-1] = (key, at, part, serial, boundary, False)
             before = 0
-        entries, tail = _entries(text, now, before)
+        if continues and self._open_sign and words and _is_number(words[0]):
+            # "set the value at -" at the end of the last text: this number's sign.
+            words = [_MINUS_WORD if self._open_sign == "-" else "plus"] + words
+        entries, tail = _entries(words, now, before)
         for key, at, part, boundary, negation in entries:
             self._words.append((key, at, part, self._added, boundary, negation))
             self._added += 1
         self._tail = tail if entries else max(before, tail)
         self._tail_at = now
         self._reply = reply
+        self._open_sign = sign
         if words:
             last = words[-1]
             self._open_abbreviation = _maybe_abbreviation(last, echo_word(last), _trailing_mark(last))
@@ -588,9 +669,13 @@ class SpokenTextReference:
         if not size:
             return None
         run_at, connector = _number_runs(reference)
+        def amount(k: int) -> bool:
+            return 0 <= k < size and (run_at[k] is not None or any(ch.isdigit() for ch in reference[k][0]))
+
         skippable = [
             run_at[k] is None and reference[k][1] != _SIGN and not reference[k][4]
             and not any(ch.isdigit() for ch in reference[k][0])
+            and not (reference[k][0] in _UNIT_KEYS and (amount(k - 1) or amount(k + 1)))
             for k in range(size)
         ]
         allowed = numbers_as_spoken
@@ -603,6 +688,11 @@ class SpokenTextReference:
                 return False
             # "teen" (three) and "ten" share a key and are not one number.
             return part is None or ref_part is None or part[1] == ref_part[1] or "digits" in (part[0], ref_part[0])
+
+        def same_sign(i: int, at: int) -> bool:
+            """A sign word in any language is the same word ("minus", the
+            Hindi one): the written "-17" brings the English one."""
+            return heard[i][1] == _SIGN and reference[at][1] == _SIGN
 
         def spoken_run(at: int):
             """The run at ``at`` a written number may stand for, or None."""
@@ -648,7 +738,7 @@ class SpokenTextReference:
                 return []
             if at >= size or (i, at, left) in failed:
                 return None
-            if same_word(i, at):
+            if same_word(i, at) or same_sign(i, at):
                 rest = follows(i + 1, at + 1, left)
                 if rest is not None:
                     return [(at, at + 1)] + rest
@@ -668,6 +758,17 @@ class SpokenTextReference:
                     return rest
             failed.add((i, at, left))
             return None
+
+        def cut_off(first: int, last: int) -> bool:
+            """The stretch leaves out part of an amount at its edge: the sign
+            right before its number, or the unit right after it."""
+            run = run_at[first]
+            if run is not None and run.sign is not None and first == run.first:
+                return True
+            after = last + 1
+            return (
+                after < size and reference[after][3] == 0 and reference[after][0] in _UNIT_KEYS and amount(last)
+            )
 
         def governed(first: int, last: int) -> bool:
             """A negation that governs the stretch, in the same sentence with
@@ -693,7 +794,7 @@ class SpokenTextReference:
                 continue
             if sum(b - a for a, b in path) < ECHO_TEXT_MIN_WORDS:
                 continue
-            if whole and governed(path[0][0], path[-1][1] - 1):
+            if whole and (governed(path[0][0], path[-1][1] - 1) or cut_off(path[0][0], path[-1][1] - 1)):
                 continue
             matched = {k for a, b in path for k in range(a, b)}
             last = path[-1][1] - 1
@@ -716,6 +817,7 @@ class SpokenTextReference:
         self._tail = _HARD
         self._reply = None
         self._open_abbreviation = False
+        self._open_sign = ""
 
 
 __all__ = [

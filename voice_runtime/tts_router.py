@@ -207,8 +207,10 @@ class _Generation:
     engine: dict
     provider: StreamingTTSProvider
     texts: list[str] = dc_field(default_factory=list)
-    # How many of ``texts`` are in the echo reference: a text joins it when it
-    # is sent for synthesis, never while it only waits in ``pending``.
+    # How many of ``texts`` are in the echo reference: a text joins it when
+    # its own audio arrives — never while it waits, is being synthesized, or
+    # after it was cancelled; on a retry or a fallback, at the audio of the
+    # attempt that made it.
     referenced: int = 0
     flushed: bool = False
     got_audio: bool = False
@@ -873,7 +875,6 @@ class StreamingTTSRouter(TTSService):
                 if state.active is None:
                     await self._dispatch_next_sentence(context_id, state)
             else:
-                self._reference_sent(context_id, state, len(state.texts) - 1)
                 await state.provider.synthesize_stream(text, generation_id=context_id)
                 state.dispatched_chars += len(text)
                 # New text after an ignored flush-hint final: the provider
@@ -1092,6 +1093,7 @@ class StreamingTTSRouter(TTSService):
                     state.sentence_bytes.append(0)
                 _idx = _sentence_index(state)
                 state.sentence_bytes[_idx] += len(audio)
+                self._reference_spoken(context_id, state, _idx)
             state.audio_chunks += 1
             await self.append_to_audio_context(
                 context_id,
@@ -1143,12 +1145,12 @@ class StreamingTTSRouter(TTSService):
         # "disconnected" events are informational — reconnects are lazy.
 
     # ── pause-aware sentence serialization (pause_ms > 0) ───────────────
-    def _reference_sent(self, context_id: str, state: _Generation, upto: int) -> None:
-        """The texts sent for synthesis join the echo reference (realtime STT
-        compares its transcripts with what the bot is saying), in order. A
-        sentence still waiting in ``pending`` behind the one being spoken, or
-        one cancelled before it was sent, is not something the line can
-        return."""
+    def _reference_spoken(self, context_id: str, state: _Generation, upto: int) -> None:
+        """The texts whose own audio has arrived join the echo reference
+        (realtime STT compares its transcripts with what the bot says), in
+        order. Pause mode knows the sentence each audio belongs to; a
+        stream's split is the byte share estimate, so a first byte certifies
+        only the texts it is attributed to."""
         if self._spoken_text is None:
             return
         while state.referenced <= min(upto, len(state.texts) - 1):
@@ -1182,7 +1184,6 @@ class StreamingTTSRouter(TTSService):
             suppress = getattr(state.provider, "suppress_next_breath", None)
             if suppress is not None:
                 suppress()
-        self._reference_sent(context_id, state, len(state.texts) - len(state.pending) - 1)
         await state.provider.synthesize_stream(sentence.text, generation_id=sub_id)
         state.dispatched_chars += len(sentence.text)
         await state.provider.flush(sub_id)

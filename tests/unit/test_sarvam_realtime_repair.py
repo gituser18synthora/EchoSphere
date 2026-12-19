@@ -1147,8 +1147,9 @@ class TestWrittenNumbers:
 
     def test_signs_and_decimal_points_are_kept(self):
         from voice_runtime.spoken_text import echo_words
+        # An amount is its parts: the sign is the word "minus", the unit its name.
         assert echo_words("set it to -17, then 3.5 or 1,234. (47)") == [
-            "set", "it", "to", "-17", "then", "3.5", "or", "1234", "47",
+            "set", "it", "to", "minus", "17", "then", "3.5", "or", "1234", "47",
         ]
         ref = SpokenTextReference()
         ref.add("set dial to 3.5")
@@ -1819,9 +1820,9 @@ class TestWholeNumbers:
     def test_keys_keep_what_changes_a_value(self):
         from voice_runtime.spoken_text import echo_words
         assert echo_words(".5 +17 1/7 4-7 3.5kg - 17 ૧૨ 17. (1,234)") == [
-            ".5", "+17", "1/7", "4-7", "3.5kg", "-17", "12", "17", "1234",
+            ".5", "+17", "1/7", "4-7", "3.5", "kilogram", "minus", "17", "12", "17", "1234",
         ]
-        assert echo_words("12\u0964 \u201c47\u201d \u22129") == ["12", "47", "-9"]      # the danda, curly quotes, a minus sign
+        assert echo_words("12\u0964 \u201c47\u201d \u22129") == ["12", "47", "minus", "9"]   # the danda, curly quotes, a minus sign
         for said, heard in (("35kg", "3.5kg"), ("5", ".5"), ("17", "- 17"), ("17", "+17"), ("17", "1/7"), ("47", "4-7")):
             ref = SpokenTextReference()
             ref.add(f"set to {said} now")
@@ -3348,5 +3349,110 @@ class TestRound6Survivors:
             await call.stt._handle_message(
                 {"event": "transcript.final", "text": "rotate the copper dial", "language": "hi-IN", "utterance_idx": 0})
             assert call.finals == [] and call.drops() == ["echo_text"]
+        finally:
+            await call.close()
+
+
+class TestNumbersRound7:
+    @staticmethod
+    def proof_then(texts, partial, final, *, whole=True):
+        ref = SpokenTextReference()
+        for item in texts:
+            text, reply = item if isinstance(item, tuple) else (item, None)
+            ref.add(text, reply=reply)
+        proof = ref.echo_match(partial) if partial else None
+        return ref.is_echo(final, numbers_as_spoken=proof or False, whole=whole)
+
+    @pytest.mark.parametrize("texts,partial,final,echo", [
+        # an identifier: begins with zero, or four digits and more
+        (["Your code is zero, three, two, eight and two tickets remain."], "your code is zero three two eight",
+         "your code is 0328", True),
+        (["Your code is zero, three, two and eight."], "your code is zero three two and eight",
+         "your code is 0328", True),
+        (["Your code is zero, three, two and eight."], "your code is zero three two and eight",
+         "your code is 0329", False),
+        (["Your pin is four, seven, one, six."], "your pin is four seven one six", "your pin is 4716", True),
+        # fewer digits with pauses are choices
+        (["Choose one, two, three, any of those sizes."], "choose one", "choose 1", True),
+        # digits of the next sentence do not make the choices an identifier
+        (["Pick one, two. Three, four are sold out."], "pick one", "pick 1", True),
+        (["Choose one, two, three, any of those sizes."], "choose one two three", "choose 123", False),
+        # never across a reply
+        ([("I counted one hundred, and ", "r1"), ("seven cards remain.", "r2")], "seven cards remain",
+         "7 cards remain", True),
+        ([("I counted one hundred, and ", "r1"), ("seven cards remain.", "r2")],
+         "one hundred and seven cards remain", "107 cards remain", False),
+        ([("Your code ends zero, three, two, eight and ", "r1"), ("two tickets remain.", "r2")],
+         "your code ends zero three two eight", "your code ends 0328", True),
+    ])
+    def test_identifiers_choices_and_replies(self, texts, partial, final, echo):
+        assert self.proof_then(texts, partial, final) is echo
+
+    @pytest.mark.parametrize("texts,partial,final,echo", [
+        (["Use the forty mm line."], "use the forty mm line", "use the 40 mm line", True),
+        (["Use the forty mm line."], "use the forty mm line", "use the 40mm line", True),
+        (["Use the forty mm line."], "use the forty mm line", "use the 40 line", False),
+        (["Use the forty mm line."], "use the forty mm line", "use the 40 m line", False),   # mm is not m
+        (["Use the 20 V line."], None, "use the 20V line", True),
+        (["Save the ten kilograms bag."], "save the ten kilograms bag", "save the 10 kg bag", True),
+        ([("Fit the 40 ", "r1"), ("mm ring.", "r1")], None, "fit the 40mm ring", True),
+        ([("Fit the 40 ", "r1"), ("mm ring.", "r1")], None, "fit the 40 ring", False),
+        ([("Set the value at - ", "r1"), ("17 degrees.", "r1")], None, "-17 degrees", True),
+        ([("Set the value at - ", "r1"), ("17 degrees.", "r1")], None, "17 degrees", False),
+        ([("Set the value at - ", "r1"), ("17 degrees.", "r2")], None, "17 degrees", True),
+        (["माप माइनस सत्रह है"], "माप माइनस सत्रह है", "माप -17 है", True),      # a sign word in any language
+    ])
+    def test_an_amount_is_its_sign_digits_and_unit(self, texts, partial, final, echo):
+        assert self.proof_then(texts, partial, final) is echo
+
+    def test_an_identifier_stays_one_word(self):
+        from voice_runtime.spoken_text import echo_words
+        assert echo_words("A12 A1+ 2nd 4-7 +91") == ["a12", "a1+", "2nd", "4-7", "+91"]
+        assert echo_words("40mm 60+ 10% -0.5 20V") == [
+            "40", "milimetre", "60", "plus", "10", "percent", "minus", "0.5", "20", "volt",
+        ]
+
+
+class TestRound7Adapter:
+    async def test_a_claimed_lead_expires_with_its_speech(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            await call.feed(tone(2, 5))
+            await call.vad(False)
+            clock.t += rt._PENDING_FINAL_S + 0.01
+            await call.say("open it", 0, span=(0, 5 * FRAME))
+            assert call.finals == [] and call.drops() == ["no_vad_speech"]
+        finally:
+            await call.close()
+
+    async def test_a_claimed_lead_partial_counts_as_heard(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            await call.say("open the", 0, final=False, span=(0, 5 * FRAME))
+            assert call.stt._span.heard == "open the"
+        finally:
+            await call.close()
+
+    async def test_a_lead_credited_after_its_episode_left_the_cache(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            call.stt._provider_episodes.clear()               # evicted
+            await call.say("open it", 0, span=(0, 5 * FRAME))
+            assert call.finals == ["open it"] and call.stt._span.lead_answered
         finally:
             await call.close()
