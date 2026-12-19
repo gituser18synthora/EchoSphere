@@ -305,6 +305,16 @@ def normalize_stream_type(value: object) -> str:
     return "balanced"
 
 
+def _sound_span(audio: bytes) -> tuple[int, int] | bool:
+    """Where a packet's sound is: (first sounding byte, end of the last), on
+    sample boundaries; False when it is all zeros."""
+    lead = len(audio) - len(audio.lstrip(b"\x00"))
+    if lead == len(audio):
+        return False
+    end = len(audio.rstrip(b"\x00"))
+    return lead - lead % 2, end + end % 2
+
+
 class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
     """``SarvamRealtimeSTTService`` under EchoSphere's turn ownership.
 
@@ -521,7 +531,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         when it was captured. ``guarded``: it was kept back and is sent later."""
         position = self._handed_bytes
         self._handed_bytes += len(audio)
-        self._marks.append((when, position, under, any(audio)))
+        self._marks.append((when, position, under, _sound_span(audio)))
         while self._marks and when - self._marks[0][0] > _MARKS_KEPT_S:
             self._marks.popleft()
         if guarded:
@@ -669,7 +679,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         upper = self._handed_bytes
         for when, at, _, voiced in reversed(self._marks):
             if at < end and upper > start and voiced:
-                return True, when
+                if not isinstance(voiced, tuple):
+                    return True, when
+                # A packet at the edge of the range counts only if its sound
+                # lies inside the range: silence then sound after the
+                # result's end is not this result's sound.
+                first, last = voiced
+                if first < min(end, upper) - at and last > max(start, at) - at:
+                    return True, when
             if at <= start:
                 return True, None
             upper = at
@@ -1515,7 +1532,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             # partial, and before the speech going on.
             span = self._oldest_unanswered(now) or bound or self._span
         else:
-            span = bound or self._span or self._oldest_unanswered(now)
+            # Native, no positions: a provider end already known for this
+            # utterance rules out local speech that began at or after it.
+            episode = self._provider_episodes.get(idx) if idx is not None else None
+            known_end = episode.end_pos if episode is not None and episode.ended else None
+            span = next((
+                candidate for candidate in (bound, self._span, self._oldest_unanswered(now))
+                if candidate is not None and (known_end is None or candidate.start_pos < known_end)
+            ), None)
         if idx is not None:
             if span is not None:
                 if bound is _PROVIDER_ONLY:

@@ -51,6 +51,12 @@ def final_event_key(frame, text: str) -> str | None:
     Returns None when nothing identifying is available, in which case callers
     must treat the event as new (never silently drop a real utterance).
     """
+    utterance = getattr(frame, "utterance_identity", None)
+    if utterance is not None:
+        # The realtime adapter's own (connection epoch, provider index): a
+        # replay on the same connection matches; a new connection that
+        # restarts the numbers under a reused session name does not.
+        return f"utterance:{utterance[0]}|{utterance[1]}|{text}"
     data = _payload(frame)
     if data is not None:
         connection = str(data.get("request_id") or "")

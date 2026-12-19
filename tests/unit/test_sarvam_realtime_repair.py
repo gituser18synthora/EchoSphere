@@ -3825,3 +3825,53 @@ class TestRound12Evidence:
             assert final.speech_generation is None and final.sound_at == captured
         finally:
             await call.close()
+
+
+class TestRound13:
+    def test_where_a_packets_sound_is(self):
+        assert rt._sound_span(bytes(8)) is False
+        assert rt._sound_span(bytes(4) + b"\x01\x00" * 2 + bytes(4)) == (4, 8)
+        assert rt._sound_span(b"\x00\x01" + bytes(6)) == (0, 2)
+
+    async def test_an_edge_packet_counts_only_with_sound_inside_the_range(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))                             # 5 sounding frames
+            clock.t += 0.2
+            mixed = bytes(FRAME) + tone(2, 1)                       # silence, then sound, in one packet
+            await call.feed(mixed)
+            assert call.stt._last_sound((0, 5 * FRAME))[1] < clock.t        # its range ends before the mixed packet
+            assert call.stt._last_sound((0, 6 * FRAME))[1] < clock.t        # its silent half adds no sound
+            assert call.stt._last_sound((0, 7 * FRAME))[1] == clock.t       # the sound inside counts
+        finally:
+            await call.close()
+
+    def test_a_realtime_final_is_keyed_by_its_own_utterance(self):
+        from voice_runtime.stt_events import final_event_key
+
+        frame = TranscriptionFrame(text="7", user_id="u", timestamp="t", result={"request_id": "same", "turn_index": 0})
+        frame.utterance_identity = (1, 0)
+        again = TranscriptionFrame(text="7", user_id="u", timestamp="t", result={"request_id": "same", "turn_index": 0})
+        again.utterance_identity = (2, 0)                           # a new connection, the same name and number
+        assert final_event_key(frame, "7") != final_event_key(again, "7")
+        replay = TranscriptionFrame(text="7", user_id="u", timestamp="t", result={"request_id": "same", "turn_index": 0})
+        replay.utterance_identity = (1, 0)
+        assert final_event_key(frame, "7") == final_event_key(replay, "7")
+
+    async def test_a_known_provider_end_rules_out_later_local_speech(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False, end=5 * FRAME)
+            clock.t += 1.0
+            await call.feed(bytes(FRAME * 10))                      # quiet in between
+            await call.vad(True)
+            await call.feed(tone(3, 5))
+            message = call.message("old words", 0, span=(0, 5 * FRAME))
+            del message["speech_start_s"], message["speech_end_s"]
+            assert call.stt._span_for(0, None, True, clock.t) is None   # not the later local speech
+            await call.stt._handle_message(message)
+        finally:
+            await call.close()
