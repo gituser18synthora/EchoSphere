@@ -778,3 +778,171 @@ async def test_a_let_go_report_during_new_speech_stands_aside_too():
     await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="violet hinge"))
     assert brain._pending_missing_stt_generation is None      # words for it while set aside change nothing
     await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_played_close_waits_for_an_answer_being_re_read(monkeypatch):
+    import voice_runtime.brain as brain_module
+    from voice_runtime import closing_lifecycle
+
+    committed = []
+
+    async def commit(brain, pending):
+        committed.append(pending)
+
+    monkeypatch.setattr(brain_module, "_WORKFLOW_CLOSE_GRACE_S", 0.0)
+    monkeypatch.setattr(closing_lifecycle, "commit", commit)
+    brain = make_brain()
+    pending = (1, "goodbye")
+    brain._pending_workflow_close = pending
+    brain._segments_settling = 1                          # the caller's answer is still being re-read
+    task = asyncio.ensure_future(brain._finish_workflow_close(pending))
+    await asyncio.sleep(0.12)
+    assert committed == [] and not brain._closing
+    brain._segments_settling = 0
+    await asyncio.sleep(0.12)
+    assert committed == [pending] and brain._closing
+    await task
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_confirmed_start_leaves_a_realtime_recovery_to_its_own_final():
+    from pipecat.frames.frames import UserStartedSpeakingFrame
+
+    brain = make_brain()
+    brain._missing_stt_parked = {"generation": 1, "realtime": True, "suspended": False}
+    brain._pending_missing_stt_generation = 1
+    await frame_in(brain, UserStartedSpeakingFrame())     # confirmed by that speech's own late final
+    assert brain._pending_missing_stt_generation == 1 and not brain._missing_stt_parked["suspended"]
+    from voice_runtime import turn_recovery
+    turn_recovery.suspend_missing_stt_final(brain)        # physical speech still sets it aside
+    assert brain._pending_missing_stt_generation is None and brain._missing_stt_parked["suspended"]
+    brain._missing_stt_parked = {"generation": 2, "realtime": False}
+    brain._pending_missing_stt_generation = 2
+    turn_recovery.suspend_missing_stt_final(brain, logical=True)   # a legacy recovery stands aside
+    assert brain._pending_missing_stt_generation is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_finals_are_taken_in_the_order_they_arrived():
+    brain = make_brain()
+    stub_turn_handler(brain)
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older                           # an earlier final is still being re-read
+    task = asyncio.ensure_future(brain._on_transcription(transcript("violet door instead")))
+    await settle()
+    assert brain._pending_segments == [] and brain._segments_settling == 1
+    brain._pending_segments.append("open the other hatch")   # the earlier one settles first
+    older.set_result(None)
+    await task
+    assert brain._pending_segments == ["open the other hatch", "violet door instead"]
+    assert brain._segments_settling == 0 and brain._settle_chain.done()
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_report_is_weighed_after_a_final_that_arrived_before_it():
+    brain = make_brain()
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await settle()
+    assert brain._missing_stt_parked is None and brain._segments_settling == 1
+    older.set_result(None)
+    await settle()
+    assert brain._segments_settling == 0
+    assert brain._stt_repeat_prompts == 1                 # the older final did not answer it
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_older_words_in_hand_are_answered_before_the_recovery():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    brain._pending_segments = ["open the other hatch"]   # arrived before the report
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    await settle()
+    parked = brain._missing_stt_parked
+    assert parked["older_text"] and brain._pending_missing_stt_generation == 1
+    assert brain._stt_repeat_prompts == 0                 # they are answered first
+    brain._pending_segments = []                          # their turn was dispatched
+    release = asyncio.Event()
+
+    async def answer():
+        await release.wait()
+        brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, asyncio.current_task()
+
+    brain._generation = asyncio.ensure_future(answer())
+    turn_recovery.reply_started(brain)
+    assert parked["wait_for"] is brain._generation
+    assert await turn_recovery.resume_missing_stt_final(brain) is False   # producing that answer
+    assert brain._pending_missing_stt_generation == 1
+    release.set()
+    await brain._generation
+    await settle()
+    assert brain._stt_repeat_prompts == 1                 # then the lost words are asked for
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_second_reply_after_the_older_answer_replaces_the_recovery():
+    from voice_runtime import turn_recovery
+
+    brain = make_brain()
+    brain._pending_segments = ["open the other hatch"]
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    brain._pending_segments = []
+    parked = brain._missing_stt_parked
+    brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, object()   # the older words' answer
+    assert not turn_recovery._replaced_by_reply(brain, parked)
+    brain._reply_saves, brain._reply_saved_by = brain._reply_saves + 1, object()   # another reply since
+    assert turn_recovery._replaced_by_reply(brain, parked)
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_the_turn_for_older_words_is_the_reply_the_recovery_waits_for():
+    brain = make_brain()
+    handled = stub_turn_handler(brain)
+    brain._pending_segments = ["open the other hatch"]
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="", recover_when_quiet=True,
+    ))
+    parked = brain._missing_stt_parked
+    assert parked["older_text"] and parked["wait_for"] is None
+    await brain._consume_pending_turn()
+    await asyncio.sleep(0)
+    assert handled == ["open the other hatch"]
+    assert parked["wait_for"] is brain._generation          # the recovery waits for this answer
+    assert brain._missing_stt_parked is parked
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_final_being_re_read_also_waits_for_an_earlier_one():
+    brain = make_brain()
+    stub_turn_handler(brain)
+    older = asyncio.get_running_loop().create_future()
+    brain._settle_chain = older
+
+    async def reread():
+        return None                                       # the second pass found nothing better
+
+    brain._plan_short_mislabel_reread = lambda text, quality: reread()
+    task = asyncio.ensure_future(brain._on_transcription(transcript("violet door instead")))
+    await settle()
+    assert brain._pending_segments == [] and brain._segments_settling == 1
+    brain._pending_segments.append("open the other hatch")
+    older.set_result(None)
+    await task
+    assert brain._pending_segments == ["open the other hatch", "violet door instead"]
+    await brain.cleanup()

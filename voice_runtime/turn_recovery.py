@@ -142,13 +142,61 @@ def retire_opening_greeting(brain, audio_started_at: float | None) -> None:
 
 async def on_missing_final(brain, frame) -> None:
     """A speech episode the recogniser gave no words for: its report, or
-    later evidence about one already reported."""
+    later evidence about one already reported.
+
+    A final that arrived before it and is still being settled (a re-read)
+    is taken in first: words of older speech never answer — nor clear the
+    recovery of — a newer episode that was lost."""
+    previous = brain._settle_chain
+    if previous is None or previous.done():
+        await _weigh_missing_final(brain, frame)
+        return
+    settled = brain._settle_chain = asyncio.get_running_loop().create_future()
+    brain._segments_settling += 1
+
+    async def in_order() -> None:
+        try:
+            await asyncio.wait([previous])
+            if not brain._closing:
+                await _weigh_missing_final(brain, frame)
+        finally:
+            brain._segments_settling -= 1
+            mark_settled(settled)
+        await after_segment_settled(brain)
+
+    task = asyncio.get_running_loop().create_task(in_order())
+    brain._detached_segment_tasks.add(task)
+    task.add_done_callback(brain._detached_segment_tasks.discard)
+
+
+async def _weigh_missing_final(brain, frame) -> None:
     if isinstance(frame, STTFinalMissingRevisedFrame):
         await revise_missing_stt_final(brain, frame)
         return
     await brain._recover_missing_stt_final(
         frame.generation, frame.during_reply, frame.heard, frame.recover_when_quiet,
     )
+
+
+async def segment_ready(previous, plan):
+    """The re-read of a final (``plan``, or None), once everything that
+    arrived before it (``previous``) is settled: what ``_settle_transcription``
+    takes as ``outcome``. The re-read itself runs meanwhile."""
+    reread = None if plan is None else asyncio.ensure_future(plan)
+    try:
+        if previous is not None and not previous.done():
+            await asyncio.wait([previous])
+        return None if reread is None else await reread
+    except asyncio.CancelledError:
+        if reread is not None:
+            reread.cancel()
+        raise
+
+
+def mark_settled(settled) -> None:
+    """A final or report that had to wait is taken in: the next may go."""
+    if settled is not None and not settled.done():
+        settled.set_result(None)
 
 
 def _parked(brain) -> dict:
@@ -187,6 +235,10 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
         "generation": generation, "during_reply": during_reply,
         "under_audio": under_audio, "wait_for": wait_for, "dormant": not waits,
         "realtime": bool(recover_when_quiet), "saves": brain._reply_saves,
+        # Words already in hand at the report arrived before it: older
+        # speech. They are answered first; that answer is not a reply in
+        # this episode's place.
+        "older_text": bool(recover_when_quiet and brain._pending_segments),
         # Reported while new speech was going on: it stands aside for that
         # speech, which supersedes it if it has sound (the adapter gives it
         # back when it had none).
@@ -194,11 +246,18 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
     }
 
 
+def _replies_since(brain, parked) -> int:
+    """Replies saved since the report, the answer to older words in hand at
+    the report (``older_text``) not counted."""
+    since = brain._reply_saves - parked.get("saves", brain._reply_saves)
+    return since - 1 if parked.get("older_text") else since
+
+
 def _replaced_by_reply(brain, parked) -> bool:
     """A reply was saved since the report, by anything but the reply the
     episode was reported under: the caller got an answer in its place."""
     return (
-        bool(parked.get("realtime")) and brain._reply_saves != parked.get("saves", brain._reply_saves)
+        bool(parked.get("realtime")) and _replies_since(brain, parked) > 0
         and brain._reply_saved_by is not parked.get("wait_for")
     )
 
@@ -226,6 +285,19 @@ async def _settled(brain, generation) -> None:
         brain._arm_silence_timer()
 
 
+def reply_started(brain) -> None:
+    """A caller turn's reply began. If it answers older words that were in
+    hand at a report (``older_text``), the recovery waits for it, as for the
+    reply it was reported under, and is tried again when it ends."""
+    parked = _parked(brain)
+    if (
+        parked.get("older_text") and parked.get("wait_for") is None
+        and _replies_since(brain, parked) < 0 and brain._generation is not None
+    ):
+        parked["wait_for"] = task = brain._generation
+        task.add_done_callback(lambda done: _waited_reply_done(brain, done))
+
+
 def _waited_reply_done(brain, task) -> None:
     """The reply a recovery waited for was produced: try it again now (it
     still waits while audio plays, and the bot falling quiet tries again)."""
@@ -241,11 +313,20 @@ async def after_segment_settled(brain) -> None:
         await brain._resume_missing_stt_final()
 
 
-def suspend_missing_stt_final(brain) -> None:
+def suspend_missing_stt_final(brain, logical: bool = False) -> None:
     """Fresh speech began: a waiting (or dormant) recovery stands aside. The
     caller's words, a report of that speech's own or a newer reply drop it;
     only the adapter's word that the start had no sound at all
-    (``restore``) lets it stand again. A legacy record is never restored."""
+    (``restore``) lets it stand again. A legacy record is never restored.
+
+    ``logical``: a turn start the strategies confirmed. A realtime recovery
+    does not stand aside for it: physical speech already set it aside, and a
+    start confirmed by the reported speech's own late final is not new
+    speech — that final settles the recovery (accepted words clear it, a
+    rejection leaves it owed)."""
+    parked = brain._missing_stt_parked
+    if logical and parked is not None and parked.get("realtime"):
+        return
     brain._pending_missing_stt_generation = None
     if brain._missing_stt_parked is not None:
         brain._missing_stt_parked["suspended"] = True
@@ -299,11 +380,19 @@ async def resume_missing_stt_final(brain) -> bool:
         return False
     parked = _parked(brain)
     producing = brain._generation_in_flight()
+    # Older words in hand at the report are answered first: until that
+    # answer is saved, they and the reply for them wait in front of the
+    # recovery instead of replacing it.
+    older_first = bool(parked.get("older_text")) and _replies_since(brain, parked) < 0
     # A reply generation that began after the episode replaces it; the one
     # the episode was reported under (``park_missing_stt_final``) does not.
-    replaced = (producing and brain._generation is not parked.get("wait_for")) or _replaced_by_reply(brain, parked)
-    if brain._closing or brain._pending_segments or replaced:
+    replaced = (
+        producing and brain._generation is not parked.get("wait_for") and not older_first
+    ) or _replaced_by_reply(brain, parked)
+    if brain._closing or (brain._pending_segments and not older_first) or replaced:
         brain._pending_missing_stt_generation = brain._missing_stt_parked = None
+        return False
+    if older_first and brain._pending_segments:
         return False
     if brain._physical_speech_active:
         # Speech is going on: the recovery stands aside for it. Only a start

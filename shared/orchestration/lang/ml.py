@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"മൈനസ്", "ഋണ"}),
     negation_words=frozenset({"ഇല്ല", "വേണ്ട", "അല്ല", "illa", "venda", "പാടില്ല", "നിരോധനം", "paadilla", "nirodhanam"}),
     list_conjunctions=frozenset({"അല്ലെങ്കിൽ", "allenkil"}),
+    alternative_words=frozenset({"അല്ലെങ്കിൽ", "allenkil"}),
     label='Malayalam',
     letters='ഀ-ൿ',
     bare_yes=frozenset({

@@ -129,3 +129,6 @@ class LanguagePack:
     # Words that join the items of a list ("one, two or three"): digits read
     # with pauses before such a word are separate choices, not one number.
     list_conjunctions: frozenset[str] = frozenset()
+    # The list words that offer alternatives ("or"), as opposed to those that
+    # add an item ("and"): digits before "or" are choices, not one code.
+    alternative_words: frozenset[str] = frozenset()

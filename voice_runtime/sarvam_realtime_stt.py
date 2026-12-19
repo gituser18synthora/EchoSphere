@@ -380,6 +380,10 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # The latest partial of an utterance, when it was the bot's sentence:
         # the bot's spoken numbers it vouches for (spoken_text.echo_match).
         self._message_proof: Any = _NOT_IN_MESSAGE
+        # Native: the latest partial of each utterance only the server heard
+        # ((epoch, index) -> (text, positions)), for the local speech that
+        # may claim it as its lead.
+        self._provider_partials: dict[tuple, tuple] = {}
         self._partial_proof: dict[Any, frozenset] = {}
         # Audio whose words were passed on with no local speech (native).
         self._delivered_ranges: deque[tuple[int, int]] = deque(maxlen=8)
@@ -999,6 +1003,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 span.lead_answered = episode.delivered
                 self._idx_span[episode.idx] = (_PROVIDER_ONLY, True)
                 lead_end = end
+                heard = self._provider_partials.get((self._epoch, episode.idx))
+                if heard is not None and not episode.delivered:
+                    span.heard_by[(self._epoch, episode.idx)] = heard
                 break
         for _, end in self._delivered_ranges:
             # Words already passed on for this very audio (the server's end
@@ -1299,6 +1306,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._ends.clear()
         self._idx_span.clear()
         self._partial_proof.clear()
+        self._provider_partials.clear()
         self._provider_utterances.clear()
         self._provider_episodes.clear()
         self._speech_end_audio_position_s = None
@@ -1585,11 +1593,6 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return "duplicate_final"
         if is_final and idx is not None:
             self._terminal.append(claim)
-        if is_final:
-            # The utterance has its final: what its partials had heard is
-            # answered, wherever a partial had been placed meanwhile.
-            for other in self._all_spans():
-                other.heard_by.pop((self._epoch, idx), None)
         # Only the LATEST partial of the utterance speaks for its final: any
         # newer message of it, wherever it lands and whatever it says (blank,
         # malformed, a revision), took it out when it arrived.
@@ -1608,12 +1611,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 lead, idx, positions, text, is_final, now, proof,
             ):
                 if is_final:
+                    self._retire_heard(idx)
                     lead.echo += 1
                     lead.answers += 1
                     self._answered(lead, positions)
                 return "echo_text"
             self._guard_stats["provider_only"] += 1
             if is_final:
+                self._retire_heard(idx)
                 self._lead_delivered(idx, positions)
             else:
                 self._note_partial(lead, idx, positions, text, now)
@@ -1622,10 +1627,19 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 return "no_vad_speech"
             self._guard_stats["provider_only"] += 1
             if is_final:
+                self._retire_heard(idx)
                 self._lead_delivered(idx, positions)
+            elif idx is not None:
+                # Words only the server heard, before any local speech: if
+                # the next local speech claims them as its lead, they are its.
+                self._provider_partials[(self._epoch, idx)] = (text, positions)
+                while len(self._provider_partials) > 8:
+                    self._provider_partials.pop(next(iter(self._provider_partials)))
         else:
             if span.stopped_at is not None and now - span.stopped_at > _PENDING_FINAL_S:
                 return "no_vad_speech"
+            if is_final:
+                self._retire_heard(idx)
             if (
                 span.bot_overlap and self._spoken_text is not None
                 # The audio THIS transcript covers must have met the bot's:
@@ -1651,6 +1665,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             result.setdefault("turn_index", idx)
         return None
 
+    def _retire_heard(self, idx: Any) -> None:
+        """The utterance has its final (words, or the bot's echo): what its
+        partials had heard is answered, wherever a partial had been placed.
+        A result that is dropped as too old answers nothing and retires
+        nothing."""
+        for other in self._all_spans():
+            other.heard_by.pop((self._epoch, idx), None)
+        self._provider_partials.pop((self._epoch, idx), None)
+
     def _note_partial(self, span: _Span, idx: Any, positions: tuple[int, int] | None, text: str, now: float) -> None:
         """A partial passed on for ``span``: the latest one of an utterance
         is its best reading of what was heard."""
@@ -1671,10 +1694,16 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         if episode is not None:
             episode.delivered = True
         end = positions[1] if positions is not None else (episode.end_pos if episode is not None else None)
-        self._delivered_ranges.append((
-            positions[0] if positions is not None else 0,
-            min(self._handed_bytes, end if end is not None else self._handed_bytes),
-        ))
+        if end is None:
+            # Nothing says where its words end: no further than the leading
+            # part of the speech that claimed it, never the whole session.
+            end = next((
+                span.lead_end for span in self._local_spans() if span.led_by == idx and span.epoch == self._epoch
+            ), None)
+        if end is not None:
+            self._delivered_ranges.append((
+                positions[0] if positions is not None else 0, min(self._handed_bytes, end),
+            ))
         for span in self._local_spans():
             if span.epoch == self._epoch and span.led_by == idx:
                 span.lead_answered = True

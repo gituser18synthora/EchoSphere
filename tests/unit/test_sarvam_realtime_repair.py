@@ -3456,3 +3456,135 @@ class TestRound7Adapter:
             assert call.finals == ["open it"] and call.stt._span.lead_answered
         finally:
             await call.close()
+
+
+class TestNumbersRound8:
+    proof_then = staticmethod(TestNumbersRound7.proof_then)
+
+    @pytest.mark.parametrize("texts,partial,final,echo", [
+        # a written amount keeps the sentence end after it: two sentences
+        # never vouch for one number ...
+        ([("Use slot 2.", "r1"), ("Three seats remain.", "r1")], "use slot 2", "use slot 23", False),
+        ([("Use slot 2.", "r1"), ("Three seats remain.", "r1")], "use slot 2 three seats remain",
+         "use slot 23", False),
+        ([("Use slot 2.", "r1"), ("Three seats remain.", "r1")], "use slot 2 three seats remain",
+         "3 seats remain", True),
+        (["Use slot 2. Three seats remain."], "use slot 2 three seats remain", "use slot 23", False),
+        ([("Use slot 2.", "r1"), ("Three seats remain.", "r1")], "use slot 2", "use slot 2", True),
+        # ... and a letter starting the next sentence is not its unit
+        (["Take tray 2. M is the next bin."], None, "take tray 2", True),
+        (["Take tray 2. V is the next bin."], None, "take tray 2", True),
+        ([("Take tray 2.", "r1"), ("W is the next bin.", "r1")], None, "take tray 2", True),
+        (["Fit the 40 mm, then wait."], None, "fit the 40mm then wait", True),
+        (["Fit the 40mm, then wait."], None, "fit the 40 then wait", False),
+        # a unit of two words is one unit
+        (["You pay forty per cent today."], "you pay forty per cent today", "you pay 40% today", True),
+        (["You pay 40% today."], None, "you pay 40 per cent today", True),
+        (["The limit is forty per cent."], "the limit is forty per cent", "the limit is 40 cent", False),
+        (["Allow forty kilowatt hours."], "allow forty kilowatt hours", "allow 40 kWh", True),
+        (["Allow forty kilowatt hours."], "allow forty kilowatt hours", "allow 40 kW", False),
+        (["Allow forty kilowatts."], "allow forty kilowatts", "allow 40 kW", True),
+        # a sign stays with its amount, whatever the spacing of its unit
+        (["Set the bias at +40mm now."], None, "set the bias at +40 mm now", True),
+        (["Set the bias at +40 mm now."], None, "set the bias at +40mm now", True),
+        (["Set the bias at +40 mm now."], None, "set the bias at -40mm now", False),
+        (["The tag is +91."], None, "the tag is 91", False),
+        (["Set the bias at -4.5 mm now."], None, "-4.5 mm now", True),
+        (["Set the bias at -4.5 mm now."], None, "4.5 mm now", False),
+        (["Set the bias at -4.5 mm now."], None, "+4.5mm now", False),
+    ])
+    def test_sentence_ends_units_and_signs(self, texts, partial, final, echo):
+        assert self.proof_then(texts, partial, final) is echo
+
+    @pytest.mark.parametrize("texts,partial,final,echo", [
+        # the digit after the last "and" counts toward the four
+        (["The pin is seven, one, four and three."], "the pin is seven one four and three",
+         "the pin is 7143", True),
+        (["The pin is seven, one, four and three."], "the pin is seven one four and three",
+         "the pin is 7142", False),
+        (["The pin is six, one, four, three and two."], "the pin is six one four three and two",
+         "the pin is 61432", True),
+        # three digits and a separate count after "and" stay apart
+        (["Pick seven, one, four and three more later."], "pick seven one four and three more later",
+         "pick 7143 more later", False),
+        # digits offered as alternatives are not one code
+        (["Choose one, two, three, four or five."], "choose one two three four or five", "choose 12345", False),
+        (["Choose one, two, three, four or five."], "choose one", "choose 1", True),
+        (["Choose zero, one or two."], "choose zero one or two", "choose 012", False),
+        (["Choose zero, one or two."], "choose zero", "choose 0", True),
+        (["एक, दो, तीन, चार या पाँच चुनिए।"], "एक दो तीन चार या पाँच चुनिए", "12345 चुनिए", False),
+    ])
+    def test_the_last_digit_and_alternatives(self, texts, partial, final, echo):
+        assert self.proof_then(texts, partial, final) is echo
+
+    def test_the_parts_of_an_amount_keep_its_punctuation(self):
+        from voice_runtime.spoken_text import _raw_words, echo_words
+        assert _raw_words("slot 2. M is") == ["slot", "2.", "M", "is"]
+        assert _raw_words("+40 mm now") == ["plus", "40", "millimetre", "now"]
+        assert echo_words("forty per cent, then") == ["forty", "percent", "then"]
+        assert echo_words("40mm, then") == ["40", "milimetre", "then"]
+
+
+class TestRound8Adapter:
+    async def test_an_expired_final_keeps_what_its_partial_heard(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.vad(True)
+            for n in range(5):
+                await call.feed(tone(n))
+            await call.say("open the", 0, final=False, span=(0, 5 * FRAME))
+            await call.vad(False)
+            [span] = list(call.stt._all_spans())
+            assert span.heard_by
+            clock.t += rt._PENDING_FINAL_S + 0.01
+            await call.say("open the hatch", 0, span=(0, 5 * FRAME))
+            assert call.finals == [] and call.drops() == ["no_vad_speech"]
+            assert span.heard_by                              # it answered nothing: still heard, still owed
+        finally:
+            await call.close()
+
+    async def test_a_lead_without_positions_is_credited_no_further_than_its_end(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            await call.feed(tone(2, 5))
+            call.stt._provider_episodes.clear()               # evicted
+            message = call.message("open it", 0, span=(0, 5 * FRAME))
+            del message["speech_start_s"], message["speech_end_s"]
+            await call.stt._handle_message(message)
+            assert call.finals == ["open it"]
+            assert call.stt._delivered_ranges[-1] == (0, 5 * FRAME)   # never the whole session
+        finally:
+            await call.close()
+
+    async def test_a_lead_inherits_the_partial_heard_before_local_onset(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await call.say("open the", 0, final=False, span=(0, 5 * FRAME))   # only the server heard it
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            assert call.stt._span.led_by == 0 and call.stt._span.heard == "open the"
+        finally:
+            await call.close()
+
+    async def test_a_lead_final_retires_the_inherited_partial(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            await call.feed(tone(1, 5))
+            await call.say("open the", 0, final=False, span=(0, 5 * FRAME))
+            await provider(call, False)
+            clock.t += 0.01
+            await call.vad(True)
+            await call.say("open the hatch", 0, span=(0, 5 * FRAME))
+            assert call.finals == ["open the hatch"] and not call.stt._span.heard_by
+            assert call.stt._provider_partials == {}
+        finally:
+            await call.close()

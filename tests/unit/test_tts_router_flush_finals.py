@@ -417,3 +417,147 @@ async def test_a_sentence_waiting_behind_the_spoken_one_is_not_yet_on_the_line()
         for task in router.tasks:
             task.cancel()
         await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+def _words_of(spoken, text):
+    """When the words of ``text`` in the reference can first be heard."""
+    from voice_runtime.spoken_text import echo_word
+    keys = {echo_word(w) for w in text.split()}
+    return [at for key, at, *_ in spoken._words if key in keys]
+
+
+async def test_a_piece_is_dated_when_its_audio_can_first_play():
+    """Audio arrives ahead of playout: the second sentence's words can be
+    heard only after the first sentence and the pause before it have played,
+    not when its audio reached the router."""
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken, pause_ms=350)
+    router.audio_context_available = lambda context_id: True
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        async for _ in router.run_tts("Then close the copper door.", "probe"):
+            pass
+        first = state.active
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=first, audio=b"\x01\x02" * 16000))
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="final", generation_id=first))
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x02" * 160))
+        [opened] = set(_words_of(spoken, "open brass gate"))
+        [closed] = set(_words_of(spoken, "close copper door"))
+        assert closed - opened >= 1.0 + 0.35 - 0.05           # one second of speech, then the pause
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+async def test_silent_audio_puts_no_piece_on_the_line():
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken, pause_ms=350)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x00\x00" * 160))
+        assert spoken.is_echo("open the brass gate") is False
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x00" * 160))
+        assert spoken.is_echo("open the brass gate") is True
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+async def test_a_later_sentence_does_not_fill_in_a_silent_one_before_it():
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken, pause_ms=350)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        async for _ in router.run_tts("Then close the copper door.", "probe"):
+            pass
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="final", generation_id=state.active))   # no audio at all
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x00" * 160))
+        assert spoken.is_echo("close the copper door") is True
+        assert spoken.is_echo("open the brass gate") is False
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+async def test_stream_audio_before_a_flush_final_belongs_to_the_flushed_texts():
+    """Stream mode: the provider ends each flush's audio with a final. Audio
+    that comes before it is the flushed text's, never a text sent after the
+    flush; inside one flush the byte share places it."""
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    sound = b"\x01\x00" * 160
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        await router.flush_audio("probe")
+        assert state.flush_marks == [1]
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id="probe", audio=sound))
+        async for _ in router.run_tts("Then close the copper door.", "probe"):
+            pass
+        for _ in range(3):
+            await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id="probe", audio=sound))
+        assert spoken.is_echo("open the brass gate") is True
+        assert spoken.is_echo("close the copper door") is False    # still the first flush's audio
+        await router.flush_audio("probe")
+        assert state.flush_marks == [1, 2]
+        await router.flush_audio("probe")
+        assert state.flush_marks == [1, 2]                         # nothing new: no new group
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="final", generation_id="probe"))
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id="probe", audio=sound))
+        assert spoken.is_echo("close the copper door") is True
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+async def test_a_cut_reply_forgets_the_words_no_one_could_hear_yet():
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken, pause_ms=350)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        async for _ in router.run_tts("Then close the copper door.", "probe"):
+            pass
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x02" * 16000))
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="final", generation_id=state.active))
+        await router._dispatch_event(KEY, TTSStreamEvent(kind="audio", generation_id=state.active, audio=b"\x01\x02" * 160))
+        assert spoken.is_echo("close the copper door") is True     # queued behind a second of speech
+        await router.on_audio_context_interrupted("probe")
+        assert spoken.is_echo("close the copper door") is False    # cut before it could play
+        assert spoken.is_echo("open the brass gate") is True       # that one was playing
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)

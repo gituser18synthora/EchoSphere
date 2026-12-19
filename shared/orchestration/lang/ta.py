@@ -7,6 +7,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"மைனஸ்", "கழித்தல்"}),
     negation_words=frozenset({"இல்லை", "வேண்டாம்", "அல்ல", "illai", "vendam", "கூடாது", "தடை", "koodathu", "thadai"}),
     list_conjunctions=frozenset({"அல்லது", "மற்றும்", "alladhu", "matrum"}),
+    alternative_words=frozenset({"அல்லது", "alladhu"}),
     label='Tamil',
     letters='\u0b80-\u0bff',
     bare_yes=frozenset({"ஆமா", "ஆமாங்க", "ஆமாம்", "ஆம்", "ஓகே", "கண்டிப்பா", "சரி", "சரிங்க"}),

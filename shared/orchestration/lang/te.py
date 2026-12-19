@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"మైనస్", "ఋణ"}),
     negation_words=frozenset({"లేదు", "కాదు", "వద్దు", "ledu", "kaadu", "vaddu", "కూడదు", "నిషేధం", "koodadu", "nishedham"}),
     list_conjunctions=frozenset({"లేదా", "మరియు", "leda", "mariyu"}),
+    alternative_words=frozenset({"లేదా", "leda"}),
     label="Telugu",
     letters="\u0c00-\u0c7f",
     bare_yes=frozenset({

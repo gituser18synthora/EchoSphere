@@ -160,7 +160,8 @@ _UNIT_NAMES = {
     "milligram": ("mg", "milligram", "milligrams"),
     "millilitre": ("ml", "millilitre", "millilitres", "milliliter", "milliliters"),
     "litre": ("l", "ltr", "litre", "litres", "liter", "liters"),
-    "kilowatt": ("kw", "kilowatt", "kilowatts"), "kilowatthour": ("kwh",),
+    "kilowatt": ("kw", "kilowatt", "kilowatts"),
+    "kilowatthour": ("kwh", "kilowatt hour", "kilowatt hours", "kilowatt-hour", "kilowatt-hours"),
     "watt": ("w", "watt", "watts"), "volt": ("v", "volt", "volts"),
     "milliamphour": ("mah",), "megabyte": ("mb", "megabyte", "megabytes"),
     "gigabyte": ("gb", "gigabyte", "gigabytes"), "terabyte": ("tb", "terabyte", "terabytes"),
@@ -259,6 +260,12 @@ def _split_amount(raw: str) -> list[str] | None:
     out.append(amount.rstrip(".,"))
     if unit:
         out.append(_UNITS[unit])
+    # The punctuation after it stays with its last part: "2." still ends the
+    # sentence, "40mm," still pauses.
+    end = len(raw)
+    while end and unicodedata.category(raw[end - 1])[0] in "PZ" and raw[end - 1] not in "%+":
+        end -= 1
+    out[-1] += raw[end:]
     return out
 
 
@@ -272,18 +279,36 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
     own takes its one spelling. A hyphenated number is its words."""
     out: list[str] = []
     sign = ""
-    for raw in caller_text(text or "").split():
+    raws = caller_text(text or "").split()
+    n = 0
+    while n < len(raws):
+        raw = raws[n]
+        n += 1
         bare = raw.casefold().rstrip(".,;:!?")
         follows_number = (
-            any(ch.isdigit() for ch in out[-1]) or _number_word(out[-1]) is not None
+            (any(ch.isdigit() for ch in out[-1]) or _number_word(out[-1]) is not None)
+            and _trailing_mark(out[-1]) != _HARD        # "tray 2. M is ...": a new sentence
         ) if out else after_number
+        if not sign and follows_number and n < len(raws) and bare == raw.casefold():
+            pair = bare + " " + raws[n].casefold().rstrip(".,;:!?")
+            if pair in _UNITS:
+                out.append(_UNITS[pair] + raws[n][len(raws[n].rstrip(".,;:!?")):])   # "per cent", "kilowatt hours"
+                n += 1
+                continue
         if not sign and bare in _UNITS and follows_number:
-            out.append(_UNITS[bare])     # "60 +", "10 %", "40 mm", "forty mm"
+            out.append(_UNITS[bare] + raw[len(raw.rstrip(".,;:!?")):])   # "60 +", "10 %", "40 mm", "forty mm"
             continue
         if raw in _LONE_SIGNS:
             sign = _LONE_SIGNS[raw]
             continue
         parts = _split_amount(raw)
+        if (
+            parts is None and raw[:1] == "+" and raw[-1:].isdigit() and n < len(raws)
+            and raws[n].casefold().rstrip(".,;:!?") in _UNITS
+        ):
+            parts = _split_amount(raw + raws[n])           # "+40 mm" is "+40mm", a signed measure
+            if parts is not None:
+                n += 1
         if sign:
             if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
                 if parts is None or parts[0] not in (_MINUS_WORD, "plus"):
@@ -323,8 +348,10 @@ _NEGATION_KEYS = frozenset(key for key in (echo_word(word) for word in _lang.uni
 _POSTPOSED_KEYS = _NEGATION_KEYS - frozenset(
     key for key in (echo_word(word) for word in _lang.union("negation_words", ("en",))) if key
 )
-# Words that join the items of a list ("one, two or three").
+# Words that join the items of a list ("one, two or three"), and those of
+# them that offer alternatives ("or").
 _LIST_KEYS = frozenset(key for key in (echo_word(word) for word in _lang.union("list_conjunctions")) if key)
+_ALTERNATIVE_KEYS = frozenset(key for key in (echo_word(word) for word in _lang.union("alternative_words")) if key)
 _CLOSERS = "\"'`)]}"
 
 
@@ -461,14 +488,22 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
 
     def identifier(j: int) -> bool:
         """Whether digit-like words from ``j`` on, read with pauses, are an
-        identifier: it begins with zero, or has four digits or more."""
-        if reference[j][1] == ("unit", "0"):
-            return True
+        identifier: it begins with zero, or has four digits or more — its
+        last one counted, also after "and" at the end of the sentence. Digits
+        before "or" are choices, whatever they begin with."""
         count, k = 0, j
         while number(k) and (k == j or reference[k][3] != _HARD) and _digit_like([reference[k][1]]):
             count += 1
             k += 1
-        return count >= 4
+        if k < size and reference[k][3] != _HARD and reference[k][1] is None:
+            if reference[k][0] in _ALTERNATIVE_KEYS and number(k + 1):
+                return False         # "one, two, three, four or five"; "zero, one or two"
+            if (
+                reference[k][0] in _LIST_KEYS and number(k + 1) and reference[k + 1][3] == 0
+                and _digit_like([reference[k + 1][1]]) and (k + 2 >= size or reference[k + 2][3] != 0)
+            ):
+                count += 1           # "seven, one, four and three": its fourth digit
+        return reference[j][1] == ("unit", "0") or count >= 4
 
     i = 0
     while i < size:
@@ -510,6 +545,8 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
                 else:
                     break
             elif (
+                # (never after "or": digits before an alternative are no
+                # identifier, see identifier())
                 readback and joined and reference[j][0] in _LIST_KEYS and reference[j][1] is None
                 and reference[j][3] != _HARD and number(j + 1) and reference[j + 1][3] == 0
                 and _digit_like([reference[j + 1][1]]) and (j + 2 >= size or reference[j + 2][3] != 0)
@@ -548,15 +585,17 @@ class SpokenTextReference:
         self._open_abbreviation = False   # the last word may be an abbreviation the next text completes
         self._open_sign = ""              # ... or a sign standing alone, whose number the next text brings
 
-    def add(self, text: str, reply: Any = None) -> None:
-        """Record the words of a text the TTS is about to speak.
+    def add(self, text: str, reply: Any = None, at: float | None = None) -> list[int]:
+        """Record the words of a text the bot is saying; their serials.
 
         ``reply`` names the reply it belongs to (the TTS context): a text of
         the same reply continues the previous one when that did not end a
         sentence (a length flush, a pause in the stream); a text of another
         reply never does. Without it, a text continues one added at most
-        ``CONTINUATION_S`` before."""
+        ``CONTINUATION_S`` before. ``at``: when its audio can first be heard
+        (default now); before that it is no evidence against anything."""
         now = time.monotonic()
+        when = now if at is None else at
         if reply is not None or self._reply is not None:
             continues = reply == self._reply
         else:
@@ -574,9 +613,11 @@ class SpokenTextReference:
         if continues and self._open_sign and words and _is_number(words[0]):
             # "set the value at -" at the end of the last text: this number's sign.
             words = [_MINUS_WORD if self._open_sign == "-" else "plus"] + words
-        entries, tail = _entries(words, now, before)
+        entries, tail = _entries(words, when, before)
+        serials = []
         for key, at, part, boundary, negation in entries:
             self._words.append((key, at, part, self._added, boundary, negation))
+            serials.append(self._added)
             self._added += 1
         self._tail = tail if entries else max(before, tail)
         self._tail_at = now
@@ -585,6 +626,16 @@ class SpokenTextReference:
         if words:
             last = words[-1]
             self._open_abbreviation = _maybe_abbreviation(last, echo_word(last), _trailing_mark(last))
+        return serials
+
+    def discard(self, serials) -> None:
+        """Forget words that will never be heard (their reply was cut before
+        their audio could play)."""
+        gone = set(serials)
+        if gone:
+            self._words = deque(
+                (entry for entry in self._words if entry[3] not in gone), maxlen=self._words.maxlen,
+            )
 
     @property
     def words(self) -> list[str]:
@@ -765,6 +816,11 @@ class SpokenTextReference:
             run = run_at[first]
             if run is not None and run.sign is not None and first == run.first:
                 return True
+            if (
+                first > 0 and reference[first - 1][1] == _SIGN and reference[first][3] == 0
+                and any(ch.isdigit() for ch in reference[first][0])
+            ):
+                return True              # "-4.5": the sign before a written amount
             after = last + 1
             return (
                 after < size and reference[after][3] == 0 and reference[after][0] in _UNIT_KEYS and amount(last)

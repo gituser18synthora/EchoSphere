@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"માઇનસ", "માઈનસ", "ઋણ"}),
     negation_words=frozenset({"નથી", "નહીં", "નહિ", "ના", "મત", "nathi", "nahi", "na", "મનાઈ", "manai"}),
     list_conjunctions=frozenset({"અથવા", "અને", "athva", "ane"}),
+    alternative_words=frozenset({"અથવા", "athva"}),
     label="Gujarati",
     letters="\u0a80-\u0aff",
     bare_yes=frozenset({

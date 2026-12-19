@@ -5644,3 +5644,743 @@ def test_accepted_lead_words_count_towards_the_same_unanswered_audio_floor(assem
     owed = end_ms + 800 > 1000
     assert len(call.events("stt_final_missing")) == int(owed)
     assert len(call.events("stt_repeat_requested")) == int(owed)
+
+
+# Round 8. Number boundaries must survive both the sentence aggregator and
+# the conversion from an amount to its component words.
+
+
+@pytest.mark.parametrize("first,partial,final,echo", [
+    pytest.param("Use slot 2.", "use slot 2", "use slot 23", False, id="prefix_only"),
+    pytest.param("Use slot 2.", "use slot 2 three seats remain", "use slot 23", False, id="full_proof"),
+    pytest.param("Use slot 2.", "use slot 2 three seats remain", "3 seats remain", True, id="second"),
+    pytest.param("Use slot 2.", "use slot 2", "use slot 2", True, id="first"),
+    pytest.param("Use slot two.", "use slot two three seats remain", "use slot 23", False, id="in_words"),
+    pytest.param("Use slot two.", "use slot two three seats remain", "3 seats remain", True, id="words_second"),
+])
+def test_two_sounded_sentences_cannot_vouch_for_one_concatenated_number(
+    realtime, first, partial, final, echo,
+):
+    call = realtime
+    second = "Three seats remain."
+    with _StreamingReply(call) as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        call.at(240)
+        tts.put(frames.TextFrame(first + " " + second))
+        call.at(460)
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(550)
+        tts.audio(101)
+        call.at(568)
+        call.bot()
+        call.at(710)
+        tts.final()
+        call.at(1140)
+        tts.audio(102)
+        call.at(1190)
+        tts.final()
+        call.at(1260)
+        call.vad(True)
+        for t in range(1310, 2061, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+            if t == 1660:
+                call.at(1670)
+                call.receive(partial, partial=True, idx=0, bounds=(0, 12800))
+        call.at(2120)
+        call.vad(False)
+        call.at(2210)
+        call.receive(final, idx=0, bounds=(0, 25600))
+        call.at(2370)
+        call.bot(False)
+        call.at(4260)
+    call.finish()
+    assert tts.sent == [first, second]
+    assert tts.output == [101, 0, 102]  # the configured inter-sentence pause
+    assert [e["final"] for e in call.events("stt_realtime_transcript_dropped") if e["reason"] == "echo_text"] == (
+        [False, True] if echo else [False]
+    )
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2210 * MS])
+
+
+@pytest.mark.parametrize("label", ["M", "L", "G", "V", "W", "Y"])
+def test_an_initial_after_a_sentence_is_not_the_unit_of_the_previous_number(realtime, label):
+    _check_router_return(
+        realtime, f"Take tray 2. {label} is the next bin.", None, "take tray 2", echo=True,
+    )
+
+
+@pytest.mark.parametrize("line,partial,final,echo", [
+    pytest.param("You pay forty per cent today.", "you pay forty per cent today",
+                 "you pay 40% today", True, id="per_cent_to_symbol"),
+    pytest.param("You pay 40% today.", None, "you pay 40 per cent today", True, id="symbol_to_per_cent"),
+    pytest.param("You pay forty percent today.", "you pay forty percent today",
+                 "you pay 40% today", True, id="single_word"),
+    pytest.param("You pay forty per cent today.", "you pay forty per cent today",
+                 "you pay 41% today", False, id="different_rate"),
+    pytest.param("The limit is forty per cent.", "the limit is forty per cent",
+                 "the limit is 40 cent", False, id="money_instead_of_rate"),
+    pytest.param("Allow forty kilowatt hours.", "allow forty kilowatt hours",
+                 "allow 40 kWh", True, id="energy"),
+    pytest.param("Allow forty kilowatts.", "allow forty kilowatts",
+                 "allow 40 kW", True, id="power"),
+    pytest.param("Allow forty kilowatt hours.", "allow forty kilowatt hours",
+                 "allow 40 kW", False, id="power_instead_of_energy"),
+    pytest.param("The blade is forty millimetres.", "the blade is forty millimetres",
+                 "the blade is 40 mm", True, id="plural"),
+    pytest.param("The blade is forty millimetres.", "the blade is forty millimetres",
+                 "the blade is 40 m", False, id="different_scale"),
+    pytest.param("Use the 4G plan.", None, "use the 4 g plan", True, id="radio_generation"),
+    pytest.param("Use the 4G plan.", None, "use the 4 GB plan", False, id="different_plan"),
+])
+def test_a_spelled_quantity_and_its_symbol_describe_the_same_measure(
+    realtime, line, partial, final, echo,
+):
+    _check_router_return(realtime, line, partial, final, echo=echo)
+
+
+@pytest.mark.parametrize("line,final,echo", [
+    pytest.param("Set the bias at +40mm now.", "set the bias at +40 mm now", True, id="space_after_value"),
+    pytest.param("Set the bias at +40 mm now.", "set the bias at +40mm now", True, id="joined_value"),
+    pytest.param("Set the bias at -40mm now.", "set the bias at -40 mm now", True, id="negative"),
+    pytest.param("Set the bias at +40mm now.", "set the bias at -40mm now", False, id="change_sign"),
+    pytest.param("The tag is +91.", "the tag is 91", False, id="literal_prefix"),
+    pytest.param("Set the bias at -4.5 mm now.", "-4.5 mm now", True, id="negative_fraction"),
+    pytest.param("Set the bias at -4.5 mm now.", "4.5 mm now", False, id="unsigned_fraction"),
+    pytest.param("Set the bias at -4 mm now.", "4 mm now", False, id="unsigned_integer"),
+    pytest.param("Set the bias at -4.5 mm now.", "+4.5mm now", False, id="opposite_fraction"),
+])
+def test_a_signed_measure_keeps_its_sign_and_tolerates_a_space_before_the_unit(
+    realtime, line, final, echo,
+):
+    _check_router_return(realtime, line, None, final, echo=echo)
+
+
+@pytest.mark.parametrize("line,partial,final,echo", [
+    pytest.param("The pin is seven, one, four and three.", "the pin is seven one four and three",
+                 "the pin is 7143", True, id="fourth_digit"),
+    pytest.param("The pin is seven, one, four and three.", "the pin is seven one four and three",
+                 "the pin is 7", False, id="shortened_pin"),
+    pytest.param("The pin is seven, one, four and three.", "the pin is seven one four and three",
+                 "the pin is 7142", False, id="different_pin"),
+    pytest.param("The pin is seven, one, four, three.", "the pin is seven one four three",
+                 "the pin is 7143", True, id="no_conjunction"),
+    pytest.param("The pin is zero, one, four and three.", "the pin is zero one four and three",
+                 "the pin is 0143", True, id="initial_zero"),
+    pytest.param("The pin is six, one, four, three and two.", "the pin is six one four three and two",
+                 "the pin is 61432", True, id="fifth_digit"),
+    pytest.param("Choose one, two, three, four or five.", "choose one two three four or five",
+                 "choose 12345", False, id="long_disjunction"),
+    pytest.param("Choose one, two, three, four or five.", "choose one",
+                 "choose 1", True, id="long_first"),
+    pytest.param("Choose zero, one or two.", "choose zero one or two",
+                 "choose 012", False, id="zero_disjunction"),
+    pytest.param("Choose zero, one or two.", "choose zero", "choose 0", True, id="zero_first"),
+    pytest.param("Choose one, two or three.", "choose one", "choose 1", True, id="short_first"),
+])
+def test_the_last_digit_counts_toward_the_threshold_but_alternatives_are_not_digits(
+    realtime, line, partial, final, echo,
+):
+    _check_router_return(realtime, line, partial, final, echo=echo)
+
+
+def _submit_second_pass(call, *, delay_ms, answer, partial=True):
+    # Match the real batch input with the 400 ms passed to STT. Only the
+    # transcriber is scripted. A missing report already exists at 2000.
+    call.at(2060)
+    brain = call.pipeline.brain
+    brain._audio_gate._retain(manual.SAMPLE * 8, RATE)
+    batch = []
+
+    async def reread(audio, rate, language):
+        batch.append((len(audio), rate))
+        try:
+            await asyncio.sleep(delay_ms / 1000)
+        except asyncio.CancelledError:
+            batch.append("cancelled")
+            raise
+        batch.append("returned")
+        return answer
+
+    call.patch.setattr(brain, "_batch_transcriber", reread)
+    socket = call.socket
+    if partial:
+        socket.inbox.put_nowait(socket.message(
+            "open the other hatch", partial=True, idx=0, bounds=(0, 12800),
+        ))
+    result = socket.message("மற்ற கதவைத் திறக்கவும்", idx=0, bounds=(0, 12800))
+    result["language"] = "ta-IN"
+    socket.inbox.put_nowait(result)
+    call.loop.drain()
+    return batch
+
+
+@pytest.mark.parametrize("delay_ms", [409, 411])
+@pytest.mark.parametrize("accepted", [True, False], ids=["answer", "rejected"])
+def test_the_played_fence_waits_for_the_same_reread_as_the_missing_prompt(
+    realtime, delay_ms, accepted,
+):
+    from voice_runtime.frames import WorkflowClosingFrame
+
+    call = realtime
+    # Pace just the transport. Let the actual ClosingPlaybackObserver
+    # issue the receipt at audio end. Its 750 ms grace expires at 2470.
+    output = call.pipeline.output
+    send = output.push_frame
+    play = asyncio.Event()
+    receipts = []
+
+    async def paced(frame, *args, **kwargs):
+        if isinstance(frame, WorkflowClosingFrame):
+            await play.wait()
+            receipts.append(round((call.loop.time() - call.loop.origin) * 1000))
+        return await send(frame, *args, **kwargs)
+
+    call.patch.setattr(output, "push_frame", paced)
+    _unresolved_during_audio(call, hangup=True)
+    call.at(1720)
+    call.bot(False)
+    play.set()
+    call.loop.drain()
+    batch = _submit_second_pass(call, delay_ms=delay_ms, answer="open the other hatch" if accepted else "")
+    call.at(2060 + delay_ms - 1)
+    early = len(call.events("stt_repeat_requested"))
+    call.at(4900)
+    ended = call.running.done()
+    call.finish()
+    assert receipts == [1720]
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.records("final")) == len(call.events("stt_final_missing_rearmed")) == 1
+    assert len(call.events("stt_segment_rejected")) == int(not accepted)
+    assert not early
+    assert not ended
+    assert len(call.events("orchestration_turn")) == int(accepted)
+    assert len(call.events("stt_repeat_requested")) == int(not accepted)
+
+
+@pytest.mark.parametrize("accepted", [True, False], ids=["answer", "rejected"])
+@pytest.mark.parametrize("terminal", [False, True], ids=["streaming", "farewell"])
+def test_the_cut_for_the_reported_utterance_is_not_new_speech_after_it(realtime, accepted, terminal):
+    call = realtime
+    _unresolved_during_audio(call, hangup=terminal, heard=True)
+    # One physical onset and one result. The transcript itself causes the
+    # strategy's logical start and cut while a recovery is parked.
+    batch = _submit_second_pass(
+        call, delay_ms=320, answer="open the other hatch" if accepted else "", partial=False,
+    )
+    call.at(2088)
+    call.bot(False)
+    call.at(2379)
+    early = len(call.events("stt_repeat_requested"))
+    call.at(5500)
+    call.finish()
+    assert batch == [(12800, RATE), "returned"]
+    assert call.audit.cuts == [2060 * MS]
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [1]
+    assert len(call.events("stt_segment_rejected")) == int(not accepted)
+    assert not early
+    assert len(call.events("orchestration_turn")) == int(accepted)
+    assert len(call.events("stt_repeat_requested")) == int(not accepted)
+
+
+@pytest.mark.parametrize("detached", [False, True], ids=["waiting", "detached"])
+def test_shutdown_cancels_the_reread_without_spending_its_recovery(realtime, detached):
+    call = realtime
+    _unresolved_during_audio(call, hangup=True)
+    call.at(1720)
+    call.bot(False)
+    batch = _submit_second_pass(call, delay_ms=700, answer="open the other hatch")
+    call.at(2110)
+    if detached:
+        call.vad(True)
+    brain = call.pipeline.brain
+    waiting = len(brain._detached_segment_tasks)
+    call.at(2200)
+    call.run(call.pipeline.worker.queue_frame(frames.CancelWorkerFrame()))
+    call.at(4500)
+    call.finish()
+    assert waiting == int(detached)
+    assert batch == [(12800, RATE), "cancelled"]
+    assert not brain._detached_segment_tasks
+    assert brain._segments_settling == 0
+    assert not call.events("stt_repeat_requested") and not call.events("orchestration_turn")
+
+
+@pytest.mark.parametrize("delay_ms", [400, 670, 2200])
+@pytest.mark.parametrize("second_final", [True, False], ids=["correction", "lost"])
+def test_an_older_detached_reread_never_answers_for_a_newer_speech(
+    realtime, delay_ms, second_final,
+):
+    call = realtime
+    _unresolved_during_audio(call, hangup=True)
+    call.at(1720)
+    call.bot(False)
+    older, newer = "open the other hatch", "move to the violet door instead"
+    batch = _submit_second_pass(call, delay_ms=delay_ms, answer=older)
+    start = call.socket.received
+    call.at(2110)
+    call.vad(True)  # interrupts the frame handler and leaves the re-read running
+    for t in range(2160, 2511, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(2580)
+    call.vad(False)
+    call.at(2590)
+    call.receive(newer, partial=True, idx=1, bounds=(start, start + 12800))
+    if second_final:
+        call.at(2630)
+        call.receive(newer, idx=1, bounds=(start, start + 12800))
+    call.at(3879)
+    early = len(call.events("stt_repeat_requested"))
+    call.at(6700)
+    brain = call.pipeline.brain
+    heard = [row["content"] for row in brain._history if row["role"] == "user"]
+    call.finish()
+    assert batch == [(12800, RATE), "returned"]
+    assert len(call.events("stt_segment_resumed_after_interruption")) == 1
+    assert len(call.records("final")) == 1 + int(second_final)
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == (
+        [1] if second_final else [1, 2]
+    )
+    assert not early
+    if second_final:
+        # A merge keeps speech order. After the correction is consumed,
+        # the older result must never become a fresh instruction.
+        history = " ".join(heard)
+        assert history.count(newer) == 1
+        assert history.count(older) <= 1
+        assert older not in history or history.index(older) < history.index(newer)
+        assert not call.events("stt_repeat_requested")
+    else:
+        assert [e["action"] for e in call.events("stt_repeat_requested")] == ["ask_repeat"]
+
+
+@pytest.mark.parametrize("phase", ["awaiting", "queued", "cleared", "played"])
+def test_a_synthesized_piece_can_only_return_after_its_first_transport_write(realtime, phase):
+    import base64
+
+    from pipecat.serializers.base_serializer import FrameSerializer
+    from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+
+    from voice_runtime.filler_transport import FillerWebsocketOutputTransport
+
+    call = realtime
+    writes = []
+
+    class PCM(FrameSerializer):
+        async def serialize(self, frame):
+            if isinstance(frame, frames.OutputAudioRawFrame):
+                return frame.audio
+
+        async def deserialize(self, data):
+            raise AssertionError("output only")
+
+    class Client:
+        is_closing = False
+        is_connected = True
+
+        async def setup(self, setup):
+            pass
+
+        async def send(self, data):
+            # The virtual clock still runs the transport's own pacing.
+            writes.append((round((call.loop.time() - call.loop.origin) * 1000), data[0]))
+
+        async def disconnect(self):
+            self.is_connected = False
+
+        async def cleanup(self):
+            pass
+
+    first, second = "The shelf is to the left of the desk.", "Move the spare latch"
+    speaker = _StreamingReply(call)
+    client = Client()
+    speaker.sink = FillerWebsocketOutputTransport(client, client, FastAPIWebsocketParams(
+        serializer=PCM(), audio_out_sample_rate=RATE, audio_out_enabled=True,
+        audio_out_10ms_chunks=2, audio_out_end_silence_secs=0,
+    ))
+
+    def audio(tag, ms):
+        block = bytes([tag, 0]) * (ms * RATE // 1000)
+        payload = base64.b64encode(block).decode("ascii")
+        call.run(speaker.provider._handle_message({"type": "audio", "data": {"audio": payload}}))
+
+    with speaker as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " " + second))
+        call.at(430)
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(560)
+        audio(101, 800)
+        call.at(590)
+        call.bot()
+        call.at(740)
+        audio(101, 800)
+        call.at(860)
+        tts.final()
+        if phase != "awaiting":
+            call.at(1030)
+            audio(102, 1460)
+            call.at(1090)
+            tts.final()
+        if phase == "cleared":
+            call.at(1110)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        onset = 3360 if phase == "played" else 1120
+        call.at(onset)
+        call.vad(True)
+        for t in range(onset + 50, onset + 401, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+        call.at(onset + 460)
+        call.vad(False)
+        call.at(onset + 550)
+        call.receive(second, idx=0, bounds=(0, 12800))
+        if phase != "cleared":
+            call.at(onset + 590)
+            tts.put(frames.InterruptionFrame())
+            call.bot(False)
+        call.at(5400)
+    call.finish()
+    assert tts.sent == [first, second]
+    assert writes[0] == (560, 101)
+    echo = phase == "played"
+    assert next((t for t, tag in writes if tag == 102), None) == (2500 if echo else None)
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [MS * (1120 if phase == "cleared" else 1670)])
+
+
+@pytest.mark.parametrize("scenario", ["pending", "sent", "sending", "silent", "sounded"])
+def test_a_second_stream_packet_does_not_certify_a_second_text(realtime, scenario):
+    import json
+
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    call = realtime
+    first, second = "The latch is under the chair.", "Use the smaller latch"
+    pause_ms = 0 if scenario in ("sent", "sending") else 350
+    with _StreamingReply(call, pause_ms) as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        call.at(800)
+        tts.put(TTSFlushHintFrame())
+        call.at(850)
+        tts.audio(101)
+        call.at(900)
+        call.bot()
+        if scenario in ("silent", "sounded"):
+            call.at(980)
+            tts.final()
+        entered, release = asyncio.Event(), asyncio.Event()
+        if scenario == "sending":
+            send = tts.socket.send
+
+            async def wait_for_write(raw):
+                if json.loads(raw)["type"] == "text":
+                    entered.set()
+                    await release.wait()
+                await send(raw)
+
+            call.patch.setattr(tts.socket, "send", wait_for_write)
+        call.at(1240)
+        tts.put(frames.TextFrame(second + " "))
+        call.at(1450)
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(1500)
+        # No terminal between the two 101 packets. In the blocked arm
+        # the provider has only the first request when it sends both.
+        tag = {"silent": 0, "sounded": 102}.get(scenario, 101)
+        tts.audio(tag)
+        call.at(1610)
+        call.vad(True)
+        for t in range(1660, 1961, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+        if scenario == "silent":
+            call.at(2000)
+            tts.audio(102)  # the first nonzero sample arrives after capture
+        call.at(2020)
+        call.vad(False)
+        call.at(2120)
+        call.receive(second, idx=0, bounds=(0, 11200))
+        call.at(2140)
+        tts.put(frames.InterruptionFrame())
+        release.set()
+        call.loop.drain()
+        call.at(2180)
+        call.bot(False)
+        call.at(4200)
+    call.finish()
+    assert entered.is_set() == (scenario == "sending")
+    assert tts.sent == ([first] if scenario in ("pending", "sending") else [first, second])
+    assert tts.output == ([101, 0, 102] if scenario == "silent" else [101, tag])
+    echo = scenario == "sounded"
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2120 * MS])
+
+
+@pytest.mark.parametrize("first_tag", [None, 0, 101], ids=["empty", "silence", "audible"])
+def test_later_sentence_audio_cannot_credit_a_silent_predecessor(realtime, first_tag):
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    call = realtime
+    first, second = "The latch is under the chair.", "Use the smaller latch"
+    with _StreamingReply(call) as tts:
+        call.at(220)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        call.at(800)
+        tts.put(TTSFlushHintFrame())
+        call.at(1240)
+        tts.put(frames.TextFrame(second))
+        call.at(1450)
+        tts.put(frames.LLMFullResponseEndFrame())
+        if first_tag is not None:
+            call.at(1455)
+            tts.audio(first_tag)
+        call.at(1460)
+        tts.final()
+        call.at(1510)
+        tts.audio(102)
+        call.at(1540)
+        call.bot()
+        call.at(1610)
+        call.vad(True)
+        for t in range(1660, 1961, 50):
+            call.at(t)
+            call.audio(manual.SAMPLE)
+        call.at(2020)
+        call.vad(False)
+        call.at(2120)
+        call.receive(first, idx=0, bounds=(0, 11200))
+        call.at(2140)
+        tts.put(frames.InterruptionFrame())
+        call.at(2180)
+        call.bot(False)
+        call.at(4200)
+    call.finish()
+    assert tts.sent == [first, second]
+    assert tts.output == ([102] if first_tag is None else [first_tag, 102])
+    echo = first_tag == 101
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2120 * MS])
+
+
+@pytest.mark.parametrize("pause_ms", [350, 0])
+@pytest.mark.parametrize("phase", ["normal", "after_send", "early", "late"])
+def test_a_cancelled_retry_opening_its_socket_cannot_own_the_next_reply(assembled, pause_ms, phase):
+    # The transport supplies the failed connection and a fresh one. The
+    # provider performs its own generation handoff and reads untagged
+    # responses in the order the corresponding requests were sent.
+    call = assembled
+    old, fresh = "Tighten the top hinge", "Install a green cover"
+    with _StreamingReply(call, pause_ms) as tts:
+        call.at(230)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(old))
+        call.at(800)
+        tts.put(frames.LLMFullResponseEndFrame())
+        assert tts.sent == [old]
+        original = tts.socket
+        connect = tts.provider.connect
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def reconnect():
+            if tts.provider._ws is None:
+                entered.set()
+                await release.wait()
+                tts.socket = _SynthesisSocket()
+                tts.provider._ws = tts.socket
+            await connect()
+
+        async def temporary_failure():
+            await tts.provider._handle_message({
+                "type": "error", "data": {"code": 503, "message": "upstream busy"},
+            })
+            await original.close()
+            tts.provider._ws = None
+
+        call.patch.setattr(tts.provider, "connect", reconnect)
+        call.at(980)
+        call.run(temporary_failure())
+        call.at(1050)
+        if phase in ("early", "late"):
+            tts.put(frames.InterruptionFrame())
+        call.at(1170)
+        release.set()
+        call.loop.drain()
+        retried = tts.socket is not original and tts.sent == [old]
+        if phase == "normal":
+            call.at(1200)
+            tts.audio(101)
+            tts.final()
+        else:
+            if phase == "after_send":
+                tts.put(frames.InterruptionFrame())
+            call.at(1340)
+            tts.put(frames.LLMFullResponseStartFrame())
+            tts.put(frames.TextFrame(fresh))
+            call.at(1510)
+            tts.put(frames.LLMFullResponseEndFrame())
+            if retried and phase != "after_send":
+                # Only a request actually sent can produce the old packet.
+                call.at(3009 if phase == "early" else 3170)
+                tts.audio(101)
+                tts.final()
+            call.at(3290)
+            tts.audio(102)
+            tts.final()
+        call.at(4900)
+    call.finish()
+    assert entered.is_set()
+    assert tts.output == ([101] if phase == "normal" else [102])
+    assert retried == (phase in ("normal", "after_send"))
+    assert tts.sent == ([old] if phase == "normal" else [fresh])
+
+
+@pytest.mark.parametrize("result", ["absent", "empty", "expired", "usable"])
+def test_dropping_an_expired_final_does_not_retract_the_only_heard_partial(realtime, result):
+    call = realtime
+    _unresolved_during_audio(call, heard=True)
+    if result != "absent":
+        call.at(3200 if result == "usable" else 3201)
+        call.receive(
+            "" if result == "empty" else "open the violet hinge", idx=0, bounds=(0, 12800),
+        )
+    call.at(3600)
+    call.bot(False)
+    call.at(5600)
+    call.finish()
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [1]
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["no_vad_speech"] if result == "expired" else []
+    )
+    assert len(call.records("final")) == len(call.events("orchestration_turn")) == int(result == "usable")
+    assert len(call.events("stt_repeat_requested")) == int(result != "usable")
+    assert not call.events("stt_final_missing_ignored")
+
+
+@pytest.mark.parametrize("result", ["absent", "empty", "expired"])
+def test_expiry_is_also_inert_for_a_locally_claimed_lead(assembled, result):
+    call = assembled
+    call.at(110)
+    call.provider(True, idx=0)
+    for t in range(130, 381, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(390)
+    call.provider(False, idx=0, at_byte=8000)
+    call.at(400)
+    call.vad(True)
+    call.at(410)
+    call.bot()
+    call.at(460)
+    call.audio(manual.SAMPLE)
+    call.at(480)
+    call.receive("silver latch", partial=True, idx=0, bounds=(0, 8000))
+    for t in range(510, 811, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(900)
+    call.vad(False)
+    if result != "absent":
+        call.at(3401)
+        call.receive("" if result == "empty" else "silver latch in the drawer", idx=0, bounds=(0, 8000))
+    call.at(3800)
+    call.bot(False)
+    call.at(5800)
+    call.finish()
+    assert len(call.records("interim")) == 1 and not call.records("final")
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["no_vad_speech"] if result == "expired" else []
+    )
+    assert [e["action"] for e in call.events("stt_repeat_requested")] == ["ask_repeat"]
+
+
+@pytest.mark.parametrize("following,positioned", [(7, False), (8, False), (8, True)])
+def test_an_evicted_lead_does_not_answer_a_future_span(assembled, following, positioned):
+    call = assembled
+    _locally_claimed_utterance(call)
+    for idx in range(1, following + 1):
+        at = 1100 + 200 * idx
+        call.at(at)
+        call.provider(True, idx=idx)
+        for offset in (50, 100):
+            call.at(at + offset)
+            call.audio(manual.SAMPLE)
+        call.at(at + 120)
+        call.provider(False, idx=idx, at_byte=call.socket.received)
+    # New sound hundreds of ms after the other episodes. Utterance zero
+    # was already bound to the first speech, ending at byte 11200.
+    for t in range(3060, 3311, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(3330)
+    metadata = {"bounds": (0, 11200)} if positioned else {"positions": False}
+    call.receive("turn the spare handle", idx=0, **metadata)
+    call.at(3340)
+    call.vad(True)
+    for t in range(3390, 3541, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(3590)
+    call.vad(False)
+    call.at(5700)
+    call.finish()
+    assert len(call.sockets) == len(call.records("final")) == 1
+    assert [f.generation for f in call.audit.output if type(f) is manual.MISSING] == [1, 2]
+
+
+@pytest.mark.parametrize("arrival", [385, 395, 480])
+def test_a_lead_inherits_its_partial_even_if_it_precedes_local_onset(assembled, arrival):
+    call = assembled
+    # Same two disjoint ranges as the 1050 ms case above. Change only
+    # when the first partial arrives relative to provider end and L+.
+    spoken = "try the coral handle"
+    call.at(100)
+    call.stt._spoken_text.add(spoken)
+    call.at(110)
+    call.provider(True, idx=0)
+    for t in range(130, 381, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    for t in sorted((arrival, 390, 400, 410, 460)):
+        call.at(t)
+        if t == arrival:
+            call.receive("silver latch", partial=True, idx=0, bounds=(0, 8000))
+        elif t == 390:
+            call.provider(False, idx=0, at_byte=8000)
+        elif t == 400:
+            call.vad(True)
+        elif t == 410:
+            call.bot()
+        else:
+            call.audio(manual.SAMPLE)
+    call.at(495)
+    call.receive("", idx=0, bounds=(0, 8000))
+    for t in (510, 560, 610):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(624)
+    call.receive(spoken, idx=1, bounds=(9600, 16000))
+    for t in range(660, 1411, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    call.at(1430)
+    call.receive("violet badge", partial=True, idx=2, bounds=(16000, 41600))
+    call.at(1460)
+    call.vad(False)
+    call.at(1510)
+    call.bot(False)
+    call.at(1630)
+    call.receive("", idx=2, bounds=(16000, 41600))
+    call.at(4600)
+    call.finish()
+    assert len(call.records("interim")) == 2 and not call.records("final")
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == ["echo_text"]
+    assert len(call.events("stt_final_missing")) == len(call.events("stt_repeat_requested")) == 1

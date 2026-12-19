@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"مائنس", "منفی"}),
     negation_words=frozenset({"نہیں", "نہ", "مت", "بغیر", "nahi", "mat", "na", "منع", "ممنوع", "mana", "mamnoo"}),
     list_conjunctions=frozenset({"یا", "اور", "ya", "aur"}),
+    alternative_words=frozenset({"یا", "ya"}),
     label="Urdu",
     letters="\u0600-\u06ff",
     bare_yes=frozenset({"اوکے", "بالکل", "جی", "صحیح", "ضرور", "ٹھیک", "ہاں"}),

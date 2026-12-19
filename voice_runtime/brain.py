@@ -1672,6 +1672,11 @@ class ConversationBrain(FrameProcessor):
         self._early_cut_turn: dict | None = None
         # Segments finishing in a task of their own (see _on_transcription).
         self._detached_segment_tasks: set[asyncio.Task] = set()
+        # Settled when the latest final (or missing-final report) that had
+        # to wait — for a re-read, or for an earlier one — is taken in: the
+        # next one waits for it, so results are weighed in the order they
+        # arrived (see turn_recovery.segment_ready).
+        self._settle_chain: asyncio.Future | None = None
         # Human speech naturalness: how the reply is DELIVERED (occasional
         # fillers/acknowledgements, tool-lookup prefaces, sparse backchannels).
         # Semantic content is never changed and history stays clean — prefaces
@@ -1945,7 +1950,7 @@ class ConversationBrain(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _on_user_started_speaking(self, frame: Frame, direction: FrameDirection):
-        turn_recovery.suspend_missing_stt_final(self)
+        turn_recovery.suspend_missing_stt_final(self, logical=True)
         # One PHYSICAL speech start arrives as up to two frames of
         # DIFFERENT types (InterruptionFrame + UserStartedSpeakingFrame
         # within moments). The first one owns the barge-in bookkeeping;
@@ -3395,11 +3400,17 @@ class ConversationBrain(FrameProcessor):
             self._plan_unsupported_reread(text, quality, verdict) if not verdict.accepted
             else self._plan_short_mislabel_reread(text, quality)
         )
-        outcome = None
-        if plan is None:
-            await self._settle_transcription(frame, text, quality, verdict, outcome)
+        previous = self._settle_chain
+        if plan is None and (previous is None or previous.done()):
+            await self._settle_transcription(frame, text, quality, verdict, None)
             return
-        reread = asyncio.ensure_future(plan)
+        # A re-read runs, or a final that arrived earlier is still being
+        # settled: this one is taken in after it, in arrival order (an older
+        # re-read must not land behind a newer correction).
+        reread = asyncio.ensure_future(
+            plan if previous is None or previous.done() else turn_recovery.segment_ready(previous, plan)
+        )
+        settled = self._settle_chain = asyncio.get_running_loop().create_future()
         self._segments_settling += 1
         handed_on = False
         try:
@@ -3407,21 +3418,23 @@ class ConversationBrain(FrameProcessor):
                 outcome = await asyncio.shield(reread)
             except asyncio.CancelledError:
                 handed_on = True             # the detached task settles it, and counts it
-                self._finish_interrupted_segment(reread, frame, text, quality, verdict)
+                self._finish_interrupted_segment(reread, frame, text, quality, verdict, settled)
                 raise
             await self._settle_transcription(frame, text, quality, verdict, outcome)
         finally:
             if not handed_on:
                 self._segments_settling -= 1
+                turn_recovery.mark_settled(settled)
         await turn_recovery.after_segment_settled(self)
 
-    def _finish_interrupted_segment(self, reread, frame, text: str, quality, verdict) -> None:
+    def _finish_interrupted_segment(self, reread, frame, text: str, quality, verdict, settled=None) -> None:
         """Carry a segment to the end after the interruption it confirmed
         cancelled its own handling mid re-read."""
         if self._closing:
             # The call itself is ending: nothing is carried on.
             reread.cancel()
             self._segments_settling -= 1
+            turn_recovery.mark_settled(settled)
             return
 
         async def finish() -> None:
@@ -3439,6 +3452,7 @@ class ConversationBrain(FrameProcessor):
                 await self._settle_transcription(frame, text, quality, verdict, outcome)
             finally:
                 self._segments_settling -= 1
+                turn_recovery.mark_settled(settled)
             await turn_recovery.after_segment_settled(self)
 
         task = asyncio.get_running_loop().create_task(finish())
@@ -5067,6 +5081,7 @@ class ConversationBrain(FrameProcessor):
             self._generation = self.create_task(self._handle_turn(text))
         finally:
             self._turn_audio_start.reset(timing_token)
+        turn_recovery.reply_started(self)
         # A turn that ends WITHOUT speaking (empty reply, provider failure)
         # would otherwise never re-arm the silence ladder; BotStarted cancels
         # this arm again the moment real reply audio begins.
@@ -6406,6 +6421,7 @@ class ConversationBrain(FrameProcessor):
                 self._physical_speech_active or self._turn_active
                 or self._pending_segments or self._finalize_pending()
                 or self._generation_in_flight() or self._bot_speaking
+                or self._segments_settling          # a received final is still being re-read
                 or (
                     self._last_vad_stopped_at is not None
                     and not self._episode_final_in()

@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"ಮೈನಸ್", "ಋಣ"}),
     negation_words=frozenset({"ಇಲ್ಲ", "ಬೇಡ", "ಅಲ್ಲ", "illa", "beda", "ಬಾರದು", "ನಿಷೇಧ", "baaradu", "nishedha"}),
     list_conjunctions=frozenset({"ಅಥವಾ", "ಮತ್ತು", "athava", "mattu"}),
+    alternative_words=frozenset({"ಅಥವಾ", "athava"}),
     label="Kannada",
     letters="\u0c80-\u0cff",
     bare_yes=frozenset({"ಆಗಲಿ", "ಆಯ್ತು", "ಓಕೆ", "ಖಂಡಿತ", "ಸರಿ", "ಹಾ", "ಹಾಂ", "ಹೂ", "ಹೂಂ", "ಹೌದು"}),

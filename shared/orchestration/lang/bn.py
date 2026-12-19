@@ -8,6 +8,7 @@ PACK = LanguagePack(
     negative_number_words=frozenset({"মাইনাস", "ঋণ", "ঋণাত্মক"}),
     negation_words=frozenset({"না", "নয়", "নেই", "নি", "na", "noy", "nei", "নিষেধ", "nishedh"}),
     list_conjunctions=frozenset({"বা", "অথবা", "এবং", "ba", "othoba", "ebong"}),
+    alternative_words=frozenset({"বা", "অথবা", "ba", "othoba"}),
     label="Bengali",
     letters="\u0980-\u09ff",
     bare_yes=frozenset({
