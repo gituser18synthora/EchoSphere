@@ -21,6 +21,12 @@ from voice_runtime.stt_recovery import STTFinalMissingFrame, STTFinalMissingRevi
 from voice_runtime.turn_metrics import TurnLatencyTracker
 
 
+
+async def settle() -> None:
+    """A realtime recovery is spoken once the loop has taken in what was already received."""
+    for _ in range(40):
+        await asyncio.sleep(0)
+
 ALPHANUMERIC = {
     "dataType": "identifier", "preserveAlphanumeric": True,
     "regexPattern": r"(?<![A-Za-z0-9])\d{7,8}[A-Z]?(?![A-Za-z0-9])",
@@ -286,6 +292,7 @@ async def test_missing_final_while_audio_still_runs_waits_for_quiet(case, waits)
     assert ignored == ([] if waits else [{"generation": 1, "reason": "reply_still_playing"}])
     brain._bot_speaking = False
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == (1 if waits else 0)
     await brain.cleanup()
 
@@ -443,6 +450,7 @@ async def test_later_evidence_revises_a_waiting_recovery(case, withdrawn):
     assert reasons == ([expected] if withdrawn else [])
     brain._bot_speaking = False
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == (0 if withdrawn else 1)
     await brain.cleanup()
 
@@ -460,6 +468,7 @@ async def test_quiet_speech_is_still_owed_when_its_words_are_taken_back():
     assert brain._pending_missing_stt_generation == 1
     brain._turn_active = False
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == 1
     await brain.cleanup()
 
@@ -498,11 +507,11 @@ async def test_the_reply_being_produced_is_waited_for_not_taken_for_a_replacemen
     waits = dispatched == "before_the_speech"
     brain._bot_speaking = False                  # a gap: the reply is still being produced
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == 0
     assert brain._pending_missing_stt_generation == (1 if waits else None)
     release.set()
-    for _ in range(5):
-        await asyncio.sleep(0)                   # the reply ended with nothing more to say
+    await settle()                               # the reply ended with nothing more to say
     assert brain._stt_repeat_prompts == (1 if waits else 0)
     await brain.cleanup()
 
@@ -550,6 +559,7 @@ async def test_a_report_let_go_waits_again_when_words_come_after_it(later, asks)
     assert bool(brain._recorder.events_of("stt_final_missing_rearmed")) is asks
     brain._bot_speaking = False
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == (1 if asks else 0)
     await brain.cleanup()
 
@@ -585,6 +595,7 @@ async def test_fresh_speech_sets_the_recovery_aside_until_it_proves_silent(resto
     assert brain._pending_missing_stt_generation == (1 if asks else None)
     brain._bot_speaking = False
     await brain._resume_missing_stt_final()
+    await settle()
     assert brain._stt_repeat_prompts == (1 if asks else 0)
     await brain.cleanup()
 
@@ -595,6 +606,7 @@ async def test_a_recovery_spent_cannot_come_back():
     await frame_in(brain, STTFinalMissingFrame(
         generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
     ))
+    await settle()
     assert brain._stt_repeat_prompts == 1 and brain._missing_stt_parked is None
     await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="cover the lid"))
     assert brain._pending_missing_stt_generation is None and brain._stt_repeat_prompts == 1
@@ -612,4 +624,128 @@ async def test_words_taken_back_and_heard_again_bring_the_recovery_back():
     assert brain._pending_missing_stt_generation is None
     await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="cover the lid"))
     assert brain._pending_missing_stt_generation == 1
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_revision_queued_behind_its_report_is_taken_in_before_speaking():
+    """The line is quiet when the report arrives; the evidence that answers
+    it is already queued right behind it. It is weighed before anything is
+    said."""
+    brain = make_brain()
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="", answered=True))
+    await settle()
+    assert brain._stt_repeat_prompts == 0 and brain._pending_missing_stt_generation is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_given_since_the_report_answers_in_its_place():
+    brain = make_brain()
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(generation=1, during_reply=True, recover_when_quiet=True))
+    brain._bot_speaking = False
+
+    async def another_reply():
+        await brain._record_bot_text("Choose another package.")
+
+    await asyncio.get_running_loop().create_task(another_reply())
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, during_reply=True, heard="violet hinge"))
+    await settle()
+    assert brain._stt_repeat_prompts == 0 and brain._missing_stt_parked is None
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_a_report_during_new_speech_stands_aside_for_it():
+    brain = make_brain()
+    brain._physical_speech_active = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    assert brain._pending_missing_stt_generation is None and brain._missing_stt_parked["suspended"]
+    brain._physical_speech_active = False
+    await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="cover the glass", restore=True))
+    await settle()
+    assert brain._stt_repeat_prompts == 1
+    await brain.cleanup()
+
+
+
+@pytest.mark.asyncio
+async def test_evidence_still_on_its_way_is_taken_in_before_speaking():
+    """The answering revision is a few loop turns behind the report (the
+    adapter's reader, the pipeline's queues): it still wins."""
+    brain = make_brain()
+
+    async def behind():
+        for _ in range(5):
+            await asyncio.sleep(0)
+        await frame_in(brain, STTFinalMissingRevisedFrame(generation=1, heard="", answered=True))
+
+    later = asyncio.get_running_loop().create_task(behind())
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=False, heard="cover the glass", recover_when_quiet=True,
+    ))
+    await later
+    await settle()
+    assert brain._stt_repeat_prompts == 0
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_the_reply_waited_for_may_save_its_own_text():
+    brain = make_brain()
+    release = asyncio.Event()
+
+    async def producing():
+        await release.wait()
+        await brain._record_bot_text("The blue dial is on the upper shelf.")
+
+    brain._open_turn.vad_episode = brain._vad_episode
+    brain._vad_episode += 1
+    brain._generation = asyncio.get_running_loop().create_task(producing())
+    await asyncio.sleep(0)
+    brain._bot_speaking = True
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=True, heard="cover the glass", recover_when_quiet=True,
+    ))
+    brain._bot_speaking = False
+    release.set()
+    await settle()
+    assert brain._stt_repeat_prompts == 1
+    await brain.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bot_speaking", [False, True])
+async def test_a_wait_meets_new_speech_and_stands_aside(bot_speaking):
+    brain = make_brain()
+    brain._turn_active = not bot_speaking
+    brain._bot_speaking = bot_speaking
+    if bot_speaking:
+        brain._physical_speech_active = True              # reported while the caller already speaks again
+    await frame_in(brain, STTFinalMissingFrame(
+        generation=1, during_reply=bot_speaking, heard="cover the glass", recover_when_quiet=True,
+    ))
+    if bot_speaking:
+        # It never waited: the speech going on stands in its way at once.
+        assert brain._pending_missing_stt_generation is None and brain._missing_stt_parked["suspended"]
+    brain._turn_active = False
+    brain._bot_speaking = False
+    brain._physical_speech_active = True
+    await brain._resume_missing_stt_final()
+    brain._physical_speech_active = False
+    assert brain._pending_missing_stt_generation is None and brain._missing_stt_parked["suspended"]
+    await brain._resume_missing_stt_final()
+    await settle()
+    assert brain._stt_repeat_prompts == 0                 # the new speech had sound: superseded
+    await frame_in(brain, STTFinalMissingRevisedFrame(
+        generation=1, during_reply=bot_speaking, heard="cover the glass", restore=True,
+    ))
+    await settle()
+    assert brain._stt_repeat_prompts == 1                 # ... or it had none: it stands again
     await brain.cleanup()

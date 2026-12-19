@@ -207,6 +207,9 @@ class _Generation:
     engine: dict
     provider: StreamingTTSProvider
     texts: list[str] = dc_field(default_factory=list)
+    # How many of ``texts`` are in the echo reference: a text joins it when it
+    # is sent for synthesis, never while it only waits in ``pending``.
+    referenced: int = 0
     flushed: bool = False
     got_audio: bool = False
     fallback_used: bool = False
@@ -671,8 +674,6 @@ class StreamingTTSRouter(TTSService):
             self._recorder.session_id if self._recorder else "?",
             len(text), self._current_language, str(context_id)[:8],
         )
-        if self._spoken_text is not None:
-            self._spoken_text.add(text)
         guarded = sanitize_spoken_text(text)
         if guarded != text:
             # Last line of defense: an unresolved template placeholder
@@ -872,6 +873,7 @@ class StreamingTTSRouter(TTSService):
                 if state.active is None:
                     await self._dispatch_next_sentence(context_id, state)
             else:
+                self._reference_sent(context_id, state, len(state.texts) - 1)
                 await state.provider.synthesize_stream(text, generation_id=context_id)
                 state.dispatched_chars += len(text)
                 # New text after an ignored flush-hint final: the provider
@@ -1141,6 +1143,18 @@ class StreamingTTSRouter(TTSService):
         # "disconnected" events are informational — reconnects are lazy.
 
     # ── pause-aware sentence serialization (pause_ms > 0) ───────────────
+    def _reference_sent(self, context_id: str, state: _Generation, upto: int) -> None:
+        """The texts sent for synthesis join the echo reference (realtime STT
+        compares its transcripts with what the bot is saying), in order. A
+        sentence still waiting in ``pending`` behind the one being spoken, or
+        one cancelled before it was sent, is not something the line can
+        return."""
+        if self._spoken_text is None:
+            return
+        while state.referenced <= min(upto, len(state.texts) - 1):
+            self._spoken_text.add(state.texts[state.referenced], reply=context_id)
+            state.referenced += 1
+
     async def _dispatch_next_sentence(self, context_id: str, state: _Generation):
         """Send exactly one queued sentence as its own provider generation.
 
@@ -1168,6 +1182,7 @@ class StreamingTTSRouter(TTSService):
             suppress = getattr(state.provider, "suppress_next_breath", None)
             if suppress is not None:
                 suppress()
+        self._reference_sent(context_id, state, len(state.texts) - len(state.pending) - 1)
         await state.provider.synthesize_stream(sentence.text, generation_id=sub_id)
         state.dispatched_chars += len(sentence.text)
         await state.provider.flush(sub_id)

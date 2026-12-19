@@ -1,5 +1,6 @@
 """Legacy recovery bodies for ConversationBrain._resume_missing_stt_final and _maybe_resume_interrupted_reply."""
 
+import asyncio
 import time
 
 from shared.orchestration.deterministic_answers import (
@@ -9,6 +10,11 @@ from shared.orchestration.phrases import entry_question
 from shared.orchestration.spoken_numbers import meaningful_language_words
 from voice_runtime.stt_recovery import STTFinalMissingRevisedFrame
 
+
+# Before a realtime recovery is spoken, the loop runs this many times: results
+# for the same episode already received (a revision queued behind its report,
+# a final queued behind its partial) reach the brain first. No time passes.
+RECOVERY_SETTLE_TURNS = 20
 
 # Queue to first audio, 7,045 replies (2026-11-20 to 2026-12-11):
 # median 0.21 s on both systems; p90 0.35 s on DEMO and 0.41 s on production.
@@ -167,7 +173,8 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
     already being produced when the episode began (dispatched before it):
     that reply finishing is not a replacement response, so the recovery
     waits for it and is tried again when it ends."""
-    if waits:
+    suspended = bool(waits and recover_when_quiet and brain._physical_speech_active)
+    if waits and not suspended:
         brain._pending_missing_stt_generation = generation
     elif not recover_when_quiet:
         return
@@ -179,7 +186,44 @@ def park_missing_stt_final(brain, generation, during_reply, under_audio, recover
     brain._missing_stt_parked = {
         "generation": generation, "during_reply": during_reply,
         "under_audio": under_audio, "wait_for": wait_for, "dormant": not waits,
+        "realtime": bool(recover_when_quiet), "saves": brain._reply_saves,
+        # Reported while new speech was going on: it stands aside for that
+        # speech, which supersedes it if it has sound (the adapter gives it
+        # back when it had none).
+        "suspended": suspended,
     }
+
+
+def _replaced_by_reply(brain, parked) -> bool:
+    """A reply was saved since the report, by anything but the reply the
+    episode was reported under: the caller got an answer in its place."""
+    return (
+        bool(parked.get("realtime")) and brain._reply_saves != parked.get("saves", brain._reply_saves)
+        and brain._reply_saved_by is not parked.get("wait_for")
+    )
+
+
+def _schedule_settled(brain, parked) -> None:
+    task = parked.get("settle")
+    if task is None or task.done():
+        parked["settle"] = brain.create_task(_settled(brain, parked["generation"]))
+
+
+async def _settled(brain, generation) -> None:
+    """The recovery once results already received were taken in."""
+    for _ in range(RECOVERY_SETTLE_TURNS):
+        await asyncio.sleep(0)
+    parked = _parked(brain)
+    if parked.get("generation") != generation:
+        brain._arm_silence_timer()
+        return
+    parked["settled"] = True
+    try:
+        asked = await brain._resume_missing_stt_final()
+    finally:
+        parked["settled"] = False
+    if not asked:
+        brain._arm_silence_timer()
 
 
 def _waited_reply_done(brain, task) -> None:
@@ -224,6 +268,11 @@ async def revise_missing_stt_final(brain, frame) -> None:
     words = bool(frame.heard.strip()) and not contact_check_only(frame.heard)
     owed = cut or (not frame.answered and (words or not (parked["during_reply"] or parked["under_audio"])))
     waiting = brain._pending_missing_stt_generation == frame.generation
+    if _replaced_by_reply(brain, parked):
+        # Another reply was given since: it answered the caller in the
+        # episode's place.
+        brain._pending_missing_stt_generation = brain._missing_stt_parked = None
+        return
     if waiting and not owed:
         brain._pending_missing_stt_generation = None
         parked["dormant"] = True
@@ -241,15 +290,27 @@ async def revise_missing_stt_final(brain, frame) -> None:
 async def resume_missing_stt_final(brain) -> bool:
     if brain._pending_missing_stt_generation is None:
         return False
+    parked = _parked(brain)
     producing = brain._generation_in_flight()
     # A reply generation that began after the episode replaces it; the one
     # the episode was reported under (``park_missing_stt_final``) does not.
-    replaced = producing and brain._generation is not _parked(brain).get("wait_for")
-    if brain._closing or brain._physical_speech_active or brain._pending_segments or replaced:
+    replaced = (producing and brain._generation is not parked.get("wait_for")) or _replaced_by_reply(brain, parked)
+    if brain._closing or brain._pending_segments or replaced:
         brain._pending_missing_stt_generation = brain._missing_stt_parked = None
+        return False
+    if brain._physical_speech_active:
+        # Speech is going on: the recovery stands aside for it. Only a start
+        # that turns out to have no sound at all gives it back.
+        suspend_missing_stt_final(brain)
         return False
     if producing or brain._bot_speaking or brain._turn_active:
         return False
+    if parked.get("realtime") and not parked.get("settled"):
+        # Results for this very episode may already be on their way (a
+        # revision behind the report, a final behind a partial): they are
+        # taken in first, then everything above is weighed again.
+        _schedule_settled(brain, parked)
+        return True
     generation = brain._pending_missing_stt_generation
     brain._pending_missing_stt_generation = brain._missing_stt_parked = None
     if brain._hold_active():

@@ -33,9 +33,11 @@ async def test_brain_awaits_recovery_with_itself(monkeypatch, method, result):
 # being produced when the speech was lost, instead of taking it for a
 # replacement response. The legacy path (nothing waited for) is unchanged.
 # Round 5: spending or superseding the recovery also drops the report it
-# was kept with, so later evidence cannot bring it back.
+# was kept with, so later evidence cannot bring it back. Round 6: a reply
+# saved since the report replaces it, speech going on sets it aside, and a
+# realtime recovery is spoken only after results already received are in.
 @pytest.mark.parametrize(("function", "expected"), [
-    (turn_recovery.resume_missing_stt_final, "9567ba12d3a4ccec1b43274ebfa4747b29dec9da646f45054e7e58e7c119613c"),
+    (turn_recovery.resume_missing_stt_final, "5d4d51b34a1b47b616bddd306b142d91040520d674d832cb416ae693f23515b2"),
     (turn_recovery.maybe_resume_interrupted_reply, "e5a7c59a5bc2fab499e36889c5afd6f35f87a43b254c52e998e69b1c2bc610b5"),
 ])
 def test_recovery_body_matches_original(function, expected):

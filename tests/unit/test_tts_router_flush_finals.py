@@ -375,3 +375,33 @@ async def test_a_pause_hint_speaks_the_buffered_words_as_a_continuation():
         for task in router.tasks:
             task.cancel()
         await asyncio.gather(*router.tasks, return_exceptions=True)
+
+
+async def test_a_sentence_waiting_behind_the_spoken_one_is_not_yet_on_the_line():
+    """Pause mode sends one sentence at a time. Only a sentence sent for
+    synthesis can come back as echo: the next one, still queued, is not in
+    the reference until it is sent (and never if it is cancelled first)."""
+    from voice_runtime.spoken_text import SpokenTextReference
+
+    spoken = SpokenTextReference()
+    router = make_router(spoken_text=spoken, pause_ms=350)
+    provider = FakeProvider()
+    router._turn_context_id = "probe"
+    router._generations["probe"] = state = _Generation(engine=ENGINE, provider=provider)
+    try:
+        async for _ in router.run_tts("Open the brass gate.", "probe"):
+            pass
+        async for _ in router.run_tts("Then close the copper door.", "probe"):
+            pass
+        async for _ in router.run_tts("Lastly lock the silver box.", "probe"):
+            pass
+        assert len(state.pending) == 2                        # the others wait for the first
+        assert spoken.is_echo("open the brass gate") is True
+        assert spoken.is_echo("close the copper door") is False
+        await router._dispatch_next_sentence("probe", state)  # the first finished: the second is sent
+        assert spoken.is_echo("close the copper door") is True
+        assert spoken.is_echo("lock the silver box") is False  # the third still waits
+    finally:
+        for task in router.tasks:
+            task.cancel()
+        await asyncio.gather(*router.tasks, return_exceptions=True)

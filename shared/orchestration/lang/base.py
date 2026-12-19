@@ -126,3 +126,6 @@ class LanguagePack:
     # forbid it ("mana", "paadilla") or nearly so ("hardly"): a return of the
     # bot's sentence that lacks one is not the bot's sentence.
     negation_words: frozenset[str] = frozenset()
+    # Words that join the items of a list ("one, two or three"): digits read
+    # with pauses before such a word are separate choices, not one number.
+    list_conjunctions: frozenset[str] = frozenset()

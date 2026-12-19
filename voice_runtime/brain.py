@@ -908,6 +908,14 @@ def withdraw_transfer(brain: "ConversationBrain") -> bool:
     return True
 
 
+def _current_task() -> asyncio.Task | None:
+    """The task running now, or None outside one."""
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
 class ConversationBrain(FrameProcessor):
     def __init__(
         self,
@@ -1399,6 +1407,7 @@ class ConversationBrain(FrameProcessor):
         # place. A count, not the text: a reply may be saved as the very
         # same string as the one before it.
         self._reply_saves = 0
+        self._reply_saved_by: asyncio.Task | None = None    # the task that saved the latest one
         self._unsaved_stream: tuple[asyncio.Task | None, int] | None = None
         self._unsaved_stream_audible = False
         # Workflow delivery feedback. ``_heard_nodes`` = workflow node ids
@@ -4794,7 +4803,7 @@ class ConversationBrain(FrameProcessor):
                             (t.text for t in reversed(turns)
                              if getattr(t, "role", None) == "bot"), "",
                         )
-                        self._reply_saves += 1
+                        self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
                     break
         self._pending_segments.insert(0, text)
         await language_follow.rewound(
@@ -6997,7 +7006,7 @@ class ConversationBrain(FrameProcessor):
         self._language_instruction_cache.clear()
         self._static_system = ""
         self._last_bot_reply = ""
-        self._reply_saves += 1
+        self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
         self._open_turn.text = self._open_turn.record = None
         self._clarify_rollback = None
         self._seen_finals.clear()
@@ -8111,7 +8120,7 @@ class ConversationBrain(FrameProcessor):
             self._last_bot_reply = next(
                 (t.text for t in reversed(turns) if getattr(t, "role", None) == "bot"), "",
             )
-            self._reply_saves += 1
+            self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
         # The reply was never heard: its nodes must not count as heard.
         self._on_reply_interrupted()
         self._recorder.add_event(
@@ -10785,7 +10794,7 @@ class ConversationBrain(FrameProcessor):
                 "at": turn_time_iso(reply_timestamp),
             })
             self._last_bot_reply = reply
-            self._reply_saves += 1
+            self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
             if self._policy is not None:
                 self._policy.observe_bot(reply)
             self._identity.observe_bot(reply)
@@ -11244,7 +11253,7 @@ class ConversationBrain(FrameProcessor):
             self._recorder.session_id, len(text), len(text.split()),
         )
         self._last_bot_reply = text
-        self._reply_saves += 1
+        self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
         if self._policy is not None:
             self._policy.observe_bot(text)
         self._identity.observe_bot(text)

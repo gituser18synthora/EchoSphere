@@ -7,6 +7,7 @@ PACK = LanguagePack(
     code="mr",
     negative_number_words=frozenset({"मायनस", "माइनस", "उणे", "वजा", "ऋण"}),
     negation_words=frozenset({"नाही", "नको", "नका", "नाहीत", "न", "nahi", "nako", "naka", "मनाई", "manai"}),
+    list_conjunctions=frozenset({"किंवा", "आणि", "kinva", "ani"}),
     label="Marathi",
     script="hi",
     bare_yes=frozenset({"चालेल", "नक्की", "बरं", "बरे", "व्हय", "होय"}),

@@ -64,6 +64,7 @@ import re
 import time
 import unicodedata
 from collections import deque
+from typing import Any
 
 from shared.orchestration import lang as _lang
 from shared.orchestration.spoken_numbers import spoken_number_part, spoken_number_readings, spoken_number_value
@@ -141,7 +142,13 @@ _GROUPING = re.compile(r"(?<=\d),(?=\d)")
 _WRITTEN = re.compile(r"-?\d+")
 _LEADING = "\"'`([{<,;:!?*_~ \t"
 _TRAILING = "\"'`)]}>.,;:!?*_~ \t"
-_LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "+": "+"}
+_LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-", "+": "+"}
+# What may follow a written number, spaced, and still be part of it ("60 +",
+# "10 %", "40 mm"): a qualifier or a unit.
+_QUALIFIERS = frozenset({
+    "+", "%", "\u00b0", "\u00b0c", "\u00b0f", "mm", "cm", "km", "kg", "mg", "ml", "gm", "ltr",
+    "kw", "kwh", "mah", "mb", "gb", "tb", "hz", "khz", "ghz",
+})
 # Dashes that stand for a minus inside or before a written number.
 _DASHES = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-"})
 _CONNECTOR = "and"
@@ -223,6 +230,10 @@ def _raw_words(text: str) -> list[str]:
     out: list[str] = []
     sign = ""
     for raw in caller_text(text or "").split():
+        bare = raw.casefold().rstrip(".,;:!?")
+        if not sign and bare in _QUALIFIERS and out and any(ch.isdigit() for ch in echo_word(out[-1])):
+            out[-1] += raw               # "60 +" is "60+", "40 mm" is "40mm"
+            continue
         if raw in _LONE_SIGNS:
             sign = _LONE_SIGNS[raw]
             continue
@@ -248,8 +259,16 @@ _SIGN_KEYS = frozenset(
     key for key in (echo_word(word) for word in (*_lang.union("negative_number_words"), _MINUS_WORD)) if key
 )
 _SIGN = ("sign", "-")
-# Words that turn a sentence around, in every language pack.
+# Words that turn a sentence around, in every language pack ...
 _NEGATION_KEYS = frozenset(key for key in (echo_word(word) for word in _lang.union("negation_words")) if key)
+# ... and those of them that may also follow what they turn around
+# ("band karna nahin"): English negations come before it ("not the red
+# one" after "the blue box" contrasts, it does not negate).
+_POSTPOSED_KEYS = _NEGATION_KEYS - frozenset(
+    key for key in (echo_word(word) for word in _lang.union("negation_words", ("en",))) if key
+)
+# Words that join the items of a list ("one, two or three").
+_LIST_KEYS = frozenset(key for key in (echo_word(word) for word in _lang.union("list_conjunctions")) if key)
 _CLOSERS = "\"'`)]}"
 
 
@@ -293,6 +312,15 @@ def _is_number(raw: str) -> bool:
     return any(ch.isdigit() for ch in key) or _number_word(raw) is not None
 
 
+def _maybe_abbreviation(raw: str, key: str, mark: int) -> bool:
+    """A short word with a full stop that is not a number ("no.", "Rs.").
+    Followed by a number it is an abbreviation, not the end of a sentence."""
+    return (
+        mark == _HARD and raw.rstrip(_CLOSERS).endswith(".") and key.isalpha() and len(key) <= 4
+        and not _is_number(raw)
+    )
+
+
 def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
     """``(key, recorded at, part of a number or None, boundary before it,
     a negation)`` per word, and the boundary its last word leaves.
@@ -309,8 +337,7 @@ def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
         key = echo_word(raw)
         mark = _trailing_mark(raw)
         abbreviation = (
-            mark == _HARD and raw.rstrip(_CLOSERS).endswith(".") and key.isalpha() and len(key) <= 4
-            and not _is_number(raw) and n + 1 < len(words) and _is_number(words[n + 1])
+            _maybe_abbreviation(raw, key, mark) and n + 1 < len(words) and _is_number(words[n + 1])
         )
         if abbreviation:
             mark = 0
@@ -325,10 +352,11 @@ def _entries(text: str, at: float, boundary: int) -> tuple[list[tuple], int]:
 class _Run:
     """One number in the reference: its words, and the digits it is."""
 
-    __slots__ = ("first", "end", "sign", "value", "serial")
+    __slots__ = ("first", "end", "sign", "value", "serial", "joined")
 
     def __init__(self, first: int, end: int, sign: int | None, value: str | None, serial: int) -> None:
         self.first, self.end, self.sign, self.value, self.serial = first, end, sign, value, serial
+        self.joined = False          # its parts were read with pauses between them
 
     @property
     def proof(self) -> tuple[int, str | None]:
@@ -356,12 +384,27 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
     connector = [False] * size
 
     def segment(j: int) -> tuple[list, int]:
-        """The number words from ``j`` up to the next boundary."""
+        """The number words from ``j`` up to the next boundary (an "and"
+        right after a pause that follows a magnitude belongs to them)."""
         parts, k = [], j
-        while k < size and (k == j or reference[k][3] == 0) and reference[k][1] not in (None, _SIGN):
+        if k < size and reference[k][0] == _CONNECTOR and reference[k][1] is None:
+            k += 1                   # "one hundred, and twelve"
+        start = k
+        while k < size and (k == start or reference[k][3] == 0) and reference[k][1] not in (None, _SIGN):
             parts.append(reference[k][1])
             k += 1
         return parts, k
+
+    def listed(j: int) -> bool:
+        """Whether digit-like words from ``j`` on, separated by pauses, are
+        the items of a list: a list word and a number come after them."""
+        k = j
+        while k < size and reference[k][1] not in (None, _SIGN) and reference[k][3] != _HARD:
+            k += 1
+        return (
+            k + 1 < size and reference[k][0] in _LIST_KEYS and reference[k][3] != _HARD
+            and reference[k + 1][1] not in (None, _SIGN)
+        )
 
     i = 0
     while i < size:
@@ -370,6 +413,7 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
             continue
         parts = [reference[i][1]]
         since_pause = 0
+        joined = False
         j = i + 1
         while j < size:
             boundary, part = reference[j][3], reference[j][1]
@@ -383,13 +427,20 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
                 and reference[j + 1][1][0] != "magnitude"
             ):
                 j += 1               # "one hundred and five": carries no value
-            elif boundary == _SOFT and part is not None and part != _SIGN:
+            elif boundary == _SOFT and (
+                (part is not None and part != _SIGN)
+                or (part is None and reference[j][0] == _CONNECTOR and parts[-1][0] == "magnitude")
+            ):
                 following, end = segment(j)
-                if (_digit_like(parts[since_pause:]) and _digit_like(following)) or (
-                    parts[-1][0] == "magnitude" and spoken_number_value(parts + following) is not None
+                if following and (
+                    (_digit_like(parts[since_pause:]) and _digit_like(following) and not listed(i))
+                    or (parts[-1][0] == "magnitude" and spoken_number_value(parts + following) is not None)
                 ):
                     since_pause = len(parts)
                     parts.extend(following)
+                    joined = True
+                    if reference[j][1] is None:
+                        connector[j] = True
                     j = end
                 else:
                     break
@@ -401,6 +452,7 @@ def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
         if value is not None and sign is not None:
             value = "-" + value
         run = _Run(i, j, sign, value, reference[i][2])
+        run.joined = joined
         for k in range(i if sign is None else sign, j):
             run_at[k] = run
             connector[k] = reference[k][1] is None
@@ -419,17 +471,39 @@ class SpokenTextReference:
         self._added = 0
         self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
         self._tail_at = -math.inf
+        self._reply: Any = None      # the reply the last text belonged to (the TTS context)
+        self._open_abbreviation = False   # the last word may be an abbreviation the next text completes
 
-    def add(self, text: str) -> None:
-        """Record the words of a text the TTS is about to speak."""
+    def add(self, text: str, reply: Any = None) -> None:
+        """Record the words of a text the TTS is about to speak.
+
+        ``reply`` names the reply it belongs to (the TTS context): a text of
+        the same reply continues the previous one when that did not end a
+        sentence (a length flush, a pause in the stream); a text of another
+        reply never does. Without it, a text continues one added at most
+        ``CONTINUATION_S`` before."""
         now = time.monotonic()
-        before = self._tail if now - self._tail_at <= CONTINUATION_S else _HARD
+        if reply is not None or self._reply is not None:
+            continues = reply == self._reply
+        else:
+            continues = now - self._tail_at <= CONTINUATION_S
+        before = self._tail if continues else _HARD
+        words = _raw_words(text)
+        if continues and self._open_abbreviation and words and _is_number(words[0]) and self._words:
+            # "box no." at the end of the last text, the number at the start of this one.
+            key, at, part, serial, boundary, _ = self._words[-1]
+            self._words[-1] = (key, at, part, serial, boundary, False)
+            before = 0
         entries, tail = _entries(text, now, before)
         for key, at, part, boundary, negation in entries:
             self._words.append((key, at, part, self._added, boundary, negation))
             self._added += 1
         self._tail = tail if entries else max(before, tail)
         self._tail_at = now
+        self._reply = reply
+        if words:
+            last = words[-1]
+            self._open_abbreviation = _maybe_abbreviation(last, echo_word(last), _trailing_mark(last))
 
     @property
     def words(self) -> list[str]:
@@ -596,12 +670,20 @@ class SpokenTextReference:
             return None
 
         def governed(first: int, last: int) -> bool:
-            """A negation right next to the stretch, in the same sentence."""
-            before = first - 1
-            after = last + 1
-            return (before >= 0 and reference[first][3] == 0 and reference[before][4]) or (
-                after < size and reference[after][3] == 0 and reference[after][4]
-            )
+            """A negation that governs the stretch, in the same sentence with
+            nothing but a word between: before it ("do not ever | cancel"),
+            or after it for a negation that may follow ("kholna bilkul mana")."""
+            for k in range(first - 1, max(-1, first - 3), -1):
+                if reference[k + 1][3] != 0:
+                    break
+                if reference[k][4]:
+                    return True
+            for k in range(last + 1, min(size, last + 3)):
+                if reference[k][3] != 0:
+                    break
+                if reference[k][4] and reference[k][0] in _POSTPOSED_KEYS:
+                    return True
+            return False
 
         for start in range(size):
             if count == 1 and written_for(0, start) is None:
@@ -619,6 +701,8 @@ class SpokenTextReference:
             for run in {run_at[k] for k in matched if run_at[k] is not None}:
                 if run.value is None or run.first not in matched:
                     continue             # the sign alone says nothing of the number
+                if run.joined and last < run.end - 1 and run_at[last] is run:
+                    continue             # read with pauses: only the whole of it is evidence
                 upto = run.end if last >= run.end - 1 or run_at[last] is not run else last + 1
                 if all(k in matched or reference[k][1] is None for k in range(run.first, upto)) and (
                     run.sign is None or run.sign in matched
@@ -630,6 +714,8 @@ class SpokenTextReference:
     def clear(self) -> None:
         self._words.clear()
         self._tail = _HARD
+        self._reply = None
+        self._open_abbreviation = False
 
 
 __all__ = [

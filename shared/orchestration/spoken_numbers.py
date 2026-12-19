@@ -318,6 +318,7 @@ def _composed_number(parts: list[tuple[str, str]]) -> int | None:
     """The one value number WORDS name together ("forty seven", "बारह सौ
     चौंतीस", "दो हज़ार पाँच सौ"), or None when they are not one number."""
     total = current = 0
+    largest = None                   # the last scale above a hundred: the next must be smaller
     if len(parts) > 1 and any(kind != "magnitude" and not int(text) for kind, text in parts):
         return None                  # "zero five" is two digits, not five
     for kind, text in parts:
@@ -328,6 +329,9 @@ def _composed_number(parts: list[tuple[str, str]]) -> int | None:
                     return None
                 current = (current or 1) * 100
             else:
+                if largest is not None and value >= largest:
+                    return None      # "two thousand, three thousand": two amounts, not their sum
+                largest = value
                 total += (current or 1) * value
                 current = 0
         elif value >= 1000:

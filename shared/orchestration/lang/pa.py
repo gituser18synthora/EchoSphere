@@ -7,6 +7,7 @@ PACK = LanguagePack(
     code="pa",
     negative_number_words=frozenset({"ਮਾਈਨਸ", "ਮਨਫ਼ੀ", "ਰਿਣ"}),
     negation_words=frozenset({"ਨਹੀਂ", "ਨਹੀ", "ਨਾ", "ਮਤ", "nahi", "na", "mat", "ਮਨਾਹੀ", "manahi"}),
+    list_conjunctions=frozenset({"ਜਾਂ", "ਅਤੇ", "jaan", "ate"}),
     label="Punjabi",
     letters="\u0a00-\u0a7f",
     bare_yes=frozenset({"ਆਹੋ", "ਓਕੇ", "ਚੰਗਾ", "ਜ਼ਰੂਰ", "ਜੀ", "ਠੀਕ", "ਬਿਲਕੁਲ", "ਸਹੀ", "ਹਾਂ", "ਹਾਂਜੀ"}),
