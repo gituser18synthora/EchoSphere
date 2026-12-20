@@ -4882,3 +4882,150 @@ class TestRound19:
             assert call.finals == ([] if echo else ["silver key"]), call.drops()
         finally:
             await call.close()
+
+
+class TestRound20:
+    @pytest.mark.parametrize("onset_s", [0.65, 0.7, 0.75, 1.0])
+    async def test_the_kept_onset_is_cut_in_whole_samples(self, clock, monkeypatch, onset_s):
+        call = await Call(monkeypatch, endpointing="vad", onset_s=onset_s).begin()
+        try:
+            await call.bot(True)
+            for n in range(80):                                   # more than the ring keeps
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            assert len(call.stt._pre_vad_ring) % 2 == 0
+            assert all(size % 2 == 0 for _, size, _ in call.stt._ring_stamps)
+            await call.vad(True)
+            sent = b"".join(call.audio) + bytes(call.stt._audio_buffer)
+            assert len(sent) % 2 == 0 and sent.endswith(tone(80))   # the newest sample still in phase
+        finally:
+            await call.close()
+
+    def test_a_new_sentence_after_shared_words_keeps_its_edge(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("seal the boxes.", reply="r")
+        early = spoken.as_of(moment=1.5)
+        clock.t = 2.0
+        spoken.add("check the blue labels", reply="r")
+        late = spoken.as_of(moment=2.5)                           # holds the first sentence too
+        assert spoken.echo_match_returns("seal the boxes blue labels", [early, late], whole=True) is not None
+        spoken, views = TestRound18.returns(clock, "use express.", "delivery costs extra")
+        assert spoken.echo_match_returns("express delivery", views, whole=True) is None
+
+    @pytest.mark.parametrize("first,second,final,echo", [
+        ("select locker no.", "17 today", "17 today", True),          # the abbreviation read completed
+        ("select locker no.", "17 today", "19 today", False),
+        ("use 40 kilowatt", "hours in total", "use 40 kilowatt hours in total", True),
+        ("use 40 kilowatt", "hours in total", "use 40 kilowatt in total", False),   # the unit changed
+        ("shift by +40", "mm along rail", "shift by +40 along rail", False),
+    ])
+    def test_a_continuation_is_read_as_it_completed_the_text(self, clock, first, second, final, echo):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add(first, reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add(second, reply="r")
+        late = (spoken.as_of(spoken.entries_between(1.9, 2.5), 2.5), 1.9, 2.5)   # its floor misses the first
+        views = stt._join_continuations([early, late])
+        assert len(views) == 1
+        assert (spoken.echo_match_returns(final, views, whole=True) is not None) is echo
+
+    def test_the_gates_silence_ahead_of_the_first_sound_is_no_unanswered_speech(self):
+        stt = TestRound14.bare([(1.0, 0, False, False), (1.1, 32, False, False), (1.2, 64, False, (8, 32))], 96)
+        assert stt._first_sound_from(0, 96) == 72
+        assert stt._first_sound_from(0, 60) == 60                 # only silence before the end
+        assert stt._first_sound_from(70, 96) == 72
+        assert stt._first_sound_from(80, 96) == 80                # inside the sound
+        stt = TestRound14.bare([(1.0, 32, False, (0, 32))], 64)
+        assert stt._first_sound_from(0, 64) is None               # older than the marks: unknown
+        span = rt._Span(id=1, epoch=0, started_at=1.0, start_pos=0)
+        span.end_pos = 96
+        span.voiced = True
+        span.finals = 1
+        span.answered = [(72, 96)]
+        stt = TestRound14.bare([(1.0, 0, False, False), (1.1, 32, False, False), (1.2, 64, False, (8, 32))], 96)
+        stt._sample_rate = RATE
+        assert stt._longest_unanswered(span) == 0                 # what came before the sound was silence
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_beginning_answered_while_its_write_was_out_is_a_lost_onset(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing).begin()
+        try:
+            await call.bot(True)
+            clock.t += 0.5
+            await call.bot(False)
+            clock.t += 0.3
+            await call.vad(True)                                  # in the tail
+            span = call.stt._span
+            assert span.began_under
+            call.stt._in_flight = tone(1)                         # its first write has not returned ...
+            call.stt._handed_bytes += FRAME
+            span.answered.append((span.start_pos, FRAME))         # ... and a final already answered it
+            await reconnect(call)
+            assert call.stt._handed_bytes == 0                    # nothing of it goes out again
+            assert span.onset_cut and not span.began_under
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("lead", [False, True])
+    async def test_native_words_over_known_silence_bind_to_no_speech(self, clock, monkeypatch, lead):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            for _ in range(10):
+                await call.feed(ZEROS)                            # the gate's silence only
+                clock.t += 0.02
+            silent_end = call.stt._handed_bytes
+            if lead:
+                await provider(call, False, end=silent_end)
+            clock.t += 0.1
+            await call.vad(True)                                  # later real speech
+            for n in range(5):
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            await call.say("keep left", 0, span=(0, silent_end))
+            assert call.finals == [] and call.drops() == ["no_vad_speech"]
+        finally:
+            await call.close()
+
+    def test_equal_readings_never_crowd_out_a_different_proof(self, clock):
+        spoken, views = TestRound18.returns(
+            clock, "read code", "a a a a a a a a a key twenty six trays", "a a a a a a a key twenty six crates",
+        )
+        # 84 equal ways to read six of the first label's nine letters.
+        proof = spoken.echo_match_returns("read code a a a a a a key twenty six", views)
+        assert proof is not None and len(proof) == 2              # both amounts, where each was said
+        assert spoken.echo_match_returns("read code a a a a a a key 26 crates", views, numbers_as_spoken=proof, whole=True)
+
+    def test_a_view_inside_the_one_before_it_cannot_keep_the_older_reading(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("your parcel is ready.", reply="r1")
+        clock.t = 2.0
+        spoken.add("select locker no.", reply="r2")
+        both = (spoken.as_of(spoken.entries_between(0.5, 2.5), 2.5), 0.5, 2.5)
+        second = (spoken.as_of(spoken.entries_between(1.5, 2.6), 2.6), 1.5, 2.6)    # the second reply only
+        clock.t = 3.0
+        spoken.add("17 today", reply="r2")
+        on = (spoken.as_of(spoken.entries_between(2.9, 3.5), 3.5), 2.9, 3.5)
+        views = stt._join_continuations([both, second, on])
+        assert len(views) == 1
+        assert spoken.echo_match_returns("parcel is ready select locker no 17 today", views, whole=True) is not None
+
+    def test_a_stretch_that_goes_on_from_a_lost_connection_keeps_its_silence(self):
+        quiet, voiced = (1.0, 0, False, False), (1.1, 3200, False, (0, 3200))
+        stt = TestRound14.bare([quiet, voiced], 6400)
+        stt._sample_rate = RATE
+        span = rt._Span(id=1, epoch=0, started_at=1.0, start_pos=0)
+        span.end_pos = 6400
+        span.voiced = True
+        span.lost_tail = 4800                                 # unanswered speech ran up to the old connection's end
+        assert stt._longest_unanswered(span) == 4800 + 6400   # one stretch, its pause included
+        span.lost_tail = 0
+        assert stt._longest_unanswered(span) == 3200          # alone, the gate's silence is no speech

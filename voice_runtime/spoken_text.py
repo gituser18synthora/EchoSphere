@@ -863,7 +863,12 @@ class SpokenTextReference:
             if not items:
                 continue
             shared = _shared_words(reference[seg_start[-1]:] if reference else [], items)
-            if shared:
+            if shared and items[shared:] and items[shared][3] == _HARD:
+                # The words both hold are read once; what follows starts a
+                # sentence of its own, so the edge of the return stays.
+                items = items[shared:]
+                seg_start.append(len(reference))
+            elif shared:
                 # A later view of the same text, taken after more of it was
                 # given: the words both hold are read once, and the rest goes
                 # on from them. An earlier view's end is no place to cut.
@@ -957,6 +962,31 @@ class SpokenTextReference:
         found_ways: dict = {}
         onward_ways: dict = {}
 
+        def coalesced(ways: list, seg: int, going_on: bool) -> tuple:
+            """One way per outcome. Inside a piece every number word, sign,
+            negation and unit beside an amount is matched (only a connector
+            or a skippable word is passed over), so where the pieces begin
+            and end is all the whole-text guards and the proof read: ways
+            that put them in the same places are one, and keeping just one
+            of them leaves room under the cap for readings that differ.
+            ``going_on``: the first piece began before these ways, so only
+            its end tells them apart."""
+            seen, kept = set(), []
+            for way in ways:
+                groups: list = []
+                for a, b in way:
+                    if groups and groups[-1][0] == seg_of[a]:
+                        groups[-1][2] = b
+                    else:
+                        groups.append([seg_of[a], a, b])
+                if groups and going_on and groups[0][0] == seg:
+                    groups[0][1] = None
+                key = tuple(tuple(group) for group in groups)
+                if key not in seen:
+                    seen.add(key)
+                    kept.append(way)
+            return tuple(kept[:_MATCH_WAYS])
+
         def follows(i: int, at: int, left: int, got: int, seg: int, first: int = 0) -> tuple:
             """The ways (a bounded few) the transcript from word ``i`` on
             reads in return ``seg`` from place ``at``: the places matched.
@@ -986,7 +1016,7 @@ class SpokenTextReference:
                     ways.extend(follows(i, at + 1, left, got, seg, first))
                 elif got and left and skippable[at]:
                     ways.extend(follows(i, at + 1, left - 1, got, seg, first))
-            found_ways[key] = tuple(dict.fromkeys(ways))[:_MATCH_WAYS]
+            found_ways[key] = coalesced(ways, seg, got > 0)
             return found_ways[key]
 
         def onward(i: int, at: int, left: int, got: int, seg: int, first: int) -> tuple:
@@ -1010,7 +1040,7 @@ class SpokenTextReference:
                         ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
                         if len(ways) >= _MATCH_WAYS:
                             break
-            onward_ways[key] = tuple(dict.fromkeys(ways))[:_MATCH_WAYS]
+            onward_ways[key] = coalesced(ways, seg, True)
             return onward_ways[key]
 
         def cut_off(first: int, last: int) -> bool:

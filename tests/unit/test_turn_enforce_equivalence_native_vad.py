@@ -11888,3 +11888,679 @@ def test_one_unrelated_partial_checks_its_fragmented_return_once(assembled, part
     call.at(t + 4100)
     assert _finish_user_words(call) == phrase
     assert len(call.records("interim")) == 1 and comparisons == 1
+
+
+# Round 20. Same two output packets and server positions on each side.
+# Credit at 800 makes the views adjacent, 860 repeats some earlier serials.
+# The second packet can continue the sentence or start the next one.
+
+
+@pytest.mark.parametrize("first, second, partial, final, echo", [
+    pytest.param("seal the boxes.", "check the blue labels",
+                 "seal the boxes blue labels", "seal the boxes blue labels", True,
+                 id="first-reaches-period"),
+    pytest.param("close the cabinet.", "then leave the four keys here",
+                 "close the cabinet four keys here", "close the cabinet four keys here", True,
+                 id="longer-clip-at-period"),
+    pytest.param("close the cabinet.", "then leave the four keys here",
+                 "close the four keys here", "close the four keys here", False,
+                 id="both-interior"),
+    pytest.param("use express.", "delivery costs extra",
+                 "express delivery", "express delivery", False, id="one-word-from-each"),
+    pytest.param("use express", "delivery costs extra",
+                 "express delivery", "express delivery", True, id="same-sentence"),
+    pytest.param("mark these boxes.", "wrap all trays",
+                 "mark boxes wrap all trays", "mark boxes wrap all trays", False,
+                 id="no-borrowing-across-period"),
+    pytest.param("keep the red box.", "do not pick a blue box",
+                 "keep the red box pick a blue box", "keep the red box pick a blue box", False,
+                 id="second-sentence-prohibition"),
+    pytest.param("ship twenty.", "six crates today",
+                 "ship twenty six crates today", "ship 26 crates today", False,
+                 id="two-amounts"),
+])
+@pytest.mark.parametrize("credit", [800, 860], ids=["adjacent", "shared"])
+def test_a_period_at_a_return_edge_survives_an_overlapping_view(
+    realtime, first, second, partial, final, echo, credit,
+):
+    _flushed_sentence_return(realtime, first, second, partial, final, credit, echo)
+
+
+@pytest.mark.parametrize("first, second, partial, final, echo", [
+    pytest.param("select locker no.", "17 today", "17 today", "17 today", True,
+                 id="number-after-abbreviation"),
+    pytest.param("select locker no.", "seventeen tomorrow", "seventeen tomorrow", "17 tomorrow",
+                 True, id="proved-number-after-abbreviation"),
+    pytest.param("select locker no.", "seventeen tomorrow",
+                 "select locker no seventeen tomorrow", "select locker no 17 tomorrow",
+                 True, id="complete-abbreviation"),
+    pytest.param("select locker no.", "seventeen tomorrow",
+                 "seventeen tomorrow", "19 tomorrow", False, id="changed-locker"),
+    pytest.param("select locker no.", "17 today",
+                 "select locker 17 today", "select locker 17 today", True,
+                 id="abbreviation-can-be-skipped"),
+    pytest.param("set the latch to -", "25 degrees", "set the latch to -25 degrees",
+                 "set the latch to -25 degrees", True, id="lone-sign"),
+    pytest.param("set the latch to -", "25 degrees", "set the latch to -25 degrees",
+                 "set the latch to 25 degrees", False, id="lone-sign-missing"),
+    pytest.param("shift by +40", "mm along rail", "shift by +40 mm along rail",
+                 "shift by +40 mm along rail", True, id="signed-unit"),
+    pytest.param("shift by +40", "mm along rail", "shift by +40 mm along rail",
+                 "shift by +40 along rail", False, id="signed-unit-missing"),
+    pytest.param("shift by +40", "mm along rail", "shift by +40 mm along rail",
+                 "shift by 40 mm along rail", False, id="positive-sign-missing"),
+    pytest.param("shift by -40", "mm along rail", "shift by -40 mm along rail",
+                 "shift by -40 along rail", False, id="negative-unit-missing"),
+    pytest.param("use 40 kilowatt", "hours in total", "use 40 kilowatt hours in total",
+                 "use 40 kilowatt hours in total", True, id="joined-energy-unit"),
+    pytest.param("use 40 kilowatt", "hours in total", "use 40 kilowatt hours in total",
+                 "use 40 kilowatt in total", False, id="changed-energy-to-power"),
+    pytest.param("pay 40 per", "cent in cash", "pay 40 per cent in cash",
+                 "pay 40 per cent in cash", True, id="joined-percentage"),
+])
+@pytest.mark.parametrize("credit", [800, 860], ids=["adjacent", "shared"])
+def test_a_result_covering_both_outputs_uses_the_completed_reading(
+    realtime, first, second, partial, final, echo, credit,
+):
+    _flushed_sentence_return(realtime, first, second, partial, final, credit, echo)
+
+
+def _confirm_on_input(call, *, confidence=None):
+    """Run the local confirmation counter synchronously, scripting only confidence."""
+    inner, = (p for p in call.pipeline.worker.pipeline.processors if isinstance(p, Pipeline))
+    processor, = (p for p in inner.processors if isinstance(p, manual.VADProcessor))
+    analyzer = processor._vad_controller._vad_analyzer
+
+    async def measure(data):
+        return analyzer._run_analyzer(data)
+
+    call.patch.setattr(analyzer, "voice_confidence", confidence or (lambda block: float(any(block))))
+    call.patch.setattr(analyzer, "analyze_audio", measure)
+    return analyzer.params.start_secs
+
+
+def _at_mic(call, t, data):
+    call.at(t)
+    call.run(call.pipeline.worker.queue_frame(frames.InputAudioRawFrame(data, RATE, 1)))
+
+
+@pytest.mark.parametrize("x, y, flush, partial, final, echo", [
+    pytest.param("seal the boxes.", "check the blue labels", False,
+                 "seal the boxes blue labels", "seal the boxes blue labels", True,
+                 id="clipped-at-period"),
+    pytest.param("seal the boxes.", "check the blue labels", False,
+                 "seal the boxes check the blue labels", "seal the boxes check the blue labels",
+                 True, id="complete"),
+    pytest.param("use express.", "delivery costs extra", False,
+                 "express delivery", "express delivery", False, id="two-short-pieces"),
+    pytest.param("select locker no.", "17 today", True, "17 today", "17 today",
+                 True, id="abbreviation"),
+    pytest.param("select locker no.", "17 today", True, "17 today", "19 today",
+                 False, id="different-number"),
+    pytest.param("use 40 kilowatt", "hours in total", True, "use 40 kilowatt hours in total",
+                 "use 40 kilowatt in total", False, id="different-unit"),
+    pytest.param("use 40 kilowatt", "hours in total", True, "use 40 kilowatt hours in total",
+                 "use 40 kilowatt hours in total", True, id="same-unit"),
+    pytest.param("shift by +40", "mm along rail", True, "shift by +40 mm along rail",
+                 "shift by +40 along rail", False, id="unit-missing"),
+])
+def test_an_earlier_tail_expires_inside_one_playing_reply(realtime, x, y, flush, partial, final, echo):
+    """No bot stop at the sentence seam. The previous reply's tail expires at 1450."""
+    from voice_runtime.frames import TTSFlushHintFrame
+
+    call = realtime
+    native_mode = isinstance(call, NativeCall)
+    _confirm_on_input(call)
+    block = (4880).to_bytes(2, "little") * 800
+    with _StreamingReply(call) as tts:
+        call.at(210)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame("Start here."))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(250)
+        call.bot()
+        tts.audio(101)
+        call.at(850)
+        tts.final()
+        call.bot(False)
+        call.at(935)
+        tts.put(frames.LLMFullResponseStartFrame())
+        if flush:
+            tts.put(frames.TextFrame(x + " "))
+            call.at(973)
+            tts.put(TTSFlushHintFrame())
+        else:
+            tts.put(frames.TextFrame(x + " " + y + "."))
+            tts.put(frames.LLMFullResponseEndFrame())
+        call.at(1010)
+        call.bot()
+        tts.audio(102)
+        if flush:
+            call.at(1120)
+            tts.put(frames.TextFrame(y + "."))
+            tts.put(frames.LLMFullResponseEndFrame())
+        for t in range(1150, 1501, 50):
+            _at_mic(call, t, block)
+        call.at(1545)
+        tts.final()
+        for t in range(1550, 1900, 50):
+            _at_mic(call, t, block)
+        if native_mode:
+            call.at(1891)
+            assert call.socket.received > 0
+            call.provider(True, idx=0)
+        call.at(1900)
+        tts.audio(103)
+        assert tts.output == ([101, 102, 103] if flush else [101, 102, 0, 103])
+        for t in range(1910, 2261, 50):
+            _at_mic(call, t, block)
+        end = call.socket.received
+        assert call.stt._span is not None and end == 950 * 32
+        call.at(2280)
+        call.receive(partial, partial=True, idx=0, bounds=(0, end))
+        for t in range(2310, 2511, 50):
+            _at_mic(call, t, bytes(1600))
+        assert call.stt._span is None and call.stt._span_seq == 1
+        if native_mode:
+            call.at(2520)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(2540)
+        call.receive(final, idx=0, bounds=(0, end))
+        call.at(2690)
+        tts.final()
+        call.bot(False)
+        call.at(6200)
+    assert _finish_user_words(call) == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2540 * MS])
+
+
+@pytest.mark.parametrize("first_count, later_count, ending, echo", [
+    (8, 6, "26 crates", True), (9, 6, "26 crates", True),
+    (8, 7, "26 crates", True), (9, 7, "26 crates", True),
+    (9, 7, "26 trays", True), (9, 7, "29 crates", False),
+])
+def test_equal_alignments_at_the_first_amount_leave_room_for_a_later_one(
+    realtime, first_count, later_count, ending, echo,
+):
+    call = realtime
+    prefix = "A " * first_count + "key twenty six trays. "
+    exact = "A " * later_count + "key "
+    second = prefix + exact + "twenty six crates."
+    now, bounds = _two_bot_returns(call, "read code", second, ownership="overlap")
+    phrase = "read code " + exact
+    final = phrase + ending
+    words, _ = _finish_two_returns(call, "overlap", now, bounds, phrase + "twenty six", final)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(now + 260) * MS])
+
+
+@pytest.mark.parametrize("first, second, partial, final, echo", [
+    ("order the twenty six", "pack bolts", "order twenty six pack bolts",
+     "order 26 pack bolts", False),
+    ("order the twenty six", "pack bolts", "order twenty six pack bolts",
+     "order 2 6 pack bolts", True),
+    ("enter the zero four seven one", "pack bolts", "enter zero four seven one pack bolts",
+     "enter 04 71 pack bolts", True),
+    ("pack bolts", "enter the zero four seven one", "pack bolts enter zero four seven one",
+     "pack bolts enter 04 71", True),
+    ("check the prepared zero four seven one", "pack bolts",
+     "check the prepared zero four seven one pack bolts", "check 04 71 pack bolts", False),
+    ("enter zero four seven one", "pack bolts", "enter zero four seven one pack bolts",
+     "enter 04 17 pack bolts", False),
+    ("enter zero four seven one", "pack bolts", "enter zero four seven one pack bolts",
+     "enter 04 pack bolts", False),
+    ("bring the one hundred and five cups", "pack bolts", "bring one hundred five cups pack bolts",
+     "bring 105 cups pack bolts", True),
+    ("bring the one hundred and five", "pack bolts", "bring one hundred five pack bolts",
+     "bring 105 pack bolts", False),
+    ("one hundred and five", "pack bolts", "one hundred five pack bolts",
+     "one hundred five pack bolts", True),
+    ("keep marked tiles", "select three hundred and seven bolts",
+     "keep tiles select three hundred seven bolts", "keep tiles select 307 bolts", False),
+    ("select three hundred and seven bolts", "keep marked tiles",
+     "select three hundred seven bolts keep tiles", "select 307 bolts keep tiles", False),
+    ("we ship the boxes", "paint the lower door", "we ship boxes paint lower door",
+     "we ship boxes paint lower door", True),
+], ids=["two-words", "three-words", "code-first", "code-last", "two-gaps", "changed-code",
+        "prefix", "free-and", "paid-gap", "words", "first-too-short", "last-too-short", "both"])
+def test_each_half_of_a_repeated_amount_has_its_own_allowance(
+    realtime, first, second, partial, final, echo,
+):
+    call = realtime
+    now, bounds = _two_bot_returns(call, first, second, ownership="overlap")
+    words, _ = _finish_two_returns(call, "overlap", now, bounds, partial, final)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(now + 260) * MS])
+
+
+@pytest.mark.parametrize("said, reading, lost", [
+    ("07 15", "07 15", False), ("07 15", "07 51", True),
+    ("07 15", "07 15 52", True), ("0 7 1 5", "0 7 5 1", True),
+    ("ten 10", "teen 10", True), ("one hundred and five", "one hundred five", False),
+    ("07 15", "07 52 15", True), ("07 15", "15 07", True),
+    ("A12 18", "A12 19", True), ("A12 18", "A13 18", True),
+])
+def test_a_different_digit_or_order_remains_evidence_without_a_final(
+    realtime, said, reading, lost,
+):
+    call = realtime
+    call.at(150)
+    call.stt._spoken_text.add(f"Confirm {said} today.", reply="ticket")
+    call.at(160)
+    call.bot()
+    call.at(300)
+    call.vad(True)
+    _send_sound_between(call, 320, 770)
+    if isinstance(call, NativeCall):
+        call.at(790)
+        call.provider(True, idx=0)
+    phrase = f"confirm {reading} today"
+    words, heard = _finish_two_returns(call, "overlap", 810, (0, 500 * 32), phrase, None)
+    assert not words and not call.audit.cuts
+    assert len(call.records("interim")) == int(lost)
+    assert heard == (phrase if lost else "")
+    assert [e["action"] for e in call.events("stt_repeat_requested")] == (
+        ["ask_repeat"] if lost else []
+    )
+
+
+@pytest.mark.parametrize("dropped", [False, True], ids=["sent", "held-overflow"])
+@pytest.mark.parametrize("positions", [False, True], ids=["fallback", "timed"])
+@pytest.mark.parametrize("reminder, phrase, echo", [
+    (False, "silver key", False), (True, "silver key", False),
+    (True, "pick one item", True), (True, "open now", False),
+], ids=["no-further-reply", "old-choice", "current-echo", "new-request"])
+def test_a_third_socket_uses_just_the_speech_on_that_socket(
+    realtime, dropped, positions, reminder, phrase, echo,
+):
+    call = realtime
+    if dropped:
+        call.run(call.socket.close())
+    call.at(115)
+    call.stt._spoken_text.add("Choose the gold or silver key", reply="options")
+    call.at(120)
+    call.bot()
+    call.at(600)
+    call.bot(False)
+    call.at(1100)
+    call.vad(True)
+    _send_sound_between(call, 1115, 1165)
+    if not dropped:
+        call.run(call.socket.close())
+    count = 120 if dropped else 4
+    packet = (770).to_bytes(2, "little") * 800
+    for i in range(count):
+        call.at(1215 + i * 50)
+        call.audio(packet)
+    t = 1215 + count * 50
+    call.at(t + 50)
+    first = call.reconnect()
+    assert first.received == (0 if dropped else 100 * 32)
+    assert b"".join(call.socket.chunks) == packet * count
+    call.run(call.socket.close())
+    t += 800
+    if reminder:
+        call.at(t + 5)
+        call.stt._spoken_text.add("Pick one item", reply="reminder")
+        call.at(t + 15)
+        call.bot()
+    fresh = (940).to_bytes(2, "little") * 800
+    for i in range(8):
+        call.at(t + 30 + i * 50)
+        call.audio(fresh)
+    if reminder:
+        call.at(t + 450)
+        call.bot(False)
+    call.at(t + 495)
+    call.reconnect()
+    assert b"".join(call.socket.chunks) == fresh * 8
+    end = call.socket.received
+    if isinstance(call, NativeCall):
+        call.at(t + 550)
+        call.provider(True, idx=0)
+    evidence = {"bounds": (0, end)} if positions else {"positions": False}
+    call.at(t + 585)
+    call.receive(phrase, partial=True, idx=0, **evidence)
+    call.at(t + 610)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(t + 685)
+        call.provider(False, idx=None, at_byte=end)
+    call.at(t + 755)
+    call.receive(phrase, idx=0, **evidence)
+    call.at(t + 5100)
+    assert _finish_user_words(call) == ("" if echo else phrase)
+    assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
+    # A whole unanswered six seconds really did leave on socket two.
+    assert [e["action"] for e in call.events("stt_repeat_requested")] == (
+        ["ask_repeat"] if dropped else []
+    )
+
+
+@pytest.mark.parametrize("positions", [False, True], ids=["fallback", "timed"])
+@pytest.mark.parametrize("swaps", [1, 2])
+@pytest.mark.parametrize("stall", [False, True], ids=["completed", "in-flight"])
+def test_a_covered_prefix_does_not_move_its_echo_window_to_the_new_wire(
+    realtime, positions, swaps, stall,
+):
+    """The server saw the exact same bytes whether the local send completed or stalled."""
+    call = realtime
+    call.at(115)
+    call.stt._spoken_text.add("Choose the gold or silver key", reply="options")
+    call.at(120)
+    call.bot()
+    call.at(600)
+    call.bot(False)
+    call.at(1100)
+    call.vad(True)
+    old = call.socket
+    release = old.stall_next_send("audio_input") if stall else None
+    try:
+        call.at(1115)
+        call.audio(manual.SAMPLE)
+        assert old.received == 50 * 32
+        if isinstance(call, NativeCall):
+            call.at(1130)
+            call.provider(True, idx=0)
+            call.at(1170)
+            call.provider(False, idx=None, at_byte=old.received)
+        call.at(1205)
+        call.receive("go", idx=0, bounds=(0, old.received))
+        assert len(call.records("final")) == 1
+        for i in range(swaps):
+            call.at(1240 + i * 10)
+            call.reconnect()
+            assert call.socket.received == 0
+    finally:
+        if release is not None:
+            release.set()
+            call.loop.drain()
+    _send_sound_between(call, 1260, 1710)
+    end = call.socket.received
+    assert end == 500 * 32
+    if isinstance(call, NativeCall):
+        call.at(1730)
+        call.provider(True, idx=0)
+    evidence = {"bounds": (0, end)} if positions else {"positions": False}
+    call.at(1775)
+    call.receive("silver key", partial=True, idx=0, **evidence)
+    call.at(1850)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(1900)
+        call.provider(False, idx=None, at_byte=end)
+    call.at(1930)
+    call.receive("silver key", idx=0, **evidence)
+    call.at(6360)
+    assert _finish_user_words(call) == "go silver key"
+    assert len(call.records("final")) == 2 and len(call.records("interim")) == 1
+
+
+@pytest.fixture(params=["manual", "vad"], ids=["manual", "native"])
+def channel_call(request, monkeypatch, record_property, channel, confirmation):
+    """Resolve actual defaults when no override was supplied. Keep the socket offline."""
+    endpoint = request.param
+
+    class ChannelCall(NativeCall if endpoint == "vad" else manual.ManualCall):
+        async def start(self, guard):
+            build = pipeline.build_voice_pipeline
+            config = local._config
+
+            def for_channel(**kwargs):
+                return build(**{**kwargs, "transport_kind": channel})
+
+            with self.patch.context() as patch:
+                if confirmation is not None:
+                    profile = {channel: {"turn_detection": {"start_secs": confirmation}}}
+                    patch.setattr(local, "_config", lambda unused: config({
+                        "mode": "custom", "overrides": profile,
+                    }))
+                patch.setattr(pipeline, "build_voice_pipeline", for_channel)
+                self.pipeline = manual.build(self.patch, endpointing=endpoint)
+            expected = confirmation if confirmation is not None else (
+                0.3 if channel == "browser" else 0.2
+            )
+            assert self.pipeline.admission.turn["start_secs"] == expected
+            await self.start_worker()
+
+    yield from manual.worker_script(ChannelCall, monkeypatch, record_property)
+
+
+def _tone20(index):
+    import math
+    import struct
+
+    return struct.pack("<512h", *(round((8300 + index) * math.sin(2 * math.pi * 430 * k / RATE))
+                                 for k in range(512)))
+
+
+@pytest.mark.parametrize("channel", ["telephony", "browser"])
+@pytest.mark.parametrize("confirmation, low_frames", [(0.65, 8), (0.70, 0), (0.70, 8), (0.75, 8)])
+def test_confirming_while_the_guarded_ring_is_full_preserves_sample_alignment(
+    channel_call, channel, confirmation, low_frames,
+):
+    call = channel_call
+    packets = [_tone20(i) for i in range(55)]
+    candidates = 0
+
+    def confidence(data):
+        nonlocal candidates
+        if not any(data):
+            return 0.0
+        candidates += 1
+        return float(candidates > low_frames)
+
+    assert _confirm_on_input(call, confidence=confidence) == confirmation
+    call.at(190)
+    call.bot()
+    for i in range(-9, 80):
+        data = packets[i] if 0 <= i < len(packets) else bytes(1024)
+        _at_mic(call, 1400 + 32 * i, data)
+    assert call.stt._span_seq == 1 and call.stt._span is None
+    call.at(3998)
+    call.bot(False)
+    call.finish()
+    chunks = call.socket.chunks
+    wire = b"".join(chunks)
+    # Even the last packet, well past confirmation, must decode on a PCM16 boundary.
+    final = wire.index(packets[-1])
+    assert (final % 2, [len(chunk) for chunk in chunks if len(chunk) % 2]) == (0, [])
+
+
+@pytest.mark.parametrize("channel, confirmation, limit_ms", [
+    ("telephony", None, 400), ("browser", None, 500),
+    ("telephony", 0.70, 900), ("telephony", 1.0, 1200),
+])
+@pytest.mark.parametrize("release", [False, True], ids=["onset", "release"])
+def test_guarded_audio_has_one_sample_aligned_window_in_both_paths(
+    channel_call, channel, confirmation, limit_ms, release,
+):
+    call = channel_call
+    call.at(110)
+    call.bot()
+    packets = [(6144 + i).to_bytes(2, "little") * 800 for i in range(25)]
+    for i, packet in enumerate(packets):
+        if release and i == 13:
+            call.at(970)
+            call.bot(False)
+        call.at(350 + i * 50)
+        call.audio(packet)
+    assert call.socket.received == 0
+    wait = (9472).to_bytes(2, "little") * 800
+    if release:
+        call.at(1584)
+        call.audio(wait)
+    call.at(1610 if release else 1584)
+    call.vad(True)
+    fresh = (9984).to_bytes(2, "little") * 800
+    call.at(1660)
+    call.audio(fresh)
+    call.at(1710)
+    call.vad(False)
+    if not release:
+        call.at(1800)
+        call.bot(False)
+    call.finish()
+    expected = b"".join(packets[-(limit_ms // 50):]) + (wait if release else b"") + fresh
+    if isinstance(call, NativeCall):
+        expected += b"".join(SILENCE)
+    wire = b"".join(call.socket.chunks)
+    assert (len(wire), wire == expected, all(len(p) % 2 == 0 for p in call.socket.chunks)) == (
+        len(expected), True, True,
+    )
+
+
+@pytest.mark.parametrize("channel_call", ["vad"], indirect=True)
+@pytest.mark.parametrize("channel, confirmation", [
+    ("browser", None), ("telephony", None), ("telephony", 1.0),
+])
+@pytest.mark.parametrize("head_ms, spacing", [
+    (0, 32), (640, 32), (800, 32), (1024, 32), (0, 4),
+], ids=["whole", "short", "below-floor", "above-floor", "quiet-backlog"])
+def test_gate_silence_before_the_first_sound_cannot_put_the_gap_over_a_second(
+    channel_call, channel, confirmation, head_ms, spacing,
+):
+    """Forty quiet blocks. Only their delivery cadence varies. No earlier partial or loss."""
+    call = channel_call
+    _confirm_on_input(call)
+    packets = [_tone20(i) for i in range(45)]
+    for i in range(-40, 58):
+        data = packets[i] if 0 <= i < len(packets) else bytes(1024)
+        at = 1400 + i * (spacing if i < 0 else 32)
+        _at_mic(call, at, data)
+        if i == head_ms // 32 + 7:
+            assert call.socket.received >= len(packets[0])
+            call.provider(True, idx=0)
+        if i == 47:
+            end = b"".join(call.socket.chunks).index(packets[-1]) + 1024
+            call.provider(False, idx=None, at_byte=end)
+    wire = b"".join(call.socket.chunks)
+    start = wire.index(b"".join(packets))
+    assert start > 0 and not any(wire[:start])
+    assert end == start + 45 * 1024 and not any(wire[end:])
+    assert call.stt._span_seq == 1 and call.stt._span is None
+    call.at(3274)
+    call.receive("open top drawer", idx=0, bounds=(start + head_ms * 32, end))
+    call.at(8424)
+    assert _finish_user_words(call) == "open top drawer"
+    assert len(call.records("final")) == 1
+    owed = int(head_ms > 1000)
+    assert (len(call.events("stt_final_missing")), len(call.events("stt_repeat_requested"))) == (
+        owed, owed,
+    )
+
+
+@pytest.mark.parametrize("channel_call", ["vad"], indirect=True)
+@pytest.mark.parametrize("channel, confirmation, distance", [
+    ("browser", None, 450), ("browser", None, 550), ("telephony", 1.0, 1000),
+])
+@pytest.mark.parametrize("early_end", [True, False], ids=["lead", "ordinary-binding"])
+@pytest.mark.parametrize("sound", [False, True], ids=["gate-silence", "soft-words"])
+def test_the_new_onset_margin_cannot_relabel_known_silence_as_local_words(
+    channel_call, channel, confirmation, distance, early_end, sound,
+):
+    call = channel_call
+    t = 2100 - distance - 200
+    for i in range(4):
+        call.at(t + i * 50)
+        call.audio((950).to_bytes(2, "little") * 800 if sound else bytes(1600))
+        if i == 1:
+            call.provider(True, idx=0)
+    end = call.socket.received
+    assert end == 200 * 32 and any(b"".join(call.socket.chunks)) == sound
+    call.at(t + 202)
+    if early_end:
+        call.provider(False, idx=None, at_byte=end)
+    for tick in range(t + 210, 2085, 50):
+        call.at(tick)
+        call.audio(bytes(1600) if tick < 1950 else manual.SAMPLE)
+    call.at(2100)
+    call.vad(True)
+    call.at(2105)
+    call.audio(manual.SAMPLE)
+    call.at(2115)
+    call.receive("keep left", partial=True, idx=0, bounds=(0, end))
+    if not early_end:
+        call.at(2118)
+        call.provider(False, idx=None, at_byte=end)
+    call.at(2120)
+    call.receive("keep left", idx=0, bounds=(0, end))
+    _send_sound_between(call, 2155, 2405)
+    call.at(2490)
+    call.vad(False)
+    call.at(5920)
+    words = _finish_user_words(call)
+    inside = distance < (500 if channel == "browser" else 1200)
+    admitted = inside and sound
+    assert (len(call.records("interim")), len(call.records("final")), words) == (
+        int(admitted), int(admitted), "keep left" if admitted else "",
+    )
+    assert len(call.events("stt_final_missing")) == int(not admitted or distance == 1000)
+
+
+@pytest.mark.parametrize("gap, unnamed, choice, echo", [
+    pytest.param(1, "before", "silver key", False, id="unnamed-before-reminder"),
+    pytest.param(7, "before", "silver key", False, id="oldest-stop-still-kept"),
+    pytest.param(7, "before", "see the items", True, id="current-text"),
+    pytest.param(1, "during", "silver key", True, id="unknown-continuation"),
+    pytest.param(7, "during", "see the items", True, id="tail-of-unknown-continuation"),
+])
+def test_one_unidentified_credit_only_disqualifies_stops_before_it(
+    realtime, gap, unnamed, choice, echo,
+):
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(120)
+    call.bot()
+    call.at(121)
+    ref.add("Red box", reply="A")
+    call.at(640)
+    ref.add("silver key", reply="A")
+    call.at(751)
+    call.bot(False)
+    if unnamed == "before":
+        call.at(835)
+        ref.add("Press the button")
+        call.at(841)
+        call.bot()
+        call.at(1088)
+        call.bot(False)
+    call.at(1711)
+    ref.add("Cargo has arrived", reply="B")
+    call.at(1720)
+    call.bot()
+    t = 1760
+    for i in range(gap):
+        call.at(t + 50)
+        call.bot(False)
+        call.at(t + 70)
+        ref.add("See the items", reply=None if unnamed == "during" and i == 0 else "B")
+        call.at(t + 75)
+        call.bot()
+        t += 90
+    assert not call.socket.received
+    t += 675
+    call.at(t)
+    call.vad(True)
+    _send_sound_between(call, t + 10, t + 310)
+    end = call.socket.received
+    if isinstance(call, NativeCall):
+        call.at(t + 330)
+        call.provider(True, idx=0)
+    call.at(t + 355)
+    call.receive(choice, partial=True, idx=0, bounds=(0, end))
+    call.at(t + 430)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(t + 440)
+        call.provider(False, idx=None, at_byte=end)
+    call.at(t + 450)
+    call.receive(choice, idx=0, bounds=(0, end))
+    call.at(t + 530)
+    call.bot(False)
+    call.at(t + 3700)
+    assert _finish_user_words(call) == ("" if echo else choice)
+    assert len(call.records("final")) == int(not echo)

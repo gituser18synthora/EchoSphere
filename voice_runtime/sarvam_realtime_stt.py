@@ -101,6 +101,7 @@ from pipecat.services.sarvam.stt import SarvamRealtimeSTTService
 
 from voice_runtime.sarvam_stt import _MISSING_FINAL_RETRY_S, _PRECONNECT_BUFFER_S
 from voice_runtime.spoken_text import echo_words
+from voice_runtime.spoken_text import _HARD as _HARD_BOUNDARY
 from shared.orchestration.deterministic_answers import contact_check_only
 from voice_runtime.stt_recovery import STTFinalMissingFrame, STTFinalMissingRevisedFrame
 
@@ -574,7 +575,10 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Keep the newest guarded audio: the onset if local speech follows."""
         self._pre_vad_ring.extend(audio)
         self._ring_stamps.append((now, len(audio), self._capture_reference_from()))
-        excess = len(self._pre_vad_ring) - int(self._bytes_per_s() * self._onset_window)
+        # In whole samples: a bound that splits one would shift every later
+        # sample by a byte (0.7 + 0.2 s is 0.8999... s in floating point).
+        bound = int(round((self.sample_rate or 16000) * self._onset_window)) * 2
+        excess = len(self._pre_vad_ring) - bound
         if excess > 0:
             self._trim_ring(excess)
 
@@ -1256,7 +1260,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         the start that held when it was captured, as they were when its last
         sound there was (the run's end when the marks no longer say). The
         same words twice are one view. A reply none of whose sound is there
-        is in none. None: no such run is known."""
+        is in none. None: no such run is known.
+
+        A later run that reads on in the same sentence from where an earlier
+        one ended is one text with it, read as it stood when the later sound
+        was captured: an abbreviation or unit the continuation completed is
+        read completed, never both ways (``_join_continuations``)."""
         start, end = positions
         views: list = []
         for lo, hi, _, ref_from, captured_at in self._under_ranges:
@@ -1265,9 +1274,38 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 known, sounded = self._last_sound((a, b))
                 moment = sounded if known and sounded is not None else captured_at
                 view = self._spoken_text.as_of(self._spoken_text.entries_between(ref_from, moment), moment)
-                if view not in views:
-                    views.append(view)
-        return views or None
+                views.append((view, ref_from, moment))
+        if not views:
+            return None
+        joined = self._join_continuations(views)
+        out: list = []
+        for view in joined:
+            if view not in out:
+                out.append(view)
+        return out
+
+    def _join_continuations(self, views: list) -> list:
+        """``views`` (view, its words' start, its moment) in wire order, with
+        each later view that goes on in the same sentence right where the
+        view before it ended joined to it, and one that holds nothing beyond
+        it left out (it would keep the older reading). Words two views
+        share are read once, and a new sentence keeps its edge, by the
+        matcher (``echo_match_returns``)."""
+        out: list = []
+        for view, floor, moment in views:
+            prev, prev_floor, prev_moment = out[-1] if out else ((), None, None)
+            last = prev[-1][3] if prev and len(prev[-1]) > 3 else -1
+            if last >= 0 and view and all(len(entry) > 3 for entry in view):
+                new = [entry for entry in view if entry[3] > last]
+                if not new:
+                    continue                 # nothing beyond what the earlier view holds
+                if new[0][3] == last + 1 and new[0][4] != _HARD_BOUNDARY:
+                    lo = None if prev_floor is None or floor is None else min(prev_floor, floor)
+                    at = max(prev_moment, moment)
+                    out[-1] = (self._spoken_text.as_of(self._spoken_text.entries_between(lo, at), at), lo, at)
+                    continue
+            out.append((view, floor, moment))
+        return [view for view, _, _ in out]
 
     def _gaps(self, span: _Span, upto: int | None = None) -> list[tuple[int, int]]:
         """The stretches of the span's audio on this connection (up to
@@ -1290,10 +1328,35 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         on this connection. Speech that went on from a connection that is
         gone continues the stretch that was open at its end."""
         gaps = self._gaps(span, upto)
+        if gaps and gaps[0][0] == span.start_pos and not span.lost_tail:
+            # The onset a new speech claims can begin with the gate's silence
+            # (its pre-roll is replayed after the zeros it replaced): what the
+            # marks show is silence ahead of the first sound is no speech.
+            sound = self._first_sound_from(span.start_pos, gaps[0][1])
+            if sound is not None:
+                gaps[0] = (sound, gaps[0][1])
         longest = 0 if gaps and gaps[0][0] == span.start_pos else span.lost_tail
         for a, b in gaps:
             longest = max(longest, b - a + (span.lost_tail if a == span.start_pos else 0))
         return longest
+
+    def _first_sound_from(self, position: int, end: int) -> int | None:
+        """Where the first sound at or after ``position`` lies (before
+        ``end``), as far as the marks kept tell: ``end`` when they show only
+        silence there, None when they do not reach back to ``position``."""
+        marks = list(self._marks)
+        uppers = [mark[1] for mark in marks[1:]] + [self._handed_bytes]
+        if not marks or marks[0][1] > position:
+            return None
+        for (_, at, _, voiced), upper in zip(marks, uppers):
+            if upper <= position or not voiced:
+                continue
+            if at >= end:
+                break
+            first, last = voiced if isinstance(voiced, tuple) else (0, upper - at)
+            if at + last > position:
+                return min(max(position, at + first), end)
+        return end
 
     def _heard_unanswered(self, span: _Span, upto: int | None = None) -> int:
         """How much of the span's audio on its connection (up to ``upto``)
@@ -1597,8 +1660,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                     "", (max(positions[0], moved_by) - moved_by, positions[1] - moved_by),
                 )
         self._handed_bytes = len(kept)
-        if first_waiting > span.start_pos:
-            span.began_under = False     # its beginning went to the old connection
+        if moved_by > span.start_pos:
+            # Its beginning is not on the new connection (sent to the old
+            # one, or answered there and so not sent again): what is left is
+            # not the onset that was detected under the bot.
+            span.began_under = False
             span.onset_cut = True
         span.epoch = self._epoch
         span.start_pos = 0
@@ -1835,6 +1901,14 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         # newer message of it, wherever it lands and whatever it says (blank,
         # malformed, a revision), took it out when it arrived.
         proof = self._partial_proof.pop(idx, None) if self._message_proof is _NOT_IN_MESSAGE else self._message_proof
+        if (
+            self._endpointing == "vad" and positions is not None and positions[1] <= self._handed_bytes
+            and self._last_sound(positions) == (True, None)
+        ):
+            # Native: words for audio the marks show was nothing but the
+            # gate's silence answer no speech, however near local speech or
+            # a lead lies: no one said them (as for the server's own).
+            return "no_vad_speech"
         span = self._span_for(idx, positions, is_final, now)
         lead = self._claimed_lead(idx, positions) if span is None else None
         if lead is not None:
