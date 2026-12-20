@@ -3909,6 +3909,7 @@ class TestRound14:
         stt._handed_bytes = handed
         stt._last_span_end_pos = 0
         stt._guarded_ranges = deque(maxlen=8)
+        stt._under_ranges = deque(maxlen=8)
         stt._delivered_ranges = deque(maxlen=8)
         stt._spans = []
         stt._span = None
@@ -3976,5 +3977,215 @@ class TestRound15Admission:
             first = FRAME - FRAME // 4                              # the range begins in its silence
             await call.say("the blue one", 0, span=(first, call.stt._handed_bytes))
             assert call.finals == ["the blue one"], call.drops()
+        finally:
+            await call.close()
+
+
+class TestRound16:
+    def test_an_aged_prefix_is_judged_by_the_runs_kept_under_the_bot(self):
+        # Only the quiet packet's mark is kept; the 64 bytes before it were a
+        # run captured under the bot whose marks are gone.
+        stt = TestRound14.bare([(30.0, 64, False, (0, 32))], 96)
+        stt._under_ranges.append((0, 64, 0.0, 1.0))
+        assert stt._captured_under_bot((0, 96))
+        assert stt._captured_under_bot((63, 96))
+        assert not stt._captured_under_bot((64, 96))             # only the kept quiet packet
+        stt._under_ranges.clear()
+        assert not stt._captured_under_bot((0, 96))              # nothing known to be under the bot
+        # A run inside what the marks still tell is judged by them alone:
+        # under the bot there, but only the gate's silence.
+        stt = TestRound14.bare([(30.0, 64, True, False)], 96)
+        stt._under_ranges.append((64, 96, 0.0, 30.0))
+        assert not stt._captured_under_bot((0, 96))
+
+    def test_runs_under_the_bot_join_and_move_with_the_audio(self):
+        import math
+
+        stt = TestRound14.bare([], 0)
+        stt._bot_stretch_at, stt._prev_stretch_at = 5.0, None
+        for position, end, when in ((0, 32, 1.0), (32, 64, 1.1), (128, 160, 1.3)):
+            stt._handed_bytes = end
+            stt._note_under(position, when)
+        assert list(stt._under_ranges) == [(0, 64, 2.0, 1.1), (128, 160, 2.0, 1.3)]
+        stt._bot_stretch_at, stt._prev_stretch_at = 6.0, 5.0     # a new stretch: other words
+        stt._handed_bytes = 192
+        stt._note_under(160, 1.4)
+        assert list(stt._under_ranges)[-1] == (160, 192, math.nextafter(5.0, math.inf), 1.4)
+        stt._remove_positions(16, 32)
+        assert [run[:2] for run in stt._under_ranges] == [(0, 32), (96, 128), (128, 160)]
+        stt._remove_positions(96, 32)                             # all of a run dropped
+        assert [run[:2] for run in stt._under_ranges] == [(0, 32), (96, 128)]
+        stt._insert_positions(48, 16, None)                       # silence written ahead of waiting audio
+        assert [run[:2] for run in stt._under_ranges] == [(0, 32), (112, 144)]
+
+    def test_a_run_is_read_as_of_the_last_sound_the_transcript_covers(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 10.0
+        spoken.add("open the valve")
+        clock.t = 12.0
+        spoken.add("close the gate")
+        # One run: its sound captured at 11, its last (silent) packet at 13.
+        stt = TestRound14.bare([(11.0, 0, True, (0, 32)), (13.0, 32, True, False)], 64)
+        stt._spoken_text = spoken
+        stt._under_ranges.append((0, 64, 9.0, 13.0))
+        clock.t = 8.0
+        spoken.add("shut it", reply="older")                     # before the run's words began
+        span = rt._Span(id=1, epoch=0, started_at=13.0, start_pos=64)
+        views = stt._references(span, (0, 64), 14.0)
+        assert [[entry[0] for entry in view] for view in views] == [["open", "the", "valve"]]
+        assert stt._references(span, (32, 64), 14.0) == ((),)   # only its silence there: no words at all
+        stt._under_ranges.clear()                                # the run no longer known: the speech's own
+        assert [[entry[0] for entry in view] for view in stt._references(span, (0, 64), 14.0)] == [
+            ["open", "the", "valve", "shut", "it"],               # ... every word kept, by the last sound
+        ]
+
+    @pytest.mark.parametrize("sound", [False, True])
+    async def test_native_words_need_sound_in_their_own_audio(self, clock, monkeypatch, sound):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await provider(call, True)
+            for n in range(5):
+                await call.feed(tone(1 + n) if sound else ZEROS)
+                clock.t += 0.02
+            await provider(call, False)
+            await call.say("turn the dial", 0, span=(0, call.stt._handed_bytes))
+            assert call.finals == (["turn the dial"] if sound else [])
+            assert call.drops() == ([] if sound else ["no_vad_speech"])
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("over", [0, FRAME])          # its end exactly at, or just past, the audio given
+    @pytest.mark.parametrize("gap,passed", [(1.0, True), (rt._MARKS_KEPT_S + 1, False)])
+    async def test_native_words_whose_sound_is_older_than_the_marks_are_refused(
+        self, clock, monkeypatch, gap, passed, over,
+    ):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            for n in range(5):
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            clock.t += gap                                       # nothing sent: the server's clock stood still
+            await provider(call, True)
+            for _ in range(5):
+                await call.feed(ZEROS)
+                clock.t += 0.02
+            await provider(call, False)
+            await call.say("turn the dial", 0, span=(0, call.stt._handed_bytes + over))
+            assert call.finals == (["turn the dial"] if passed else [])
+            assert call.drops() == ([] if passed else ["no_vad_speech"])
+        finally:
+            await call.close()
+
+    @staticmethod
+    async def return_then_later_speech(call, clock, spoken):
+        """The bot's return kept back in its tail goes out ahead of one quiet
+        packet; the caller speaks seconds later. The server never got the
+        silence between, so its next utterance may begin with the return."""
+        spoken.add("open the valve")                             # long before: no part of this reply
+        clock.t += 10.0
+        await call.bot(True)
+        spoken.add("cancel the order")
+        clock.t += 1.0
+        await call.bot(False)
+        clock.t += 0.5                                          # late in the reply's tail
+        for n in range(4):
+            await call.feed(tone(1 + n))                        # its return, kept back
+            clock.t += 0.02
+        clock.t += 0.03                                         # the tail is over
+        await call.feed(tone(9))
+        clock.t += 3.0
+        await call.vad(True)
+        for n in range(5):
+            await call.feed(tone(20 + n))
+            clock.t += 0.02
+        await call.vad(False)
+        span = call.stt._spans[-1]
+        assert not span.bot_overlap and span.start_pos == 5 * FRAME
+        return span
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    @pytest.mark.parametrize("start,text,passed", [
+        (0, "cancel the order", False),                        # the return alone: the bot's words
+        (0, "cancel the order call me later", True),           # the caller's own words with it
+        (0, "open the valve", True),                            # not this return's words
+        (5 * FRAME, "cancel the order", True),                 # only the speech's own audio: the caller's
+    ])
+    async def test_a_return_the_server_hears_before_later_speech_is_judged_as_the_bots(
+        self, clock, monkeypatch, endpointing, start, text, passed,
+    ):
+        spoken = SpokenTextReference()
+        call = await Call(monkeypatch, endpointing=endpointing, spoken=spoken).begin()
+        try:
+            span = await self.return_then_later_speech(call, clock, spoken)
+            await call.say("order", 0, span=(start, call.stt._handed_bytes), final=False)
+            # One word is never called the bot's sentence; still, a partial
+            # of nothing but its words is evidence of the caller only in
+            # audio that never met the bot.
+            assert bool(span.heard_by) is (start > 0)
+            await call.say(text, 0, span=(start, call.stt._handed_bytes))
+            assert call.finals == ([text] if passed else []), call.drops()
+            assert call.drops() == ([] if passed else ["echo_text"])
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    @pytest.mark.parametrize("said,partial,final", [
+        ("cancel the order", None, "cancel the order"),
+        # The final writes the number its partial had as the bot's words.
+        ("pack forty seven bolts", "pack forty seven bolts", "pack 47 bolts"),
+    ])
+    async def test_a_return_of_an_earlier_reply_is_judged_by_that_replys_words(
+        self, clock, monkeypatch, endpointing, said, partial, final,
+    ):
+        spoken = SpokenTextReference()
+        call = await Call(monkeypatch, endpointing=endpointing, spoken=spoken).begin()
+        try:
+            await call.bot(True)
+            spoken.add(said)
+            clock.t += 1.0
+            await call.bot(False)
+            clock.t += 0.5
+            for n in range(4):
+                await call.feed(tone(1 + n))                    # its return, kept back
+                clock.t += 0.02
+            clock.t += 0.03
+            await call.feed(tone(9))                            # ... and sent ahead of this
+            clock.t += 9.0
+            await call.bot(True)                                # the next reply, seconds later
+            spoken.add("follow the blue ribbon")
+            clock.t += 0.5
+            await call.vad(True)                                # the caller speaks over it
+            for n in range(5):
+                await call.feed(tone(20 + n))
+                clock.t += 0.02
+            await call.vad(False)
+            span = call.stt._spans[-1]
+            assert span.bot_overlap and span.start_pos == 5 * FRAME
+            # The speech's own words are the later reply's; the return in
+            # the same utterance is the earlier one's.
+            own = {entry[0] for entry in call.stt._reference_for(span, None, clock.t)}
+            assert said.split()[0] not in own
+            if partial is not None:
+                await call.say(partial, 0, span=(0, call.stt._handed_bytes), final=False)
+            await call.say(final, 0, span=(0, call.stt._handed_bytes))
+            assert call.finals == [] and call.drops() == ["echo_text"] * (2 if partial else 1)
+        finally:
+            await call.close()
+
+    async def test_runs_under_the_bot_follow_audio_sent_again_on_a_new_connection(self, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.bot(True)
+            await call.vad(True)
+            for n in range(10):
+                await call.feed(tone(1 + n))                     # under the bot, partly sent
+            sent = call.received
+            monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: False)
+            await call.feed(tone(20, 2))                         # under the bot, waiting
+            assert 0 < sent <= 10 * FRAME
+            assert [run[:2] for run in call.stt._under_ranges] == [(0, 12 * FRAME)]
+            await TestReconnectRound2()._swap(call)
+            # What goes out again is the start of the new connection's audio.
+            assert [run[:2] for run in call.stt._under_ranges] == [(0, 12 * FRAME - sent)]
         finally:
             await call.close()

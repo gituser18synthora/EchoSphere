@@ -9600,3 +9600,335 @@ def test_range_edges_with_sound_only_at_the_seam_of_two_packets(native):
                 assert call.stt._last_sound((lo, hi)) == (True, when)
     call.at(1620)
     call.vad(False)
+
+
+# Round 16. The socket speaks in seconds. Only the reported timestamp,
+# never the PCM written on the wire, can sit between two sample positions.
+def _end_at_sample(call, position):
+    assert 0 <= position * 2 <= call.socket.received
+    call.socket.inbox.put_nowait({
+        "event": "vad.speech_end", "speech_end_s": position / RATE,
+    })
+    call.loop.drain()
+
+
+def _result_at_samples(call, text, lo, hi, *, partial=False):
+    assert 0 <= lo < hi <= call.socket.received / 2
+    msg = call.socket.message(text, idx=0, partial=partial, positions=False)
+    msg.update(speech_start_s=lo / RATE, speech_end_s=hi / RATE)
+    call.socket.inbox.put_nowait(msg)
+    call.loop.drain()
+
+
+@pytest.mark.parametrize("offset,shift", [
+    (-0.51, -1), (-0.50, 0), (0, 0), (0.49, 0), (0.50, 0), (0.51, 1),
+])
+def test_a_fractional_end_cannot_take_half_of_a_return_sample(realtime, offset, shift):
+    call = realtime
+    answer = "teal receipt"
+    call.at(120)
+    call.bot()
+    call.at(150)
+    call.stt._spoken_text.add("Choose pink box or teal receipt")
+    call.at(950)
+    call.bot(False)
+    call.at(1570)
+    call.vad(True)
+    _send_sound_between(call, 1580, 1930)
+    if isinstance(call, NativeCall):
+        call.at(1955)
+        call.provider(True, idx=0)
+    call.at(1956)
+    call.bot()
+    call.at(1970)
+    call.stt._spoken_text.add("Show the options")
+    _send_sound_between(call, 1980, 2030)
+    call.at(2060)
+    call.vad(False)
+    # The quiet 400 ms end on an even sample. At this mark either exact
+    # half-sample tie rounds to it. The next sample is under the bot.
+    end = 6400 + offset
+    hi = (6400 + shift) * 2
+    if isinstance(call, NativeCall):
+        call.at(2100)
+        _end_at_sample(call, end)
+        provider_end = call.stt._provider_episodes[0].end_pos
+    call.at(2210)
+    _result_at_samples(call, answer, 0, end)
+    call.at(2500)
+    call.bot(False)
+    call.at(6200)
+    assert _finish_user_words(call) == ("" if shift > 0 else answer)
+    if isinstance(call, NativeCall):
+        assert provider_end == hi
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["echo_text"] if shift > 0 else []
+    )
+    assert not call.events("stt_final_missing")
+
+
+@pytest.mark.parametrize("mark,offset,shift", [
+    (6400, -0.51, -1), (6400, -0.5, 0), (6400, 0, 0), (6400, 0.5, 0), (6400, 0.51, 1),
+    (6401, -0.5, -1), (6401, -0.49, 0), (6401, 0, 0), (6401, 0.49, 0), (6401, 0.5, 1),
+])
+def test_unkeyed_end_exactly_at_the_first_local_mark_cannot_claim_it(
+    assembled, mark, offset, shift,
+):
+    call = assembled
+    call.at(110)
+    call.provider(True, idx=0)
+    _send_sound_between(call, 150, 450)
+    call.at(500)
+    older = call.loop.time()
+    call.audio(manual.SAMPLE + manual.SAMPLE[:2 * (mark - 6400)])
+    call.at(780)
+    newer = call.loop.time()
+    call.audio(manual.SAMPLE * 2)
+    call.at(885)
+    call.audio(manual.SAMPLE * 2)
+    call.at(955)
+    _end_at_sample(call, mark + offset)
+    end = call.stt._provider_episodes[0].end_pos
+    call.at(1070)
+    call.vad(True)
+    span = call.stt._span
+    placement = (span.start_pos, span.led_by, span.lead_end, call.stt._capture_time(end))
+    call.at(1130)
+    _result_at_samples(call, "mark the upper box", 0, mark + offset)
+    _send_sound_between(call, 1160, 1210)
+    call.at(1290)
+    call.vad(False)
+    call.at(1340)
+    call.receive("store the next parcel", idx=1, bounds=(2 * mark, 2 * mark + 9600))
+    call.at(4750)
+    words = _finish_user_words(call)
+    lead = shift > 0
+    assert end == (mark + shift) * 2
+    assert placement == (2 * mark, 0 if lead else None, end if lead else None, newer if lead else older)
+    assert words == ("mark the upper box " if lead else "") + "store the next parcel"
+    assert [f.speech_generation for f in call.audit.output if type(f) is frames.TranscriptionFrame] == (
+        [1, 1] if lead else [1]
+    )
+    assert len(call.events("orchestration_turn")) == 1
+    assert not call.events("stt_final_missing")
+
+
+@pytest.mark.parametrize("widths", [(64,), (32, 32), (24, 16, 24)], ids=["one", "two", "three"])
+@pytest.mark.parametrize("start,guarded", [
+    (224 * 16, True), (3840 - 0.51, True), (3840 - 0.50, False), (3840, False), (256 * 16, False),
+])
+def test_native_guarded_sound_can_straddle_packet_edges(assembled, widths, start, guarded):
+    call = assembled
+    text = "route the metal sphere"
+    call.at(120)
+    call.bot()
+    call.at(152)
+    call.stt._spoken_text.add(text)
+    call.at(950)
+    call.bot(False)
+    block = manual.SAMPLE[:1024]
+    for i in range(6):
+        call.at(1294 + i * 32)
+        call.audio(block)
+    # Sound in [208,240) ms. Every partition contains some sound in
+    # each packet, so the ring sends exactly the same bytes in all three.
+    seam = bytes(512) + block + bytes(512)
+    at = 0
+    for width in widths:
+        call.at(1486 + at)
+        call.audio(seam[32 * at:32 * (at + width)])
+        at += width
+    answer = (3750).to_bytes(2, "little") * 512
+    for i in range(17):
+        call.at(1552 + i * 32)
+        call.audio(answer)
+        if i == 2:
+            call.at(1617)
+            call.provider(True, idx=0)
+    end = 800 * 16
+    assert b"".join(call.socket.chunks) == block * 6 + seam + answer * 17
+    call.at(2080)
+    _result_at_samples(call, text, start, end, partial=True)
+    for i in range(33):
+        call.at(2096 + 32 * i)
+        call.audio(bytes(1024))
+    call.at(3180)
+    _end_at_sample(call, end)
+    call.at(3270)
+    _result_at_samples(call, text, start, end)
+    call.at(6920)
+    assert _finish_user_words(call) == ("" if guarded else text)
+    assert len(call.records("interim")) == len(call.records("final")) == int(not guarded)
+    assert [e["reason"] for e in call.events("stt_realtime_transcript_dropped")] == (
+        ["no_vad_speech"] if guarded else []
+    )
+
+
+@pytest.mark.parametrize("delay,start,admit", [
+    (0, 0, False), (1, 0, False), (1, 199, False), (1, 200, True),
+    (51, 0, False), (51, 200, True),
+])
+def test_an_aged_guarded_prefix_is_not_cleared_by_a_recent_sound(assembled, delay, start, admit):
+    call = assembled
+    text = "divide the yellow blocks"
+    # Keep the brain's silence ladder out of the history boundary.
+    call.at(110)
+    call.run(call.pipeline.brain._acknowledge_hold(SimpleNamespace(kind=SimpleNamespace(value="workflow"))))
+    call.at(120)
+    call.bot()
+    call.at(130)
+    call.stt._spoken_text.add(text)
+    call.at(940)
+    call.bot(False)
+    for t in range(1350, 1501, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE)
+    # The first 200 ms are guarded. Vary only the last, silent packet's
+    # capture time. The latest SOUND and all wire bytes stay identical.
+    quiet = (190).to_bytes(2, "little") * 800
+    for i in range(400):
+        call.at(1550 + i * 50 + (delay if i == 399 else 0))
+        call.audio(quiet if i < 376 else bytes(1600))
+        if i == 1:
+            call.provider(True, idx=0)
+            call.at(1610)
+            call.receive(text, idx=0, bounds=(0, 200 * 32), partial=True)
+    assert b"".join(call.socket.chunks) == manual.SAMPLE * 4 + quiet * 376 + bytes(1200 * 32)
+    bounds = start * 32, 19000 * 32
+    call.at(21600)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(21640)
+    call.receive(text, idx=0, bounds=bounds, partial=True)
+    call.at(21700)
+    call.receive(text, idx=0, bounds=bounds)
+    call.at(25400)
+    assert _finish_user_words(call) == (text if admit else "")
+    assert len(call.records("interim")) == len(call.records("final")) == int(admit)
+    assert bool(call.events("hold_ended")) is admit
+
+
+@pytest.mark.parametrize("layout,lo,hi,audible,admit", [
+    ("one", 16, 48, False, False),
+    ("split", 16, 48, False, False),
+    ("split", 15, 48, True, False),
+    ("split", 16, 49, True, False),
+    ("tail", 16, 336, False, False),
+    ("answer", 16, 336, True, True),
+    ("quiet", 0, 320, False, False),
+])
+def test_positioned_native_words_need_sound_somewhere_in_their_own_audio(
+    assembled, layout, lo, hi, audible, admit,
+):
+    call = assembled
+    text = "turn the dial"
+    call.at(110)
+    call.bot()
+    call.at(120)
+    call.stt._spoken_text.add(text)
+    call.at(950)
+    call.bot(False)
+    # The 32 ms gap has exactly the same PCM in the one- and two-packet
+    # arms. The longer gap crosses from guarded to unguarded samples.
+    tone = manual.SAMPLE[:512]
+    left, right = tone + bytes(512), bytes(512) + tone
+    if layout != "quiet":
+        call.at(1486)
+        call.audio(left + right if layout == "one" else left)
+    if layout == "split":
+        call.at(1518)
+        call.audio(right)
+    call.at(1552)
+    call.audio(bytes(1600))
+    call.at(1610)
+    call.provider(True, idx=0)
+    for t in range(1650, 2050, 50):
+        call.at(t)
+        call.audio(manual.SAMPLE if layout == "answer" and t <= 1850 else bytes(1600))
+    bounds = lo * 32, hi * 32
+    wire = b"".join(call.socket.chunks)
+    assert 0 <= bounds[0] < bounds[1] <= len(wire)
+    assert any(wire[bounds[0]:bounds[1]]) is audible
+    call.at(2051)
+    call.receive(text, idx=0, bounds=bounds, partial=True)
+    for t in range(2100, 3010, 50):
+        call.at(t)
+        call.audio(bytes(1600))
+    call.at(3050)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(3130)
+    call.receive(text, idx=0, bounds=bounds)
+    call.at(7070)
+    assert _finish_user_words(call) == (text if admit else "")
+    assert len(call.records("interim")) == len(call.records("final")) == int(admit)
+
+
+@pytest.mark.parametrize("gap,early,start,admit", [
+    (18016, False, 0, False), (18560, False, 0, False), (21024, False, 0, False),
+    (21024, True, 0, False), (21024, False, 160, True),
+])
+def test_a_short_provider_turn_cannot_reuse_a_return_after_a_long_bot_reply(
+    assembled, gap, early, start, admit,
+):
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = assembled
+    _script_local_detector(call)
+    codec = RawPCMSerializer()
+    word = "cancel"
+    old = (2000).to_bytes(2, "little") * 512
+    new = (1800).to_bytes(2, "little") * 512
+    silence = bytes(1024)
+
+    async def receive_pcm(data):
+        await call.pipeline.worker.queue_frame(await codec.deserialize(data))
+
+    def feed(tick, data):
+        call.at(tick)
+        call.run(receive_pcm(data))
+
+    call.at(120)
+    call.bot()
+    call.at(140)
+    call.stt._spoken_text.add(word)
+    call.at(940)
+    call.bot(False)
+    for tick in range(1402, 1531, 32):
+        feed(tick, old)
+    feed(1556, silence)
+    if early:
+        call.at(1557)
+        call.provider(True, idx=0)
+    call.at(1560)
+    call.bot()
+    call.at(1564)
+    call.stt._spoken_text.add("follow the second blue ribbon")
+    # The socket stays up on pings. The line clock advances during this
+    # reply, but the server's audio clock stands still.
+    resume = 1556 + gap
+    before = call.socket.received
+    for tick in range(1588, resume, 32):
+        if tick - 32 < resume - 601 < tick:
+            call.at(resume - 601)
+            call.bot(False)
+        feed(tick, silence)
+    assert call.socket.received == before > 0
+    for i in range(13):
+        feed(resume + i * 32, new if i < 5 else silence)
+    bounds = start * 32, 544 * 32
+    assert b"".join(call.socket.chunks)[:bounds[1]] == old * 5 + silence * 7 + new * 5
+    now = resume + 416
+    if not early:
+        call.at(now)
+        call.provider(True, idx=0)
+    call.at(now + 1)
+    call.receive(word, idx=0, bounds=bounds, partial=True)
+    for tick in range(now + 32, now + 1201, 32):
+        feed(tick, silence)
+    call.at(now + 1210)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(now + 1270)
+    call.receive(word, idx=0, bounds=bounds)
+    call.at(now + 5000)
+    assert _finish_user_words(call) == (word if admit else "")
+    assert len(call.records("interim")) == len(call.records("final")) == int(admit)
+    assert len(call.events("orchestration_turn")) == int(admit)
