@@ -137,8 +137,9 @@ STREAM_TYPES = ("balanced", "fast")
 #   with Sarvam's ping instead of padding audio.
 # - While the bot speaks (and for ``_ECHO_TAIL_S`` after it stops — the
 #   reply keeps echoing on a phone leg) audio goes to the socket only while
-#   Silero reports caller speech; the last ``_PRE_VAD_RING_S`` of guarded
-#   audio is sent first so the gate's pre-roll (first syllable) survives.
+#   Silero reports caller speech; the guarded audio of its onset (at least
+#   ``_PRE_VAD_RING_S``, more for a longer speech confirmation) is sent
+#   first so the gate's pre-roll (first syllable) survives.
 # - A transcript leaves the adapter only with VAD evidence: the caller is
 #   speaking now, or a ``speech_end`` we sent is still awaiting its final.
 #   Anything else is the server's own invention and never reaches the
@@ -147,6 +148,12 @@ STREAM_TYPES = ("balanced", "fast")
 #   words (voice_runtime.spoken_text) is the bot's own voice and is dropped.
 _ECHO_TAIL_S = 0.6
 _PRE_VAD_RING_S = 0.4
+# Speech is confirmed only after Silero's ``start_secs`` of it (0.1-1.0 s,
+# shared.turn_detection; the gate's pre-roll is replayed inside that time):
+# the onset kept under the bot must cover it, or the words that proved the
+# speech are lost. ``_PRE_VAD_RING_S`` is the floor: what the default
+# 0.2 s confirmation needs.
+_ONSET_MARGIN_S = 0.2
 _PENDING_FINAL_S = 2.5
 _SILENT_PING_S = 8.0
 # A local speech episode that ended and produced no words (an empty final,
@@ -306,6 +313,14 @@ def normalize_stream_type(value: object) -> str:
     return "balanced"
 
 
+def _onset_window(onset_s: Any) -> float:
+    """How much audio before a local start is its onset, for a VAD that
+    confirms speech after ``onset_s`` of it (None: the default)."""
+    if isinstance(onset_s, bool) or not isinstance(onset_s, (int, float)) or not math.isfinite(onset_s):
+        return _PRE_VAD_RING_S
+    return max(_PRE_VAD_RING_S, min(max(float(onset_s), 0.0), 1.0) + _ONSET_MARGIN_S)
+
+
 def _sound_span(audio: bytes) -> tuple[int, int] | bool:
     """Where a packet's sound is: (first sounding byte, end of the last), on
     sample boundaries; False when it is all zeros. An envelope: silence
@@ -372,7 +387,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     def __init__(
         self, *args, recorder=None, keyterms: list[str] | None = None,
-        spoken_text=None, **kwargs,
+        spoken_text=None, onset_s: float | None = None, **kwargs,
     ) -> None:
         terms = normalize_keyterms(keyterms)
         model = kwargs.get("settings").model if kwargs.get("settings") is not None else None
@@ -419,6 +434,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._bot_stopped_at: float | None = None
         self._bot_stretch_at: float | None = None   # when the current stretch of bot audio began
         self._prev_stretch_at: float | None = None  # ... and the one before it
+        # How far back speech confirmed now began: what is kept under the
+        # bot, and what a new speech claims, covers its confirmation.
+        self._onset_window = _onset_window(onset_s)
         self._stops: deque[float] = deque(maxlen=8)   # when the bot's audio stopped, latest last
         self._pre_vad_ring = bytearray()
         # (captured at, bytes, its words recorded from): what the bot was
@@ -526,19 +544,22 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     def _capture_reference_from(self) -> float | None:
         """From when recorded words can return in audio captured now: as for
-        speech overlapping it (``_reference_from``), except after the last
-        stop of the bot's audio whose tail was over by now. Nothing played
-        before it can be in this audio; when every text credited since is a
-        reply of its own (none of it credited before that stop), none of
-        the words before it are. Without the replies' names, or with a reply
-        going on across the stop, the wider start stands."""
+        speech overlapping it (``_reference_from``), except after the latest
+        stop of the bot's audio whose tail was over by now and since which
+        every text credited is a reply of its own (none of it credited
+        before that stop): nothing played before it can be in this audio.
+        A pause inside the reply now playing proves nothing, so earlier
+        stops are tried too. Without the replies' names, or with a reply
+        going on across every such stop, the wider start stands."""
         start = self._reference_from()
         if start is None or self._spoken_text is None:
             return start
         now = time.monotonic()
-        stop = next((at for at in reversed(self._stops) if now - at >= _ECHO_TAIL_S), None)
-        if stop is not None and self._spoken_text.distinct_since(stop):
-            start = max(start, math.nextafter(stop, math.inf))
+        for stop in reversed(self._stops):
+            # A pause inside the reply now playing proves nothing; an earlier
+            # stop may still prove it a reply of its own.
+            if now - stop >= _ECHO_TAIL_S and self._spoken_text.distinct_since(stop):
+                return max(start, math.nextafter(stop, math.inf))
         return start
 
     def _mark_overlap(self, span: _Span) -> None:
@@ -553,7 +574,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Keep the newest guarded audio: the onset if local speech follows."""
         self._pre_vad_ring.extend(audio)
         self._ring_stamps.append((now, len(audio), self._capture_reference_from()))
-        excess = len(self._pre_vad_ring) - int(self._bytes_per_s() * _PRE_VAD_RING_S)
+        excess = len(self._pre_vad_ring) - int(self._bytes_per_s() * self._onset_window)
         if excess > 0:
             self._trim_ring(excess)
 
@@ -572,7 +593,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._pre_vad_ring.clear()
         self._ring_stamps.clear()
 
-    def _take_ring(self, now: float) -> list[tuple[float, bytes, float | None]]:
+    def _take_ring(self, now: float, window: float = _PRE_VAD_RING_S) -> list[tuple[float, bytes, float | None]]:
         """The kept audio that is still an onset, and nothing older, each
         piece with the time it was captured and the start of the bot's
         words then.
@@ -584,7 +605,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """
         stale = 0
         for at, size, _ in self._ring_stamps:
-            if now - at <= _PRE_VAD_RING_S:
+            if now - at <= window:
                 break
             stale += size
         if stale:
@@ -762,15 +783,15 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 span.end_pos += count
         self._last_span_end_pos = max(moved(self._last_span_end_pos), at + count)
 
-    def _lookback_position(self, now: float) -> int:
-        """Where the audio captured in the last ``_PRE_VAD_RING_S`` begins.
+    def _lookback_position(self, now: float, window: float = _PRE_VAD_RING_S) -> int:
+        """Where the audio captured in the last ``window`` begins.
 
         By time on the line, not by bytes: audio sent seconds ago is not the
         onset of speech that starts now, however little was sent since.
         """
         position = self._handed_bytes
         for when, at, _, _ in reversed(self._marks):
-            if now - when > _PRE_VAD_RING_S:
+            if now - when > window:
                 break
             position = at
         return position
@@ -886,7 +907,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             self._span.voiced = True
             if not under:
                 self._span.left_bot = True   # it goes on with the bot quiet
-        for at, piece, ref_from in self._take_ring(now):
+        for at, piece, ref_from in self._take_ring(now, self._onset_window):
             self._accept(piece, at, under=True, guarded=True, ref_from=ref_from)
             if self._span is not None:
                 self._mark_overlap(self._span)
@@ -1100,8 +1121,8 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Local speech started. A repeated start changes nothing."""
         if self._span is not None:
             return False
-        lookback = self._lookback_position(now)
-        onset_kept = any(now - at <= _PRE_VAD_RING_S for at, _, _ in self._ring_stamps)
+        lookback = self._lookback_position(now, self._onset_window)
+        onset_kept = any(now - at <= self._onset_window for at, _, _ in self._ring_stamps)
         # Audio of the last moments that no local speech has claimed yet is
         # the beginning of this speech — whether or not more of it was kept
         # back under the bot (that part goes out next, right after it).
@@ -1189,7 +1210,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """The audio kept while the bot spoke goes out the moment local
         speech starts — not with the next non-silent frame, which for a
         short word followed by the gate's silence never came."""
-        for at, piece, ref_from in self._take_ring(time.monotonic()):
+        for at, piece, ref_from in self._take_ring(time.monotonic(), self._onset_window):
             self._accept(piece, at, under=True, guarded=True, ref_from=ref_from)
         await self._pump()
 
@@ -1198,6 +1219,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         sound captured under the bot lies in the audio it covers, what each
         run of it can hold (``_backed_views``) and nothing else; otherwise
         the speech's own (``_reference_for``)."""
+        positions = self._judged_positions(span, positions)
         backed = self._backed_views(positions) if positions is not None else None
         return backed if backed is not None else [self._reference_for(span, positions, now)]
 
@@ -1577,6 +1599,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._handed_bytes = len(kept)
         if first_waiting > span.start_pos:
             span.began_under = False     # its beginning went to the old connection
+            span.onset_cut = True
         span.epoch = self._epoch
         span.start_pos = 0
         span.answered = []
@@ -1967,17 +1990,26 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return True
         return sounded is not None and (span.bot_from is None or sounded >= span.bot_from)
 
+    def _judged_positions(self, span: _Span, positions: tuple[int, int] | None) -> tuple[int, int] | None:
+        """The audio a transcript of ``span`` is judged by: its own, or,
+        without positions, all that is left of a speech whose detected
+        beginning was lost (dropped while held, or taken by a connection
+        that is gone) — that is all it can hold now."""
+        if positions is None and span.onset_cut and span.epoch == self._epoch:
+            end = span.end_pos if span.end_pos is not None else self._handed_bytes
+            return (span.start_pos, end) if end > span.start_pos else None
+        return positions
+
     def _may_hold_return(self, span: _Span, positions: tuple[int, int] | None) -> bool:
         """Whether a transcript of ``span`` may hold the bot's own words. The
         audio it covers decides, not only the speech's own: the server may
         have put audio captured under the bot, next to this speech on its
-        clock, into the same utterance. Without positions, a speech whose
-        detected beginning was cut off is judged by what is left of it."""
-        if positions is None and span.onset_cut and span.epoch == self._epoch:
-            positions = (span.start_pos, span.end_pos if span.end_pos is not None else self._handed_bytes)
-            return positions[1] > positions[0] and self._captured_under_bot(positions)
-        if positions is not None and self._captured_under_bot(positions):
+        clock, into the same utterance."""
+        judged = self._judged_positions(span, positions)
+        if judged is not None and self._captured_under_bot(judged):
             return True
+        if positions is None and span.onset_cut:
+            return False                 # what is left of it never met the bot
         return span.bot_overlap and self._met_the_bot(span, positions)
 
     def _is_echo(
@@ -2013,20 +2045,13 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
     ) -> bool:
         """Whether a partial that is passed on (too short or too loose to be
         called the bot's sentence) still holds nothing but the bot's words,
-        in the order the bot said them (a word may repeat in place, and
-        words may be left out between). Such a partial is not evidence that
-        the caller said something; the bot's words in another order are."""
+        in the order the bot said them and with their values
+        (``SpokenTextReference.in_order``). Such a partial is not evidence
+        that the caller said something; the bot's words in another order,
+        or another number, are."""
         if self._spoken_text is None or not self._may_hold_return(span, positions):
             return False                 # its own audio never met the bot's: the same test as for a result
-        words = echo_words(text)
-        spoken = [entry[0] for entry in self._spoken_text.merged(*self._echo_views(span, positions, now))]
-        at = 0
-        for word in words:
-            try:
-                at = spoken.index(word, at)
-            except ValueError:
-                return False
-        return bool(words)
+        return self._spoken_text.in_order(text, self._spoken_text.merged(*self._echo_views(span, positions, now)))
 
     def _answered(self, span: _Span, positions: tuple[int, int] | None) -> None:
         """A final (words, or the bot's echo) reached this far into the span."""

@@ -354,6 +354,7 @@ def build_stt_service(
     barge_in_min_words: int = 2,
     prefer_primary_language: bool | None = None,
     spoken_text=None,
+    onset_s: float | None = None,
 ):
     """STT service from bot config: Deepgram Flux or Sarvam realtime WS,
     segmented fallback otherwise.
@@ -604,6 +605,7 @@ def build_stt_service(
                     recorder=recorder,
                     keyterms=keyterms or None,
                     spoken_text=spoken_text,
+                    onset_s=onset_s,
                     # Same bound as the streaming adapter so the turn-stop wait
                     # is identical and the comparison isolates the socket.
                     ttfs_p99_latency=SARVAM_TTFS_P99_S,
@@ -1181,6 +1183,9 @@ def build_voice_pipeline(
         latency=tracker,
         barge_in_min_words=barge_in_min_words,
         spoken_text=spoken_text,
+        # The speech confirmation local VAD waits for: what the realtime
+        # adapter keeps under the bot as the onset must cover it.
+        onset_s=turn["start_secs"] if use_vad else None,
     )
     tts = build_tts_service(
         config, recorder=recorder, sample_rate=tts_sample_rate, latency=tracker,

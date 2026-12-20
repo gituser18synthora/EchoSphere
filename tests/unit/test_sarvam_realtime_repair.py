@@ -30,6 +30,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from pipecat.transcriptions.language import Language
 
 from voice_runtime import sarvam_realtime_stt as rt
+from voice_runtime import spoken_text as rt_spoken
 from voice_runtime.spoken_text import SpokenTextReference
 from voice_runtime.stt_events import final_event_key
 from voice_runtime.stt_recovery import STTFinalMissingFrame, STTFinalMissingRevisedFrame
@@ -75,12 +76,12 @@ class Recorder:
 class Call:
     """The real adapter on a scripted server that counts what it receives."""
 
-    def __init__(self, monkeypatch, *, endpointing="manual", spoken=None):
+    def __init__(self, monkeypatch, *, endpointing="manual", spoken=None, onset_s=None):
         self.recorder = Recorder()
         self.stt = rt.RealtimeSarvamSTTService(
             api_key="k", endpointing=endpointing, sample_rate=RATE,
             settings=rt.RealtimeSarvamSTTService.Settings(model="saaras:v4", language=Language.HI_IN),
-            recorder=self.recorder, spoken_text=spoken,
+            recorder=self.recorder, spoken_text=spoken, onset_s=onset_s,
         )
         self.stt._sample_rate = RATE
         self.native = endpointing == "vad"
@@ -4669,6 +4670,215 @@ class TestRound18:
             await call.stt._handle_message({                      # a final without positions
                 "event": "transcript.final", "text": "silver key", "language": "hi-IN", "utterance_idx": 0,
             })
+            assert call.finals == ([] if echo else ["silver key"]), call.drops()
+        finally:
+            await call.close()
+
+
+class TestRound19:
+    def test_an_earlier_stop_can_prove_the_reply_its_own_after_a_pause_inside_it(self, clock):
+        import math
+
+        spoken = SpokenTextReference()
+        clock.t = 0.3
+        spoken.add("choose one item", reply="menu")
+        clock.t = 1.0
+        spoken.add("copper key or red lid", reply="menu")
+        clock.t = 2.8
+        spoken.add("please tell me", reply="reminder")
+        clock.t = 3.8
+        spoken.add("which item", reply="reminder")                # after a pause inside the reminder
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        stt._bot_stretch_at, stt._prev_stretch_at = 2.81, 0.3
+        stt._stops.extend([2.01, 3.46, 4.56])
+        clock.t = 5.2
+        # 4.56: its tail is over, but nothing was credited since; 3.46: the
+        # reminder goes on across it; 2.01 proves the reminder its own.
+        assert stt._capture_reference_from() == math.nextafter(2.01, math.inf)
+
+    def test_a_later_view_of_the_same_text_goes_on_from_the_earlier_one(self):
+        def words(*serials):
+            return [("w", None, s, 0, False) for s in serials]
+
+        assert rt_spoken._shared_words(words(1, 2, 3), words(2, 3, 4)) == 2
+        assert rt_spoken._shared_words(words(1, 2), words(1, 2, 3)) == 2
+        assert rt_spoken._shared_words(words(1, 2), words(3, 4)) == 0
+        assert rt_spoken._shared_words(words(-1), words(-1)) == 0      # without serials nothing is known
+
+    @pytest.mark.parametrize("final,echo", [
+        ("ship 26 crates today", True),
+        ("ship 20 crates today", False),                          # the earlier view's end is no number of its own
+        ("ship 29 crates today", False),
+    ])
+    def test_an_unfinished_sentence_seen_twice_is_read_once(self, clock, final, echo):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("ship twenty", reply="r")
+        early = spoken.as_of(spoken.entries_between(0.0, 1.5), 1.5)
+        clock.t = 2.0
+        spoken.add("six crates today", reply="r")                 # the same sentence goes on
+        late = spoken.as_of(spoken.entries_between(0.0, 2.5), 2.5)
+        proof = spoken.echo_match_returns("ship twenty six crates today", [early, late])
+        assert proof is not None
+        assert (spoken.echo_match_returns(final, [early, late], numbers_as_spoken=proof, whole=True) is not None) is echo
+
+    @pytest.mark.parametrize("first,text,echo", [
+        ("send marked boxes", "send boxes to depot", False),      # two words cannot pass one over
+        ("send marked boxes", "send marked boxes to depot", True),
+        ("send all marked boxes", "send all boxes to depot", True),   # three can pass one
+        ("please send the boxes", "please send the boxes to depot", False),   # the last piece's own allowance
+    ])
+    def test_each_piece_passes_over_only_what_its_own_words_allow(self, clock, first, text, echo):
+        spoken, views = TestRound18.returns(clock, first, "to the depot" if first.startswith("please") else "to depot")
+        assert (spoken.echo_match_returns(text, views, whole=True) is not None) is echo
+
+    @pytest.mark.parametrize("text,said", [
+        ("show ten copies", True),
+        ("show copies", True),
+        ("show teen copies", False),                              # three, not ten
+        ("copies show", False),
+    ])
+    def test_partial_words_keep_their_order_and_value(self, clock, text, said):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("show ten copies")
+        assert spoken.in_order(text, spoken.as_of()) is said
+
+    def test_many_places_of_one_value_all_keep_their_proof(self, clock):
+        nouns = ["cups", "bowls", "pans", "jars", "pots", "lids", "mugs", "trays", "boxes"]
+        spoken, views = TestRound18.returns(
+            clock, "open left", " ".join(f"twenty six {noun}." for noun in nouns),
+        )
+        proof = spoken.echo_match_returns("open left twenty six", views)
+        assert proof is not None and len(proof) == len(nouns)
+        assert spoken.echo_match_returns("open left 26 boxes", views, numbers_as_spoken=proof, whole=True)
+
+    @pytest.mark.parametrize("onset_s,window", [(None, 0.4), (0.2, 0.4), (0.3, 0.5), (1.0, 1.2), (5.0, 1.2)])
+    def test_the_onset_covers_the_speech_confirmation(self, onset_s, window):
+        assert rt._onset_window(onset_s) == pytest.approx(window)
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_long_confirmation_keeps_all_of_its_onset_under_the_bot(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing, onset_s=1.0).begin()
+        try:
+            await call.bot(True)
+            for n in range(55):                                   # 1.1 s of speech under the bot ...
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            await call.vad(True)                                  # ... before it was confirmed
+            assert call.stt._handed_bytes == 55 * FRAME
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_beginning_left_on_a_gone_connection_is_a_lost_onset(self, clock, monkeypatch, endpointing):
+        spoken = SpokenTextReference()
+        call = await Call(monkeypatch, endpointing=endpointing, spoken=spoken).begin()
+        try:
+            spoken.add("choose the gold or silver key")
+            await call.bot(True)
+            clock.t += 0.5
+            await call.bot(False)
+            clock.t += 0.5
+            await call.vad(True)                                  # in the reply's tail
+            for n in range(10):
+                await call.feed(tone(1 + n))                      # its beginning, taken by this connection
+                clock.t += 0.02
+            clock.t += 0.07
+            monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: False)
+            for n in range(10):
+                await call.feed(tone(20 + n))                     # the caller goes on, quiet-side
+                clock.t += 0.02
+            await reconnect(call)
+            span = call.stt._span
+            assert span.onset_cut and not span.began_under
+            await call.vad(False)
+            await call.stt._handle_message({
+                "event": "transcript.final", "text": "silver key", "language": "hi-IN", "utterance_idx": 0,
+            })
+            assert call.finals == ["silver key"], call.drops()
+        finally:
+            await call.close()
+
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_long_confirmation_claims_all_of_its_quiet_onset(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing, onset_s=1.0).begin()
+        try:
+            for n in range(55):                                   # 1.1 s of speech in quiet before it is confirmed
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            await call.vad(True)
+            assert call.stt._span.start_pos == 0
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_long_confirmation_keeps_the_tail_it_may_need_at_release(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing, onset_s=1.0).begin()
+        try:
+            await call.bot(True)
+            for n in range(50):
+                await call.feed(tone(1 + n))                      # kept under the bot
+                clock.t += 0.02
+            await call.bot(False)
+            clock.t += rt._ECHO_TAIL_S + 0.01
+            await call.feed(tone(60))                             # the first packet after the tail
+            assert call.stt._handed_bytes > 20 * FRAME            # not just the default 0.4 s of it
+        finally:
+            await call.close()
+
+    @staticmethod
+    async def lost_beginning(call, clock, spoken, monkeypatch, *, keep_one_return, reminder):
+        """Speech starts in a reply's tail; the connection that took its
+        beginning goes; on the new one only later sound is left."""
+        spoken.add("choose the gold or silver key", reply="options")
+        await call.bot(True)
+        clock.t += 0.5
+        await call.bot(False)
+        clock.t += 0.3
+        await call.vad(True)                                      # in the reply's tail
+        for n in range(10 - int(keep_one_return)):
+            await call.feed(tone(1 + n))                          # taken by this connection
+            clock.t += 0.02
+        monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: False)
+        if keep_one_return:
+            await call.feed(tone(10))                             # one return packet waits for the socket
+            clock.t += 0.02
+        clock.t += 0.15                                           # the tail is over
+        for n in range(10):
+            await call.feed(tone(20 + n))                         # the caller goes on, quiet-side
+            clock.t += 0.02
+        if reminder:
+            await call.bot(True)                                  # a reminder of its own, over the speech
+            spoken.add("please answer now", reply="reminder")
+            for n in range(4):
+                await call.feed(tone(40 + n))
+                clock.t += 0.02
+            await call.bot(False)
+        monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: True)
+        await reconnect(call)
+        await call.vad(False)
+        await call.stt._handle_message({
+            "event": "transcript.final", "text": "silver key", "language": "hi-IN", "utterance_idx": 0,
+        })
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    @pytest.mark.parametrize("keep_one_return,reminder,echo", [
+        (False, False, False),                                    # nothing of the old reply is left
+        (True, False, True),                                      # its return is still in what is left
+        (False, True, False),                                     # what met a bot there was another reply's
+    ])
+    async def test_without_positions_what_is_left_decides_overlap_and_words(
+        self, clock, monkeypatch, endpointing, keep_one_return, reminder, echo,
+    ):
+        spoken = SpokenTextReference()
+        call = await Call(monkeypatch, endpointing=endpointing, spoken=spoken).begin()
+        try:
+            await self.lost_beginning(
+                call, clock, spoken, monkeypatch, keep_one_return=keep_one_return, reminder=reminder,
+            )
             assert call.finals == ([] if echo else ["silver key"]), call.drops()
         finally:
             await call.close()

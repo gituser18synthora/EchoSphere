@@ -86,7 +86,7 @@ ECHO_TEXT_MIN_WORDS = 2
 #: How many ways of reading a transcript against the bot's words are kept
 #: per step: enough for every distinct place it fits, without letting a
 #: repetitive reference grow the search.
-_MATCH_WAYS = 8
+_MATCH_WAYS = 32
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
 #: well before its last sentence is played, so the window must hold a whole
 #: long reply (the longest greeting in use is ~50 words).
@@ -478,6 +478,16 @@ def _digit_like(parts) -> bool:
     return bool(parts) and all(kind in ("unit", "digits", "repeat") for kind, _ in parts)
 
 
+def _shared_words(earlier: list[tuple], later: list[tuple]) -> int:
+    """How many words at the start of ``later`` are the last words of
+    ``earlier``, the same words of the bot's (by serial): a later view of
+    the same text. 0 when they share none."""
+    for k in range(min(len(earlier), len(later)), 0, -1):
+        if all(0 <= earlier[len(earlier) - k + j][2] == later[j][2] for j in range(k)):
+            return k
+    return 0
+
+
 def _number_runs(reference: list[tuple]) -> tuple[list, list[bool]]:
     """Per reference word ``(key, part, serial, boundary before it, negation)``:
     the number run it belongs to (or None), and whether it is a connector
@@ -729,6 +739,25 @@ class SpokenTextReference:
             return False
         return not {reply for at, reply in self._credits if at <= moment}.intersection(after)
 
+    def in_order(self, text: str, words) -> bool:
+        """Whether every word of ``text`` is one of ``words`` (entries), in
+        the order they were said: a word may repeat in place and words may
+        be left out between. A number word is the same word only with the
+        same value ("teen", three, is not "ten")."""
+        heard = [(key, _number_part(raw, key)) for raw, key in (
+            (raw, echo_word(raw)) for raw in _raw_words(text)) if key]
+        said = [(entry[0], entry[2]) if not isinstance(entry, str) else (entry, None) for entry in words]
+        at = 0
+        for key, part in heard:
+            while at < len(said) and not (key == said[at][0] and (
+                part is None or said[at][1] is None or part[1] == said[at][1][1]
+                or "digits" in (part[0], said[at][1][0])
+            )):
+                at += 1
+            if at == len(said):
+                return False
+        return bool(heard)
+
     def merged(self, *views) -> tuple:
         """The entries of several views (``as_of`` results), each once, in
         the order they were recorded."""
@@ -833,7 +862,16 @@ class SpokenTextReference:
             ]
             if not items:
                 continue
-            if (
+            shared = _shared_words(reference[seg_start[-1]:] if reference else [], items)
+            if shared:
+                # A later view of the same text, taken after more of it was
+                # given: the words both hold are read once, and the rest goes
+                # on from them. An earlier view's end is no place to cut.
+                items = items[shared:]
+                if not items:
+                    continue
+                seg_end.pop()
+            elif (
                 reference and reference[-1][2] >= 0 and items[0][2] == reference[-1][2] + 1
                 and items[0][3] != _HARD
             ):
@@ -919,11 +957,13 @@ class SpokenTextReference:
         found_ways: dict = {}
         onward_ways: dict = {}
 
-        def follows(i: int, at: int, left: int, got: int, seg: int) -> tuple:
-            """The ways (a few at most) the transcript from word ``i`` on
+        def follows(i: int, at: int, left: int, got: int, seg: int, first: int = 0) -> tuple:
+            """The ways (a bounded few) the transcript from word ``i`` on
             reads in return ``seg`` from place ``at``: the places matched.
-            ``got``: the bot's words this piece has matched so far, up to two."""
-            key = (i, at, left, got, seg)
+            ``got``: the bot's words this piece has matched so far, up to
+            two. ``first``: the transcript word this piece began at, whose
+            share of words passed over (``left``) is its own."""
+            key = (i, at, left, got, seg, first)
             if key in found_ways:
                 return found_ways[key]
             ways: list = []
@@ -932,29 +972,33 @@ class SpokenTextReference:
                     ways.append(())
             elif at < seg_end[seg]:
                 if same_word(i, at) or same_sign(i, at):
-                    ways.extend(((at, at + 1),) + rest for rest in onward(i + 1, at + 1, left, min(got + 1, 2), seg))
+                    ways.extend(
+                        ((at, at + 1),) + rest for rest in onward(i + 1, at + 1, left, min(got + 1, 2), seg, first)
+                    )
                 hit = written_for(i, at)
                 if hit is not None:
                     run, taken = hit
                     ways.extend(
                         ((at, run.end),) + rest
-                        for rest in onward(i + taken, run.end, left, min(got + run.end - at, 2), seg)
+                        for rest in onward(i + taken, run.end, left, min(got + run.end - at, 2), seg, first)
                     )
                 if got and connector[at]:
-                    ways.extend(follows(i, at + 1, left, got, seg))
+                    ways.extend(follows(i, at + 1, left, got, seg, first))
                 elif got and left and skippable[at]:
-                    ways.extend(follows(i, at + 1, left - 1, got, seg))
-            found_ways[key] = tuple(ways[:_MATCH_WAYS])
+                    ways.extend(follows(i, at + 1, left - 1, got, seg, first))
+            found_ways[key] = tuple(dict.fromkeys(ways))[:_MATCH_WAYS]
             return found_ways[key]
 
-        def onward(i: int, at: int, left: int, got: int, seg: int) -> tuple:
+        def onward(i: int, at: int, left: int, got: int, seg: int, first: int) -> tuple:
             """After a match: read on in this return or, with two of its
-            words matched, go on in a later one."""
-            key = (i, at, left, got, seg)
+            words matched and no more passed over than its own words allow,
+            go on in a later one with an allowance of its own."""
+            key = (i, at, left, got, seg, first)
             if key in onward_ways:
                 return onward_ways[key]
-            ways = list(follows(i, at, left, got, seg))
-            if got >= ECHO_TEXT_MIN_WORDS and i < count:
+            ways = list(follows(i, at, left, got, seg, first))
+            passed = (count - first) // ECHO_STRETCH_EXTRA - left
+            if got >= ECHO_TEXT_MIN_WORDS and i < count and passed <= (i - first) // ECHO_STRETCH_EXTRA:
                 ends = at == seg_end[seg] or reference[at][3] == _HARD
                 last = reference[at - 1][2]
                 for later in range(seg + 1, len(seg_start)):
@@ -963,10 +1007,10 @@ class SpokenTextReference:
                             continue     # clipped in the middle on both sides of the join
                         if last >= 0 and 0 <= reference[b][2] <= last:
                             continue     # not further on in what the bot was given
-                        ways.extend(follows(i, b, left, 0, later))
+                        ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
                         if len(ways) >= _MATCH_WAYS:
                             break
-            onward_ways[key] = tuple(ways[:_MATCH_WAYS])
+            onward_ways[key] = tuple(dict.fromkeys(ways))[:_MATCH_WAYS]
             return onward_ways[key]
 
         def cut_off(first: int, last: int) -> bool:
