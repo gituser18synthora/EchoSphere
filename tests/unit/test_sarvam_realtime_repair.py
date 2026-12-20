@@ -3937,3 +3937,44 @@ def test_resent_audio_keeps_only_the_sound_of_its_resent_part():
     assert rt._marks_from(marks, 50, 96) == [(1.1, 0, True, False), (1.2, 14, False, (0, 32))]
     assert rt._marks_from([(1.0, 0, True, (18, 32))], 18, 32) == [(1.0, 0, True, (0, 14))]
     assert rt._marks_from([(1.0, 0, True, True)], 10, 32) == [(1.0, 0, True, True)]
+
+
+class TestRound15:
+    @pytest.mark.parametrize("seconds,expected", [
+        (4.02, 128640), (4.06, 129920), (4.0, 128000), (0.0, 0), (0.00003, 0), (0.00004, 2),
+    ])
+    def test_a_provider_time_is_the_nearest_whole_sample(self, seconds, expected, monkeypatch):
+        call_stt = object.__new__(rt.RealtimeSarvamSTTService)
+        monkeypatch.setattr(call_stt, "_bytes_per_s", lambda: 32000)
+        assert call_stt._audio_bytes(seconds) == expected
+        assert call_stt._audio_bytes(seconds) % 2 == 0
+
+    def test_provider_only_admission_judges_its_own_range_under_the_bot(self):
+        stt = TestRound14.bare([(1.0, 0, True, (0, 16)), (1.1, 32, False, (0, 32))], 64)
+        stt._guarded_ranges.extend([(0, 32)])                  # the whole first packet was kept under the bot
+        # Its own range holds only the guarded packet's silence and the quiet packet.
+        assert not stt._captured_under_bot((16, 64))
+        assert stt._captured_under_bot((14, 64))
+
+
+class TestRound15Admission:
+    async def test_a_quiet_answer_after_the_guard_is_not_held_against_its_silence(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.bot(True)
+            clock.t += 0.5
+            await call.bot(False)
+            clock.t += rt._ECHO_TAIL_S - 0.02                      # the last moment of the reply's tail
+            await call.feed(tone(1, 1)[: FRAME // 2] + bytes(FRAME // 2))   # sound, then silence
+            clock.t += 0.03                                         # just past the tail
+            await provider(call, True)
+            for n in range(5):
+                await call.feed(tone(10 + n))                       # the answer, in quiet
+            await provider(call, False, end=call.stt._handed_bytes)
+            when, at, under, voiced = call.stt._marks[0]
+            assert (at, under, voiced) == (0, True, (0, FRAME // 2))   # the guarded packet leads the wire
+            first = FRAME - FRAME // 4                              # the range begins in its silence
+            await call.say("the blue one", 0, span=(first, call.stt._handed_bytes))
+            assert call.finals == ["the blue one"], call.drops()
+        finally:
+            await call.close()

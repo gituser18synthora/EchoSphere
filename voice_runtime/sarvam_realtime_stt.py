@@ -1498,7 +1498,9 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return None
         if not math.isfinite(scaled) or scaled < 0:
             return None
-        return int(scaled)
+        # To the nearest whole sample (2 bytes): 4.02 s is 128640 bytes,
+        # not int(128639.99999999999).
+        return int(round(scaled / 2)) * 2
 
     def _beyond_this_connection(self, positions: tuple[int, int]) -> bool:
         """Whether a range reaches past the audio this connection was given
@@ -1625,8 +1627,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             heard_at = self._capture_time(positions[1])
             if heard_at is None or now - heard_at > _PENDING_FINAL_S:
                 return False
-            if any(min(positions[1], b) > max(positions[0], a) for a, b in self._guarded_ranges):
-                return False             # it covers audio kept under the bot
+            known, _ = self._last_sound(positions)
+            if known:
+                if self._captured_under_bot(positions):
+                    return False         # sound of its own range met the bot
+            elif any(min(positions[1], b) > max(positions[0], a) for a, b in self._guarded_ranges):
+                return False             # older than the marks kept: any audio kept under the bot
         elif now - episode.last_at > _PENDING_FINAL_S:
             return False                 # an old utterance, not what is said now
         for local in (self._span, self._oldest_owed()):
