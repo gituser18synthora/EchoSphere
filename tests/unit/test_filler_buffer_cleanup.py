@@ -459,6 +459,9 @@ async def test_a_cut_queued_before_a_cue_ends_the_reply_leaves_its_tail_to_the_c
     from pipecat.transports.base_output import BaseOutputTransport
 
     transport, sender = make_sender(20)
+    # The bare transport has no task manager: frames are handled in place,
+    # so the base's interruption recreates no queue task.
+    monkeypatch.setattr(transport, "_enable_direct_mode", True)
     for name in ("_cancel_clock_task", "_cancel_video_task", "_cancel_audio_task"):
         monkeypatch.setattr(sender, name, AsyncMock())
     for name in ("_create_clock_task", "_create_video_task", "_create_audio_task"):

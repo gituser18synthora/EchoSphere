@@ -415,6 +415,10 @@ class TestSpokenTextReference:
     def test_window_keeps_the_newest_words(self):
         ref = SpokenTextReference(window_words=3)
         ref.add("one two three four")
-        assert ref.words == ["two", "thre", "four"] and ref.added == 4
+        # The text being said is held from its first word: its sound starts
+        # there, however long it is.
+        assert ref.words == ["one", "two", "thre", "four"] and ref.added == 4
+        ref.add("five six")
+        assert ref.words == ["four", "five", "six"]     # an earlier text as far as the window reaches
         ref.clear()
         assert ref.is_echo("two three") is False

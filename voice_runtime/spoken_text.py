@@ -93,6 +93,12 @@ _MATCH_WAYS = 32
 # a reference of the same word over and over would take seconds. Beyond it,
 # what was found stands (no match found is no echo).
 _MATCH_WORK = 1500
+# The most ways (readings of the rest of the transcript) one judgment weighs,
+# over all its states: a state weighs the ways of those it reaches, so a
+# repeated amount can multiply them past any state count. Long natural
+# sentences weigh a few hundred, a prompt repeated four times a few
+# thousand. Beyond it, as beyond ``_MATCH_WORK``, what was found stands.
+_MATCH_PATHS = 8000
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
 #: well before its last sentence is played, so the window must hold a whole
 #: long reply (the longest greeting in use is ~50 words).
@@ -716,7 +722,8 @@ class SpokenTextReference:
     def as_of(self, entries=None, moment: float | None = None) -> tuple:
         """The words to judge against: the last ``window`` of ``entries``
         (default: all kept) heard by ``moment`` and in the version valid
-        then (default: the current one)."""
+        then (default: the current one), with all of the text the last of
+        them belongs to."""
         pool = self._words if entries is None else entries
         if moment is None:
             chosen = [entry for entry in pool if len(entry) < 8 or entry[7] == math.inf]
@@ -725,15 +732,25 @@ class SpokenTextReference:
                 entry for entry in pool
                 if entry[1] <= moment and (len(entry) < 8 or entry[6] <= moment < entry[7])
             ]
-        return tuple(chosen[-self._window:])
+        begin = max(0, len(chosen) - self._window)
+        if begin and len(chosen[-1]) > 7:
+            # The text being said then is held from its first word: its sound
+            # starts there, and a long one fills the window by itself.
+            latest = chosen[-1][6]
+            while begin and len(chosen[begin - 1]) > 7 and chosen[begin - 1][6] == latest:
+                begin -= 1
+        return tuple(chosen[begin:])
 
-    def supported(self, start: float | None, times) -> set:
+    def supported(self, start: float | None, times, kept=()) -> set:
         """The serials of the words sound captured at ``times`` could hold,
         the bot saying the words recorded from ``start``: at each capture,
         its window (``as_of`` then). The window moves only when a text is
         added, so one capture between two additions stands for all of
-        them."""
-        pool = self.entries_between(start)
+        them. A word recorded between two words held was said while the
+        sound was captured: it is held too, so no word the bot said between
+        them is ever missing from what is read (its words on either side
+        were never said together). ``kept``: see ``_pool``."""
+        pool = self._pool(start, kept=kept)
         changes = sorted({entry[6] for entry in pool if len(entry) > 7})
         serials: set = set()
         seen: set = set()
@@ -743,17 +760,56 @@ class SpokenTextReference:
                 continue
             seen.add(step)
             serials.update(entry[3] for entry in self.as_of(pool, t) if len(entry) > 3)
+        if serials:
+            low, high = min(serials), max(serials)
+            serials.update(entry[3] for entry in pool if len(entry) > 3 and low < entry[3] < high)
         return serials
 
-    def resolve(self, start: float | None, serials, moment: float) -> tuple:
+    def resolve(self, start: float | None, serials, moment: float, kept=()) -> tuple:
         """The words recorded from ``start`` with these serials, each in the
         version valid at ``moment`` (a word a later text completed is read
         completed, one it replaced is gone), in the order recorded. No
-        window is taken again: each serial was held by a capture's own."""
+        window is taken again: each serial was held by a capture's own.
+        ``kept``: see ``_pool``."""
         return tuple(
-            entry for entry in self.entries_between(start, moment)
+            entry for entry in self._pool(start, moment, kept)
             if len(entry) > 7 and entry[3] in serials and entry[6] <= moment < entry[7]
         )
+
+    def replaced_between(self, start: float | None, after: int, before: int, kept=()) -> bool:
+        """Whether every word recorded from ``start`` with a serial between
+        ``after`` and ``before`` was read again by the time ``before`` was
+        first recorded: no version of any of them is valid from then on.
+        Only a text going on in the same sentence reads words again, and the
+        words it reads them as come after them, so these were all read on
+        into ``before`` and what follows it (once, or again and again).
+        True with none between. ``kept``: see ``_pool``."""
+        wanted = set(range(after + 1, before))
+        if not wanted:
+            return True
+        pool = self._pool(start, kept=kept)
+        born = min((entry[6] for entry in pool if len(entry) > 7 and entry[3] == before), default=None)
+        ends: dict = {}
+        for entry in pool:
+            if len(entry) > 7 and entry[3] in wanted:
+                ends[entry[3]] = max(ends.get(entry[3], -math.inf), entry[7])
+        return born is not None and set(ends) == wanted and all(until <= born for until in ends.values())
+
+    def _pool(self, start: float | None, end: float | None = None, kept=()) -> tuple:
+        """``entries_between``, with the words of ``kept`` (what a speech's
+        own snapshot held when it ended) the store has let go of since:
+        words recorded later never push a closed speech's words out. The
+        store lets go of its oldest first, so those come before the rest."""
+        live = self.entries_between(start, end)
+        if not kept:
+            return live
+        have = {(entry[3], entry[6]) for entry in self._words if len(entry) > 7}
+        gone = tuple(
+            entry for entry in kept
+            if len(entry) > 7 and (entry[3], entry[6]) not in have
+            and (start is None or entry[1] >= start) and (end is None or entry[1] <= end)
+        )
+        return gone + live
 
     @property
     def words(self) -> list[str]:
@@ -998,11 +1054,13 @@ class SpokenTextReference:
 
         found_ways: dict = {}
         onward_ways: dict = {}
-        work = [0]
+        work = [0, 0]                    # states evaluated, ways weighed
 
-        def spent() -> int:
+        def spent() -> bool:
+            """Whether this judgment's work is over its bound (counting the
+            state about to be evaluated)."""
             work[0] += 1
-            return work[0]
+            return work[0] > _MATCH_WORK or work[1] > _MATCH_PATHS
 
         def coalesced(ways: list, seg: int, going_on: bool) -> tuple:
             """One way per outcome. Inside a piece every number word, sign,
@@ -1012,7 +1070,11 @@ class SpokenTextReference:
             that put them in the same places are one, and keeping just one
             of them leaves room under the cap for readings that differ.
             ``going_on``: the first piece began before these ways, so only
-            its end tells them apart."""
+            its end tells them apart. A final stands on no way that leaves
+            out a negation, sign or unit beside one of the pieces it decides
+            (``stands``): those go here, wherever they are found, and never
+            take the place of one that stands."""
+            work[1] += len(ways)
             seen, kept = set(), []
             for way in ways:
                 groups: list = []
@@ -1024,22 +1086,25 @@ class SpokenTextReference:
                 if groups and going_on and groups[0][0] == seg:
                     groups[0][1] = None
                 key = tuple(tuple(group) for group in groups)
-                if key not in seen:
-                    seen.add(key)
+                if key in seen:
+                    continue
+                seen.add(key)            # the guards judge the places alone
+                if not whole or stands(way, seg, going_on):
                     kept.append(way)
             if len(kept) <= _MATCH_WAYS:
                 return tuple(kept)
-            # Over the cap: first one way for each outcome the others cannot
-            # give (the amounts it enters, and whether the guards of the
-            # pieces it decides let it stand), then the rest in order.
-            entered, first, rest = set(), [], []
+            # Over the cap: first a way for each amount it enters that no way
+            # kept before enters (each one at least once, never every
+            # combination of them: that grows past any bound), then the rest
+            # in order.
+            covered, first, rest = set(), [], []
             for way in kept:
-                outcome = (
-                    frozenset(run_at[a].proof for a, _ in way if run_at[a] is not None and run_at[a].first == a),
-                    stands(way, seg, going_on),
-                )
-                (rest if outcome in entered else first).append(way)
-                entered.add(outcome)
+                gives = {run_at[a].proof for a, _ in way if run_at[a] is not None and run_at[a].first == a}
+                if gives <= covered:
+                    rest.append(way)
+                else:
+                    first.append(way)
+                    covered |= gives
             return tuple(first + rest[:max(0, _MATCH_WAYS - len(first))])
 
         def stands(way: tuple, seg: int, going_on: bool) -> bool:
@@ -1081,7 +1146,7 @@ class SpokenTextReference:
             key = (i, at, left, got, seg, first)
             if key in found_ways:
                 return found_ways[key]
-            if spent() > _MATCH_WORK:
+            if spent():
                 return ()                # bounded work: what is found by now stands
             ways: list = []
             if i == count:
@@ -1113,7 +1178,7 @@ class SpokenTextReference:
             key = (i, at, left, got, seg, first)
             if key in onward_ways:
                 return onward_ways[key]
-            if spent() > _MATCH_WORK:
+            if spent():
                 return ()
             ways = list(follows(i, at, left, got, seg, first))
             passed = (count - first) // ECHO_STRETCH_EXTRA - left
@@ -1133,7 +1198,7 @@ class SpokenTextReference:
                                 continue     # not further on in what the bot was given
                             ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
                             if capped and len(ways) >= _MATCH_WAYS:
-                                break
+                                break    # a final's ways here all stand (``coalesced``)
             onward_ways[key] = coalesced(ways, seg, True)
             return onward_ways[key]
 

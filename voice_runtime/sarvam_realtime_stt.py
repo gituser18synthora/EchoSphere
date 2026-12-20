@@ -1236,7 +1236,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         run of it can hold (``_backed_views``) and nothing else; otherwise
         the speech's own (``_reference_for``)."""
         positions = self._judged_positions(span, positions)
-        backed = self._backed_views(positions) if positions is not None else None
+        backed = self._backed_views(positions, span.ref or ()) if positions is not None else None
         return backed if backed is not None else [self._reference_for(span, positions, now)]
 
     def _reference_for(self, span: _Span, positions: tuple[int, int] | None, now: float) -> tuple:
@@ -1265,7 +1265,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return under             # a caller's later sound dates no return
         return sounded if sounded is not None else now
 
-    def _backed_views(self, positions: tuple[int, int]) -> list | None:
+    def _backed_views(self, positions: tuple[int, int], kept=()) -> list | None:
         """For each run of sound captured under the bot inside ``positions``,
         in wire order (which is capture order: kept audio goes out before
         what follows it), the bot's words it can hold: those recorded from
@@ -1279,7 +1279,10 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         A later run that reads on in the same sentence from where an earlier
         one ended is one text with it, read as it stood when the later sound
         was captured: an abbreviation or unit the continuation completed is
-        read completed, never both ways (``_join_continuations``)."""
+        read completed, never both ways (``_join_continuations``).
+
+        ``kept``: the speech's own snapshot, taken when it ended: words the
+        reference let go of since are still read from it."""
         start, end = positions
         spoken = self._spoken_text
         views: list = []
@@ -1288,11 +1291,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             if b > a and self._captured_under_bot((a, b)):
                 known, sounded = self._last_sound((a, b))
                 moment = sounded if known and sounded is not None else captured_at
-                serials = spoken.supported(ref_from, [*self._under_sound_times((a, b)), moment])
-                views.append((spoken.resolve(ref_from, serials, moment), ref_from, moment))
+                serials = spoken.supported(ref_from, [*self._under_sound_times((a, b)), moment], kept)
+                views.append((spoken.resolve(ref_from, serials, moment, kept), ref_from, moment))
         if not views:
             return None
-        joined = self._join_continuations(views)
+        joined = self._join_continuations(views, kept)
         out: list = []
         for view in joined:
             if view not in out:
@@ -1310,17 +1313,20 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             if under and at < end and upper > start and _sounds_within(voiced, at, upper, start, end)
         ]
 
-    def _join_continuations(self, views: list) -> list:
+    def _join_continuations(self, views: list, kept=()) -> list:
         """``views`` (view, its words' start, its moment) in wire order, with
         each later view that goes on in the same sentence right where the
         view before it ended joined to it: the words of both, each read as
         it stood at the later moment, with no window taken again. So is one
         whose first new words replace the earlier view's last ones (``+40``
         read again as ``plus 40`` with its unit), even at a sentence start:
-        one change of reading, the sentence edge kept. One that holds
-        nothing beyond the earlier view is left out (it would keep the older
-        reading). Words two views share are read once, and a new sentence
-        keeps its edge, by the matcher (``echo_match_returns``)."""
+        one change of reading, the sentence edge kept; and one whose first
+        new words replaced, at once, the words between (``+40`` and ``per``
+        read again as ``plus 40 percent``, the earlier capture having held
+        only ``+40``). One that holds nothing beyond the earlier view is
+        left out (it would keep the older reading). Words two views share
+        are read once, and a new sentence keeps its edge, by the matcher
+        (``echo_match_returns``). ``kept``: see ``_backed_views``."""
         spoken = self._spoken_text
         out: list = []
         for view, floor, moment in views:
@@ -1334,8 +1340,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 lo = None if prev_floor is None or floor is None else min(prev_floor, floor)
                 at = max(prev_moment, moment)
                 opens = next(entry for entry in view if entry[3] == first_new)[4] == _HARD_BOUNDARY
-                if last >= 0 and first_new == last + 1 and (not opens or not spoken.resolve(lo, {last}, at)):
-                    out[-1] = (spoken.resolve(lo, had | has, at), lo, at)
+                if (
+                    0 <= last < first_new and spoken.replaced_between(lo, last, first_new, kept)
+                    and (not opens or not spoken.resolve(lo, {last}, at, kept))
+                ):
+                    out[-1] = (spoken.resolve(lo, had | has, at, kept), lo, at)
                     continue
             out.append((view, floor, moment))
         return [view for view, _, _ in out]
@@ -1947,7 +1956,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             self._guard_stats["stale_dropped"] += 1
             return "stale_connection"
         if (
-            text.strip() and positions is not None and positions[1] <= self._handed_bytes
+            positions is not None and positions[1] <= self._handed_bytes
             and self._last_sound(positions) == (True, None)
         ):
             # Words for audio the marks show was nothing but silence: no one

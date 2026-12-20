@@ -5261,3 +5261,214 @@ class TestRound21:
             assert span.start_pos == 0 and span.sound_from == FRAME // 2
         finally:
             await call.close()
+
+
+class TestRound22:
+    """Review round 22: the text being said is held from its first word, no
+    word said between two held ones is left out, one completion of two
+    words joins the view that held one, a closed speech keeps its words,
+    and a final's matcher keeps only ways that can stand."""
+
+    @staticmethod
+    def long_text(opening):
+        return opening + " " + " ".join(["and", "keep", "it"] * 19)
+
+    def test_the_text_being_said_is_held_from_its_first_word(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("please do", reply="r")
+        clock.t = 2.0
+        spoken.add(self.long_text("not remove the green tag"), reply="r")    # 62 words
+        now = [entry[3] for entry in spoken.as_of(moment=2.5)]
+        assert now[0] == 2 and len(now) == 62                    # past the window, from its first word
+        assert [entry[3] for entry in spoken.as_of(moment=1.5)] == [0, 1]
+        clock.t = 3.0
+        spoken.add("then stop.", reply="r")
+        later = [entry[3] for entry in spoken.as_of(moment=3.5)]
+        assert len(later) == 60 and later[0] == 6               # an earlier text as far as the window reaches
+
+    def test_a_long_text_after_a_flush_keeps_the_word_that_opens_it(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("when the lamp turns blue please do", reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add(self.long_text("not remove the green tag"), reply="r")
+        late = (spoken.as_of(spoken.entries_between(1.9, 2.5), 2.5), 1.9, 2.5)
+        views = stt._join_continuations([early, late])
+        assert len(views) == 1
+        assert spoken.echo_match_returns("please do not remove the green tag", views, whole=True) is not None
+        assert spoken.echo_match_returns("please do remove the green tag", views, whole=True) is None
+
+    def test_no_word_said_between_two_held_ones_is_left_out(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("please do", reply="r")
+        clock.t = 2.0
+        spoken.add("not", reply="r")
+        clock.t = 3.0
+        spoken.add(" ".join(["remove", "the", "green", "tag"] * 15), reply="r")   # fills the window alone
+        assert 2 not in {entry[3] for entry in spoken.as_of(moment=3.5)}
+        assert spoken.supported(0.5, [1.5]) == {0, 1}          # nothing said after its last capture
+        view = spoken.resolve(0.5, spoken.supported(0.5, [1.5, 3.5]), 3.5)
+        assert [entry[3] for entry in view][:3] == [0, 1, 2]
+        assert spoken.echo_match_returns("please do remove the green tag", [view], whole=True) is None
+        assert spoken.echo_match_returns("please do not remove the green tag", [view], whole=True) is not None
+
+    def test_one_completion_of_two_words_joins_the_view_that_held_one(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("Set limit +40", reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add("per", reply="r")                              # never in the earlier view
+        clock.t = 3.0
+        spoken.add("cent for today", reply="r")                   # reads "+40 per" again, with its unit
+        late = (spoken.as_of(spoken.entries_between(0.5, 3.5), 3.5), 0.5, 3.5)
+        views = stt._join_continuations([early, late])
+        assert len(views) == 1 and "per" not in [entry[0] for entry in views[0]]
+        for text, echo in (
+            ("set limit +40 per cent for today", True),
+            ("set limit +40 +40 per cent for today", False),      # one amount, never two
+            ("set limit +40 for today", False),
+            ("set limit +40", False),
+        ):
+            assert (spoken.echo_match_returns(text, views, whole=True) is not None) is echo, text
+
+    def test_only_a_completion_that_replaced_every_word_between_joins(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Set limit +40", reply="r")
+        clock.t = 2.0
+        spoken.add("per", reply="r")
+        clock.t = 3.0
+        spoken.add("cent for today", reply="r")
+        serial = {entry[0]: entry[3] for entry in spoken.entries_between(None) if entry[6] == 3.0}
+        assert serial["plus"] == 4                                                 # set, limit, +40, per: 0-3
+        assert spoken.replaced_between(0.5, 1, 4)                                  # "+40" and "per": both ended then
+        assert spoken.replaced_between(0.5, 2, 4)
+        assert not spoken.replaced_between(0.5, 0, 4)                              # "limit" is still said
+        assert not spoken.replaced_between(1.5, 1, 4)                              # "+40" is under the floor: no proof
+        assert spoken.replaced_between(0.5, 4, 5)                                  # none between
+        assert not spoken.replaced_between(0.5, 1, 9)                              # no such word: no proof
+
+    def test_words_read_again_and_again_are_replaced_by_the_last_reading(self):
+        from collections import deque
+
+        inf = float("inf")
+        spoken = SpokenTextReference()
+        spoken._words = deque([
+            ("set", 1.0, None, 0, 2, False, 1.0, inf),
+            ("+40", 1.0, None, 1, 0, False, 1.0, 3.0),          # read again at 3.0 ...
+            ("per", 2.0, None, 2, 0, False, 2.0, 3.0),
+            ("plus", 3.0, None, 3, 0, False, 3.0, 4.0),         # ... and that reading again at 4.0
+            ("40", 3.0, None, 4, 0, False, 3.0, 4.0),
+            ("plus", 4.0, None, 5, 0, False, 4.0, inf),
+            ("40", 4.0, None, 6, 0, False, 4.0, inf),
+            ("percent", 4.0, None, 7, 0, False, 4.0, inf),
+        ], maxlen=240)
+        assert spoken.replaced_between(None, 0, 5)              # every word between is gone by 4.0
+        assert spoken.replaced_between(None, 0, 3)              # the first reading too, when it began
+        assert not spoken.replaced_between(None, 0, 2)          # "+40" was still said when "per" began
+        spoken._words[4] = ("40", 3.0, None, 4, 0, False, 3.0, inf)
+        assert not spoken.replaced_between(None, 0, 5)          # a word between is still said
+
+    def test_a_word_still_said_between_two_views_keeps_them_apart(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("please do", reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add("not", reply="r")
+        clock.t = 3.0
+        spoken.add("remove the green tag", reply="r")
+        late = (spoken.resolve(2.9, spoken.supported(2.9, [3.5]), 3.5), 2.9, 3.5)   # its floor misses "not"
+        assert len(stt._join_continuations([early, late])) == 2
+
+    def test_a_closed_speech_reads_the_words_the_store_let_go(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("bring the red card", reply="r")
+        snapshot = spoken.entries_between(0.5, 1.5)
+        clock.t = 2.0
+        for n in range(60):
+            spoken.add("one more word here", reply=f"x{n}")       # the first words are let go
+        assert not spoken.entries_between(0.5, 1.5)
+        serials = spoken.supported(0.5, [1.5], snapshot)
+        assert [entry[3] for entry in spoken.resolve(0.5, serials, 1.5, snapshot)] == [0, 1, 2, 3]
+        assert spoken.resolve(0.5, serials, 1.5) == ()
+        stt = TestRound14.bare([(1.2, 0, True, (0, 32))], 32)
+        stt._spoken_text = spoken
+        stt._under_ranges.append((0, 32, 32, 0.5, 1.2))
+        span = rt._Span(id=1, epoch=0, started_at=1.1, start_pos=0)
+        span.end_pos, span.ref = 32, snapshot
+        [view] = stt._echo_views(span, (0, 32), 5.0)
+        assert [entry[3] for entry in view] == [0, 1, 2, 3]
+        span.ref = None
+        assert stt._echo_views(span, (0, 32), 5.0) == [()]
+
+    def test_a_closed_speech_joins_its_views_from_its_own_words(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Set limit +40", reply="r")
+        clock.t = 2.0
+        spoken.add("per", reply="r")
+        clock.t = 3.0
+        spoken.add("cent for today", reply="r")
+        snapshot = spoken.entries_between(0.5, 4.0)
+        clock.t = 5.0
+        for n in range(60):
+            spoken.add("one more word here", reply=f"x{n}")       # the speech's words are let go
+        stt = TestRound14.bare([(1.5, 0, True, (0, 32)), (3.5, 64, True, (0, 32))], 96)
+        stt._spoken_text = spoken
+        stt._under_ranges.extend([(0, 32, 32, 0.5, 1.5), (64, 96, 96, 0.5, 3.5)])
+        views = stt._backed_views((0, 96), snapshot)
+        assert len(views) == 1 and [entry[0] for entry in views[0]][:4] == ["set", "limit", "plus", "40"]
+
+    def test_a_closed_speech_keeps_the_floor_and_the_order_of_its_words(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("open the box.", reply="a")
+        clock.t = 1.1
+        spoken.add("close the lid.", reply="b")
+        snapshot = spoken.entries_between(0.5, 1.5)
+        clock.t = 2.0
+        spoken.add(" ".join(["word"] * 237), reply="c")         # the first text only is let go
+        assert [entry[3] for entry in spoken.entries_between(0.5, 1.5)] == [3, 4, 5]
+        view = spoken.resolve(0.5, spoken.supported(0.5, [1.2], snapshot), 1.2, snapshot)
+        assert [entry[3] for entry in view] == [0, 1, 2, 3, 4, 5]            # in the order said
+        later = spoken.resolve(1.05, spoken.supported(1.05, [1.2], snapshot), 1.2, snapshot)
+        assert [entry[3] for entry in later] == [3, 4, 5]                    # under its floor: none of the first
+
+    @pytest.mark.parametrize("copies", [8, 16, 20])
+    def test_ways_the_guards_refuse_take_no_place_under_the_cap(self, clock, copies):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Read code.", reply="a")
+        views = [spoken.as_of(spoken.entries_between(0.9), 1.5)]
+        for n, tail in ((2, ""), (3, " Try the blue tray.")):
+            clock.t = float(n)
+            spoken.add(" ".join(["Blue tray mana."] * copies) + tail, reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(n - 0.1), n + 0.5))
+        assert spoken.echo_match_returns("read code blue tray", views, whole=True) is not None
+        assert spoken.echo_match_returns("read code blue tray", views[:2], whole=True) is None
+
+    def test_the_ways_one_judgment_weighs_are_bounded(self, clock, monkeypatch):
+        spoken = SpokenTextReference()
+        views = []
+        for n in range(2):
+            clock.t = 1.0 + n
+            spoken.add("two lights.", reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        assert len(spoken.echo_match_returns("two lights", views)) == 2     # each place it fits vouches
+        monkeypatch.setattr(rt_spoken, "_MATCH_PATHS", 0)
+        assert len(spoken.echo_match_returns("two lights", views)) == 1     # what was found by the bound stands
+        monkeypatch.setattr(rt_spoken, "_MATCH_PATHS", 1_000_000)
+        monkeypatch.setattr(rt_spoken, "_MATCH_WORK", 5)
+        assert len(spoken.echo_match_returns("two lights", views)) == 1     # the state bound still applies
