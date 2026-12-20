@@ -12554,3 +12554,133 @@ nice -n 15 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no 
 git diff --check
 git diff --cached --quiet
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 23
+
+**Verdict at 350 ms — hold the supervised browser trial. A1 is still open in both manual and native.** One remaining window defect reverses the decision on an exact return and on a correction. In the browser workers a change from 26 to 6 was lost when I lengthened only the unrelated end of the bot's sentence. Round 21 option 2 would isolate the trial from other tenants. The defect remains reproducible on that route.
+
+I compared `eccf3f47` with `ea1a639d`. **All 38 previously failing round-22 cases now pass.** On 583 identical cases (307 prior and 276 new), 481 passed on both revisions, 60 improved and 42 failed on both. No case in that comparison regressed. The 60 improvements include 18 new snapshot controls and four continuous-run controls. The findings below distinguish the original reproductions from the wider failure classes.
+
+R denotes `voice_runtime/sarvam_realtime_stt.py`, T `voice_runtime/spoken_text.py` and N `tests/unit/test_turn_enforce_equivalence_native_vad.py`. B and L mark bot and local VAD edges. P and F are the partial and final of the same utterance. Times are virtual milliseconds except for CPU measurements. Inputs, text, audio and socket events were synthetic. The local workers establish how the code responds to those events. They cannot establish the frequency of those events on a live call.
+
+#### Retest
+
+| Item | Status | Result on this tree |
+|---|---|---|
+| R22B1 | Partly repaired | T:722–776, R:1268–1314. All 60 cases at N:13506,13515,14249 pass. The start of a long credit survives, as does a word between two captures of one run. The part of the same sentence just before that credit can still disappear. R23B1. |
+| R22B2 | Repaired | T:779–796, R:1316–1350. All 40 cases at N:13575 pass. The repeated amount and the shorter correction reach the caller turn, and the completed amount matches once. The tests at N:14606,14675 also distinguish a continuation from a new reply. |
+| R22S1 | Partly repaired | T:798–812, R:1233–1250,1477–1480. All 16 delayed-final cases at N:13703 pass, even after eviction. A second lookup by the partial-evidence path can still discard the selected snapshot. R23S1. |
+| R22S2 | Partly repaired | T:1065–1138,1190–1203. All eight invalid-anchor cases at N:14302 pass. With valid anchors the partial can still lose the only amount that could verify the final. R23S2. |
+| R22S3 | Partly repaired | The original ten-copy final fell from about 1.7–1.9 s to 27–28 ms of thread CPU. Larger repeated inputs still spend over a second unwinding the search. R23S3. |
+| R22N2 | Repaired | `tests/unit/test_filler_buffer_cleanup.py:455–490` now uses direct mode on the bare transport. One passed, 25 deselected with both runtime and unraisable-exception warnings promoted to errors. The assembled phone schedules also remain green. |
+
+#### Findings
+
+**R23B1 · A continuation can lose the word that determines its meaning. Blocking, A1, both modes, 30 red.** T:722–766 expands the last credit backwards only through its own valid-from time. If the first microphone sound follows the continuation, there is no earlier capture to contribute the preceding words. Filling between the lowest and highest serials cannot recover a word before the lowest. T:503–620,1205–1235 then see a different number or an instruction without its prohibition. R:2158–2184 can even accept proof for the shortened number.
+
+**First sound after a flush, N:14316–14426.** Use the real browser defaults, 0.3 s start confirmation, a scripted detector confidence, the router, paced `FillerWebsocketOutputTransport`, `RawPCMSerializer` and the adapter. Send the start of the sentence at 250 and a stream flush hint at 550. The two texts first reach the output at 650 and 1740 with the same context. The first mic packet with sound is at 1810. There is one local speech. P3100 and F3510 cover the same initial wire interval. The end of the second text is outside the returned phrase. Both lengths are under 390 characters. See the stall flush in `voice_runtime/brain.py:11177–11188` and the 400-character default in `voice_runtime/aggregator.py:24–28`.
+
+| Synthetic split, first text / continuation | 59 words in the continuation | 60 words, same beginning |
+|---|---|---|
+| `For now please do not` / `remove the green tag …` | Exact return including the prohibition suppressed. Opposite instruction cuts and dispatches. | Exact return cuts at 3510 and dispatches. Opposite instruction is suppressed. |
+| `Keep the dial at minus` / `twenty six degrees …` | Spoken P with sign and F `-26 degrees` suppressed. Positive pair passes. | Negative pair cuts and dispatches. Positive pair disappears. |
+| `Please bring twenty` / `six silver clips …` | The full P proves 26. P beginning with six cannot prove a change to 6. | F with 26 cuts and dispatches. The shorter P now proves 6, so the different value disappears. A change to 7 passes either way. |
+
+The same change occurs at 58→59 with an intervening emphasis word or a split after `minus twenty`, at 57→58 for the full 126 and 58→59 for its 26 suffix, and at 60→61 for a two-word unit. A genuine period and the shelf abbreviation controls stay correct. These are 26 red cases. In 20 additional replays I allowed 20.04 seconds of paced continuation audio and forwarded each actual cut to the output. The same eight polarity and quantity failures in that subset remained. A cut left 74 writes, a complete reply 528. The result does not depend on ending the synthetic reply early.
+
+**Sound on both sides of a gap, N:14433–14517.** B−850 leaves a tail until 1450. The next reply credits `Please do` at 1010, `not` at 1452 and the continuation at 1600. Five 32 ms zero packets separate sound at 1424 and 1616. There is still one local speech. The expiring tail changes the lower time bound used for the two runs (R:536–565,651–667). With a 60-word continuation, the first view holds serials 0–3 and the next 5–64. Serial 4 is alive and eligible by time. It is absent from both views. R:1339–1348 correctly declines to treat it as retired. T:974–984 then puts a sentence edge across the hole. F2690 alone cuts on the exact return and loses the opposite wording, four more red. With 59 words, one run, sound through the middle, or a novel colour, the controls pass.
+
+Across the two schedules **16 exact returns cut and dispatch and 14 corrections disappear**. A clipped recognition could be ambiguous. Here the same recognised words and same initial output have opposite results when only an unrelated suffix changes. The exact returns require no recognition error.
+
+**Smallest fix.** While selecting evidence for each capture, extend the left edge through the immediate governing context still present at that time. Respect the reply floor, punctuation and version. Include the negation within its normal reach, the complete number with its sign and connectors, or the preceding amount if the edge falls at its unit. Do this before taking the union and joining runs. Preserve the existing public window, true sentence breaks and separation of unknown or excluded words. The changed three-word pin in `tests/unit/test_sarvam_realtime_echo_guard.py:415–424` is consistent with the intended window.
+
+**R23S1 · A partial can lose evidence that the closed speech still holds. Should fix, four B and six C red.** R:2075–2085,2186–2197 asks T:851–857 to merge the selected words. It iterates only the live deque and requires equality of the full tuple, including the version's end time. The returned views can contain an evicted word or the same version with a newly recorded end time. Both disappear on this second lookup.
+
+N:14523–14580, both modes. B+135, L+210, sound 260–610, L−690, P725 or P1050, B−1280, no F. The four words frozen at close remain available. A one-word P is passed as an interim by design. It should supply no evidence of a lost answer when it is a word of this return.
+
+- With positions, append 236 words after `Raise the violet screen`. The first and last word still work. At 237 the first word is lost, at 240 both are lost. This volume before P1050 is artificial, class C.
+- Without positions, complete `Raise the dial +40` with `per cent today` at 790. Either `dial` or `+40` at P1050 now counts as caller speech. This takes no eviction. The unchanged word also gets a new tuple when the join retires its version. The observed live contract supplies positions, so this is class B.
+
+In all ten failures the report at 1990 carries the bot word and the brain requests a repeat once. There is no cut. The earlier P, positioned completion and unrelated word controls behave correctly. Merge the entries already selected, in serial and version order, deduplicating by identity. Avoid requiring that each still be a member of the live deque.
+
+**R23S2 · A valid numeric proof can still be missed before ranking. Should fix, C, two red.** N:14586–14600 via N:10938. Credit `Read code.`, 16 copies of `Twenty six trays.`, then another 16 followed by `Use twenty six plates.` on B+200, 2050 and 3900. L+4550, P4950 `read code twenty six`, F5170 `read code 26 plates`. Every earlier place is legitimate for P. Only the final one can support F.
+
+T:1190–1202 stops looking inside the last sentence as soon as it has 32 paths. The representative selection at T:1094–1108 never sees serial 99. P returns 32 proofs in 301 states and 288 paths. F cuts at 5170 and dispatches in both modes. With 15 copies, removing `Use`, or spelling the number in F, the echo is filtered. Changing 26 to 28 passes. Lifting the global limits or the coalescing cap alone did nothing. Removing only the interior break in memory gave 33 proofs in 339 states and 297 paths, and F matched. Consider continuing to unvisited amounts for a number-bearing partial within the global budgets. Keep the final guards. I found no comparable ordinary menu requiring 33 matching places.
+
+**R23S3 · Budget exhaustion still leaves expensive work. Should fix, C, diagnostic only.** T:1055–1108,1140–1203,1237–1272. The limit stops new evaluations. Parents already in progress can still copy cached tails, walk every place of each path, weigh entire lists and build proofs. Count or bound that work before expanding it. A compact record of piece endpoints and reachable proofs would avoid repeatedly copying long paths. Keep a finite budget and pass the words on when no match has been established.
+
+| Scripted socket, thread CPU in ms | Manual | Native |
+|---|---:|---:|
+| R22S3, four returns of ten `two panels.`, F only, best of three | 26.8 | 28.2 |
+| Same input with P then F, separate measurement | 13.5 + 26.3 | 14.4 + 27.3 |
+| Four returns of 60 `two.`, P and F each 170 copies of the word | 795 + 1227 | 774 + 1074 |
+| Sixteen returns of 15 `two.`, same P and F | 1079 + 1691 | 909 + 1440 |
+
+Use the N:10938 tail releases at 1850 ms intervals, credit 15 ms before each B+, L+650 ms after the last B+, send seven 50 ms blocks from L+50, then P at L+400, local stop at L+530 and F at L+620 over the whole range. All were correctly filtered. The ten-copy case took 1,704 and 1,858 ms respectively in round 22. The second proved 35 of 40 locations. In a separate 607-case matcher sweep the sixteen-return stress first exceeded a budget at 1,432 state checks and 8,131 paths. During unwinding the path count reached 31,266. These local timings are workload observations. They do not predict live latency.
+
+#### Additional checks
+
+- **Window, fill and snapshots.** T:634–635,679–712,722–812. An independent enumeration of valid entries at each instant agreed with 7,200 live and 7,200 frozen selections, including floors, tied times, intervening retirements and 1,162 trials where the snapshot outlived entries. A hole within one run fills, even with five silent packets. No word outside the time floor, after the final supported serial or in a retired reading survived that selection. The subsequent merge lost entries in 995 frozen trials, including deliberately tiny windows, consistent with R23S1.
+- **Limits of the store.** Two independent credits of five and 65 words at exactly the same tick retained 70. Separating them by 100 microseconds retained 65. The valid-from time acts as a batch ID. A same-tick abbreviation and completed measures read correctly. An open speech can still lose the beginning beyond the 240-entry deque. With two more words admitted, a 238-word text retained its start and a 239-word text lost it. Repeating `-1m` 79 times after five words took 242 entries in 343 characters. These are defensive limits. A later short credit legitimately restores the ordinary 60-word view. Earlier captures keep their union while the entries remain available. A snapshot never supplied an entry it had already lost at close.
+- **Completions.** N:14606–14679 covers two closed speeches and an open or closed third, three delivery orders, evicted versions, unchanged serials, abbreviations, and a different reply completing the same apparent unit. All 78 passed. A direct sweep of 2,048 partitions and ordered floors included chains up to eight credits. The 24 full-return abstentions all had a one-word first sentence in a separate piece, below the existing minimum. Two differences in merged metadata followed a lone sign with an empty intermediate view. Neither changed that decision. The signed abbreviation limitation R12S3 and the out-of-order context qualification R22N1 remain separate. I found no new case where a still-valid or unaccounted intervening word was mistaken for a replacement.
+- **Final filter.** All 14 N:14691 controls passed. A partial can vouch for the amount while the final must still preserve the prohibition, sign and unit. On 4,800 seeded short pairs, removing intermediate filtering, coalescing and truncation in a comparison matcher while keeping the terminal checks changed no proof or decision. Of 1,285 partials with proof, 609 still had a rejected match at F. Keep both guards, including the end check on a continuing piece.
+- **Where the path limit matters.** I found no loss attributable to the new 8,000-path limit in 724 varied phrases, 971 digit sequences, 540 menu and repeat cases, 700 repeated number-choice cases or 2,036 further list, stem and contrast checks. The older 1,500-state limit did miss 12 heavily repeated menu endings in the last set. An artificial path-only counterexample uses three returns of `Do not start here.` followed by seven `two panels.` each, then `Start here.` followed by eleven. F says `start here` and four copies. The first three starts fail their guard. Stock exhausts the path budget at 1,060 checks and 8,078 paths before the valid start. Lifting that bound alone matches at 1,408 checks and 10,064 paths. Six and ten copies respectively still work at stock limits. I would retain a bound. I class these as defensive stress cases.
+
+#### Release gate at 350 ms
+
+| Reviewed realtime mode | A1 empty? | Decision |
+|---|---|---|
+| Manual | **No** | R23B1, 15 red. Hold the isolated browser diagnostic under round 21 option 2 until the applicable A1 controls pass. |
+| Native | **No** | R23B1, 15 red. Require the same repair and a clean supervised manual diagnostic before native. |
+
+| Class | Added this round | Previously deferred, counted separately |
+|---|---|---|
+| A1, structural caller harm | 30 | 6. Shared R7S2 idle expiry 1. At pause 0, R6B7 lost flush 3 and R9S2 within-flush estimate 2. |
+| A2, identical words with ambiguous source or intent | 0 | 8 R7N2. The owner still needs listening evidence for genuine repetitions versus clipped returns. |
+| B, provider or network contingency | 4 R23S1 without positions | 16. R7S2 retry 1, R8S2 cancelled retry 4, pause 0 R9S2 combined final 2, R11S2–S5 transport 6, R13S3 stale repeat 1 and R14S2 absent range 2. |
+| C, defensive schedules | 6 R23S1 eviction and 2 R23S2. R23S3 is diagnostic only. | 18. R11S2–S5 transport 11, R12S2 history 4, R12S3 signed join 2 and R14N1 within-packet silence 1. |
+
+**Inherited shared A1 controls.** I reran 27 synthetic schedules per mode. All 54 outcomes matched round 22. Keep these separate from the realtime verdict and observe them in any trial. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/brain.py:3384–3426,3625–3643`, `voice_runtime/transcript_gate.py:664–675` and R:148–181.
+
+- Sustained VAD cuts at 1210 despite echo rejection at 505. A cut at 440 can precede rejection for `noise_duration`.
+- An old final can cut the next reply at 800. A duplicate local stop at 392 after 365 removes the cut at 475. Second starts at 865 and 915 both admit two inputs, only the latter making the second cut at 1195.
+- Recovery at 1700 can precede F1730. F2400 can cut while F2401 can dispatch without cutting.
+
+**Trial once clear.** Keep ordinary DEMO untouched with a separate checkout, API, worker, state, exclusive authentication and routing both ways. One synthetic browser bot, one operator, recording and business actions off, listener and immediate rollback available. Compare flag-off and manual at 350 ms on onset, echo alone, long split numbers and prohibitions, ambiguous choices, stops, successive cuts, loss and late recovery, reconnects and goodbye. Stop on a lost or duplicated input, false or missed cut, incorrect repeat, truncation, material delay or wrong action. For native add quiet leads, provider-only finals, padding and usage.
+
+#### Part 4 — wire policy
+
+**Hardening only. No row requires staging unclaimed manual audio or adding native silence.** N:14368 starts the microphone after the continuation, without any earlier unclaimed return. N:14433 changes the floor inside one new reply and one local speech. An utterance boundary at bot start would not restore the missing serials. The artificial multi-return cases can be separated on the wire, but the same failures are measurable in T alone. Preserve early decoding, pre-roll, the unpositioned manual fallback and the single local turn owner.
+
+#### Test changes and commands
+
+I appended seven test functions and one helper to N after line 14313. No existing case, assertion, mark or skip changed. The only other edit is this report.
+
+| New witnesses | Passed | Failed |
+|---|---:|---:|
+| N:14368, governing words across a flush | 38 | 26 |
+| N:14433, tail expiry between captures | 32 | 4 |
+| N:14523, one-word evidence after close | 50 | 10 |
+| N:14586, valid amounts before an interior start | 22 | 2 |
+| N:14606, three speech versions in different orders | 54 | 0 |
+| N:14675, same versus separate reply | 24 | 0 |
+| N:14691, partial proof and whole-final guards | 14 | 0 |
+| **Total** | **234** | **42** |
+
+**Cause check only.** In a disposable process I extended `supported` at the semantic edge within the eligible pool, merged the selected entries directly, and continued the interior search for number-bearing partials. I kept the existing budgets. All 1,060 cases from rounds 21–23 passed together, as did the 635 adapter-repair and echo-guard cases, including the changed window pin. This experiment does not address R23S3. No runtime edit was made.
+
+**Stock checks.** The five equivalence files gave **4,007 passed, 90 failed** (exit 1). By exact test ID these are the same 48 deferred rows plus the 42 above, 21 per mode. All **1,174** tests in the 17 related files passed. All four golden commands returned zero. No full, timing or integration run. No staging, commit, server access or live provider call.
+
+```sh
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+printf 'witness exit %s\n' "$?"
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+printf 'other exit %s\n' "$?"
+for gate in brain assembly reply dialog; do
+env/bin/python -B -m tests.golden.$gate.record --check >/dev/null 2>&1
+printf 'tests.golden.%s.record --check exit %s\n' "$gate" "$?"
+done
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning tests/unit/test_filler_buffer_cleanup.py -k a_cut_queued_before_a_cue
+git diff --check
+git diff --cached --quiet
+```
