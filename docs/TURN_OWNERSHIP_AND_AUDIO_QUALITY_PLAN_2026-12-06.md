@@ -12265,3 +12265,161 @@ env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 git diff --cached --quiet
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 21
+
+**Verdict at 350 ms — hold the supervised manual browser trial. A1 is nonempty in both modes.** Both can interrupt on the beginning of a long reply and suppress a correction when a number or a sentence spans more than one piece. Native can also ask again after a complete answer simply because quiet input continued. The two owner-approved shared fixes close the original four failures. I found a separate phone scheduling race with a forced filler. I would isolate the eventual trial with option 2.
+
+I reviewed `01e2500b` against `26a33d15`, and each shared change against its parent. Event times are virtual milliseconds. Inputs were synthetic. Socket positions are half-open PCM16 ranges, 32 bytes/ms at 16 kHz unless stated. The tests use the actual adapter and local workers with scripted connections, PCM, detector confidence where specified and TTS events. They establish what the code does for each input. They cannot establish a provider's choice of wording, acoustic accuracy, far-end playout or incidence on real calls.
+
+R is `voice_runtime/sarvam_realtime_stt.py`, T is `voice_runtime/spoken_text.py`, N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`. B and L denote bot and local VAD edges. P and F denote partial and final. The test names and line numbers refer to the new local tree.
+
+#### Retest
+
+All 279 round-20 cases pass, including the previous 69 failures. All 525 round-15 through round-19 cases pass. The ratings below include the new counterexamples.
+
+| Item | Status | Evidence |
+|---|---|---|
+| R20B1 | Partly repaired | N:11923,13067. Two views preserve the period, the minimum and the skip allowance. A third can erase that same edge. R21B3. |
+| R20B2 | Repaired for the abbreviation | N:11962,12007,13321. The later number settles the earlier negation flag, including with adjacent windows. A completion after the last covered sound stays out. There is a distinct loss of still-valid words in the new join, R21B1. |
+| R20B3 | Partly repaired | N:11962,12576. The original energy unit and signed measure now have one reading. A replacement at a hard sentence start can still leave two. R21B2. |
+| R20B4 | Repaired | R:574–594, N:12342,12378,13151. All 32 additional 8/16 kHz cases agree byte for byte with the expected samples, on both onset and ordinary release, at 0.70, 0.70007, 0.703125 and 1.0 s. Stamps, packet parity, message limit and native padding agree. |
+| R20B5 | Partly repaired | N:12423,12694,12992,13201. Short, uninterrupted cases now discount gate zeros. Expiry, swap and partial accounting can count them again. R21B4, S1–S2. |
+| R20S1 | Partly repaired | N:12083,13041. The original equivalent alignments no longer crowd out the later amount. Distinct endpoints can still exhaust the cap. R21S5. |
+| R20S2 | Repaired | R:710–747,1620–1673, N:12176,12246,13251. An answered in-flight prefix is excluded. One and two swaps, held trim, partial packets and positioned or unpositioned results agree. |
+| R20S3 | Partly repaired | R:1891–1913, N:12462,12929,13373. Known zeros cannot pass or pay for native speech. They can consume its terminal index. Manual can still emit the words. R21S3–S4. |
+| R11B6, `b9ff4667` | Repaired for the original loss | N:8002,12744. Normal and idle stops now deliver the phone tail. A distinct ordering case remains under forced filler scheduling, R21S6. |
+| R11B4, `26a33d15` | Repaired | N:12856,12899. Two successive clarifications, rewind of a different record and a cut during clarification all pass. Only the approved dialog case changed. |
+
+#### Findings
+
+**R21B1 · A later credit evicts an earlier audible return. Blocking, A1, both modes, 16 red.** R:624–663,1256–1308, T:710–722, N:12658–12688,13414–13478. Give one reply eight words starting `Open the blue panel`, then the rest of the same instruction. Keep the first four words, the incoming PCM and recognition interval fixed. At 60 words the return is rejected as echo. At 61 and 68 the return is admitted, the bot is cut and its words become a user turn. A changed panel colour passes, and a return of the suffix stays out.
+
+- **Two backed windows.** Adjacent and overlapping credits cut at 4170. A continuous reply crossing the preceding tail cuts at 2540. The first view still holds the phrase. Both views have already been bounded at their own capture time. R:1305 applies the 60-word limit again to the union at the later time. These 12 failures all passed on the parent.
+- **One run at browser defaults.** At 0.3 s confirmation, 0.5 s onset and 350 ms TTS pause, credit the pieces at 650 and 2675. Feed 32 ms mic blocks through the real gate. There is one L and one run. P2930 and F3340 covering [0,35200) cut at 3340 in both modes at 61/68. End the result at byte 27200 before the second credit and all lengths reject it. Here the single snapshot at R:1275–1277 already lost the prefix. These four also fail on the parent. Fixing only the later merge left all four red.
+
+**Smallest fix.** Preserve the serials supported at actual sounding captures when a run spans a sliding-window eviction, including the earlier window within a single run. Resolve their versions at the covered continuation. Avoid a second window cut over that set. Keep the reference bounded and avoid adding words from an uncovered interval. A diagnostic retaining the first supported window when a run saturated, plus both supported sets at a join, cleared these rows. This does not require a caller pause or a second reply.
+
+**R21B2 · A sentence-initial signed amount survives its own replacement. Blocking, A1, both modes, 12 red.** N:12576, T:653–705, R:1287–1308. Send the introduction, `+40`, then the unit and ending through one TTS context at 310, 1150 and 2395. P4280 contains the completed amount. F4480 removes the unit or gives the amount twice. With the unit credited beside the amount, both corrections interrupt and dispatch. With the identical unit first credited on the next piece, both disappear. This holds for `mm`, `per cent` and `kilowatt hours`. Unsigned, changed-value, changed-unit and exact-return controls pass. The doubled amount is particularly useful evidence. One amount in the reference authorizes two in the transcript.
+
+The provisional token is retired, but its replacement inherits the sentence start. The hard-edge test at R:1302 keeps both readings. Resolve a retired suffix and its replacement as one version transition even at a sentence start. Keep the sentence boundary itself. Require that the replacement was already in the covered sound. The test has no abbreviation, unlike R12S3.
+
+**R21B3 · A third view can undo a confirmed sentence edge. Blocking, A1, both modes, four red.** N:13067, T:481–489,845–896. Credit an introduction at 120, `Use express.` at 950, `Delivery costs extra.` at 1550 and an unrelated continuation at 2710. With the latter three in one reply, the captured serials are [0…2], [1…5], [1…7]. P3950 and F4130 for `express delivery` disappear even though neither piece meets the two-word minimum. In the second script, `mark boxes wrap all trays` loses the skip restriction on the first two words. Change only the last credit to a separate reply, or credit it 25 ms after the last covered sound, and both dispatch. Full pairs and legitimate clipped matches still drop.
+
+T:865 compares only with the last segment. A later view that starts inside the preceding segment repeats the earlier serials together as a new piece. Compare its prefix with the suffix of all accumulated serials, keeping the previously established edges. Apply the new hard edge after that overlap. This recovered the four cases without giving a second vote to the repeated words. These tests use a 1.0 s confirmation setting. The inconsistent application of the same boundary is structural. Guessing who said an identical phrase is a separate A2 question.
+
+**R21B4 · Quiet input turns an already answered native turn into a loss. Blocking, A1, native, two red.** N:13201, R:635–636,1326–1359,1384–1400,1461–1491. After gate pre-roll, send 585 × 32 ms of sound (18.72 s), two partials and one final at 20550. The answer starts 800 ms after the first sounding packet. At F the measured gap is 799.9375 ms and `owed` is false. If the mic stops supplying frames, there is one answer and no repeat. Continue feeding just zeros and the watch asks again. The first gate marks have aged out of 20 s of history. The same gap is now 1024 ms in browser and 1152 ms on telephony. Complete coverage remains quiet and 1024 ms of actual loss still prompts once.
+
+Keep the proven silent prefix on the speech, move it with the speech and use it when the packet detail expires. Preserve unknown history and a continuing lost tail. Increasing the global mark lifetime merely moves the boundary and interferes with the existing age controls.
+
+**R21S1 · Reconnect counts the leading zeros again. Should fix, B, native, six red.** N:12694, R:1575–1644. Use 40 quiet blocks and 45 sounding blocks of 32 ms. F3274 covers the last 640 ms of sound. At both channel defaults the remaining 800 ms stays below the floor. Swap at 1912 during speech, 3414 after the answer or both. The worker dispatches the answer once and requests one repeat. The counted prefix is 1024 ms in browser and 1152 ms on telephony. The 640 and 1024 ms actual-gap controls distinguish it from a genuine loss.
+
+The closed path clears the marks at R:1588 before the measurement at 1604. The open path carries raw gaps at 1633. Calculate both against the old marks before retiring them. Share the same proven leading-silence limit with R21B4. Leave real lost audio in the tail, including a gap spanning sockets.
+
+**R21S2 · A partial adds the gate's zeros back to the evidence sum. Should fix, B, native, four red.** N:12992, R:1361–1375,1384–1400. P0 has 992 ms of sound. Shift its start back one 32 ms block into zeros. F0 is missing or blank. F1 answers the remaining speech at 3274. The real first gap is under 1 s either way. Only the earlier P start produces 1024 ms in `_heard_unanswered` and a repeat. Covering that index, 960 ms and 1024 ms controls behave correctly. Intersect evidence with the proven prefix boundary before taking the union, including before carrying lost evidence. Keep distinct uncovered ranges additive. This needs multiple provider episodes within one local span and an incomplete first outcome, as in R4S8.
+
+**R21S3 · Yes, manual needs the known-silence refusal too. Should fix, B, manual, seven red.** N:12929, R:882–918,1891–1913. Manual omits whole silent packets. It transmits a packet containing 30 ms of zeros and 20 ms of sound, followed here by eight sounding packets. The socket has 14,400 bytes. P640 and F750 over just [0,960) are admitted. With B+100 and L+160, F750 cuts. With a new valid index the service emits two finals. Native emits neither impossible result. Both accept the full range. Reject worded P and F in either mode if the range is wholly handed over, fully known and entirely silent. This requires bad provider positions. I am not inferring that the live service emitted them.
+
+**R21S4 · A rejected silent final still consumes its index. Should fix, B, native, two red.** N:12929,13373, R:1173–1206,1891–1913. After a valid P620, the silent F750 gets `no_vad_speech`. The valid same-index F815 gets `duplicate_final` and the report still carries the partial. A different index succeeds. The same sequence on a claimed lead gives P390, S−405, L+434, L−471, rejected F500, lost corrected F570, then one unnecessary report. No correction leaves the real earlier words correctly owed. A first valid answer and a correction beyond 2.5 s have the expected outcomes.
+
+Perform the known-zero check before claiming the terminal index, as for impossible positions. Retain the earlier heard evidence and the existing retirement of number proof on message receipt. A real valid final still claims its index. A blank final can legitimately describe silence. The manual same-index case is counted in S3 only.
+
+**R21S5 · Distinct ways can still crowd out a valid proof. Should fix, C, both modes, four red.** N:10938,13041, T:965–1044,1078–1108. Three returns start with `read code`, a spelling of repeated A tokens, then two labels with the same number and different nouns. P4950 ends in the spoken number. With eight repetitions both occurrences are vouched for. With nine or twelve the second proof vanishes and F5170 with `26 crates` cuts. The first noun, the same number written out and the different value 29 are controls.
+
+I found no counterexample to the **equivalence key** itself. Inside the piece the non-skippable parts fix the numeric evidence, the edge guards depend on the endpoints and the prefix is fixed for a continuing search state. With truncation and the early break disabled, 28,800 seeded comparisons against uncoalesced paths agreed, including 6,397 matches. That is differential evidence, not a formal proof. The minimum working bounds for 8, 9 and 12 repetitions were 27, 35 and 59. Either `follows` alone or `onward` alone limited to 32 lost the second proof at 9 and 12. Removing just the early break did not help. Accumulate reachable proof and guard outcomes before truncating interchangeable evidence. I would keep a work bound. The repeated-letter cases are artificial and I would not raise the limit on this evidence alone.
+
+**R21S6 · A queued cut can wake a filler and release the held phone tail before clear. Should fix, C, shared output, four red.** N:12744, `voice_runtime/filler_transport.py:83–99,145–168,435–450,762–784`. Send 440 ms of reply PCM at 600, queue a 20 ms tagged filler at 710 and stop at 810. The phone has written 280 ms. At 1000 the cue is paced. At 1005 `queue_frame(InterruptionFrame)` enters with 2560 bytes held and cancels the cue owner. The awakened media task calls `_end_reply_on_wire` with all 2560 bytes still held. The flush drains them before `process_frame(InterruptionFrame)` runs. Both FreeSWITCH Stream and Vaani, with and without ambience, send another 160 ms before the clear. There was no reply PCM after clear and the recorder matched the packets.
+
+This is a forced interleaving. The ordinary latency filler defers during playback and freezes on reply PCM (`voice_runtime/latency_filler.py:1274–1299,1344–1355`). I did not establish this enqueue order from its normal producer. If hardening the sender, mark the affected reply as cut when that frame is queued, before waking the cue. Check that generation when flushing and retire the mark at clear. Do not suppress the next reply or clear an already completed write.
+
+#### Shared regression checks and additional controls
+
+- **Phone.** I compared the same 36 schedules with the transport loaded from `5cc2e87a` and from `b9ff4667` (unchanged at HEAD). Twelve failures cleared, four forced cue cases became red, 20 passed on both. Ordinary stop, inactivity stop, repeated stop, 480 ms with no pending bytes, cuts before stop, a stop suspended while the clear completes, cut after flush, and cues before or after stop all passed on HEAD. PCM sent and recorded, recorder clears and ambience remnant counts were checked. The browser has no such serializer backlog.
+- **Clarification.** `voice_runtime/brain.py:4907–4953,7994`, N:12856–12925. Against `b9ff4667` six of eight failed. With `26a33d15` all eight pass. Three synthetic fragments pass through two real clarification turns. The second is unheard, played or cut, with a barge-in in the last case. History and recorder retain exactly one copy of each fragment. An unrelated record, including a distinct object with equal fields, preserves the pending rollback. The dialog diff is one hunk at line 3342, 18 rows to 15, within `clarify_fragment_continues` alone. Prefix and suffix match. Four request/state rows lose the duplicate, and the extra merge, rewind notification and request disappear. No further golden changes were needed.
+- **Views and positions.** N:13321 checks 32 cases through both workers and the continuation function with open and bounded floors, 150/500 ms credit spacing, three or four views, an abbreviation and a later unit completion. `merged` and `_bots_words_only` see the correct version at the covered moment. The older reading remains available for an earlier end. R:897–914,1213–1219 puts retained audio ahead of new input. Padding shifts positions without adding a sounding capture. The failed insertion/undo and guarded swap controls (N:10581,11126,11176) pass. I found no production reversal of capture order.
+- **Moves.** N:13251 adds 12 combined schedules. The first 50 ms is answered with its write complete or outstanding. Retain a quiet 14 ms suffix, trim 0, 200 or 250 samples at the held bound and reconnect again. The first surviving sound is at byte 898, 498 or 448 before and after the move. Exact sent samples, answer, absence of duplicate speech and padding agree. See R:350–379,710–747,1623–1675.
+- **Unknown audio.** In a separate six-case native worker probe with an open local span, the oldest retained mark moved to byte 32000. [32000,64000) with only zeros still rejects. [31998,64000) goes from known silent to unknown and passes under the existing local policy. Including the next real sound passes on both sides. I would keep unknown distinct from proven silence. The provider-only path separately requires recent sound (R:1848–1867).
+
+#### Release gate at 350 ms
+
+| Reviewed realtime path | A1 empty? | Decision |
+|---|---|---|
+| Manual | **No** | Hold the isolated supervised trial. 16 A1 rows in R21B1–B3, including a direct browser-default reproduction. |
+| Native | **No** | Hold. The same 16 plus two R21B4 cases. Require a clean manual diagnostic and a separate native retest. |
+
+**Inherited shared A1 controls, separate from these counts.** I replayed 27 synthetic schedules per mode. In the two-utterance cases the second native range starts after padding. The two modes agree on the 54 summaries. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/brain.py:3384–3426,3625–3643`, `voice_runtime/transcript_gate.py:664–675` and R:148–181.
+
+- Echo rejection at 505 can still be followed by a sustained-VAD cut at 1210. A cut at 440 can precede rejection for `noise_duration`.
+- A final belonging to the preceding playback can cut the next one at 800. After the first quiet answer at 510 and B+800, L+865 and L+915 both give two user inputs. Only the latter gets the second cut at 1195. Duplicating L−365 at 392 suppresses the cut at 475.
+- L−400 can prompt at 1700 just before F1730. Under a reply, F2400 can cut while F2401 dispatches without a cut.
+
+The original R11B4 and R11B6 failures are closed. The following table separates the remaining shared and zero-pause items. No previously deferred failure was counted a second time.
+
+| Class | New red rows | Previously deferred red rows |
+|---|---|---|
+| A1, structural | 34. B1 16, B2 12, B3 4, B4 2 | 6. Shared R7S2 idle expiry 1. At zero pause only, R6B7 second flush 3 and R9S2 within-flush estimate 2. |
+| A2, indistinguishable text | 0 | 8. R7N2. A clipped return, a genuine repeated choice or a polarity change can produce the same words. Keep the owner's listening decision. |
+| B, network or provider contingency | 19. S1 6, S2 4, S3 7, S4 2 | 16. Shared R7S2 retry 1, R8S2 cancelled retry 4, R9S2 combined terminal 2 at zero pause, R11S2–S5 transport 6, R13S3 stale repeat 1, R14S2 missing range 2. |
+| C, defensive | 8. S5 4, S6 4 | 18. R11S2–S5 transport 11, R12S2 edge history 4, R12S3 signed join 2, R14N1 interior silence 1. |
+
+A1 here includes contradictory treatment of the same credited words when only the packet or TTS split changes. A speaker cannot always be identified by text alone. Counts describe test coverage, not the likelihood of an incident.
+
+**Conditions for the eventual diagnostic**
+
+1. Clear the applicable A1 cases and confirm the owner's isolation choice. One authenticated operator, one synthetic browser bot, 350 ms, a listener at the far end, a stop control and an immediate route back. Compare flag-off, then manual. Keep native and zero pause out of this run.
+2. Disable customer actions, real dispositions and recording. Retain opaque IDs, timings, wire positions, decisions and counts only. Check first syllables, echo alone, long replies, signed and changed quantities, a repeated choice, genuine stops, successive cuts, a delayed or lost final, reconnect and the goodbye. In a later native diagnostic also check quiet leads, provider-only speech, padding, repeats and usage.
+3. Stop on a lost or false turn, false or missed cut, duplicate dispatch, wrong repeat, material extra delay, truncation, wrong action or premature close.
+
+#### Part 4 — wire policy
+
+**Hardening only. No row requires either wire change.** R21B1 occurs within one active local span with no intervening bot stop, including one continuous browser run. R21B2 is a reference-version error. R21B3 can occur with the same three serial windows after L+1451, before the later credits, with local speech still open. Partitioning unclaimed sound can avoid one schedule without repairing the matcher. R21B4 needs no returned audio at all. Neither silence top-up nor staging fixes a misplaced provider range within a mixed packet. Even the repeated-label stress is reproducible directly in T.
+
+If revisited, preserve the always-open manual start, early decoding, sample-aligned pre-roll covering the configured confirmation time and oldest-unanswered fallback. Compare any staging of unclaimed sound against first-word loss. Native should only top up demonstrably missing quiet after sent unowned sound, protecting a resuming caller and accounting for real zeros and pending padding. A full 1.2 s costs 38,400 raw bytes at 16 kHz plus framing. The fixes above need no added wire traffic or turn owner.
+
+#### Part 5 — DEMO isolation advice only
+
+**I would choose option 2, a separate checkout, API and single voice worker, with separate state and exclusive routing.** I used the owner's `7489fd72` baseline locally. The diff to `01e2500b` spans 26 files under `voice_runtime` and `shared` (4,099 insertions, 244 deletions). A per-bot flag limits STT selection but still puts the new shared brain, output transport and router on every ordinary call. The size of the diff is not a failure probability.
+
+- **Smallest safe form of option 2.** Keep ordinary DEMO processes, URLs and routing unchanged. Use a dedicated authenticated trial origin with private ports, its own configuration and secrets, and a browser test API returning only that worker's WebSocket base. Restrict both issuance and connection to the operator, tenant, test bot and browser transport. Exclude phone, SIP, customer contexts, dialer, real actions and external business callbacks. Limit concurrency to one with resource and provider-quota limits. Only this worker gets realtime manual. Use an isolated session namespace with separate access credentials, a synthetic database/schema and Mongo database, isolated queues and scratch storage. Disable migrations, seeding, recording and embedded ingestion, monitoring, WhatsApp and post-call workers. Isolate transcript and audit writes too. Withdraw the trial route and expire its sessions to stop. Prove an ordinary session cannot enter the trial worker or vice versa, even with a copied ID. If those boundaries cannot be enforced, defer.
+- **Why a second port alone is insufficient.** `backend/routers/voice_sessions.py:34–43,62–108` accepts a requested channel and variables, checks access, creates the session, writes an audit and returns `wsPath` and `wsBase`. `shared/voice_sessions.py:20–24,49–91` uses a common Redis key prefix. `voice_runtime/app.py:217–276,527–538` loads that ID and tracks active calls in the individual process. Two workers reading that namespace can accept the same session. `backend/main.py:43–90` creates Mongo indexes and can start background jobs. `voice_runtime/app.py:76–89,754–762` and `voice_runtime/recording.py:319–355` show why disabling WAV recording alone still permits session and transcript writes.
+- **Smallest safe form of option 1.** Keep the fleet default off. Compute one immutable effective choice per call from trusted server-side tenant, bot, operator and issued session, confirmed browser transport, eligible Sarvam provider/model, manual endpoint and an immediate kill switch. Fail closed for missing or mismatched values. Never take eligibility from browser variables or change cached settings per call. Thread the same result through adapter selection, endpoint resolution, reference creation and effective admission/metrics. `voice_runtime/pipeline.py:533–566,1115–1135,1172–1192` reads the switch in three places. `None` for the endpoint can fall back to process settings. `voice_runtime/channel_profiles.py:130–145` also records the process flag. Test concurrent eligible and ineligible calls, other tenants, unsupported models, phone, legacy Sarvam, Flux and segmented. Keep the prior build available for rollback. Turning off the opt-in cannot undo shared changes already deployed.
+
+These are design recommendations. I made no DEMO connection or configuration change.
+
+#### Test changes and commands
+
+I appended 16 witness functions (477 cases) and supporting test code to N after its original line 12566. That prefix is byte-identical. No existing case, mark, skip, runtime file, configuration, board row or recording was changed. The only other edit is this report. No stage, commit, server, live socket, integration, timing or full-suite run.
+
+| New witnesses | Pass | Fail |
+|---|---:|---:|
+| Signed measure at a sentence start | 108 | 12 |
+| Earlier returns, including the browser single run | 80 | 16 |
+| Third seam, validity times, open floors and partial evidence | 64 | 4 |
+| Long answer followed by quiet | 10 | 2 |
+| Reconnect, stalled send and held drop | 30 | 6 |
+| Silent positions and claimed leads | 12 | 9 |
+| Unresolved partial ranges | 20 | 4 |
+| Distinct paths to a number | 20 | 4 |
+| Whole-sample bounds | 32 | 0 |
+| Phone output | 32 | 4 |
+| Clarification | 8 | 0 |
+| **Total** | **416** | **61** |
+
+**Paired checks.** I loaded the two realtime modules from `26a33d15` in separate local Python processes with the same test scripts. Of 433 comparable new rows, 319 passed on both, 49 failed on both, 53 improved and 12 regressed (the multi-window R21B1 cases). The other 44 exercise helper methods introduced in `01e2500b` and pass on HEAD. The separate shared comparisons above loaded only the affected module from its earlier revision. An additional browser-default probe reproduced the split signed-percent loss at 4480 in both modes. The gain from fixing the phone tail and clarification is outside this parent comparison.
+
+**Diagnostic only.** In a disposable Python import I varied the supported serials and versions, seam overlap, initial-silence accounting on eviction and swap, silent-range admission and claim order, and search bound. The first attempt to extend the history to 30 s broke the two tests requiring expiry after 20 s (N:10362). Keeping the proven prefix per speech instead preserved those controls. The final diagnostic included an earlier sounding window within a saturated run and tried 64 ways only to isolate the proof limit. It passed 1,255 selected cases (525 earlier, 279 round 20, 18 in `TestRound20` and 433 new outside the two shared fixes). These were experiments in memory. They neither change the stock verdict nor establish a production-ready algorithm.
+
+**Stock checks.** All five equivalence files together gave **3,405 passed, 109 failed**. The failure IDs are exactly the 48 previously deferred and the 61 above. No old failure disappeared or changed identity. The 17 related files gave **1,139 passed**. Brain, assembly, reply and dialog each returned 0 on `--check`. I reran the selections after adding the browser single-run cases. `git diff --check` and `git diff --cached --quiet` passed.
+
+```sh
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+printf 'witness exit %s\n' "$?"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+printf 'other exit %s\n' "$?"
+for gate in brain assembly reply dialog; do
+env/bin/python -B -m tests.golden.$gate.record --check >/dev/null 2>&1
+printf 'tests.golden.%s.record --check exit %s\n' "$gate" "$?"
+done
+git diff --check
+git diff --cached --quiet
+```
