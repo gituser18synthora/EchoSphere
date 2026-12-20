@@ -218,6 +218,7 @@ class _Span:
     end_pos: int | None = None
     bot_overlap: bool = False       # the bot (or its tail) was audible during it
     began_under: bool = False       # ... already when it was detected
+    onset_cut: bool = False         # its detected beginning was dropped (the held-audio bound)
     bot_from: float | None = None   # when that stretch of bot audio had begun
     voiced: bool = False            # it holds sound (not only the gate's silence)
     under_bot: bool = False         # the bot itself was speaking during it
@@ -418,7 +419,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         self._bot_stopped_at: float | None = None
         self._bot_stretch_at: float | None = None   # when the current stretch of bot audio began
         self._prev_stretch_at: float | None = None  # ... and the one before it
-        self._prev_stretch_stop: float | None = None  # ... and when that one stopped
+        self._stops: deque[float] = deque(maxlen=8)   # when the bot's audio stopped, latest last
         self._pre_vad_ring = bytearray()
         # (captured at, bytes, its words recorded from): what the bot was
         # saying when a piece was captured, whenever it is sent.
@@ -525,15 +526,19 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     def _capture_reference_from(self) -> float | None:
         """From when recorded words can return in audio captured now: as for
-        speech overlapping it (``_reference_from``), except that a reply of
-        its own, credited only after the stretch before it stopped, owes
-        nothing to the words played before that stop. Without the replies'
-        names (or with the same reply going on) the wider start stands."""
+        speech overlapping it (``_reference_from``), except after the last
+        stop of the bot's audio whose tail was over by now. Nothing played
+        before it can be in this audio; when every text credited since is a
+        reply of its own (none of it credited before that stop), none of
+        the words before it are. Without the replies' names, or with a reply
+        going on across the stop, the wider start stands."""
         start = self._reference_from()
-        stop = self._prev_stretch_stop
-        if start is not None and stop is not None and self._spoken_text is not None:
-            if self._spoken_text.distinct_since(stop):
-                start = max(start, math.nextafter(stop, math.inf))
+        if start is None or self._spoken_text is None:
+            return start
+        now = time.monotonic()
+        stop = next((at for at in reversed(self._stops) if now - at >= _ECHO_TAIL_S), None)
+        if stop is not None and self._spoken_text.distinct_since(stop):
+            start = max(start, math.nextafter(stop, math.inf))
         return start
 
     def _mark_overlap(self, span: _Span) -> None:
@@ -617,15 +622,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
 
     def _note_under(self, position: int, voiced: Any, when: float, ref_from: float | None) -> None:
         """The packet accepted at ``position`` (its sound ``voiced``) met the
-        bot. Its sound joins the run before it when the two packets meet on
-        the wire and belong to the same bot words. Silence neither starts
-        nor carries a run: what is known to be silence never becomes a
-        return, however long after."""
+        bot. It joins the run before it when the two meet on the wire and
+        belong to the same bot words, silent or not: a run is its first to
+        its last sound, so silence at its edges never becomes a return, and
+        fragmented sound of one reply stays one run. Silence starts none."""
+        prev = self._under_ranges[-1] if self._under_ranges else None
+        joins = prev is not None and prev[2] == position and prev[3] == ref_from
         if not voiced:
+            if joins:
+                self._under_ranges[-1] = (prev[0], prev[1], self._handed_bytes, ref_from, prev[4])
             return
         first, last = voiced if isinstance(voiced, tuple) else (0, self._handed_bytes - position)
-        prev = self._under_ranges[-1] if self._under_ranges else None
-        if prev is not None and prev[2] == position and prev[3] == ref_from:
+        if joins:
             self._under_ranges[-1] = (prev[0], position + last, self._handed_bytes, ref_from, max(prev[4], when))
         else:
             self._under_ranges.append((position + first, position + last, self._handed_bytes, ref_from, when))
@@ -707,6 +715,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 # Its detected beginning is gone: what remains is not the
                 # onset that was detected under the bot.
                 span.began_under = False
+                span.onset_cut = True
             span.start_pos = moved(span.start_pos)
             span.answered = [(moved(a), moved(b)) for a, b in span.answered]
             if span.end_pos is not None:
@@ -1184,10 +1193,18 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             self._accept(piece, at, under=True, guarded=True, ref_from=ref_from)
         await self._pump()
 
+    def _echo_views(self, span: _Span, positions: tuple[int, int] | None, now: float) -> list:
+        """The bot's words a transcript of ``span`` is judged against: when
+        sound captured under the bot lies in the audio it covers, what each
+        run of it can hold (``_backed_views``) and nothing else; otherwise
+        the speech's own (``_reference_for``)."""
+        backed = self._backed_views(positions) if positions is not None else None
+        return backed if backed is not None else [self._reference_for(span, positions, now)]
+
     def _reference_for(self, span: _Span, positions: tuple[int, int] | None, now: float) -> tuple:
-        """The bot's words a transcript of ``span`` is judged against: those
-        recorded for the audio that overlapped the speech, and no later than
-        the audio the transcript covers that could hold them was captured."""
+        """The speech's own reference: the bot's words recorded for the audio
+        that overlapped it, and no later than the audio the transcript
+        covers that could hold them was captured."""
         entries = span.ref if span.ref is not None else self._spoken_text.entries_between(span.ref_from, now)
         moment = self._heard_by(positions, now)
         # The last words of the reply as they were then: words recorded or
@@ -1210,58 +1227,25 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
             return under             # a caller's later sound dates no return
         return sounded if sounded is not None else now
 
-    def _references(self, span: _Span, positions: tuple[int, int] | None, now: float) -> list:
-        """Every view of the bot's words a transcript of ``span`` is judged
-        against, in the order their audio was captured: ``(moment, words,
-        wire start of the run)``. One per run of sound captured under the
-        bot inside the audio the transcript covers, in wire order (which is
-        capture order: kept audio goes out before what follows it): the
-        words recorded from the start that held when it was captured, as
-        they were when its last sound there was (the run's end when the
-        marks no longer say). A return of an earlier reply is that reply's
-        words. Last, the speech's own (wire start None), dated by the last
-        sound under the bot, when it overlapped the bot or no run is known."""
-        views = []
-        if positions is not None:
-            start, end = positions
-            for lo, hi, _, ref_from, captured_at in self._under_ranges:
-                a, b = max(start, lo), min(end, hi)
-                if b > a and self._captured_under_bot((a, b)):
-                    known, sounded = self._last_sound((a, b))
-                    moment = sounded if known and sounded is not None else captured_at
-                    entries = self._spoken_text.entries_between(ref_from, moment)
-                    views.append((moment, self._spoken_text.as_of(entries, moment), lo))
-        if span.bot_overlap or not views:
-            moment = self._heard_by(positions, now)
-            views.append((now if moment is None else moment, self._reference_for(span, positions, now), None))
-        return views
-
-    def _joined_returns(self, text: str, views: list, whole: bool, proof: frozenset | None) -> list:
-        """``text`` as two returns, each whole in the words of its own run,
-        the one earlier on the wire first: what they vouch for (empty when
-        it is not). The speech's own view is no return of its own."""
-        runs = [words for _, words, lo in sorted((v for v in views if v[2] is not None), key=lambda v: v[2])]
-        raw = text.split()
-        if len(runs) < 2 or len(raw) < 4:
-            return []
-        spoken = self._spoken_text
-
-        def match(part: str, words: tuple) -> frozenset | None:
-            found = spoken.echo_match(part, words, whole=whole)
-            if found is None and proof and spoken.is_echo(part, words, numbers_as_spoken=proof, whole=True):
-                return frozenset()
-            return found
-
-        for i, earlier in enumerate(runs):
-            for later in runs[i + 1:]:
-                for cut in range(2, len(raw) - 1):
-                    first = match(" ".join(raw[:cut]), earlier)
-                    if first is None:
-                        continue
-                    second = match(" ".join(raw[cut:]), later)
-                    if second is not None:
-                        return [first | second]
-        return []
+    def _backed_views(self, positions: tuple[int, int]) -> list | None:
+        """For each run of sound captured under the bot inside ``positions``,
+        in wire order (which is capture order: kept audio goes out before
+        what follows it), the bot's words it can hold: those recorded from
+        the start that held when it was captured, as they were when its last
+        sound there was (the run's end when the marks no longer say). The
+        same words twice are one view. A reply none of whose sound is there
+        is in none. None: no such run is known."""
+        start, end = positions
+        views: list = []
+        for lo, hi, _, ref_from, captured_at in self._under_ranges:
+            a, b = max(start, lo), min(end, hi)
+            if b > a and self._captured_under_bot((a, b)):
+                known, sounded = self._last_sound((a, b))
+                moment = sounded if known and sounded is not None else captured_at
+                view = self._spoken_text.as_of(self._spoken_text.entries_between(ref_from, moment), moment)
+                if view not in views:
+                    views.append(view)
+        return views or None
 
     def _gaps(self, span: _Span, upto: int | None = None) -> list[tuple[int, int]]:
         """The stretches of the span's audio on this connection (up to
@@ -1476,7 +1460,6 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         if isinstance(frame, BotStartedSpeakingFrame):
             if not self._echo_guarded(now):
                 # A new stretch of bot audio.
-                self._prev_stretch_stop = self._bot_stopped_at
                 self._prev_stretch_at, self._bot_stretch_at = self._bot_stretch_at, now
             self._bot_speaking = True
             self._bot_stopped_at = None
@@ -1489,6 +1472,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
             self._bot_stopped_at = now
+            self._stops.append(now)
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             opened = self._open_span(now)
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
@@ -1987,7 +1971,11 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         """Whether a transcript of ``span`` may hold the bot's own words. The
         audio it covers decides, not only the speech's own: the server may
         have put audio captured under the bot, next to this speech on its
-        clock, into the same utterance."""
+        clock, into the same utterance. Without positions, a speech whose
+        detected beginning was cut off is judged by what is left of it."""
+        if positions is None and span.onset_cut and span.epoch == self._epoch:
+            positions = (span.start_pos, span.end_pos if span.end_pos is not None else self._handed_bytes)
+            return positions[1] > positions[0] and self._captured_under_bot(positions)
         if positions is not None and self._captured_under_bot(positions):
             return True
         return span.bot_overlap and self._met_the_bot(span, positions)
@@ -1997,53 +1985,46 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         text: str, is_final: bool, now: float, proof: frozenset | None,
     ) -> bool:
         """Whether a transcript of speech that met the bot is the bot's own
-        sentence and nothing else: in one view, or as two returns in the
-        order they were captured."""
-        views = self._references(span, positions, now)
-        spoken = self._spoken_text
-        vouched = [
-            found for found in (spoken.echo_match(text, words, whole=is_final) for _, words, _ in views)
-            if found is not None
-        ] or self._joined_returns(text, views, is_final, None)
+        sentence and nothing else: one return, or pieces of several in the
+        order their sound was captured (``SpokenTextReference.echo_match_returns``)."""
+        views = self._echo_views(span, positions, now)
+        vouched = self._spoken_text.echo_match_returns(text, views, whole=is_final)
         if not is_final:
-            if vouched:
+            if vouched is not None:
                 if idx is not None:
-                    # What every matching view vouches for: its final is
-                    # checked in its own view, with the proof that fits it.
-                    self._partial_proof[idx] = frozenset().union(*vouched)
+                    self._partial_proof[idx] = vouched
                     while len(self._partial_proof) > 32:
                         self._partial_proof.pop(next(iter(self._partial_proof)))
                 span.heard_by.pop((self._epoch, idx), None)     # this utterance so far was the bot's sentence
-            return bool(vouched)
-        if vouched:
+            return vouched is not None
+        if vouched is not None:
             return True
         # The final writes spoken numbers as digits; the partial before it
         # keeps the words. Digits are the recogniser's writing, and not the
         # caller's words, only for a number the latest partial of this very
         # utterance had as the bot's words, and only when they are that
         # whole number.
-        return bool(proof) and (
-            any(spoken.is_echo(text, words, numbers_as_spoken=proof, whole=True) for _, words, _ in views)
-            or bool(self._joined_returns(text, views, True, proof))
-        )
+        return bool(proof) and self._spoken_text.echo_match_returns(
+            text, views, numbers_as_spoken=proof, whole=True,
+        ) is not None
 
     def _bots_words_only(
         self, span: _Span, positions: tuple[int, int] | None, text: str, now: float,
     ) -> bool:
         """Whether a partial that is passed on (too short or too loose to be
-        called the bot's sentence) still holds nothing but the bot's words:
-        each word in a view, the views in the order their audio was
-        captured. Such a partial is not evidence that the caller said
-        something; words of two returns in the opposite order are."""
+        called the bot's sentence) still holds nothing but the bot's words,
+        in the order the bot said them (a word may repeat in place, and
+        words may be left out between). Such a partial is not evidence that
+        the caller said something; the bot's words in another order are."""
         if self._spoken_text is None or not self._may_hold_return(span, positions):
             return False                 # its own audio never met the bot's: the same test as for a result
         words = echo_words(text)
-        views = [{entry[0] for entry in view} for _, view, _ in self._references(span, positions, now)]
+        spoken = [entry[0] for entry in self._spoken_text.merged(*self._echo_views(span, positions, now))]
         at = 0
         for word in words:
-            while at < len(views) and word not in views[at]:
-                at += 1
-            if at == len(views):
+            try:
+                at = spoken.index(word, at)
+            except ValueError:
                 return False
         return bool(words)
 

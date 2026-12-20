@@ -82,6 +82,11 @@ ECHO_STRETCH_EXTRA = 3
 CONTINUATION_S = 3.0
 #: A one-word transcript ("haan", "nahi") is too short to call echo.
 ECHO_TEXT_MIN_WORDS = 2
+
+#: How many ways of reading a transcript against the bot's words are kept
+#: per step: enough for every distinct place it fits, without letting a
+#: repetitive reference grow the search.
+_MATCH_WAYS = 8
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
 #: well before its last sentence is played, so the window must hold a whole
 #: long reply (the longest greeting in use is ~50 words).
@@ -724,6 +729,14 @@ class SpokenTextReference:
             return False
         return not {reply for at, reply in self._credits if at <= moment}.intersection(after)
 
+    def merged(self, *views) -> tuple:
+        """The entries of several views (``as_of`` results), each once, in
+        the order they were recorded."""
+        wanted = set()
+        for view in views:
+            wanted.update(view)
+        return tuple(entry for entry in self._words if entry in wanted)
+
     def entries_between(self, start: float | None, end: float | None = None) -> tuple:
         """The kept words recorded from ``start`` to ``end`` (monotonic
         seconds; None leaves that side open), each with the time it was
@@ -780,20 +793,63 @@ class SpokenTextReference:
         written in groups ("0 4 7 1 6") stand for it together.
 
         A transcript vouches for a number when it has all of its words, or
-        ends inside it having had it from its first word on.
+        ends inside it having had it from its first word on. Every place the
+        whole transcript fits vouches for its own numbers.
         """
+        return self._echo_match(text, [self.as_of() if words is None else words], numbers_as_spoken, whole)
+
+    def echo_match_returns(self, text: str, returns, *, numbers_as_spoken=False, whole=False) -> frozenset | None:
+        """``echo_match`` against several returns at once. ``returns`` are the
+        views of the bot's words that each stretch of returned sound can
+        hold, in the order the sound was captured. The transcript is the
+        bot's own words when it is one of them, as for ``echo_match``, or
+        pieces of returns in that order, each later piece further on in what
+        the bot was given (no word read twice, none read back). Each piece
+        holds at least two of the bot's words (a written number with its
+        proof counts for its spoken words). At each join, the earlier piece
+        reaches the end of its sentence, or the later one starts at the
+        beginning of its own: a return is clipped at its edges, not in its
+        middle. With ``whole``, no piece leaves out a negation, sign or unit
+        right next to it."""
+        return self._echo_match(text, list(returns), numbers_as_spoken, whole)
+
+    def _echo_match(self, text: str, segments: list, numbers_as_spoken, whole) -> frozenset | None:
         heard = [(key, _number_part(raw, key)) for raw, key in (
             (raw, echo_word(raw)) for raw in _raw_words(text)) if key]
         if not heard:
             return None
-        reference = [
-            (item, None, -1, 0, item in _NEGATION_KEYS) if isinstance(item, str) else (
-                item[0], item[2], item[3] if len(item) > 3 else -1,
-                int(item[4]) if len(item) > 4 else 0,
-                bool(item[5]) if len(item) > 5 else item[0] in _NEGATION_KEYS,
-            )
-            for item in (self.as_of() if words is None else words)
-        ]
+        reference: list[tuple] = []
+        seg_of: list[int] = []
+        seg_start: list[int] = []
+        seg_end: list[int] = []
+        for words in segments:
+            items = [
+                (item, None, -1, 0, item in _NEGATION_KEYS) if isinstance(item, str) else (
+                    item[0], item[2], item[3] if len(item) > 3 else -1,
+                    int(item[4]) if len(item) > 4 else 0,
+                    bool(item[5]) if len(item) > 5 else item[0] in _NEGATION_KEYS,
+                )
+                for item in words
+            ]
+            if not items:
+                continue
+            if (
+                reference and reference[-1][2] >= 0 and items[0][2] == reference[-1][2] + 1
+                and items[0][3] != _HARD
+            ):
+                # This return goes on in the sentence right where the last
+                # one ended in what the bot said: one text, read on as said.
+                seg_end.pop()
+            else:
+                if reference:
+                    # Words of the bot's lie between the two returns: nothing
+                    # reads on from one into the other.
+                    items[0] = items[0][:3] + (_HARD,) + items[0][4:]
+                seg_start.append(len(reference))
+            for item in items:
+                reference.append(item)
+                seg_of.append(len(seg_start) - 1)
+            seg_end.append(len(reference))
         count, size = len(heard), len(reference)
         if not size:
             return None
@@ -809,7 +865,6 @@ class SpokenTextReference:
         ]
         allowed = numbers_as_spoken
         spare = count // ECHO_STRETCH_EXTRA
-        failed: set[tuple[int, int, int]] = set()
 
         def same_word(i: int, at: int) -> bool:
             (key, part), (ref_key, ref_part) = heard[i], reference[at][:2]
@@ -861,32 +916,58 @@ class SpokenTextReference:
                     return run, n + 1 - i
             return None
 
-        def follows(i: int, at: int, left: int):
-            """The reference places matched from here on, or None."""
+        found_ways: dict = {}
+        onward_ways: dict = {}
+
+        def follows(i: int, at: int, left: int, got: int, seg: int) -> tuple:
+            """The ways (a few at most) the transcript from word ``i`` on
+            reads in return ``seg`` from place ``at``: the places matched.
+            ``got``: the bot's words this piece has matched so far, up to two."""
+            key = (i, at, left, got, seg)
+            if key in found_ways:
+                return found_ways[key]
+            ways: list = []
             if i == count:
-                return []
-            if at >= size or (i, at, left) in failed:
-                return None
-            if same_word(i, at) or same_sign(i, at):
-                rest = follows(i + 1, at + 1, left)
-                if rest is not None:
-                    return [(at, at + 1)] + rest
-            hit = written_for(i, at)
-            if hit is not None:
-                run, taken = hit
-                rest = follows(i + taken, run.end, left)
-                if rest is not None:
-                    return [(at, run.end)] + rest
-            if i and connector[at]:
-                rest = follows(i, at + 1, left)
-                if rest is not None:
-                    return rest
-            elif i and left and skippable[at]:
-                rest = follows(i, at + 1, left - 1)
-                if rest is not None:
-                    return rest
-            failed.add((i, at, left))
-            return None
+                if got >= ECHO_TEXT_MIN_WORDS:
+                    ways.append(())
+            elif at < seg_end[seg]:
+                if same_word(i, at) or same_sign(i, at):
+                    ways.extend(((at, at + 1),) + rest for rest in onward(i + 1, at + 1, left, min(got + 1, 2), seg))
+                hit = written_for(i, at)
+                if hit is not None:
+                    run, taken = hit
+                    ways.extend(
+                        ((at, run.end),) + rest
+                        for rest in onward(i + taken, run.end, left, min(got + run.end - at, 2), seg)
+                    )
+                if got and connector[at]:
+                    ways.extend(follows(i, at + 1, left, got, seg))
+                elif got and left and skippable[at]:
+                    ways.extend(follows(i, at + 1, left - 1, got, seg))
+            found_ways[key] = tuple(ways[:_MATCH_WAYS])
+            return found_ways[key]
+
+        def onward(i: int, at: int, left: int, got: int, seg: int) -> tuple:
+            """After a match: read on in this return or, with two of its
+            words matched, go on in a later one."""
+            key = (i, at, left, got, seg)
+            if key in onward_ways:
+                return onward_ways[key]
+            ways = list(follows(i, at, left, got, seg))
+            if got >= ECHO_TEXT_MIN_WORDS and i < count:
+                ends = at == seg_end[seg] or reference[at][3] == _HARD
+                last = reference[at - 1][2]
+                for later in range(seg + 1, len(seg_start)):
+                    for b in range(seg_start[later], seg_end[later]):
+                        if not (ends or b == seg_start[later] or reference[b][3] == _HARD):
+                            continue     # clipped in the middle on both sides of the join
+                        if last >= 0 and 0 <= reference[b][2] <= last:
+                            continue     # not further on in what the bot was given
+                        ways.extend(follows(i, b, left, 0, later))
+                        if len(ways) >= _MATCH_WAYS:
+                            break
+            onward_ways[key] = tuple(ways[:_MATCH_WAYS])
+            return onward_ways[key]
 
         def cut_off(first: int, last: int) -> bool:
             """The stretch leaves out part of an amount at its edge: the sign
@@ -920,31 +1001,42 @@ class SpokenTextReference:
                     return True
             return False
 
+        found: set | None = None
         for start in range(size):
             if count == 1 and written_for(0, start) is None:
                 continue                 # one plain word is never called echo
-            path = follows(0, start, spare)
-            if path is None:
-                continue
-            if sum(b - a for a, b in path) < ECHO_TEXT_MIN_WORDS:
-                continue
-            if whole and (governed(path[0][0], path[-1][1] - 1) or cut_off(path[0][0], path[-1][1] - 1)):
-                continue
-            matched = {k for a, b in path for k in range(a, b)}
-            last = path[-1][1] - 1
-            vouched = set()
-            for run in {run_at[k] for k in matched if run_at[k] is not None}:
-                if run.value is None or run.first not in matched:
-                    continue             # the sign alone says nothing of the number
-                if run.joined and last < run.end - 1 and run_at[last] is run:
-                    continue             # read with pauses: only the whole of it is evidence
-                upto = run.end if last >= run.end - 1 or run_at[last] is not run else last + 1
-                if all(k in matched or reference[k][1] is None for k in range(run.first, upto)) and (
-                    run.sign is None or run.sign in matched
+            for path in follows(0, start, spare, 0, seg_of[start]):
+                if sum(b - a for a, b in path) < ECHO_TEXT_MIN_WORDS:
+                    continue
+                pieces: list[list] = []
+                for place in path:
+                    if pieces and seg_of[pieces[-1][-1][0]] == seg_of[place[0]]:
+                        pieces[-1].append(place)
+                    else:
+                        pieces.append([place])
+                if whole and any(
+                    governed(piece[0][0], piece[-1][1] - 1) or cut_off(piece[0][0], piece[-1][1] - 1)
+                    for piece in pieces
                 ):
-                    vouched.add(run.proof)
-            return frozenset(vouched)
-        return None
+                    continue
+                matched = {k for a, b in path for k in range(a, b)}
+                last = path[-1][1] - 1
+                vouched = set()
+                for run in {run_at[k] for k in matched if run_at[k] is not None}:
+                    if run.value is None or run.first not in matched:
+                        continue             # the sign alone says nothing of the number
+                    if run.joined and last < run.end - 1 and run_at[last] is run:
+                        continue             # read with pauses: only the whole of it is evidence
+                    upto = run.end if last >= run.end - 1 or run_at[last] is not run else last + 1
+                    if all(k in matched or reference[k][1] is None for k in range(run.first, upto)) and (
+                        run.sign is None or run.sign in matched
+                    ):
+                        vouched.add(run.proof)
+                # Every place the whole transcript fits vouches for its own
+                # numbers: the same spoken value twice is proved where it was
+                # matched, each time, not only at the first.
+                found = vouched if found is None else found | vouched
+        return None if found is None else frozenset(found)
 
     def clear(self) -> None:
         self._words.clear()

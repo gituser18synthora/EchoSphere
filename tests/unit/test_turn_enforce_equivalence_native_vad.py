@@ -10668,3 +10668,682 @@ def test_a_quiet_answer_after_a_packet_gap_cannot_date_the_earlier_return(
     call.at(5400)
     assert _finish_user_words(call) == ("" if echo else "solid blue")
     assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
+
+
+# Round 18. Keep each returned packet tied to what was actually on the line.
+# All times below are milliseconds on the virtual call clock.
+
+
+@pytest.mark.parametrize("gap, start, credit, echo", [
+    pytest.param(800, 1768, -10, False, id="one-packet-in-preroll"),
+    pytest.param(800, 1769, -10, False, id="outside-preroll"),
+    pytest.param(800, 1768, 40, False, id="credited-after-start"),
+    pytest.param(800, 1769, 40, False, id="after-start-outside-preroll"),
+    pytest.param(599, 1769, -10, False, id="new-context-inside-tail"),
+    pytest.param(601, 1769, -10, False, id="new-context-outside-tail"),
+    pytest.param(599, 1769, 40, False, id="late-credit-inside-tail"),
+    pytest.param(599, 1769, -10, True, id="current-reminder"),
+    pytest.param(800, 1768, 40, True, id="current-reminder-in-preroll"),
+])
+def test_only_the_reminder_returned_before_the_selection(realtime, gap, start, credit, echo):
+    """No input at all for the choices. A different reply prompts the answer."""
+    call = realtime
+    native_mode = isinstance(call, NativeCall)
+    _script_local_detector(call)
+
+    def put_input(at, packet):
+        call.at(at)
+        call.run(call.pipeline.worker.queue_frame(frames.InputAudioRawFrame(packet, RATE, 1)))
+
+    def say(text):
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(text))
+        tts.put(frames.LLMFullResponseEndFrame())
+
+    with _StreamingReply(call) as tts:
+        call.at(220)
+        say("Choose one item. Copper key or red lid?")
+        call.at(290)
+        tts.audio(101)
+        call.at(300)
+        call.bot()
+        call.at(420)
+        tts.final()
+        call.at(1080)
+        tts.audio(102)
+        call.at(1160)
+        tts.final()
+        call.at(2010)
+        call.bot(False)
+        t = 2010 + gap
+        call.at(t - 165)
+        say("Please tell me which item.")
+        for at, action in sorted([(t, call.bot), (t + credit, lambda: tts.audio(103))]):
+            call.at(at)
+            action()
+        call.at(t + 180)
+        tts.final()
+        call.at(t + 800)
+        call.bot(False)
+        assert [v for v in tts.output if v] == [101, 102, 103]
+        assert not call.socket.received
+        for at in range(t + 1240, t + 1400, 32):
+            put_input(at, manual.SAMPLE[:1024])
+        put_input(t + 1432, manual.SAMPLE[:1280])
+        assert call.socket.received == 200 * 32
+        if native_mode:
+            call.at(t + 1450)
+            call.provider(True, idx=0)
+            put_input(t + 1480, bytes(1600))
+        for offset in range(1550, 1950, 50):
+            if offset == 1800:
+                call.at(t + start)
+                call.vad(True)
+            put_input(t + offset, (3800).to_bytes(2, "little") * 800)
+        end = call.socket.received
+        assert end == (650 if native_mode else 600) * 32
+        text = "tell me which item" if echo else "copper key"
+        call.at(t + 1960)
+        call.receive(text, partial=True, idx=0, bounds=(0, end))
+        heard = call.stt._span.heard
+        call.at(t + 2100)
+        call.vad(False)
+        if native_mode:
+            call.at(t + 2120)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(t + 2210)
+        call.receive(text, idx=0, bounds=(0, end))
+        call.at(t + 6400)
+    words = _finish_user_words(call)
+    assert (words, heard) == (("", "") if echo else (text, text))
+    assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
+
+
+@pytest.mark.parametrize("first_credit, partial, recover", [
+    pytest.param(115, "silver key", True, id="first-credit-before-bot-start"),
+    pytest.param(175, "silver key", True, id="first-credit-after-bot-start"),
+    pytest.param(175, "copper lid", False, id="wire-order"),
+    pytest.param(175, "silver peg", True, id="new-word"),
+])
+def test_overlapping_speech_cannot_put_a_first_return_after_the_second(
+    realtime, first_credit, partial, recover,
+):
+    call = realtime
+    for at, action in sorted([
+        (120, call.bot),
+        (first_credit, lambda: call.stt._spoken_text.add("copper key", reply="first")),
+    ]):
+        call.at(at)
+        action()
+    call.at(750)
+    call.bot(False)
+    _send_sound_between(call, 1000, 1300)
+    call.at(1360)
+    call.audio(manual.SAMPLE)
+    if isinstance(call, NativeCall):
+        call.at(1400)
+        call.provider(True, idx=0)
+        call.at(1410)
+        call.audio(bytes(1600))
+    call.at(1425)
+    call.stt._spoken_text.add("silver lid", reply="second")
+    call.at(1430)
+    call.bot()
+    call.at(4400)
+    call.vad(True)
+    _send_sound_between(call, 4450, 4800)
+    words, heard = _finish_two_returns(
+        call, "overlap", 4850, (0, call.socket.received), partial, None,
+    )
+    assert not words and len(call.records("interim")) == 1 and not call.audit.cuts
+    assert heard == (partial if recover else "")
+    assert [e["action"] for e in call.events("stt_repeat_requested")] == (
+        ["ask_repeat"] if recover else []
+    )
+
+
+def _gate_piece(call, at, *, sound=True, duration=50):
+    packet = (5400).to_bytes(2, "little") * 800 if sound else bytes(1600)
+    for tick in range(at, at + duration, 50):
+        call.at(tick)
+        call.run(call.pipeline.worker.queue_frame(frames.InputAudioRawFrame(packet, RATE, 1)))
+
+
+@pytest.mark.parametrize("gap, phrase, echo", [
+    pytest.param(0, "keep the first parcel", False, id="one-run"),
+    pytest.param(50, "keep the first parcel", False, id="crossed-phrases"),
+    pytest.param(50, "keep the last parcel", True, id="actual-return"),
+    pytest.param(50, "keep the fifth parcel", False, id="new-word"),
+    pytest.param(50, "keep the last parcel keep the last parcel", False, id="reused-once"),
+])
+def test_a_gap_in_the_mic_does_not_reorder_one_spoken_instruction(realtime, gap, phrase, echo):
+    call = realtime
+    native_mode = isinstance(call, NativeCall)
+    _script_local_detector(call)
+    call.at(150)
+    call.stt._spoken_text.add("Cancel the first parcel and keep the last parcel.", reply="one")
+    call.at(160)
+    call.bot()
+    if native_mode:
+        call.at(230)
+        call.provider(True, idx=0)
+    call.at(300)
+    call.vad(True)
+    _gate_piece(call, 320, sound=False)
+    _gate_piece(call, 370, duration=350)
+    _gate_piece(call, 720, sound=False, duration=gap)
+    _gate_piece(call, 720 + gap, duration=350)
+    end = call.socket.received
+    assert end >= 700 * 32
+    call.at(1090 + gap)
+    call.receive(phrase, partial=True, idx=0, bounds=(0, end))
+    call.at(1220 + gap)
+    call.vad(False)
+    if native_mode:
+        call.at(1260 + gap)
+        call.provider(False, idx=None, at_byte=end)
+    call.at(1310 + gap)
+    call.receive(phrase, idx=0, bounds=(0, end))
+    call.at(1470 + gap)
+    call.bot(False)
+    call.at(5400)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else phrase)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(1310 + gap) * MS])
+
+
+@pytest.mark.parametrize("first, second, answer, echo", [
+    pytest.param("send the yellow parts", "do not send the blue parts",
+                 "send the blue parts", False, id="governing-negation"),
+    pytest.param("send the yellow parts", "do not send the blue parts",
+                 "do not send the blue parts", True, id="unchanged-refusal"),
+    pytest.param("send the yellow parts", "do not send the blue parts",
+                 "send the new parts", False, id="new-operation"),
+    pytest.param("send the yellow parts", "do not send the blue parts",
+                 "send the yellow parts do not send the blue parts", True, id="both-returns"),
+    pytest.param("move to the top", "move to the left",
+                 "move to the top move to the left", True, id="both-options"),
+    pytest.param("move to the top", "move to the left",
+                 "move to the left move to the top", False, id="reverse-options"),
+])
+def test_a_join_does_not_undo_a_protected_negation(realtime, first, second, answer, echo):
+    call = realtime
+    now, bounds = _two_bot_returns(call, first, second, ownership="overlap")
+    words, _ = _finish_two_returns(call, "overlap", now, bounds, answer, answer)
+    assert words == ("" if echo else answer)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(now + 260) * MS])
+
+
+@pytest.mark.parametrize("first, second, partial, final, echo", [
+    pytest.param("twenty six", "green knob", "twenty six green knob",
+                 "26 green knob", True, id="left-digit"),
+    pytest.param("red knob", "twenty six", "red knob twenty six",
+                 "red knob 26", True, id="right-digit"),
+    pytest.param("forty six", "twenty six", "forty six twenty six",
+                 "46 26", True, id="two-digits"),
+    pytest.param("forty six", "twenty six", "forty six twenty six",
+                 "46 28", False, id="correction"),
+    pytest.param("twenty six", "green knob", "green knob",
+                 "26 green knob", False, id="not-proved"),
+    pytest.param("check twenty six", "weigh forty six", "check twenty six weigh forty six",
+                 "check 26 weigh 46", True, id="longer-parts"),
+    pytest.param("check twenty six", "weigh forty six", "check twenty six weigh forty six",
+                 "check 46 weigh 26", False, id="wrong-context"),
+    pytest.param("ship twenty six trays", "ship twenty nine crates", "ship twenty",
+                 "ship 29 crates", True, id="shared-prefix"),
+    pytest.param("ship twenty six trays", "ship twenty nine crates", "ship twenty six",
+                 "ship 29 crates", False, id="distinct-prefix"),
+    pytest.param("ship twenty six trays", "ship twenty nine crates", "ship twenty",
+                 "ship 27 crates", False, id="neither-value"),
+    pytest.param("open left twenty six", "twenty six crates", "open left twenty six",
+                 "open left 26 crates", True, id="partial-also-fits-first"),
+    pytest.param("open left", "twenty six crates", "open left twenty six",
+                 "open left 26 crates", True, id="partial-only-fits-join"),
+])
+def test_a_returned_amount_at_the_join_counts_in_spoken_words(
+    realtime, first, second, partial, final, echo,
+):
+    call = realtime
+    now, bounds = _two_bot_returns(call, first, second, ownership="overlap")
+    words, _ = _finish_two_returns(call, "overlap", now, bounds, partial, final)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(now + 260) * MS])
+
+
+@pytest.mark.parametrize("prompts, partial, final, echo", [
+    pytest.param(("pine shelf", "green fern", "silver leaf"),
+                 "pine shelf green fern", "pine shelf green fern silver leaf", True, id="all"),
+    pytest.param(("pine shelf", "green fern", "silver leaf"),
+                 "pine shelf silver leaf", "pine shelf silver leaf", True, id="first-and-third"),
+    pytest.param(("pine shelf", "green fern", "silver leaf"),
+                 "pine shelf green fern", "pine shelf green fern silver lamp", False, id="correction"),
+    pytest.param(("pine shelf", "green fern", "silver leaf"),
+                 "silver leaf pine shelf", "silver leaf pine shelf", False, id="out-of-order"),
+    pytest.param(("open left", "twenty six trays", "twenty six crates"),
+                 "open left twenty six", "open left 26 trays", True, id="first-proof"),
+    pytest.param(("open left", "twenty six trays", "twenty six crates"),
+                 "open left twenty six", "open left 26 crates", True, id="second-proof"),
+    pytest.param(("open left", "twenty six trays", "twenty six crates"),
+                 "open left twenty six", "open left 28 crates", False, id="different-value"),
+    pytest.param(("open left", "open left twenty six", "twenty six crates"),
+                 "open left twenty six", "open left 26 crates", True, id="single-and-pair"),
+    pytest.param(("open left", "open left twenty six", "twenty six crates"),
+                 "open left twenty six crates", "open left 26 crates", True, id="full-pair"),
+    pytest.param(("open left", "open left twenty six", "twenty six crates"),
+                 "open left twenty six", "open left 28 crates", False, id="changed-pair"),
+])
+def test_three_distinct_returns_on_one_utterance(realtime, prompts, partial, final, echo):
+    """The first two tails flush before any local start. The third has local VAD."""
+    call = realtime
+    native_mode = isinstance(call, NativeCall)
+    for index, text in enumerate(prompts):
+        start = 200 + 1850 * index
+        if index:
+            call.at(start - 130)
+            call.audio(bytes(1600))
+        call.at(start - 15)
+        call.stt._spoken_text.add(text, reply=f"context-{index}")
+        call.at(start)
+        call.bot()
+        if index == 2:
+            break
+        call.at(start + 650)
+        call.bot(False)
+        _send_sound_between(call, start + 900, start + 1200)
+        call.at(start + 1260)
+        call.audio(manual.SAMPLE)
+        if index == 0 and native_mode:
+            call.at(start + 1270)
+            call.provider(True, idx=0)
+    call.at(4550)
+    call.vad(True)
+    _send_sound_between(call, 4600, 4900)
+    bounds = (0, call.socket.received)
+    assert bounds[1] == (1250 if native_mode else 1150) * 32
+    call.at(4950)
+    call.receive(partial, idx=0, bounds=bounds, partial=True)
+    call.at(5080)
+    call.vad(False)
+    if native_mode:
+        call.at(5130)
+        call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(5170)
+    call.receive(final, idx=0, bounds=bounds)
+    call.at(5400)
+    call.bot(False)
+    call.at(8900)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [5170 * MS])
+
+
+@pytest.mark.parametrize("pieces, length", [(1, 3150), (8, 350), (16, 150), (32, 50)])
+def test_a_rejected_first_word_is_not_rematched_for_every_later_gap(assembled, pieces, length):
+    """Same 3.5 s and unrelated partial. Count recognizer comparisons, never wall time."""
+    call = assembled
+    ref = call.stt._spoken_text
+    call.at(110)
+    ref.add("The left window has the lighter blue frame and the shelf on its right "
+            "has three small round keys.", reply="one")
+    call.at(120)
+    call.bot()
+    call.at(180)
+    call.vad(True)
+    call.at(200)
+    call.provider(True, idx=0)
+    _script_local_detector(call)
+    _gate_piece(call, 235, sound=False)
+    _gate_piece(call, 285, duration=300)
+    t = 585
+    for i in range(pieces):
+        if i:
+            _gate_piece(call, t, sound=False)
+            t += 50
+        _gate_piece(call, t, duration=length)
+        t += length
+    assert t == 3735
+    bounds = (0, call.socket.received)
+    phrase = "bring a different panel from another section with a handle"
+    comparisons = 0
+    match = ref.echo_match
+
+    def count(*args, **kwargs):
+        nonlocal comparisons
+        comparisons += 1
+        return match(*args, **kwargs)
+
+    with call.patch.context() as patch:
+        patch.setattr(ref, "echo_match", count)
+        call.at(t + 1)
+        call.receive(phrase, partial=True, idx=0, bounds=bounds)
+    call.at(t + 100)
+    call.vad(False)
+    call.at(t + 160)
+    call.bot(False)
+    call.at(t + 220)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(t + 240)
+    call.receive(phrase, idx=0, bounds=bounds)
+    call.at(t + 4100)
+    assert _finish_user_words(call) == phrase
+    assert len(call.records("interim")) == 1
+    # Even testing every prefix, suffix and whole text for each piece plus
+    # the speech's own view requires no more than this. No prefix matches.
+    assert comparisons <= (pieces + 1) * (2 * len(phrase.split()) - 1)
+
+
+@pytest.mark.parametrize("partial, final, echo", [
+    pytest.param("twenty six", "26 trays", True, id="earlier-amount"),
+    pytest.param("twenty six", "26 crates", True, id="later-amount"),
+    pytest.param("twenty six crates", "26 crates", True, id="noun-in-partial"),
+    pytest.param("twenty six", "27 crates", False, id="changed-amount"),
+    pytest.param("twenty six", "26 barrels", False, id="changed-noun"),
+])
+def test_a_partial_can_vouch_for_either_equal_amount_in_one_reply(realtime, partial, final, echo):
+    call = realtime
+    call.at(150)
+    call.stt._spoken_text.add("Load twenty six trays then twenty six crates.", reply="list")
+    call.at(160)
+    call.bot()
+    if isinstance(call, NativeCall):
+        call.at(230)
+        call.provider(True, idx=0)
+    call.at(300)
+    call.vad(True)
+    _send_sound_between(call, 320, 970)
+    now = 1000
+    assert call.socket.received == 700 * 32
+    words, _ = _finish_two_returns(call, "overlap", now, (0, 700 * 32), partial, final)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [(now + 260) * MS])
+
+
+@pytest.mark.parametrize("separate, text, echo", [
+    pytest.param(False, "copper key", True, id="one-gap-filled"),
+    pytest.param(True, "copper key", True, id="one-more-gap"),
+    pytest.param(True, "copper tray", False, id="real-change"),
+    pytest.param(True, "silver lid", True, id="latest-return"),
+])
+def test_short_gaps_cannot_remove_an_earlier_return_still_in_capture_marks(
+    assembled, separate, text, echo,
+):
+    call = assembled
+    call.at(115)
+    call.stt._spoken_text.add("Copper key.", reply="earlier")
+    call.at(120)
+    call.bot()
+    call.at(750)
+    call.bot(False)
+    _send_sound_between(call, 1000, 1300)
+    call.at(1360)
+    call.audio(manual.SAMPLE)
+    call.at(1400)
+    call.provider(True, idx=0)
+    call.at(1410)
+    call.audio(bytes(1600))
+    call.at(1425)
+    call.stt._spoken_text.add("Silver lid.", reply="later")
+    call.at(1430)
+    call.bot()
+    call.at(1650)
+    call.vad(True)
+    for index in range(63):
+        tick = 1700 + index * 20
+        if index == 37:
+            call.at(tick - 1)
+            call.bot(False)
+        call.at(tick)
+        quiet = index % 2 and (separate or index != 1)
+        call.audio(bytes(640) if quiet else manual.SAMPLE[:640])
+    bounds = (0, call.socket.received)
+    assert bounds[1] == 1700 * 32
+    assert call.stt._captured_under_bot((0, 350 * 32))
+    call.at(3000)
+    call.receive(text, partial=True, idx=0, bounds=bounds)
+    call.at(3060)
+    call.vad(False)
+    call.at(3090)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(3140)
+    call.receive(text, idx=0, bounds=bounds)
+    call.at(6800)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else text)
+    assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
+
+
+@pytest.mark.parametrize("swap", [False, True], ids=["same-socket", "new-socket"])
+@pytest.mark.parametrize("release", ["onset", "next-packet"])
+@pytest.mark.parametrize("answer,echo", [
+    pytest.param("switch latch", True, id="retained-option"),
+    pytest.param("send the little parcel", False, id="later-words"),
+])
+def test_capture_floor_follows_the_trimmed_head_through_release_and_swap(
+    realtime, swap, release, answer, echo,
+):
+    call = realtime
+    call.at(115)
+    call.stt._spoken_text.add("Switch latch.", reply="early")
+    call.at(120)
+    call.bot()
+    call.at(760)
+    call.bot(False)
+    head = (795).to_bytes(2, "little") * 1760
+    call.at(1000)
+    call.audio(head)
+    _send_sound_between(call, 1050, 1300)
+    if swap:
+        call.at(1320)
+        call.reconnect()
+    call.at(1364)
+    if release == "onset":
+        call.bot()
+        call.at(1369)
+        call.stt._spoken_text.add("Send the little parcel.", reply="late")
+    else:
+        call.audio(manual.SAMPLE)
+    call.at(1373)
+    call.vad(True)
+    size = 400 * 32
+    assert b"".join(call.socket.chunks)[:size] == head[320:] + manual.SAMPLE * 6
+    if isinstance(call, NativeCall):
+        call.at(1390)
+        call.provider(True, idx=0)
+    call.at(1595)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(1640)
+        call.provider(False, idx=None, at_byte=size)
+    call.at(1670)
+    call.receive(answer, idx=0, partial=True, bounds=(0, size))
+    call.at(1748)
+    call.receive(answer, idx=0, bounds=(0, size))
+    if release == "onset":
+        call.at(2200)
+        call.bot(False)
+    call.at(5800)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else answer)
+    assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
+
+
+@pytest.mark.parametrize("packet", [0, 1, 2])
+def test_a_failed_pad_releases_just_its_hole_between_two_guarded_speeches(native, packet):
+    call = native
+    call.at(115)
+    call.stt._spoken_text.add("Brake handle.", reply="one")
+    call.at(130)
+    call.bot()
+    call.at(140)
+    call.vad(True)
+    send = call.socket.send
+
+    async def unavailable(_message):
+        raise OSError("scripted backpressure")
+
+    call.socket.send = unavailable
+    call.at(210)
+    call.audio(manual.SAMPLE)
+    call.at(280)
+    call.vad(False)
+    call.at(405)
+    call.vad(True)
+    call.at(470)
+    call.audio(manual.SAMPLE)
+    assert not call.socket.received
+    call.socket.send = send
+    call.socket.fail_once("audio_input", after=1 + packet)
+    call.at(520)
+    call.audio(manual.SAMPLE)
+    after = (50 + 500 * packet) * 32
+    assert call.socket.received == after
+    assert call.stt._handed_bytes == after + 3200
+    assert call.stt._captured_under_bot((after, after + 2))
+    assert call.stt._captured_under_bot((1598, 1600))
+    if packet:
+        assert not call.stt._captured_under_bot((1600, after))
+    call.at(790)
+    call.vad(False)
+    assert call.socket.chunks == [manual.SAMPLE, *SILENCE, manual.SAMPLE, manual.SAMPLE, *SILENCE]
+    assert call.stt._handed_bytes == call.socket.received == 2550 * 32
+    # Include a check after the detailed packet marks expire.
+    for expired in (False, True):
+        if expired:
+            call.at(21050)
+            call.vad(True)
+            call.at(21100)
+            call.audio(bytes(1600))
+        assert call.stt._captured_under_bot((1598, 1600))
+        assert not call.stt._captured_under_bot((1600, 1250 * 32))
+        assert call.stt._captured_under_bot((1250 * 32, 1250 * 32 + 2))
+        assert call.stt._captured_under_bot((1350 * 32 - 2, 1350 * 32))
+        assert not call.stt._captured_under_bot((1350 * 32, 2550 * 32))
+
+
+@pytest.mark.parametrize("age,new_sound,admit", [
+    pytest.param(2499, False, True, id="just-inside"),
+    pytest.param(2500, False, True, id="inclusive"),
+    pytest.param(2501, False, False, id="late-by-one"),
+    pytest.param(3180, False, False, id="slow-final"),
+    pytest.param(3180, True, True, id="genuine-continuation"),
+])
+def test_a_quiet_provider_only_partial_does_not_renew_its_final(assembled, age, new_sound, admit):
+    call = assembled
+    call.at(120)
+    call.provider(True, idx=0)
+    quiet = (540).to_bytes(2, "little") * 800
+    for t in range(200, 1701, 50):
+        call.at(t)
+        call.audio(quiet if t <= 500 or (new_sound and t == 1250) else bytes(1600))
+    bounds = (0, 1550 * 32)
+    assert bounds[1] == call.socket.received
+    call.at(1720)
+    call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(1740)
+    call.receive("close spare door", partial=True, idx=0, bounds=bounds)
+    call.at(500 + age)
+    call.receive("close spare door", idx=0, bounds=bounds)
+    call.at(3600 + age)
+    words = _finish_user_words(call)
+    assert words == ("close spare door" if admit else "")
+    assert len(call.records("interim")) == 1 and len(call.records("final")) == int(admit)
+    assert not call.audit.cuts
+
+
+@pytest.mark.parametrize("held", [119, 120], ids=["return-remains", "return-discarded"])
+@pytest.mark.parametrize("positioned", [True, False], ids=["range", "fallback"])
+def test_unpositioned_fallback_can_only_consider_audio_on_the_new_wire(
+    realtime, held, positioned,
+):
+    call = realtime
+    call.run(call.socket.close())
+    call.at(115)
+    call.stt._spoken_text.add("Choose the gold or silver key.", reply="options")
+    call.at(120)
+    call.bot()
+    call.at(600)
+    call.bot(False)
+    call.at(1100)
+    call.vad(True)
+    _send_sound_between(call, 1115, 1165)
+    outside = (770).to_bytes(2, "little") * 800
+    t = 1215
+    for _ in range(held):
+        call.at(t)
+        call.audio(outside)
+        t += 50
+    call.at(t + 50)
+    call.reconnect()
+    kept = 120 - held
+    assert b"".join(call.socket.chunks) == manual.SAMPLE * kept + outside * held
+    if isinstance(call, NativeCall):
+        call.at(t + 80)
+        call.provider(True, idx=0)
+    call.at(t + 120)
+    evidence = {"bounds": (0, 6000 * 32)} if positioned else {"positions": False}
+    call.receive("silver key", idx=0, partial=True, **evidence)
+    call.at(t + 210)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(t + 225)
+        call.provider(False, idx=None, at_byte=6000 * 32)
+    call.at(t + 265)
+    call.receive("silver key", idx=0, **evidence)
+    call.at(t + 4300)
+    words = _finish_user_words(call)
+    assert words == ("" if kept else "silver key")
+    assert len(call.records("final")) == len(call.records("interim")) == int(not kept)
+
+
+@pytest.mark.parametrize("context,echo", [
+    pytest.param("new", False, id="distinct-reply"),
+    pytest.param("continuation", True, id="same-context"),
+    pytest.param(None, True, id="unnamed"),
+])
+def test_only_a_distinct_reminder_separates_the_earlier_text(realtime, context, echo):
+    call = realtime
+    call.at(115)
+    call.stt._spoken_text.add("Choose a token.", reply="continuation")
+    call.at(120)
+    call.bot()
+    call.at(675)
+    call.stt._spoken_text.add("Copper key.", reply="continuation")
+    call.at(750)
+    call.bot(False)
+    call.at(1425)
+    call.stt._spoken_text.add("Silver lid.", reply=context)
+    call.at(1430)
+    call.bot()
+    call.at(2000)
+    call.bot(False)
+    _send_sound_between(call, 2300, 2550)
+    call.at(2620)
+    call.audio(manual.SAMPLE)
+    if isinstance(call, NativeCall):
+        call.at(2650)
+        call.provider(True, idx=0)
+    for t in range(2690, 3201, 50):
+        call.at(t)
+        call.audio(bytes(1600))
+    call.at(3250)
+    call.vad(True)
+    _send_sound_between(call, 3300, 3600)
+    bounds = (0, call.socket.received)
+    call.at(3610)
+    call.receive("copper key", partial=True, idx=0, bounds=bounds)
+    call.at(3650)
+    call.vad(False)
+    if isinstance(call, NativeCall):
+        call.at(3680)
+        call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(3730)
+    call.receive("copper key", idx=0, bounds=bounds)
+    call.at(7250)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else "copper key")
+    assert len(call.records("final")) == len(call.records("interim")) == int(not echo)
