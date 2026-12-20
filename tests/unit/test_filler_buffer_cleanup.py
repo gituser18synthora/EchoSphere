@@ -422,11 +422,17 @@ async def test_only_a_serializer_holding_reply_audio_gets_the_flush():
         holder._pending_audio.clear()
 
     holder, ambience = Holder(), Ambience()
-    phone = SimpleNamespace(_params=SimpleNamespace(serializer=holder), _write_frame=write, _ambience=ambience)
+    phone = SimpleNamespace(
+        _params=SimpleNamespace(serializer=holder), _write_frame=write, _ambience=ambience,
+        _reply_generation=1, _cut_generation=None,
+    )
     await FillerOutputTransportMixin._end_reply_on_wire(phone)
     assert [frame.message for frame in written] == [{"type": "audio_flush"}]
     assert ambience.sent == [pytest.approx(0.05)] and ambience.flushed == 1
-    browser = SimpleNamespace(_params=SimpleNamespace(serializer=RawPCMSerializer()), _write_frame=write)
+    browser = SimpleNamespace(
+        _params=SimpleNamespace(serializer=RawPCMSerializer()), _write_frame=write,
+        _reply_generation=1, _cut_generation=None,
+    )
     await FillerOutputTransportMixin._end_reply_on_wire(browser)
     assert len(written) == 1                                  # nothing new on the browser's wire
 
@@ -444,3 +450,41 @@ async def test_a_phone_reply_keeps_its_last_packet_when_the_next_reply_comes_lat
         await call.reply(110, frame_ms=110)
         await asyncio.sleep(0.4)
     assert serializer.stale_audio_dropped == 0
+
+
+async def test_a_cut_queued_before_a_cue_ends_the_reply_leaves_its_tail_to_the_clear(monkeypatch):
+    from types import SimpleNamespace
+
+    from pipecat.processors.frame_processor import FrameDirection
+    from pipecat.transports.base_output import BaseOutputTransport
+
+    transport, sender = make_sender(20)
+    for name in ("_cancel_clock_task", "_cancel_video_task", "_cancel_audio_task"):
+        monkeypatch.setattr(sender, name, AsyncMock())
+    for name in ("_create_clock_task", "_create_video_task", "_create_audio_task"):
+        monkeypatch.setattr(sender, name, lambda: None)
+    monkeypatch.setattr(transport, "push_frame", AsyncMock())
+    monkeypatch.setattr(BaseOutputTransport, "queue_frame", AsyncMock())
+    holder = SimpleNamespace(_pending_audio=bytearray(b"\x01\x00" * 1280))
+    monkeypatch.setattr(transport, "_params", SimpleNamespace(serializer=holder))
+    written = []
+
+    async def write(frame):
+        written.append(frame)
+        return True
+
+    monkeypatch.setattr(transport, "_write_frame", write, raising=False)
+    await sender._bot_started_speaking()
+    await transport.queue_frame(InterruptionFrame())                # queued, not yet processed
+    await sender._bot_stopped_speaking()                            # a woken cue ends the reply first
+    assert written == []                                            # its tail is the clear's
+    await transport.process_frame(InterruptionFrame(), FrameDirection.DOWNSTREAM)
+    assert transport._cut_generation is None                        # cleared: the mark is retired
+    await sender._bot_started_speaking()
+    await sender._bot_stopped_speaking()                            # the next reply ends as usual
+    assert [frame.message for frame in written] == [{"type": "audio_flush"}]
+    written.clear()
+    await transport.queue_frame(InterruptionFrame())                # a cut whose clear never came
+    await sender._bot_started_speaking()                            # ... and a new reply
+    await sender._bot_stopped_speaking()
+    assert len(written) == 1                                        # its mark suppresses nothing of this one

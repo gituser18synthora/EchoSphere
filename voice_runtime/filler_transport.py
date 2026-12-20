@@ -54,6 +54,11 @@ class FillerOutputTransportMixin:
         self._echo_handed = 0
         self._echo_armed: list = []
         self._echo_pending: list = []
+        # A cut queued for the reply now playing (its generation) and not
+        # yet cleared: what the serializer holds of that reply is the
+        # clear's, never the end-of-reply flush's.
+        self._reply_generation = 0
+        self._cut_generation: int | None = None
 
     def _packet_backlog(self) -> int | None:
         """Bytes a packetizing serializer still holds (None: it holds none)."""
@@ -86,6 +91,8 @@ class FillerOutputTransportMixin:
         the browser's included, get nothing: no new message on their wire.
         The room (background ambience) is told what went out, as when it
         flushes that remnant itself before resuming."""
+        if self._cut_generation == self._reply_generation:
+            return                       # a cut of this reply is on its way: the clear takes it
         serializer = getattr(self._params, "serializer", None)
         pending = getattr(serializer, "_pending_audio", None)
         if not pending:
@@ -151,6 +158,11 @@ class FillerOutputTransportMixin:
                 await self._handle_interruptions(frame)
             finally:
                 self._interrupting = False
+
+        async def _bot_started_speaking(self):
+            if not self._bot_speaking:
+                self._transport._reply_generation += 1   # a new reply: no cut queued for it yet
+            await super()._bot_started_speaking()
 
         async def _bot_stopped_speaking(self):
             """Pipecat ends a reply here (its TTS stop, or no audio for a
@@ -436,6 +448,9 @@ class FillerOutputTransportMixin:
         if isinstance(frame, FillerAudioRawFrame) and frame.owner and not frame.owner.cancelled:
             self._filler_owners[frame.owner.token] = frame.owner
         elif isinstance(frame, InterruptionFrame):
+            # The reply now playing is cut from here, before a cue this wakes
+            # can end it as if it had finished (and flush its last packet).
+            self._cut_generation = self._reply_generation
             # Include owners whose data has not reached _handle_frame yet.
             # The shared flag also aborts an in-flight async serialization.
             for owner in self._filler_owners.values():
@@ -451,6 +466,8 @@ class FillerOutputTransportMixin:
             await self.push_frame(frame, direction)
             return
         await super().process_frame(frame, direction)
+        if isinstance(frame, InterruptionFrame):
+            self._cut_generation = None  # cleared: the mark is retired
 
 
 logger = logging.getLogger(__name__)

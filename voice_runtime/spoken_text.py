@@ -59,6 +59,7 @@ older identity keys other modules import; they are unchanged.
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
 import time
@@ -87,6 +88,11 @@ ECHO_TEXT_MIN_WORDS = 2
 #: per step: enough for every distinct place it fits, without letting a
 #: repetitive reference grow the search.
 _MATCH_WAYS = 32
+# The most matcher states one judgment evaluates. Long natural sentences
+# against several returns take a few hundred (under 3 ms); an utterance and
+# a reference of the same word over and over would take seconds. Beyond it,
+# what was found stands (no match found is no echo).
+_MATCH_WORK = 1500
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
 #: well before its last sentence is played, so the window must hold a whole
 #: long reply (the longest greeting in use is ~50 words).
@@ -721,6 +727,34 @@ class SpokenTextReference:
             ]
         return tuple(chosen[-self._window:])
 
+    def supported(self, start: float | None, times) -> set:
+        """The serials of the words sound captured at ``times`` could hold,
+        the bot saying the words recorded from ``start``: at each capture,
+        its window (``as_of`` then). The window moves only when a text is
+        added, so one capture between two additions stands for all of
+        them."""
+        pool = self.entries_between(start)
+        changes = sorted({entry[6] for entry in pool if len(entry) > 7})
+        serials: set = set()
+        seen: set = set()
+        for t in sorted(times):
+            step = bisect.bisect_right(changes, t)
+            if step in seen:
+                continue
+            seen.add(step)
+            serials.update(entry[3] for entry in self.as_of(pool, t) if len(entry) > 3)
+        return serials
+
+    def resolve(self, start: float | None, serials, moment: float) -> tuple:
+        """The words recorded from ``start`` with these serials, each in the
+        version valid at ``moment`` (a word a later text completed is read
+        completed, one it replaced is gone), in the order recorded. No
+        window is taken again: each serial was held by a capture's own."""
+        return tuple(
+            entry for entry in self.entries_between(start, moment)
+            if len(entry) > 7 and entry[3] in serials and entry[6] <= moment < entry[7]
+        )
+
     @property
     def words(self) -> list[str]:
         return [entry[0] for entry in self.as_of()]
@@ -862,7 +896,10 @@ class SpokenTextReference:
             ]
             if not items:
                 continue
-            shared = _shared_words(reference[seg_start[-1]:] if reference else [], items)
+            # Against all that was read so far, not just the last return: a
+            # view that starts inside an earlier one shares those words too,
+            # and the edges already drawn among them stay.
+            shared = _shared_words(reference, items)
             if shared and items[shared:] and items[shared][3] == _HARD:
                 # The words both hold are read once; what follows starts a
                 # sentence of its own, so the edge of the return stays.
@@ -961,6 +998,11 @@ class SpokenTextReference:
 
         found_ways: dict = {}
         onward_ways: dict = {}
+        work = [0]
+
+        def spent() -> int:
+            work[0] += 1
+            return work[0]
 
         def coalesced(ways: list, seg: int, going_on: bool) -> tuple:
             """One way per outcome. Inside a piece every number word, sign,
@@ -985,7 +1027,50 @@ class SpokenTextReference:
                 if key not in seen:
                     seen.add(key)
                     kept.append(way)
-            return tuple(kept[:_MATCH_WAYS])
+            if len(kept) <= _MATCH_WAYS:
+                return tuple(kept)
+            # Over the cap: first one way for each outcome the others cannot
+            # give (the amounts it enters, and whether the guards of the
+            # pieces it decides let it stand), then the rest in order.
+            entered, first, rest = set(), [], []
+            for way in kept:
+                outcome = (
+                    frozenset(run_at[a].proof for a, _ in way if run_at[a] is not None and run_at[a].first == a),
+                    stands(way, seg, going_on),
+                )
+                (rest if outcome in entered else first).append(way)
+                entered.add(outcome)
+            return tuple(first + rest[:max(0, _MATCH_WAYS - len(first))])
+
+        def stands(way: tuple, seg: int, going_on: bool) -> bool:
+            """Whether no piece the way decides leaves out a negation, sign or
+            unit beside it: all of each piece, but only the end of one that
+            began before it (its start is the caller's)."""
+            pieces: list = []
+            for a, b in way:
+                if pieces and pieces[-1][0] == seg_of[a]:
+                    pieces[-1][2] = b - 1
+                else:
+                    pieces.append([seg_of[a], a, b - 1])
+            for n, (piece_seg, a, last) in enumerate(pieces):
+                if n == 0 and going_on and piece_seg == seg:
+                    if spoils_end(last):
+                        return False
+                elif governed(a, last) or cut_off(a, last):
+                    return False
+            return True
+
+        def spoils_end(last: int) -> bool:
+            """The end-side half of ``governed`` and ``cut_off``."""
+            after = last + 1
+            if after < size and reference[after][3] == 0 and reference[after][0] in _UNIT_KEYS and amount(last):
+                return True
+            for k in range(last + 1, min(size, last + 3)):
+                if reference[k][3] != 0:
+                    break
+                if reference[k][4] and reference[k][0] in _POSTPOSED_KEYS:
+                    return True
+            return False
 
         def follows(i: int, at: int, left: int, got: int, seg: int, first: int = 0) -> tuple:
             """The ways (a bounded few) the transcript from word ``i`` on
@@ -996,6 +1081,8 @@ class SpokenTextReference:
             key = (i, at, left, got, seg, first)
             if key in found_ways:
                 return found_ways[key]
+            if spent() > _MATCH_WORK:
+                return ()                # bounded work: what is found by now stands
             ways: list = []
             if i == count:
                 if got >= ECHO_TEXT_MIN_WORDS:
@@ -1026,20 +1113,27 @@ class SpokenTextReference:
             key = (i, at, left, got, seg, first)
             if key in onward_ways:
                 return onward_ways[key]
+            if spent() > _MATCH_WORK:
+                return ()
             ways = list(follows(i, at, left, got, seg, first))
             passed = (count - first) // ECHO_STRETCH_EXTRA - left
             if got >= ECHO_TEXT_MIN_WORDS and i < count and passed <= (i - first) // ECHO_STRETCH_EXTRA:
                 ends = at == seg_end[seg] or reference[at][3] == _HARD
                 last = reference[at - 1][2]
                 for later in range(seg + 1, len(seg_start)):
-                    for b in range(seg_start[later], seg_end[later]):
-                        if not (ends or b == seg_start[later] or reference[b][3] == _HARD):
-                            continue     # clipped in the middle on both sides of the join
-                        if last >= 0 and 0 <= reference[b][2] <= last:
-                            continue     # not further on in what the bot was given
-                        ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
-                        if len(ways) >= _MATCH_WAYS:
-                            break
+                    places = range(seg_start[later], seg_end[later])
+                    # Where a sentence (or the return) begins, every time; the
+                    # middle of one (when this piece ends its own) until the
+                    # cap is reached.
+                    starts = [b for b in places if b == seg_start[later] or reference[b][3] == _HARD]
+                    inside = [b for b in places if ends and not (b == seg_start[later] or reference[b][3] == _HARD)]
+                    for group, capped in ((starts, False), (inside, True)):
+                        for b in group:
+                            if last >= 0 and 0 <= reference[b][2] <= last:
+                                continue     # not further on in what the bot was given
+                            ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
+                            if capped and len(ways) >= _MATCH_WAYS:
+                                break
             onward_ways[key] = coalesced(ways, seg, True)
             return onward_ways[key]
 

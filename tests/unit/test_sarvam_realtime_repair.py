@@ -5029,3 +5029,235 @@ class TestRound20:
         assert stt._longest_unanswered(span) == 4800 + 6400   # one stretch, its pause included
         span.lost_tail = 0
         assert stt._longest_unanswered(span) == 3200          # alone, the gate's silence is no speech
+
+
+class TestRound21:
+    def test_each_capture_keeps_the_words_its_own_window_held(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("open the blue panel near the shelf then", reply="r")
+        clock.t = 2.0
+        spoken.add(" ".join(["check", "level", "water", "channel"] * 15), reply="r")   # 68 words in all
+        assert "open" not in [entry[0] for entry in spoken.as_of(moment=2.5)]
+        view = spoken.resolve(0.5, spoken.supported(0.5, [1.5, 2.5]), 2.5)
+        assert [entry[0] for entry in view][:4] == ["open", "the", "blue", "panel"] and len(view) == 68
+        assert spoken.echo_match_returns("open the blue panel", [view]) is not None
+        later = spoken.resolve(0.5, spoken.supported(0.5, [2.5]), 2.5)
+        assert "open" not in [entry[0] for entry in later]           # a capture only after it: its own window
+
+    def test_one_run_across_a_long_reply_keeps_its_first_words(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("open the blue panel near the shelf then", reply="r")
+        clock.t = 2.0
+        spoken.add(" ".join(["check", "level", "water", "channel"] * 15), reply="r")
+        stt = TestRound14.bare([(1.5, 0, True, (0, 32)), (2.5, 32, True, (0, 32))], 64)
+        stt._spoken_text = spoken
+        stt._under_ranges.append((0, 64, 64, 0.5, 2.5))
+        [view] = stt._backed_views((0, 64))
+        assert [entry[0] for entry in view][:2] == ["open", "the"]
+        [late] = stt._backed_views((32, 64))                         # the sound after the second text only
+        assert "open" not in [entry[0] for entry in late]
+
+    def test_a_join_takes_no_second_window(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("open the blue panel near the shelf then", reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add(" ".join(["check", "level", "water", "channel"] * 15), reply="r")
+        late = (spoken.as_of(spoken.entries_between(1.9, 2.5), 2.5), 1.9, 2.5)
+        [view] = stt._join_continuations([early, late])
+        assert len(view) == 68 and view[0][0] == "open"
+
+    def test_a_replaced_sentence_start_is_one_change_of_reading(self, clock):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add("check the gauge.", reply="r")
+        clock.t = 2.0
+        spoken.add("+40", reply="r")
+        early = (spoken.as_of(spoken.entries_between(0.5, 2.5), 2.5), 0.5, 2.5)
+        clock.t = 3.0
+        spoken.add("mm along the rail.", reply="r")
+        late = (spoken.as_of(spoken.entries_between(2.9, 3.5), 3.5), 2.9, 3.5)
+        assert late[0][0][4] == rt_spoken._HARD                      # the replacement keeps the sentence start
+        views = stt._join_continuations([early, late])
+        assert len(views) == 1 and views[0][3][4] == rt_spoken._HARD
+        assert spoken.echo_match_returns("check the gauge plus 40 mm along the rail", views, whole=True) is not None
+        assert spoken.echo_match_returns("check the gauge plus 40 along the rail", views, whole=True) is None
+        assert spoken.echo_match_returns("plus 40 plus 40 mm along the rail", views, whole=True) is None
+        clock.t = 4.0
+        spoken.add("Then stop.", reply="r")                          # a real new sentence still keeps its edge
+        later = (spoken.as_of(spoken.entries_between(3.9, 4.5), 4.5), 3.9, 4.5)
+        assert len(stt._join_continuations([early, late, later])) == 2
+
+    def test_a_third_view_keeps_the_sentence_edge_the_first_two_drew(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Listen.", reply="a")
+        clock.t = 2.0
+        spoken.add("Use express.", reply="b")
+        clock.t = 3.0
+        spoken.add("Delivery costs extra.", reply="b")
+        clock.t = 4.0
+        spoken.add("Thanks again.", reply="b")
+        everything = spoken.as_of(moment=5.0)
+        cut = lambda lo, hi: tuple(entry for entry in everything if lo <= entry[3] <= hi)   # noqa: E731
+        views = [cut(0, 2), cut(1, 5), cut(1, 7)]
+        assert spoken.echo_match_returns("express delivery", views, whole=True) is None
+        assert spoken.echo_match_returns("use express delivery costs", views, whole=True) is not None
+
+    def test_the_silence_proven_ahead_of_the_sound_outlives_its_marks(self):
+        stt = TestRound14.bare([(1.0, 0, False, False), (1.1, 3200, False, (0, 3200))], 6400)
+        stt._sample_rate = RATE
+        span = rt._Span(id=1, epoch=0, started_at=1.0, start_pos=0)
+        span.end_pos, span.voiced, span.finals, span.answered = 6400, True, 1, [(4000, 6400)]
+        assert stt._longest_unanswered(span) == 800 and span.sound_from == 3200
+        stt._marks.clear()                                           # the packet detail expired
+        assert stt._longest_unanswered(span) == 800
+        other = rt._Span(id=2, epoch=0, started_at=1.0, start_pos=0)
+        other.end_pos, other.voiced, other.answered = 6400, True, [(4000, 6400)]
+        assert stt._longest_unanswered(other) == 4000                # never proven: unknown is not silence
+
+    def test_the_proven_prefix_moves_with_the_speech(self):
+        stt = TestRound14.bare([(1.0, 0, False, False), (1.1, 3200, False, (0, 3200))], 6400)
+        stt._sample_rate = RATE
+        span = rt._Span(id=1, epoch=0, started_at=1.0, start_pos=0)
+        span.end_pos, span.voiced, span.sound_from = 6400, True, 3200
+        stt._span = span
+        stt._remove_positions(1000, 400)                             # silence dropped ahead of it
+        assert span.sound_from == 2800
+        stt._remove_positions(2800, 100)                             # its first sound dropped: found again
+        assert span.sound_from is None
+        span.sound_from = 2700
+        stt._insert_positions(2000, 320, ending=None)
+        assert span.sound_from == 3020
+
+    def test_a_partial_reaching_into_the_silence_adds_none_of_it(self):
+        stt = TestRound14.bare([(1.0, 0, False, False), (1.1, 3200, False, (0, 3200))], 6400)
+        span = rt._Span(id=1, epoch=0, started_at=1.0, start_pos=0)
+        span.end_pos, span.voiced = 6400, True
+        span.heard_by[(0, 0)] = ("go left", (0, 6400))
+        assert stt._heard_unanswered(span) == 3200                   # the sound only
+        span.lost_tail = 100
+        assert stt._heard_unanswered(span) == 6400                   # going on from a lost connection: all of it
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_reconnect_does_not_count_the_silence_ahead_of_the_sound(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing).begin()
+        try:
+            await call.vad(True)
+            await call.feed(ZEROS[:FRAME // 2] + tone(1)[:FRAME // 2])   # the gate's silence, then sound
+            for n in range(10):
+                await call.feed(tone(2 + n))
+                clock.t += 0.02
+            await call.vad(False)
+            span = call.stt._spans[-1]
+            assert span.sound_from == FRAME // 2
+            end = call.stt._handed_bytes
+            await call.say("keep left", 0, span=(FRAME, end))            # all but the first packet answered
+            await reconnect(call)
+            assert span.lost == FRAME // 2                                # the sound before the answer, not the silence
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_words_over_known_silence_claim_nothing(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing).begin()
+        try:
+            await call.vad(True)
+            await call.feed(ZEROS[:FRAME // 2] + tone(1)[:FRAME // 2])
+            for n in range(8):
+                await call.feed(tone(2 + n))
+                clock.t += 0.02
+            end = call.stt._handed_bytes
+            await call.say("keep left", 0, final=False, span=(0, FRAME // 4))
+            await call.say("keep left", 0, span=(0, FRAME // 4))         # over the silence only
+            assert call.finals == call.interims == [] and set(call.drops()) == {"no_vad_speech"}
+            await call.say("keep right", 0, span=(0, end))               # the same utterance, its real final
+            assert call.finals == ["keep right"]
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("n", [8, 9, 12])
+    def test_a_long_spelling_cannot_hide_a_later_amount(self, clock, n):
+        spoken = SpokenTextReference()
+        prompts = ("read code.", "A " * n, "A. A. A. key twenty six trays. A A A A key twenty six crates.")
+        for k, text in enumerate(prompts):
+            clock.t = 10.0 * (k + 1)
+            spoken.add(text, reply=f"context-{k}")
+        views = [spoken.as_of(spoken.entries_between(10.0 * k + 9, 10.0 * k + 11), 10.0 * k + 11) for k in range(3)]
+        proof = spoken.echo_match_returns("read code A A A A key twenty six", views)
+        assert proof is not None and len(proof) == 2
+
+    def test_the_work_of_one_judgment_is_bounded(self, clock, monkeypatch):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("open the blue panel near the shelf", reply="r")
+        assert spoken.echo_match("open the blue panel") is not None
+        monkeypatch.setattr(rt_spoken, "_MATCH_WORK", 3)
+        assert spoken.echo_match("open the blue panel") is None       # beyond the bound: nothing found
+
+    async def test_the_first_sound_is_kept_as_it_is_accepted(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="vad").begin()
+        try:
+            await call.vad(True)
+            for _ in range(5):
+                await call.feed(ZEROS)                               # the gate's silence first
+                clock.t += 0.02
+            for n in range(1060):                                    # longer than the marks are kept
+                await call.feed(tone(1 + n))
+                clock.t += 0.02
+            await call.vad(False)
+            span = call.stt._spans[-1]
+            assert call.stt._marks[0][1] > 5 * FRAME                 # its packet detail is gone
+            span.answered = [(5 * FRAME, span.end_pos)]
+            assert call.stt._longest_unanswered(span) == 0           # the silence ahead of it owes nothing
+        finally:
+            await call.close()
+
+    @pytest.mark.parametrize("endpointing", ["manual", "vad"])
+    async def test_a_prefix_found_again_after_a_drop_is_settled_before_a_reconnect(self, clock, monkeypatch, endpointing):
+        call = await Call(monkeypatch, endpointing=endpointing).begin()
+        try:
+            await call.vad(True)
+            await call.feed(ZEROS[:FRAME // 2] + tone(1)[:FRAME // 2])
+            for n in range(10):
+                await call.feed(tone(2 + n))
+                clock.t += 0.02
+            await call.vad(False)
+            span = call.stt._spans[-1]
+            first = span.sound_from
+            await call.say("keep left", 0, span=(first + 2 * FRAME, call.stt._handed_bytes))
+            call.stt._remove_positions(first, 10)                    # its first sound dropped: not known now
+            assert span.sound_from is None
+            await reconnect(call)
+            assert span.lost == 2 * FRAME - 10                       # found again from the old marks
+        finally:
+            await call.close()
+
+    async def test_the_proven_prefix_moves_to_the_new_connection(self, clock, monkeypatch):
+        call = await Call(monkeypatch, endpointing="manual").begin()
+        try:
+            for n in range(5):
+                await call.feed(tone(1 + n))                         # earlier audio, sent
+                clock.t += 0.02
+            clock.t += 1.0
+            before = call.stt._handed_bytes
+            monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: False)
+            await call.vad(True)
+            await call.feed(ZEROS[:FRAME // 2] + tone(9)[:FRAME // 2])   # waits for the socket
+            for n in range(4):
+                await call.feed(tone(10 + n))
+                clock.t += 0.02
+            span = call.stt._span
+            assert span.start_pos == before and span.sound_from == before + FRAME // 2
+            monkeypatch.setattr(call.stt, "_is_websocket_open", lambda: True)
+            await reconnect(call)
+            assert span.start_pos == 0 and span.sound_from == FRAME // 2
+        finally:
+            await call.close()
