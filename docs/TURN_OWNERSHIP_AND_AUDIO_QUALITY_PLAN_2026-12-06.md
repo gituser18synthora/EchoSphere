@@ -11923,3 +11923,172 @@ env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 19
+
+**Verdict at 350 ms — A1 is nonempty in both manual and native. Hold both supervised diagnostics.** The 36 targeted failures from round 18 are gone. A pause inside a reminder can still cost the caller a valid selection. Overlapping readings of one sentence can turn a changed amount or the opposite instruction into echo. These reproduce with normal message order, positions and the 350 ms TTS path, independently of the shared exclusions. The native CPU improvement is substantial.
+
+I reviewed `31cc38d6` against `7de02c96` locally. R is `voice_runtime/sarvam_realtime_stt.py`, T is `voice_runtime/spoken_text.py`, M and N are `tests/unit/test_turn_enforce_equivalence_realtime_manual.py` and `tests/unit/test_turn_enforce_equivalence_native_vad.py`, and D is `tests/unit/test_sarvam_realtime_repair.py`. Times are virtual ms. Audio intervals are half-open ms on the 16 kHz session wire, 32 bytes/ms. B, L and S denote bot, local and server edges. P and F denote partial and final. All content and PCM were synthetic. The workers used scripted sockets. No server or flag was touched.
+
+#### Round 18 retest
+
+| Item | Status | Checkout evidence |
+|---|---|---|
+| R18B1 | Repaired for positioned sound | N:10688–10759,10768–10802. Stepping L+ over the pre-roll edge and moving the output credit across B+ no longer restore the earlier choice or explain a reversed partial. R:1196–1202,1230–1248 now selects backed views exclusively. See R19B1 for a floor error inside a backed view. |
+| R18B2 | Partly repaired | The single reminder passes with both 599 and 601 ms gaps. A later pause inside that reminder can still restore the disqualified menu. R19B1. |
+| R18B3 | Repaired | N:10819–10853,11542–11549. Gaps, reversed instructions, a repeated tail and reversed options no longer allow a credit to be used twice or backwards. T:957–966. A later serial can still be the continuation of the very same number, R19B2. |
+| R18B4 | Partly repaired | N:10870–10876,11578–11585 protect the original prohibition, two interior cuts, the sign and unit edges. A prefix repeated in a later view can still evade the guard in the same sentence. R19B2. |
+| R18B5 | Repaired | N:10905–10913,11542–11585. A vouched 26 on either side, two written values and grouped digits work. A plain single word, a single spoken number word, changed or unproved digits do not qualify. T:892–942. |
+| R18B6 | Partly repaired | N:10905–10981,11046–11063. Equal amounts in two positions, competing single and joined readings, and the later of two pairs now work. R19S2 demonstrates the remaining cap. R19B2 demonstrates excess proof in the other direction. |
+| R18B7 | Repaired | N:10938–10981. Three distinct replies in order and the first plus third drop. A correction and a reversed pair pass. No fixed two-return ceiling remains. |
+| R18B8 | Repaired | N:10985–11036 alone now counts zero because the adapter calls `echo_match_returns`. N:11841–11890 instruments the actual entrance and requires a positive count. See the measurements below. |
+| R18S1 | Repaired | N:11072–11117,10557–10578. Fragmentation of the same reply no longer evicts the first return. The 34 distinct runs still retain the latest 32. R:623–639. |
+| R18S2 | Partly repaired | N:11260–11300 passes with and without positions. If another reply sounds after the trim, or the prefix left on a retired socket, the old words still veto. R19S3. |
+
+#### Findings
+
+**R19B1 · A pause in a reminder brings back an earlier menu. Blocking, A1, both modes, four regressions.** R:516–542,1460–1475, T:723–730, N:11364–11448. Use the real streaming router. A menu is credited at 290 and 1080, B+300, B−2010. No input for it. A distinct reminder has one context, two credits at 2800 and 3800, B+2810, B−3460, B+3810, B−4560. The first input arrives at 5000. The gate flushes 160 ms under the reminder and 40 ms outside it. L+5529. P0 at 5720 and F0 at 5970 cover [0,600) manual or [0,650) native. Both say `copper key`, a menu choice. Both drop as `echo_text`, zero dispatches. The parent dispatches once. The two reminder fragments still veto correctly.
+
+The latest expired stop is 3460. The reminder crosses it, so `distinct_since(3460)` fails. The search stops and the floor falls back to just after 300, re-admitting the menu at 1080. The stop at 2010 still proves the reminder distinct. The same loss occurs at a 599 ms gap. At 601 ms or in a fresh context the choice passes. **Smallest fix.** Walk back to the latest expired stop that proves separation. Preserve the broad fallback if none qualifies, including genuinely continuous and unnamed speech.
+
+**R19B2 · Two views of one unfinished sentence manufacture a second amount and an artificial edge. Blocking, A1, both modes, ten failures.** T:825–852,953–969,1004–1038, R:1230–1248,1990–2009. N:11681–11761 drives a real flush hint at 770, first B+810, B−1400, guarded return at 1650–1950, release 2010. The same TTS context continues at 2085, B+2090, L+3500, P0 at 3970 and F0 at 4170. The range is [0,800) or [0,850). Only the first credit changes, 800 versus 860.
+
+| First text / continuation | P0 and F0 | Credit 800 | Credit 860 |
+|---|---|---|---|
+| `ship twenty` / `six crates today` | P reads the full 26, F writes 20 with the same noun and time | Proof 26 only, F cuts and dispatches | Proof 20 **and** 26 at serial 1, F dropped |
+| `send one hundred` / `and twelve sheets tomorrow` | P reads 112, F writes 100 | F passes | F dropped |
+| `open code zero three` / `five four this afternoon` | P reads 0354, F writes 03 | F passes | F dropped |
+| `load twenty six` / `mm tubing right here` | F drops the unit | F passes | F dropped |
+| `leave gate` / `locked and do not leave gate open please` | F asks to leave the gate open | F passes | F dropped |
+
+At 800 the views are X and Y. At 860 they are X and XY. The latter pair is treated as two independent texts because XY starts back at the beginning. The join can now end at the snapshot boundary inside 26 and resume after the 6, or skip from the truncated `leave gate` to the prohibited suffix. The serial increases but the sentence never ended there. The first three overlapping cases passed on the parent. Their adjacent controls failed there. The unchanged 26 drops and an unrelated 29 passes in both schedules. A real period or a different context correctly separates amounts and prohibitions. With uninterrupted playback and a single view the five corrections all pass.
+
+**Smallest fix.** Before splitting into candidate returns, recognize an identical suffix/prefix overlap by serial and word version. Where the next new serial continues that sentence, read the common part once and keep the continuation. Do not turn an earlier snapshot boundary into an eligible cut there. Keep genuinely distinct occurrences, hard boundaries and the as-of version for audio that ends before the extension.
+
+**R19B3 · A short piece borrows another piece's allowance for skipped words. Blocking against the specified per-piece rule, A1, both modes, six regressions.** T:866–868,943–966. N:11512–11549 uses N:10144–10221. B+120, B−750, first return released at 1360, next B+1430, L+4400, P0 at 4880 and F0 at 5110. `send marked boxes` followed by `to depot` suppresses `send boxes to depot`. The two-word first piece cannot skip `marked` on its own. The opposite side borrows the same way with `send boxes` and `to north depot`. Three words on one side can also fund the short side. Both P and F are dropped. On the parent F cuts at 5110 and dispatches. An intact pair, ordinary three-word pieces skipping one word locally, and the two single-edge clipping directions work.
+
+`spare` is computed for the entire transcript and `left` travels through the join. **Smallest fix.** Check the number of ordinary skips against the transcript length consumed in each piece separately. Count grouped digits consistently and keep free number connectors free. The acoustic meaning of an omitted word remains A2. The avoidable defect is letting unrelated words change the decision on the short piece despite the stated rule.
+
+**R19B4 · The guarded onset can be shorter than the speech that proved it. Blocking for long confirmation settings, A1, both modes, four failures on both revisions.** N:11765–11838, R:148–149,552–597,857–889,1188–1194. This predates the matcher. The worker uses real telephony settings, input gate, Pipecat frame counter and volume check. Only confidence is scripted high on nonzero audio and the analyzer runs on the test loop. Send 41 distinguishable 32 ms packets from 360 through 1640, then zeros. At `start_secs=1.0` the actual start is 1448 after 31 consecutive qualifying frames. With B+190 only 592 of 1312 ms of sound reach either socket. At least 592 ms of the 992 ms confirmation interval itself is missing. With B+486 only 720 ms of sound reach the wire. A 128 ms prefix abuts the last 592 ms, with 592 ms missing in the middle. Moving B+ to 678 in a separate probe leaves 912 ms with a 400 ms hole. Quiet input at 1.0 and all three 0.2 controls preserve all 41 packets. The assertion requires only the confirmation interval intact and the suffix once.
+
+**Smallest fix.** Size both guarded retention limits, duration and age, to cover the configured confirmation and the gate burst. Preserve capture times and retain the existing stale-tail rejection when there is no continuing onset. Coordinate the attribution lookback with that decision. A fixed 400 ms hold for all input would extend the same failure to quiet speech. See Part 4.
+
+**R19S1 · A numeric correction passes the matcher but is erased as missing-final evidence. Should fix, A1, both modes, four failures on both revisions.** T:216–226,869–874 distinguishes `teen` (Roman Hindi 3) from `ten` (10) despite the common key `ten`. R:1909–1918,2011–2029 uses only keys for the looser check. N:11596–11620. B+160, L+300, 500 ms of sound, P0 at 840 changes `show ten copies` to `show teen copies` or vice versa. L−1010, B−1270, no F. One interim passes, `heard` is empty, the missing report is ignored as `reply_played_through`. A correction to `three` asks once. Unchanged numbers stay quiet. **Smallest fix.** In the ordered partial check, search for the next matching key compatible with the recognized number part and value. Retain the permitted in-place repetition.
+
+**R19S2 · Eight equivalent paths can hide the only usable reading. Should fix, C in these stress scripts, both modes, six failures.** N:11626–11655 uses the same two returns at 4880/5110. T:89,919–969 truncates paths before checking final guards or collecting distinct proofs.
+
+- After `open left`, give the second return eight occurrences of `twenty six` with different nouns. A partial ending at the number supports a final with the last noun. At nine, only the first eight values by position are proved. F with the ninth noun cuts and dispatches. Eight prohibited occurrences of `start again` followed by one affirmative occurrence similarly hide that only valid final. Seven followed by one works.
+- Two amounts suffice. After `read code`, the first label has five repeated A tokens before `key twenty six trays`, the second has three before `key twenty six crates`. P includes three A tokens and the number. Multiple paths to the first amount exhaust the cap. F with `26 crates` cuts. Four initial A tokens, the earlier noun, and the changed value and noun controls work.
+
+**Smallest fix.** Memoize reachable valid endings and their distinct serial/value proofs. Apply whole-piece guards before pruning. Equivalent alignments to the same evidence should not crowd out the remaining positions. Increasing the cap diagnoses the issue but leaves another cliff.
+
+**R19S3 · Cut-onset fallback checks for some surviving overlap, then uses the old words. Should fix, B, both modes, six failures on both revisions.** R:714–718,1196–1212,1578–1582,1970–1981. N:11457–11509. Start an option under the tail at L+1100, send 100 ms, then 120 further 50 ms packets while disconnected. Credit a distinct reminder on just the last 12. After reconnect only the latter six seconds are on the socket. Positioned `silver key` passes. Unpositioned P and F both drop because the reminder supplies overlap and the old option supplies the words. With one old packet retained, both variants correctly veto. The actual reminder also vetoes.
+
+If the old connection already took the first 100 ms, disconnect and keep only 22 later packets. Unpositioned text is lost even **without** the reminder. `began_under` is cleared but `onset_cut` remains false. **Smallest fix.** Mark loss of the beginning on both paths. Where the remaining speech interval is known, use the same interval for both the overlap test and the eligible views. Keep fallback for unknown history. These require a socket loss and absent result positions.
+
+#### Further controls and limits
+
+**R19N1 · Clipping, A2.** With two truly independent replies, `choose copper` followed by `do not choose copper lamps online`, P and F saying `choose copper lamps online` drop. The first two words reach a real edge. The rest start beyond the two-word negation window in the other reply. Append `boxes` to the first reply and F passes because both cuts are internal. Similarly, `set width forty` and `keep thirty millimetres clear` can explain `set width 40 millimetres clear` when the partial proves 40. In each case an earlier intact ending followed by a real suffix and a new instruction have the same words. A rule favouring the protected whole instruction or refusing a join in front of a unit detached from another value saves the correction and risks a self-cut on the identical pair. I would present these paired costs to the owner. R19B2 has additional evidence, namely the same unfinished sentence with the same serials. No extra A2 rows were made red.
+
+**R19N2 · Bounded history, C.** R:422,527–542,623–639,788–820. In a stop-history probe, stops at 750 and 2050, a fresh context at 2395, B+2400 and B−3180, one extra B−2430/B+2455 with no new credit already brought back the old choice. The failure precedes eviction and is R19B1. With eight such transitions 60 ms apart the separating stop itself is gone. A retained proven floor per ongoing context would survive that artificial case.
+
+For native, L+180 under B+155, send 50 ms zeros, 12.5 ms sound plus 37.5 ms zeros, 1, 7 or 32 silent 50 ms packets, 37.5 ms zeros plus 12.5 ms sound, then 50 ms zeros. One run in each case. The outer zeros never met the bot. The last sample before the interior gap and first after did, and the entire gap did not. After advancing 20.3 seconds and accepting another packet the interior counted as overlap. The old envelope approximation now spans whole zero packets too. I found no fresh, otherwise admissible caller answer lost solely by that interior gap. Retained marks, inserted holes, both edges of the trim, one and two reconnects and the 32-run eviction controls passed. A no-position result after lost audio is covered separately in R19S3.
+
+**Matcher cost.** Same gated 3500 ms schedule, 20 reference words, unrelated ten-word partial, five warm `time.thread_time_ns` samples per cell. These measure local thread cost. I did not measure call latency. N:11841 checks the comparison count without a timing threshold.
+
+| Input sound pieces | Parent / HEAD matcher calls | Parent / HEAD median CPU ms | Parent / HEAD actual P dispatch CPU ms |
+|---:|---:|---:|---:|
+| 1 | 2 / 1 | 0.56 / 0.18 | 2.28 / 1.48 |
+| 8 | 205 / 1 | 28.19 / 0.19 | 41.28 / 1.68 |
+| 16 | 857 / 1 | 145.24 / 0.20 | 94.19 / 1.42 |
+| 32 | 3505 / 1 | 517.87 / 0.19 | 638.17 / 1.60 |
+
+One call need not be cheap on every input. Direct stress with 32 distinct five-word views all repeating the same token took about 116 ms for a 12-token positive. Three views each repeating a four-word phrase five times took about 2.6 ms for a 12-token positive. The first is artificial (C). For R19S2 I would preserve the bounded search and deduplicate equivalent evidence.
+
+#### Release gate at 350 ms
+
+| Reviewed path, excluding the shared and zero-pause cases | A1 empty? | Decision |
+|---|---|---|
+| Manual | **No** | Hold. Twelve new A1 failures without the high start setting, plus two at 1.0 s. |
+| Native | **No** | Hold. The same counts. The fragmented-input CPU problem is resolved, but the answer and correction losses reproduce here too. |
+
+**Inherited shared A1 controls, separate from the reviewed path.** All 54 independent earlier event summaries, 27 per mode, matched round 18. These controls add no failing rows. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/brain.py:3384–3426,3625–3643` and R:148–174.
+
+- Sustained VAD can cut at 1210 despite echo rejection at 505. The text cut at 440 can precede rejection for `noise_duration`.
+- A stale answer can cut a later reply at 800. A second start at 865 dispatches without the cut seen at 915. A duplicate stop can suppress the cut seen at 475 with one stop.
+- A stop at 400 can produce a repeat at 1700 just before an admitted final at 1730.
+
+| Class | New failures | Previously deferred and excluded failures |
+|---|---|---|
+| A1, structural | 28 — B1 4, B2 10, B3 6, B4 4, S1 4 | 1 R7S2 idle expiry, 2 R11B4 duplicate clarification, 2 R11B6 final packet loss. Zero pause only, 3 R6B7 second-flush losses and 2 R9S2 within-flush estimates. |
+| A2, listening trade-off | No new red rows. R19N1 above. | 8 R7N2 |
+| B, transport or server contingency | 6 R19S3 | 6 R11S2–S5 transport, 1 R13S3 stale repeat, 2 R14S2 unpositioned gap, 1 R7S2 retry, 4 R8S2 cancelled retries and 2 R9S2 combined terminals |
+| C, defensive | 6 R19S2 | 11 R11S2–S5 transport, 4 R12S2 edge history, 2 R12S3 signed joins, 1 R14N1 interior gap |
+
+The counts describe test cases. Incident rates on phone calls remain unknown. The 92 failures comprise 38 A1 including five conditional on zero pause, 8 A2, 22 B and 24 C.
+
+**Conditions for a first supervised diagnostic**
+
+1. Clear the applicable A1 cases, obtain owner approval and use an isolated browser bot at 350 ms, no external actions or disposition writes, a far-end listener and immediate rollback. Compare flag-off, then manual, then native only after its checks also pass.
+2. Retain only opaque IDs, timings, byte and event counts and reason codes. Check the first syllable before and under playback, options after a two-part reminder, a corrected number and sign, genuine and reversed instructions, return alone, missing and late words, the second cut, reconnect and goodbye. Check native quiet speech across a bot start and the silence sent.
+3. Stop on lost words, self-cut, missed cut, stale or duplicate turn, incorrect repeat or disposition, premature close, truncation or delay blocking an interruption.
+
+#### Part 4 — Wire policy assessment, no implementation
+
+**My recommendation is to prevent unrelated returns sharing one provider utterance where the adapter has evidence of a real gap.** In manual, keep the early open and prefer retaining unclaimed sound locally until it is the onset of confirmed speech. In native, investigate a conditional silence top-up. Do not send a boundary on B+ alone in either mode. Keep local VAD as the turn owner and provider events as transcript and attribution evidence.
+
+**What the wire explains.** R:857–893,999–1034,1058–1125. The two-reply fixture N:10144–10221 sends 350 ms of guarded return and 50 ms outside the guard, plus 50 ms of zeros in native. During almost three seconds of playback the socket stays at 400 or 450 ms. L+4400 then contributes another 400 ms to that same server utterance. N:10938–10981 gets three returns in 1150 or 1250 ms of wire time. This creates the opportunity for mixed partials, pooled number evidence, clipped joins, excess matching work and one result spanning different speakers or replies. Separating the sound would reduce all of those. It cannot fix R19B1, where the earlier menu put **no** sound on the wire, or R19S1, which needs only one reply. It cannot decide whether identical words spoken over one reply were a return or an intentional repetition. Local queue, cut, missing-final and TTS defects also remain independent.
+
+**The onset constraint.** The 2026-10-06 measurement in R:23–34 says manual recognition depends on receiving `speech_start` before the sound, with at most a short server lookback. Waiting for the local start and then sending only live audio lost first words. The current manual writer starts after `session.begin` and reopens immediately after each successful `speech_end`. Preserve that order. `shared/turn_detection.py:50,128–131` allows 0.1–1.0 s of Silero confirmation (browser 0.3, telephony 0.2 by default). The gate first requires sustained sound and replays its retained pre-roll. `voice_runtime/audio_gate.py:130–135,500–539` raises retention to at least the larger speech requirement, by default at least 180 ms in browser and 200 ms in telephony. Some thresholds overlap because pre-roll is replayed in a burst. Adding two timers does not predict the exact first sample. `voice_runtime/pipeline.py:1219–1224,1363–1386` and Pipecat 1.13 `processors/audio/vad_processor.py:115–132` forward input ahead of the resulting VAD confirmation.
+
+N:11785 reproduces the design hazard at the **default** 0.2 s too. At 486, B+ arrives with no L+ yet. Manual has sent 100 ms and accepted 128 ms. Native has sent 400 ms and accepted 448 ms including the gate's earlier silence. Both have already sent the start of the same continuous signal that opens L at 648. Today all 41 blocks reach both sockets. Either unconditional proposal would put a boundary inside that input. The absence of an open span does not prove an idle line.
+
+**(a) Native.** A silence window can separate a preceding tail or quiet utterance from the next one while the provider clock would otherwise stop. Send only a deficit after genuine, unowned sound, once per gap. Account for zeros already sent, pending local padding, and audio accepted but still buffered or in flight. Skip empty starts, repeated bot frames and gaps already long enough. A previous ring still held locally cannot be separated by padding sent in front of it. Resolve which onset owns that ring before releasing it. A new stretch can also begin inside the guard tail.
+
+- Require evidence against an incipient local onset, for example an observed quiet gap after sound and no still-plausible continuous prefix. If uncertain, keep the input contiguous. Any queued action must be rechecked against resumed speech and the socket epoch before the first write. After a write, the provider clock has advanced irreversibly. Preserve wire order, retry progress, positions, lead ownership, capture marks and the cut-off for future lookback. Generate no local span, stop, report, turn or extra user event for synthetic silence. R:724–763,980–1091,1148–1186.
+- It can truncate a real soft phrase, create extra finals or lose a quiet result while the bot is playing. R:1460–1471,1748–1786 marks provider episodes nonquiet. With 300 ms of quiet-line sound, S+230, S−410 at wire 300, F0 at 460 passes before B+505. The same F0 at 635 or 1610 after B−930 drops as `no_vad_speech`. Add L+525 claiming the lead and F0 at 655 passes. Padding does not by itself rescue quiet speech. I would keep a conservative provider-only admission rule until this sequence is measured on an approved socket.
+- A full default window is 1000 + 200 ms. At 16 kHz mono PCM16 this adds 38,400 bytes in 16,000, 16,000 and 6,400 byte writes, 51,208 base64 bytes before framing. At 8 kHz it would be 19,200 raw bytes. Ten full windows add 12 s of provider audio. These writes can queue ahead of a real interruption. They do not require a 1.2 s wall-clock sleep. Provider billing for zeros, whether the server reliably closes at this deficit, and event lag are unverified.
+
+**(b) Manual.** Closing unclaimed audio at B+ and reopening immediately is cheap on the wire, two control messages per extra boundary. It leaves the stray audio already sent, adds provider utterances and may yield text, blank results or no result. A cut can split a pending onset or make a final race a later speech. Do not issue a synthetic local stop. If using this route, record each extra wire interval and whether it has a local owner. Classify its provider result before the usual manual fallback. An unpositioned end cannot simply be assigned to a dummy slot by count if some extra ends never produce a final.
+
+- R:1655–1725,1796–1842. Positions override guesses, then a firm binding holds. An unpositioned, unbound manual F uses the oldest unanswered closed span within 2.5 s ahead of a provisional binding or open speech. A synthetic **input to that existing lookup** illustrates the risk. Send 200 ms of idle sound at 500/605, B+715, B−850, L+1550, 200 ms of speech, L−1850. The one actual manual utterance is [0,400). Feed the two possible results of a split at 1960 and 2140 with different indices. With [0,200) and [200,400), only the second passes. Without ranges the idle result pays the local span and the true answer drops as `no_vad_speech`. With a still-unanswered prior [0,150) the stray unpositioned final pays that one even if it arrives at 830. This is a diagnostic of the mapping risk. I did not change the writer or observe the server producing that extra result.
+- **Preferred manual variant.** Keep the control utterance open and stage only unclaimed sound with capture time, order and reply identity. On L+ send the eligible prefix once before live audio. If no L+ comes, expire old sound, keeping the service alive. Do not flush all retained return on the first gate release. Size retention for the configured confirmation, pre-roll and packet/scheduling margins, including a bound by elapsed time as well as bytes. Keep the ordinary stale-tail test for discontinuous sound. Verify no double replay at gate-open, held-buffer trim, reconnect, cancellation and local stop. Manual already requires a local owner, so this primarily trades early provider decoding for less idle audio and fewer false prefixes. It delays the first usable partial by processing and burst-drain time, may change language/context and lost-final timing, and can lose a soft prefix if retention is short. At 16 kHz each second of retained PCM costs 32,000 bytes per call before metadata. An actual second released in 50 ms chunks means 20 back-to-back messages. Discarded idle bytes save upload and potentially metered audio. No tariff was assumed.
+
+**Rows affected by a wire change.** I observed the unmodified decisions with counters in a disposable test process. For M and N as committed, I counted each pytest ID once at a new B+ with no open span and a successfully sent sounding sample beyond the previous local end on that epoch. For native the trailing silence was shorter than the configured window even before the margin. These counts identify schedules to revisit. I have no measured failure count for the proposed changes.
+
+| Candidate assumption | Previously committed rows and examples |
+|---|---|
+| Native B+ would encounter unseparated sound | 104 cases in 24 N functions. N:269,337,364,550,1457,2201,2552,2682,3759,9144,9262,9869,10230,10247,10264,10283,10307,10446,10557,10768,10870,10905,10938,11072. N:269 pins unchanged wire chunks. N:10144–10199 pins a frozen clock and positions shared by the joins and the claimed lead. |
+| Manual B+ could add an idle end | 61 cases. M:656 (no local speech) and M:1238 (explicitly no `speech_end`), plus 59 in N:2201,2552,2682,9144,9334,10230,10247,10283,10768,10870,10905,10938. M:979,1175,1207,1458 protect binding and unanswered wire order even where they do not trigger that edge. |
+| Manual would defer sound now accepted without a span | 90 M/N cases, of which 72 release guarded audio. In addition to the B+ cases, revisit N:9947,10512,10688,11126,11308. D replaces the actual chunk sender at line 132. Counting accepts there separately finds 27 manual cases, 21 guarded releases, including D:313,817,1182,1857,2283,2655,4123,4147,4314,4336,4435,4597. |
+| Retained onset, message sizes and retry order | M:804,834,1060,1095,1154,1261, N:240,296,605,627,1191,1215,10027,10086,11176 and the new N:11785. Keep the caller-level expectations, especially first words and one decision, when re-pairing byte counts, ranges, utterance indices or message schedules. |
+
+The new tests add 54 B+ candidates per mode and 62 manual no-span accepts counted by case. The two-reply controls deliberately use today's wire geometry. Any future change needs both the split-wire result and the residual joined case on an unchanged server response. Neither proposal was implemented or tried against a live socket.
+
+#### Test changes and commands
+
+Only N after line 11349 and this report changed. Eleven test functions add 162 cases. I left the existing cases, marks, runtime, settings and golden files intact. The new failures are ordinary assertions.
+
+- Rounds 15–18 together **363 passed**. The four successive new selections gave 22/10, 58/16, 30/10 and 12/4 passed/failed. Together **122 passed, 40 failed**.
+- A separate local process loaded the two runtime modules from `git show 7de02c96:<path>` with the very same new tests. **108 passed, 54 failed**. Comparing case IDs, 90 passed on both, 22 failed on both, 32 improved and 18 regressed. The regressions were four R19B1, six overlapping number prefixes in R19B2, six R19B3 and two ninth affirmative readings in R19S2.
+- To isolate causes I also tried the latest qualifying stop, coalescing identical versioned overlap inside a continuing sentence, per-piece skip checks, number-aware partial evidence and using the surviving interval on both prefix-loss paths, in disposable imports only. **515 passed, 10 failed** over the 525 round 15–19 cases. Six cap cases and four long-confirmation cases remained. An additional diagnostic with the cap raised to 32 gave **158 passed, 4 failed** on the new 162. Only the confirmation cases remained. Neither experiment changed the checkout or implemented a wire proposal.
+- A separate observer run over M, N and D for the wire inventory gave **2,989 passed, 92 failed**. On the unmodified runtime the requested five equivalence files gave **2,666 passed, 92 failed** (exit 1). I compared all failed IDs with round 18. Exactly 52 remained, all deferred, all 36 targeted failures disappeared, and the 40 additions are the cases above.
+- The 17 related files gave **1,083 passed**. The brain, assembly, reply and dialog checks each exited 0. I did not run a full suite, timing or integration.
+
+Commands below use equivalent line bounds in the completed file. Output filters are omitted.
+
+```sh
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+for bounds in 9190-11349 11349-11509 11509-11655 11655-11761 11761-11890; do
+    K=$(awk -v lo="${bounds%-*}" -v hi="${bounds#*-}" 'NR > lo && NR <= hi && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+    env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+done
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+git diff --cached --quiet
+```
