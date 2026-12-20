@@ -1323,8 +1323,12 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         one change of reading, the sentence edge kept; and one whose first
         new words replaced, at once, the words between (``+40`` and ``per``
         read again as ``plus 40 percent``, the earlier capture having held
-        only ``+40``). One that holds nothing beyond the earlier view is
-        left out (it would keep the older reading). Words two views share
+        only ``+40``); and one with words of the same reply between, still
+        said, that finish the earlier view's sentence
+        (``completion_between``): a later view that starts a sentence of its
+        own then stays apart, after the earlier one finished. One that holds
+        nothing beyond the earlier view is left out (it would keep the older
+        reading). Words two views share
         are read once, and a new sentence keeps its edge, by the matcher
         (``echo_match_returns``). ``kept``: see ``_backed_views``."""
         spoken = self._spoken_text
@@ -1346,6 +1350,19 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 ):
                     out[-1] = (spoken.resolve(lo, had | has, at, kept), lo, at)
                     continue
+                # Words still said between them that finish the earlier view's
+                # sentence: one known reply, which the later view's floor
+                # still holds. Its first word needs none of them, but the
+                # earlier view without them is a sentence the bot never said
+                # ("twenty" for "twenty six").
+                between = spoken.completion_between(floor, last, first_new, at, kept) if 0 <= last < first_new else None
+                if between:
+                    if not opens:
+                        out[-1] = (spoken.resolve(lo, had | between | has, at, kept), lo, at)
+                        continue
+                    # The later view starts a sentence of its own: the earlier
+                    # one is finished, and the edge between them stays.
+                    out[-1] = (spoken.resolve(lo, had | between, at, kept), lo, at)
             out.append((view, floor, moment))
         return [view for view, _, _ in out]
 

@@ -14704,3 +14704,432 @@ def test_partial_proof_does_not_displace_the_final_guards(realtime, line, partia
     assert not call.records("interim")
     assert result == ("" if echo else final)
     assert len(call.records("final")) == int(not echo)
+
+
+# Sarvam realtime repair, round 24. The first text is credited before
+# the first sound the provider returns. Give the router its real flushes.
+def _continuation_after_amount(words, count):
+    # Only the end of the instruction varies, well past the microphone return.
+    tail = (
+        "and keep the box with the tools on the bench until the small lamp on the far "
+        "side goes out and the fan stops so that the team can look at the parts in "
+        "the front of the case in good light before the next group arrives"
+    )
+    endings = {
+        2: "after lunch", 3: "after lunch today", 4: "at the front desk",
+        5: "at the front desk today", 6: "at the front desk after lunch",
+        7: "at the front desk after lunch today",
+        8: "at the main front desk after lunch today",
+        9: "at the main front desk for the next session",
+        10: "at the main front desk for the next session today",
+    }
+    length = count - len(words.split()) - len(tail.split())
+    text = f"{words} {tail} {endings[length]}."
+    assert len(text.split()) == count and len(text) < 390
+    return text
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("extra", [0, 1])
+@pytest.mark.parametrize("first, rest, size, partial, final, echo", [
+    ("Set the dial to plus", "forty millimetres on the large scale", 59,
+     "plus forty millimetres", "+40 mm", True),
+    ("Set the dial to plus", "forty millimetres on the large scale", 59,
+     "plus forty millimetres", "plus forty millimetres", True),
+    ("Set the dial to plus", "forty millimetres on the large scale", 59,
+     "plus forty millimetres", "-40 mm", False),
+    ("Set the dial to +", "forty millimetres on the large scale", 59,
+     "plus forty millimetres", "+40 mm", True),
+    ("Set the dial to +40mm", "on the large scale", 57,
+     "+40 mm on the large scale", "+40 mm on the large scale", True),
+    ("Set the dial to +40 mm", "on the large scale", 58,
+     "+40 mm on the large scale", "+40 mm on the large scale", True),
+    ("Set the dial to +40 mm", "on the large scale", 58,
+     "+40 mm on the large scale", "-40 mm on the large scale", False),
+    ("Set the dial to -40 mm", "on the large scale", 58,
+     "-40 mm on the large scale", "-40 mm on the large scale", True),
+    ("Set the level to +2.5 per cent", "on the large scale", 57,
+     "+2.5 per cent on the large scale", "+2.5 per cent on the large scale", True),
+    ("Set the level to -2.5 per cent", "on the large scale", 57,
+     "-2.5 per cent on the large scale", "-2.5 per cent on the large scale", True),
+    ("Keep the total at plus", "forty kilowatt hours on the display", 60,
+     "plus forty kilowatt hours", "+40 kilowatt hours", True),
+    ("Keep the total at minus", "forty kilowatt hours on the display", 60,
+     "minus forty kilowatt hours", "-40 kilowatt hours", True),
+], ids=[
+    "spoken-to-digits", "spoken", "opposite", "lone-sign", "attached", "spaced",
+    "change", "negative", "percent", "negative-percent", "energy", "negative-energy",
+])
+def test_the_amount_at_the_window_edge_keeps_its_positive_sign(
+    channel_call, channel, confirmation, extra, first, rest, size, partial, final, echo,
+):
+    """Retain the sign when the raw edge lands on the number or its unit."""
+    from voice_runtime.frames import TTSFlushHintFrame
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = channel_call
+    second = _continuation_after_amount(rest, size + extra)
+    native_mode = isinstance(call, NativeCall)
+    assert _confirm_on_input(call) == 0.3
+    speaker, wire, audio = _tagged_output(call, RawPCMSerializer())
+    with speaker as tts:
+        call.at(250)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        call.at(550)
+        tts.put(TTSFlushHintFrame())
+        call.at(650)
+        call.bot()
+        audio(225, 1080)
+        call.at(810)
+        tts.put(frames.TextFrame(second))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(1570)
+        tts.final()
+        call.at(1740)
+        audio(226, 2040)
+        for i in range(40):
+            _at_mic(call, 1810 + 32 * i, _tone20(i))
+            if i == 21 and native_mode:
+                call.provider(True, idx=0)
+        end = call.socket.received
+        call.at(3100)
+        call.receive(partial, idx=0, partial=True, bounds=(0, end))
+        for i in range(12):
+            _at_mic(call, 3110 + 32 * i, bytes(1024))
+        if native_mode:
+            call.at(3490)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(3510)
+        call.receive(final, idx=0, bounds=(0, end))
+        call.at(3840)
+        tts.final()
+        call.bot(False)
+        call.at(8950)
+    got = _finish_user_words(call)
+    assert tts.sent == [first, second] and call.stt._span_seq == 1
+    assert len(wire) == 78
+    credits = list(call.stt._spoken_text._credits)
+    assert [round((t - call.loop.origin) * 1000) for t, _ in credits] == [650, 1740]
+    assert credits[0][1] == credits[1][1]
+    assert got == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [3510 * MS])
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("size", [59, 60])
+@pytest.mark.parametrize("timing", ["one-run", "tail-expires", "sound-throughout"])
+@pytest.mark.parametrize("first, middle, words, partial, phrase, echo", [
+    ("Open box twenty", "six,", "please check the tape",
+     "open box twenty six", "open box 26", True),
+    ("Open box twenty", "six,", "please check the tape",
+     "open box twenty", "open box 26", True),
+    ("Open box twenty", "six,", "please check the tape",
+     "open box twenty", "open box 20", False),
+    ("Open box twenty", "six,", "please check the tape",
+     "open box twenty six", "open box 27", False),
+    ("Use forty", "mm,", "please place a mark",
+     None, "use forty mm please place a mark", True),
+    ("Use forty", "mm,", "please place a mark",
+     None, "use forty", False),
+    ("Seal hatana", "mana hai,", "please leave the strip in place",
+     None, "seal hatana mana hai please leave the strip", True),
+    ("Seal hatana", "mana hai,", "please leave the strip in place",
+     None, "seal hatana", False),
+    ("Seal hatana", "mana hai.", "Please leave the strip in place",
+     None, "seal hatana mana hai please leave the strip", True),
+    ("Seal hatana", "mana hai.", "Please leave the strip in place",
+     None, "seal hatana", False),
+], ids=[
+    "full-26", "lagging-26", "changed-20", "changed-27", "unit", "no-unit",
+    "prohibition", "opposite", "prohibition-period", "opposite-period",
+])
+def test_the_end_of_an_amount_or_prohibition_between_two_captures(
+    channel_call, channel, confirmation, size, timing, first, middle, words, partial, phrase, echo,
+):
+    """The previous reply's tail expires while the mic is silent. The
+    middle credit completes the first one, even without a word in the
+    last credit that independently needs it. All three are one reply.
+    """
+    from voice_runtime.frames import TTSFlushHintFrame
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = channel_call
+    last = _continuation_after_amount(words, size)
+    native_mode = isinstance(call, NativeCall)
+    assert _confirm_on_input(call) == 0.3
+    speaker, _, audio = _tagged_output(call, RawPCMSerializer())
+    with speaker as tts:
+        if timing != "one-run":
+            call.at(210)
+            tts.put(frames.LLMFullResponseStartFrame())
+            tts.put(frames.TextFrame("Start here."))
+            tts.put(frames.LLMFullResponseEndFrame())
+            call.at(250)
+            call.bot()
+            audio(231, 400)
+            call.at(700)
+            tts.final()
+            call.at(850)
+            call.bot(False)
+        call.at(965)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        tts.put(TTSFlushHintFrame())
+        call.at(1010)
+        call.bot()
+        audio(232, 400)
+        call.at(1030)
+        tts.put(frames.TextFrame(middle + " "))
+        tts.put(TTSFlushHintFrame())
+        for i in range(13):
+            _at_mic(call, 1040 + 32 * i, _tone20(i))
+        call.at(1430)
+        tts.final()
+        call.at(1452)
+        audio(233, 120)
+        call.at(1454)
+        tts.put(frames.TextFrame(last))
+        tts.put(frames.LLMFullResponseEndFrame())
+        for i in range(5):
+            packet = _tone20(13 + i) if timing == "sound-throughout" else bytes(1024)
+            _at_mic(call, 1456 + 32 * i, packet)
+        call.at(1587)
+        tts.final()
+        call.at(1600)
+        audio(234, 1120)
+        for i in range(21):
+            _at_mic(call, 1616 + 32 * i, _tone20(18 + i))
+            if i == 8 and native_mode:
+                call.provider(True, idx=0)
+        end = call.socket.received
+        if partial:
+            call.at(2280)
+            call.receive(partial, idx=0, partial=True, bounds=(0, end))
+        for i in range(12):
+            _at_mic(call, 2300 + 32 * i, bytes(1024))
+        if native_mode:
+            call.at(2670)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(2690)
+        call.receive(phrase, idx=0, bounds=(0, end))
+        call.at(2820)
+        tts.final()
+        call.bot(False)
+        call.at(7710)
+    got = _finish_user_words(call)
+    assert tts.sent[-3:] == [first, middle, last] and call.stt._span_seq == 1
+    credits = list(call.stt._spoken_text._credits)[-3:]
+    assert [round((t - call.loop.origin) * 1000) for t, _ in credits] == [1010, 1452, 1600]
+    assert len({key for _, key in credits}) == 1
+    assert got == ("" if echo else phrase)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2690 * MS])
+
+
+@pytest.mark.parametrize("copies", [15, 16])
+@pytest.mark.parametrize("part, inside, partial, final, echo", [
+    ("Take twenty six crates.", "Now take twenty six plates.",
+     "take twenty six", "take 26 plates", True),
+    ("Take twenty six crates.", "Now take twenty six plates.",
+     "take twenty six", "take 28 plates", False),
+    ("Take twenty six crates.", "Now take twenty six plates.",
+     "take twenty six", "take twenty six plates", True),
+    ("Two trays two things.", "Set two trays two trays two plates.",
+     "two trays two", "2 trays 2 plates", True),
+    ("Two trays two things.", "Set two trays two trays two plates.",
+     "two trays two", "2 trays 3 plates", False),
+    ("Minus five minus six.", "Use minus five minus five minus eleven.",
+     "minus five minus", "-5 minus eleven", True),
+    ("Minus five minus seven.", "Use minus five minus five minus eleven.",
+     "minus five minus", "-6 minus eleven", False),
+    ("Minus twenty six.", "Now minus twenty six plates.",
+     "minus twenty six", "-26 plates", True),
+    ("Zero, six, eight, two.", "Use zero, six, eight, two plates.",
+     "zero six eight two", "0682 plates", True),
+    ("One hundred, and two.", "Use one hundred, and two plates.",
+     "one hundred and two", "102 plates", True),
+], ids=[
+    "prefix", "prefix-change", "prefix-spoken", "overlap", "overlap-change",
+    "sign-only", "sign-change", "signed", "read-back", "connector",
+])
+def test_a_later_start_can_prove_an_amount_beyond_the_first_one(
+    realtime, copies, part, inside, partial, final, echo,
+):
+    """At 32 fits a later start can be on a verb before an amount,
+    on a number matched earlier, or on a sign already heard at the
+    end of a match. Only that start covers the end of the final.
+    """
+    section = (part + " ") * copies
+    test_three_distinct_returns_on_one_utterance(
+        realtime, ("Read code.", section, section + inside),
+        "read code " + partial, "read code " + final, echo,
+    )
+
+
+def _four_returns_over_one_speech(call, sections, partial, final, echo):
+    native_mode = isinstance(call, NativeCall)
+    for index, text in enumerate(sections):
+        start = 200 + 1850 * index
+        if index:
+            call.at(start - 130)
+            call.audio(bytes(1600))
+        call.at(start - 15)
+        call.stt._spoken_text.add(text, reply=f"menu-{index}")
+        call.at(start)
+        call.bot()
+        if index == 3:
+            break
+        call.at(start + 650)
+        call.bot(False)
+        _send_sound_between(call, start + 900, start + 1200)
+        call.at(start + 1260)
+        call.audio(manual.SAMPLE)
+        if index == 0 and native_mode:
+            call.at(start + 1270)
+            call.provider(True, idx=0)
+    call.at(6400)
+    call.vad(True)
+    _send_sound_between(call, 6450, 6750)
+    bounds = (0, call.socket.received)
+    call.at(6800)
+    call.receive(partial, idx=0, partial=True, bounds=bounds)
+    call.at(6930)
+    call.vad(False)
+    if native_mode:
+        call.at(6970)
+        call.provider(False, idx=None, at_byte=bounds[1])
+    call.at(7020)
+    call.receive(final, idx=0, bounds=bounds)
+    call.at(7330)
+    call.bot(False)
+    call.at(11000)
+    words = _finish_user_words(call)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [7020 * MS])
+
+
+@pytest.mark.parametrize("length", [5, 6])
+@pytest.mark.parametrize("ending, echo", [
+    ("choose 1 press 2 now", True),
+    ("choose 1 press 3 now", False),
+    ("choose one press two now", True),
+])
+def test_two_short_lists_can_exhaust_the_starts_before_the_last_answer(realtime, length, ending, echo):
+    """The two lists make 25 or 36 fits for the partial. The last
+    return is the only one that contains the end of the final.
+    """
+    colours = "red green blue yellow orange black".split()[:length]
+    sections = (
+        "Read code.",
+        " ".join(f"Choose one {colour}." for colour in colours),
+        " ".join(f"Press two {colour}." for colour in colours),
+        "For help choose one press two now.",
+    )
+    _four_returns_over_one_speech(
+        realtime, sections, "read code choose one press two", "read code " + ending, echo,
+    )
+
+
+@pytest.mark.parametrize("places", [3000, 300000])
+@pytest.mark.parametrize("change", [False, True])
+def test_an_exhausted_places_budget_does_not_defeat_a_genuine_change(realtime, places, change):
+    """Weigh a deliberately repetitive input. Fail open on exhaustion,
+    and even with room to find a match keep an actual change.
+    """
+    from voice_runtime import spoken_text
+
+    body = "One two. " * 12
+    sections = ("Read code. " + body, body, body, body + "Now one two on the last shelf.")
+    partial = "read code " + " ".join(["one two"] * 4)
+    final = partial + " cancel" if change else partial
+    with realtime.patch.context() as patch:
+        patch.setattr(spoken_text, "_MATCH_PLACES", places)
+        _four_returns_over_one_speech(realtime, sections, partial, final, not change and places == 300000)
+
+
+@pytest.mark.parametrize("first, following, partial, final, echo", [
+    ("Use one lakh,", "twenty thousand for the estimate", "one lakh twenty thousand", "120000", True),
+    ("Use one lakh,", "twenty thousand for the estimate", "twenty thousand", "20000", False),
+    ("Bring one hundred,", "and twelve green trays", "one hundred and twelve green trays", "112 green trays", True),
+    ("Enter zero, six,", "eight, two at the first gate", "zero six eight two", "0 6 8 2", True),
+    ("Enter zero, six,", "eight, two at the first gate", "eight two", "82", False),
+    ("Enter zero, six,", "eight, two at the first gate", "eight two at the first gate", "82 at the first gate", False),
+    ("Use one lakh,", "twenty thousand for the estimate",
+     "twenty thousand for the estimate", "20000 for the estimate", False),
+    ("Select one, two,", "three or four blue trays", "three or four blue trays", "3 or 4 blue trays", True),
+    ("Keep it at minus", "4.5 volts on the left", "minus 4.5 volts", "-4.5 volts", True),
+    ("Keep it at minus", "4.5 volts on the left", "4.5 volts", "4.5 volts", False),
+    ("Lock kholna", "bilkul mana hai please wait", "lock kholna", "lock kholna", False),
+    ("Please do not ever", "remove the last strip", "remove the last strip", "remove the last strip", False),
+    ("Please do not ever,", "remove the last strip", "remove the last strip", "remove the last strip", True),
+    ("Please do not ever.", "remove the last strip", "remove the last strip", "remove the last strip", True),
+], ids=[
+    "scale", "changed-scale", "connector", "code", "shorter-code",
+    "shorter-code-context", "changed-scale-context", "choices", "decimal",
+    "changed-decimal", "after", "before", "pause", "hard",
+])
+def test_a_window_outside_a_group_or_inside_its_number(realtime, first, following, partial, final, echo):
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(110)
+    ref.add(first, reply="join")
+    call.at(130)
+    call.bot()
+    call.at(410)
+    ref.add(_continuation_after_amount(following, 60), reply="join")
+    call.at(480)
+    call.vad(True)
+    _send_sound_between(call, 530, 1030)
+    if isinstance(call, NativeCall):
+        call.at(1050)
+        call.provider(True, idx=0)
+    words, _ = _finish_two_returns(call, "overlap", 1100, (0, call.socket.received), partial, final)
+    assert words == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    # A bare new number reaches the turn but is too short for a live cut.
+    if final in ("82", "20000"):
+        assert not call.audit.cuts
+        assert any(e.get("reason") == "too_short" for e in call.pipeline.recorder.events)
+    else:
+        assert call.audit.cuts == ([] if echo else [1360 * MS])
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (1, 2, 0)], ids=["ordered", "last-first", "middle-first"])
+@pytest.mark.parametrize("evict", [False, True])
+@pytest.mark.parametrize("noun", ["ordinal", "measure"])
+def test_each_held_version_survives_a_merge_in_any_order(realtime, order, evict, noun):
+    """Two views of the same word before and after retirement overlap.
+    A fresh reading of that serial is distinct. The reference may have
+    moved on by the time a delayed partial is tested for lost words.
+    """
+    call = realtime
+    ref = call.stt._spoken_text
+    first, rest, key = {
+        "ordinal": ("Check shelf no.", "26 by the entrance.", "no"),
+        "measure": ("Raise the dial +40", "per cent today.", "dial"),
+    }[noun]
+    call.at(130)
+    ref.add(first, reply="check")
+    earlier = ref.held_at(moment=call.loop.time())
+    call.at(230)
+    moment = call.loop.time()
+    call.at(360)
+    ref.add(rest, reply="check")
+    views = earlier, ref.held_at(moment=moment), ref.held_at()
+    assert views[0] != views[1] and [w[:7] for w in earlier] == [w[:7] for w in views[1]]
+    if evict:
+        for index in range(4):
+            call.at(450 + 10 * index)
+            ref.add("keep the lid closed " * 15, reply="next")
+        assert key not in ref.words
+    merged = ref.merged(*(views[i] for i in order))
+    identities = sorted({(entry[3], entry[6]) for view in views for entry in view})
+    assert [(entry[3], entry[6]) for entry in merged] == identities
+    before, after = [e for e in merged if e[0] == key]
+    assert before[3] == after[3] and before[6] < moment < after[6]
+    assert ref.in_order("check shelf 26" if noun == "ordinal" else "raise dial percent", merged)
+    assert not ref.in_order("26 shelf" if noun == "ordinal" else "percent dial", merged)
+    call.finish()

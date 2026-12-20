@@ -375,6 +375,7 @@ def echo_words(text: str) -> list[str]:
 
 
 _MINUS_WORD = "minus"
+_PLUS_KEY = "plus"                   # the word a "+" is read as: no number run takes it as its sign
 _UNIT_KEYS = frozenset(echo_word(name) for name in _UNIT_NAMES)
 # Words that make the number after them negative, in every language pack.
 _SIGN_KEYS = frozenset(
@@ -502,9 +503,11 @@ def _meaning_start(chosen: list, begin: int) -> int:
     """``begin`` (the first word of a window of ``chosen``, entries in the
     order recorded) moved back, inside its sentence, over what gives that
     word its meaning as the matcher reads it: the rest of an amount it is
-    part of (its first words, its sign, a connector inside it), the amount
-    a unit at the edge belongs to, and a negation within reach before it
-    ("do not ever | remove"). Never across the start of a sentence."""
+    part of (its first words, its sign, a connector inside it), the sign
+    right before an amount ("minus", or "plus", which no run holds), the
+    amount a unit at the edge belongs to, and a negation within reach
+    before it ("do not ever | remove"). Never across the start of a
+    sentence."""
     if not begin or any(len(entry) < 8 for entry in chosen):
         return begin
     items = [(entry[0], entry[2], entry[3], int(entry[4]), bool(entry[5])) for entry in chosen]
@@ -517,8 +520,8 @@ def _meaning_start(chosen: list, begin: int) -> int:
         first, run = items[begin], run_at[begin]
         if run is not None and (run.first if run.sign is None else min(run.first, run.sign)) < begin:
             begin = run.first if run.sign is None else min(run.first, run.sign)
-        elif first[3] == 0 and items[begin - 1][1] == _SIGN and amount(begin):
-            begin -= 1                   # the sign of a written amount
+        elif first[3] == 0 and amount(begin) and (items[begin - 1][1] == _SIGN or items[begin - 1][0] == _PLUS_KEY):
+            begin -= 1                   # the sign of an amount: "minus", or "plus" (no run holds it)
         elif first[3] == 0 and first[0] in _UNIT_KEYS and (amount(begin - 1) or items[begin - 1][0] in _UNIT_KEYS):
             begin -= 1                   # the amount of a unit (or the unit's first word)
         else:
@@ -836,6 +839,49 @@ class SpokenTextReference:
             entry for entry in self._pool(start, moment, kept)
             if len(entry) > 7 and entry[3] in serials and entry[6] <= moment < entry[7]
         )
+
+    def reply_of(self, entry) -> Any:
+        """The reply the text that recorded this version of a word belonged
+        to, or None: unknown (unnamed, or no longer kept), or two texts of
+        different replies recorded at that same moment."""
+        if not isinstance(entry, tuple) or len(entry) < 8:
+            return None
+        replies = {reply for at, reply in self._credits if at == entry[6]}
+        return next(iter(replies)) if len(replies) == 1 else None
+
+    def completion_between(self, start: float | None, after: int, before: int, moment: float, kept=()) -> set | None:
+        """The serials between ``after`` and ``before`` when they finish the
+        sentence ``after`` is in and ``before`` goes on from: every one of
+        them is a word recorded from ``start`` that is still said at
+        ``moment`` (or was read again by the time ``before`` was first
+        recorded), none of them starts a sentence, and ``after``, they and
+        ``before`` are words of one and the same known reply. None when they
+        are not, or when ``after`` is not still said then, from ``start``."""
+        pool = self._pool(start, kept=kept)
+        valid = {entry[3]: entry for entry in pool if len(entry) > 7 and entry[6] <= moment < entry[7]}
+        born = min((entry[6] for entry in pool if len(entry) > 7 and entry[3] == before), default=None)
+        if after not in valid or before not in valid or born is None:
+            return None
+        reply = self.reply_of(valid[after])
+        if reply is None or self.reply_of(valid[before]) != reply:
+            return None
+        ends: dict = {}
+        for entry in pool:
+            if len(entry) > 7 and after < entry[3] < before:
+                ends[entry[3]] = max(ends.get(entry[3], -math.inf), entry[7])
+        if set(ends) != set(range(after + 1, before)):
+            return None              # a word between is not known from ``start``
+        held = set()
+        for serial, until in ends.items():
+            entry = valid.get(serial)
+            if entry is None:
+                if until > born:
+                    return None      # gone, but not read again by then
+                continue
+            if entry[4] == _HARD or self.reply_of(entry) != reply:
+                return None
+            held.add(serial)
+        return held
 
     def replaced_between(self, start: float | None, after: int, before: int, kept=()) -> bool:
         """Whether every word recorded from ``start`` with a serial between
@@ -1265,44 +1311,23 @@ class SpokenTextReference:
             if got >= ECHO_TEXT_MIN_WORDS and i < count and passed <= (i - first) // ECHO_STRETCH_EXTRA:
                 ends = at == seg_end[seg] or reference[at][3] == _HARD
                 last = reference[at - 1][2]
-                known = None                 # the amounts the ways found enter, once past the cap
                 for later in range(seg + 1, len(seg_start)):
                     places = range(seg_start[later], seg_end[later])
-                    # Where a sentence (or the return) begins, every time; the
-                    # middle of one (when this piece ends its own) until the
-                    # cap is reached.
+                    # Where a sentence (or the return) begins, then the middle
+                    # of one (when this piece ends its own), wherever the next
+                    # word of the transcript is the bot's word there: a piece
+                    # begins with a word it matches, never with one passed
+                    # over. The budgets bound the rest.
                     starts = [b for b in places if b == seg_start[later] or reference[b][3] == _HARD]
                     inside = [b for b in places if ends and not (b == seg_start[later] or reference[b][3] == _HARD)]
-                    for group, capped in ((starts, False), (inside, True)):
-                        for b in group:
-                            if last >= 0 and 0 <= reference[b][2] <= last:
-                                continue     # not further on in what the bot was given
-                            if capped and len(ways) >= _MATCH_WAYS:
-                                # Past the cap (a final's ways here all stand,
-                                # ``coalesced``), only where an amount begins
-                                # that no way found enters: the proof only it
-                                # can give.
-                                run = run_at[b]
-                                if run is None or b not in (run.first, run.sign):
-                                    continue
-                                known = entered(ways) if known is None else known
-                                if run.proof in known:
-                                    continue
-                                found = follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i)
-                                ways.extend(found)
-                                known |= entered(found)
-                                continue
-                            ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
+                    for b in (*starts, *inside):
+                        if last >= 0 and 0 <= reference[b][2] <= last:
+                            continue         # not further on in what the bot was given
+                        if not (same_word(i, b) or same_sign(i, b) or written_for(i, b) is not None):
+                            continue         # nothing of the transcript's next word there
+                        ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
             onward_ways[key] = coalesced(ways, seg, True)
             return onward_ways[key]
-
-        def entered(ways: list) -> set:
-            """The amounts ``ways`` enter at their first word (or sign)."""
-            weighed(sum(len(way) for way in ways))
-            return {
-                run_at[k].proof for way in ways for a, b in way for k in range(a, b)
-                if run_at[k] is not None and k in (run_at[k].first, run_at[k].sign)
-            }
 
         def cut_off(first: int, last: int) -> bool:
             """The stretch leaves out part of an amount at its edge: the sign

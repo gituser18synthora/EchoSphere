@@ -5595,3 +5595,140 @@ class TestRound23:
         assert len(spoken.echo_match_returns("two lights", views)) == 2
         monkeypatch.setattr(rt_spoken, "_MATCH_PLACES", 0)
         assert spoken.echo_match_returns("two lights", views) is None             # nothing weighed: no match
+
+
+class TestRound24:
+    """Review round 24: a positive sign stays with the amount at a window's
+    edge; words of the same reply still said between two views finish the
+    earlier one; past the cap every start the next word matches is tried."""
+
+    TAIL = " ".join(["and", "keep", "it"] * 25)
+
+    @pytest.mark.parametrize("first, following, size, held", [
+        ("Set the dial to plus", "forty millimetres on the large scale", 60, ["plus", "forty"]),
+        ("Set the dial to +40 mm", "on the large scale", 58, ["plus", "40", "milimetre"]),
+        ("Set the dial to +40 mm", "on the large scale", 59, ["plus", "40", "milimetre"]),
+        ("Set the dial to -40 mm", "on the large scale", 58, ["minus", "40", "milimetre"]),
+        ("Watch it on Disney plus", "after the news on the large screen", 60, ["after", "the"]),   # no amount after it
+    ])
+    def test_the_sign_of_an_amount_at_the_edge_stays_with_it(self, clock, first, following, size, held):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add(first, reply="r")
+        clock.t = 2.0
+        spoken.add(" ".join((following + " " + self.TAIL).split()[:size]) + ".", reply="r")
+        words = [entry[0] for entry in spoken.held_at(moment=2.5)]
+        assert words[:len(held)] == held
+
+    @staticmethod
+    def three(clock, first, middle, last, replies=("r", "r", "r")):
+        spoken = SpokenTextReference()
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        clock.t = 1.0
+        spoken.add(first, reply=replies[0])
+        early = (spoken.held_at(spoken.entries_between(0.5, 1.5), 1.5), 0.5, 1.5)
+        clock.t = 2.0
+        spoken.add(middle, reply=replies[1])
+        clock.t = 3.0
+        spoken.add(" ".join((last + " " + TestRound24.TAIL).split()[:60]) + ".", reply=replies[2])
+        late = (spoken.held_at(spoken.entries_between(0.9, 3.5), 3.5), 0.9, 3.5)
+        return spoken, stt, early, late
+
+    def test_the_rest_of_a_sentence_still_said_joins_the_view_it_finishes(self, clock):
+        spoken, stt, early, late = self.three(clock, "Open box twenty", "six,", "please check the tape")
+        assert early[0][-1][0] == "twenty" and late[0][0][0] == "please"
+        views = stt._join_continuations([early, late])
+        assert len(views) == 1 and [entry[0] for entry in views[0]][:5] == ["open", "box", "twenty", "six", "please"]
+        proofs = spoken.echo_match_returns("open box twenty", views)
+        assert proofs == {(2, "26")}                                       # the amount as said, not 20
+        assert spoken.echo_match_returns("open box 26", views, numbers_as_spoken=proofs, whole=True) is not None
+        assert spoken.echo_match_returns("open box 20", views, numbers_as_spoken=proofs, whole=True) is None
+
+    def test_a_new_sentence_after_the_rest_stays_apart(self, clock):
+        spoken, stt, early, late = self.three(clock, "Seal hatana", "mana hai.", "Please leave the strip in place")
+        views = stt._join_continuations([early, late])
+        assert len(views) == 2 and [entry[0] for entry in views[0]][-2:] == ["mana", "hai"]
+        assert views[1][0][4] == rt_spoken._HARD                          # the edge between them stays
+        assert spoken.echo_match_returns("seal hatana", views, whole=True) is None
+
+    @pytest.mark.parametrize("replies, middle", [
+        (("r", "other", "r"), "six,"),                                    # another reply between
+        (("r", "r", "other"), "six,"),                                    # the later view of another reply
+        ((None, None, None), "six,"),                                     # replies not known
+        (("r", "r", "r"), "six. Then"),                                   # a sentence starts between
+    ])
+    def test_only_a_known_reply_finishing_its_own_sentence_joins(self, clock, replies, middle):
+        spoken, stt, early, late = self.three(clock, "Open box twenty", middle, "please check the tape", replies)
+        assert stt._join_continuations([early, late]) == [early[0], late[0]]      # both as they were
+
+    def test_what_a_completion_needs_of_each_word_between(self):
+        from collections import deque
+
+        inf = float("inf")
+        spoken = SpokenTextReference()
+
+        def store(six=("six", 2.0, None, 2, 0, False, 2.0, inf), credits=((1.0, "r"), (2.0, "r"), (3.0, "r"))):
+            words = [("open", 1.0, None, 0, 2, False, 1.0, inf), ("twenty", 1.0, ("value", "20"), 1, 0, False, 1.0, inf)]
+            words += [six] if six else []
+            words += [("please", 3.0, None, 3, 1, False, 3.0, inf)]
+            spoken._words = deque(words, maxlen=240)
+            spoken._credits = deque(credits, maxlen=64)
+            return spoken.completion_between(None, 1, 3, 3.5)
+
+        assert store() == {2}
+        assert store(six=("six", 2.0, None, 2, rt_spoken._HARD, False, 2.0, inf)) is None    # starts a sentence
+        assert store(credits=((1.0, "r"), (2.0, "other"), (3.0, "r"))) is None              # of another reply
+        assert store(six=("six", 2.0, None, 2, 0, False, 2.0, 3.2)) is None                 # gone, never read again
+        assert store(six=("six", 2.0, None, 2, 0, False, 2.0, 3.0)) == set()                # read again into "please"
+        assert store(six=None) is None                                                      # not known here
+        assert store(credits=((1.0, None), (2.0, None), (3.0, None))) is None               # replies not known
+
+    def test_a_floor_past_the_earlier_end_keeps_the_views_apart(self, clock):
+        spoken, stt, early, late = self.three(clock, "Open box twenty", "six,", "please check the tape")
+        late = (spoken.held_at(spoken.entries_between(1.5, 3.5), 3.5), 1.5, 3.5)   # it no longer holds "twenty"
+        assert len(stt._join_continuations([early, late])) == 2
+
+    def test_a_word_recorded_for_two_replies_at_once_belongs_to_neither(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("open box", reply="a")
+        spoken.add("close lid", reply="b")                                # the same moment
+        assert spoken.reply_of(spoken.as_of()[0]) is None
+        clock.t = 2.0
+        spoken.add("now", reply="b")
+        assert spoken.reply_of(spoken.as_of()[-1]) == "b"
+
+    def test_a_start_the_next_word_cannot_take_costs_nothing(self, clock, monkeypatch):
+        spoken = SpokenTextReference()
+        views = []
+        for n, text in enumerate(["Read code.", " ".join(["and", "keep", "it"] * 10) + " twenty six plates."]):
+            clock.t = 1.0 + n
+            spoken.add(text, reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        monkeypatch.setattr(rt_spoken, "_MATCH_WORK", 20)                  # far fewer than the 31 places there
+        assert spoken.echo_match_returns("read code twenty six plates", views) is not None
+
+    def test_a_piece_can_start_on_a_sign_said_another_way(self, clock):
+        spoken = SpokenTextReference()
+        views = []
+        for n, text in enumerate(["Read code.", "Use minus twenty six plates."]):
+            clock.t = 1.0 + n
+            spoken.add(text, reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        assert spoken.echo_match_returns("read code negative twenty six plates", views, whole=True) is not None
+
+    def test_past_the_cap_a_start_before_the_amount_is_tried(self, clock):
+        spoken = SpokenTextReference()
+        views = []
+        for n, text in enumerate([
+            "Read code.",
+            " ".join(["Take twenty six crates."] * 16),
+            " ".join(["Take twenty six crates."] * 16) + " Now take twenty six plates.",
+        ]):
+            clock.t = 1.0 + n
+            spoken.add(text, reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        proofs = spoken.echo_match_returns("read code take twenty six", views)
+        assert spoken.echo_match_returns("read code take 26 plates", views, numbers_as_spoken=proofs, whole=True) is not None
+        assert spoken.echo_match_returns("read code take 28 plates", views, numbers_as_spoken=proofs, whole=True) is None
