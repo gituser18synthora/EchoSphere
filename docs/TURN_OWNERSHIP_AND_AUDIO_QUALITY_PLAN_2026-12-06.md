@@ -11540,3 +11540,125 @@ env/bin/python -B -m tests.golden.reply.record --check
 env/bin/python -B -m tests.golden.dialog.record --check
 git diff --check
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 16
+
+**Verdict at 350 ms — A1 is empty for the reviewed manual path. Native still has one A1 defect, R16B1.** I would run a supervised manual diagnostic with owner approval and fix the native history check before treating native as ready. All 48 round-15 cases pass. The new native failure can turn a guarded return into caller input on a short server utterance. I found one further native issue that requires text over digital silence.
+
+Reviewed `8c5cbaa2` against `199171a0` locally. R denotes `voice_runtime/sarvam_realtime_stt.py`, B denotes `voice_runtime/brain.py` and N denotes `tests/unit/test_turn_enforce_equivalence_native_vad.py`. Times are virtual ms. Intervals are half-open ms of session PCM at 16 kHz, 32 bytes/ms, unless labelled as samples. L denotes local speech, S a provider edge, P/F a partial/final by index. The socket, text and PCM were synthetic. The adapter, turn strategies and brain ran in the worker.
+
+#### Round 15 retest
+
+| Item | Status | Evidence |
+|---|---|---|
+| R15B1 | Repaired | All 8 at N:9197–9256 pass. A quiet answer starting in the silent tail of a guarded packet survives. Actual in-range guarded sound still vetoes it. R:319–330,710–741,1624–1635. |
+| R15B2 | Repaired for the packet-count failure | All 10 at N:9262–9314 pass, including two releases. With the input gate and installed detector I also got zero dispatches for both [0,80) and [0,160) at 10, 16, 20, 25 and 32 ms per packet. R:405–407,572–582,1630–1635. R16B1 concerns a different limit, the age of the marks. |
+| R15B3 | Repaired | All 17 at N:9334–9380, N:9386–9422 and N:9428–9456 pass. The 4020 and 4060 boundaries no longer borrow a byte, the answer dispatches and exactly one second of remainder generates no extra report. R:1162–1185,1478–1503,1951–1957. |
+| R15S1 | Repaired | All 8 at N:9461–9506 pass. At 2010 and 2030, one and two swaps leave the expected PCM with even lengths. All four successive-write controls at N:9510–9570 and the packet seam at N:9572–9602 also pass. R:940–963,1394–1434. |
+
+**Sample and packet checks.** I called the actual conversion at each sample in the first 120 seconds at 8 and 16 kHz, also at offsets 0.49, 0.50 and 0.51. Zero errors on integer positions or either side of half. All 2,880,000 halfway inputs selected an adjacent whole sample. Exact binary ties went to even. In 5,898 and 11,797 cases respectively, seconds represented as a float moved a mathematical tie to the other equally near sample. No odd byte or non-neighbour resulted. Invalid, negative, non-finite and overflowing inputs remained rejected.
+
+- N:9626–9667. For both workers a range ending at the last quiet boundary admitted the answer. Rounding just into the sounding return vetoed it. Native S− and F0 agreed.
+- N:9674–9714. With unkeyed S− exactly on sample 6400 or 6401, R:743–749,1034–1076,1921–1957 used the earlier packet time and gave the old utterance no lead. Rounding one sample inside the new packet let it lead. In both cases the new answer reached exactly one turn.
+- N:9720–9764. Identical bytes split into one, two or three packets contain guarded sound in [208,240). Every rounded start before 240 in the panel blocked. At 240 or later all dispatched once. In a separate browser-input pair with the same bytes, [270,800) blocked and starts at 272, 276 and 288 all dispatched once. With 32 ms packets starting the answer at 32000, 32032 or 32064, all nine manual/local, native/local and native/provider-only scripts dispatched once.
+
+#### Findings
+
+**R16B1 · Native loses the guarded prefix of a mixed-age result. Blocking for general release, A1.** Five failing rows. Two reproduce a short provider turn and three stress the same check on hold.
+
+R:572–582 keeps marks for 20 s of capture time. R:725–741 returns `(True, when)` as soon as it finds the **last** sound. That proves the time of that sound. It says nothing about how far back the marks reach. R:1624–1635 takes this as coverage of the entire range, skips the still-present guarded interval and calls R:710–723 on just the surviving marks. P0 can be refused and the identical F0 passed, with no new sound between them. R:1698–1709,1751–1755 then admits the final as fresh provider-only speech.
+
+**Short reproduction, N:9869–9934.** Feed 32 ms packets through the browser serializer and gate. Let the bot stop at 940. Capture 160 ms of simulated return at 1402–1530, release at 1556, start another stretch of bot playback at 1560. The next stretch ends 601 ms before input resumes. During playback the line supplies zeros. R:751–801 sends pings and the provider audio clock stands still. The same socket has received 150 ms before that stretch in every arm. With no L, send a quiet-side burst and allow S+ only after input resumes. P0 and F0 name [0,544), consisting of 160 ms of guarded sound, 224 ms of zeros and 160 ms of later sound. The recognition is the earlier bot word. More than 1 s of zeros follows the burst before S−.
+
+| Elapsed from release to resumption | P0 | F0 | User turns |
+|---:|---|---|---:|
+| 18016 | refused | `no_vad_speech` | 0 |
+| 18560 | refused | passed | 1 |
+| 21024 | passed | passed | 1 |
+
+Moving S+ before the second playback keeps the episode ineligible. At 21024, starting the result at 160 correctly admits the quiet portion alone. I also ran all three gaps through the installed detector synchronously. Its states stayed QUIET. The bytes and outcomes matched the scripted-detector rows. Splitting the second playback at 5200, 9550, 13900 and 18250 with 350 ms stops gave the same results. A 350 ms stop keeps the 600 ms guard active (R:148–151,494–500). The parent refused all three [0,544) results.
+
+**Why A1.** An extended explanation, return through the microphone and a brief later sound can be adjacent on the server clock. The server can read the short combined audio normally. There need be no 20 s server utterance, late callback or failed connection. A further adapter-input control kept 32 ms guarded plus 16 ms quiet in the 50 ms send buffer. The socket had received **zero** audio before the second stretch. With a 256 ms suffix, [0,304) still flipped from refusal to dispatch as the marks aged. That control isolates the clocks. A short word in the 160 ms prefix can be attributed to the new speech even though the old guard interval is still available. The provider start order and actual recognition frequency on a phone remain unmeasured.
+
+**Hold control, N:9771–9807.** With a real hold acknowledgement, [0,200) guarded and [200,19000) outside the guard, vary only the arrival of the last silent packet. At 21500 the return is refused. At 21501 the first retained mark starts at wire position 200. The last sound is still at 20300 and the old guard is still recorded. Both [0,19000) and [199,19000) dispatch and end the hold. [200,19000) correctly passes even when the first quiet mark has also aged out.
+
+**Smallest fix.** Split the result at the first retained mark. Intersect only the unknown prefix with the recorded guard ranges. On the retained part, continue using the in-range sound test. Keep the last-sound timestamp for freshness. This preserves R15B1 and R15B2 and does not require a larger history.
+
+**R16S1 · Native accepts words over verified digital silence. Should fix, B.** N:9819–9862, R:725–741,1613–1644,1698–1709,1751–1755, B:4272–4286. With S+ in quiet and no L, `(True, None)` currently passes when there is no guarded sound. On the first turn no previous close requires further evidence. P0 and F0 both reach the worker and one user turn is recorded.
+
+- In two guarded packets with sound on [0,16) and [48,64), a result for [16,48) covers only zeros. Extending either edge 1 ms into the sound blocks it. A single packet covering the same bytes blocks by its envelope, the known R14N1 limitation.
+- [16,336) starting in the last 16 ms of guarded silence and continuing in quiet zeros also passes. Both guarded cases were refused on the parent. [0,320) of never-guarded zeros passes on both. With actual quiet-side sound on [16,336), this commit correctly delivers the answer the parent lost.
+
+**Smallest fix.** For a positioned provider-only result wholly covered by retained marks and accepted bytes, refuse both P and F when `_last_sound` returns `(True, None)`. Keep unknown history, unpositioned evidence, local spans and claimed leads separate. This requires a server recognition over a range of exact zeros. I have no native live observation of that behaviour.
+
+#### Release gate at the default 350 ms
+
+| Mode, excluding the shared items and pause 0 | Is A1 empty on the reviewed realtime path? | Recommendation |
+|---|---|---|
+| Manual | **Yes in this review.** R:1617–1618 excludes provider-only admission. | Supervised diagnostic first. |
+| Native | **No.** R16B1 can dispatch a stale return. | Correct the history check, rerun both short and held cases, then follow a clean manual trial. |
+
+**Inherited shared A1 controls, separate from that verdict.** I replayed 27 schedules per mode. All 54 event summaries matched round 15. These controls have no additional failed rows. See `voice_runtime/barge_in.py:388–440,516–648`, B:3384–3426,3625–3643 and R:148–174.
+
+- A sustained local start can cut at 1210 after echo rejection at 505. A transcript can cut at 440 before its segment fails `noise_duration`.
+- An old answer can cut the next reply at 800. The second start at 865 dispatches without the second cut seen at 915. A duplicate local stop can suppress the cut seen at 475 with one stop.
+- With a stop at 400, recovery can speak at 1700 just before a final is admitted at 1730.
+
+**Open failed rows by class.** Counts describe witnesses. The five R16B1 failures measure one decision. The two short cases drive its A1 rating.
+
+| Class | Reviewed and retained cases | Named exclusions |
+|---|---|---|
+| A1 · structural | 5 native R16B1 | 1 R7S2 idle expiry, 2 R11B4 duplicate clarification, 2 R11B6 truncated packet. At pause 0 only, 3 R6B7 second-flush losses and 2 R9S2 within-flush cases. |
+| A2 · ambiguous from text | 8 R7N2. An omitted word could mean a clipped return or an intentional correction. Owner listening decision. | None |
+| B · exceptional provider or transport | 3 R16S1, 6 transport R11S2–S5, 1 stale repeat R13S3, 2 unpositioned gap R14S2 | 1 R7S2 retry, 4 R8S2 cancelled retries, 2 R9S2 combined terminals |
+| C · defensive | 11 transport R11S2–S5, 4 R12S2 long edge histories, 2 R12S3 signed joins, 1 R14N1 interior gap | None |
+
+Across all 60 failures this gives 15 A1 (including five conditional on zero pause), 8 A2, 19 B and 18 C.
+
+**Supervised diagnostic conditions**
+
+1. Get owner approval. Use a disposable isolated browser bot at 350 ms, no external actions or disposition writes, a far-end observer and immediate rollback. Avoid packetizing phone outputs. Compare flag-off with manual first.
+2. Log only opaque identifiers, edge and sample times, guard coverage, final/drop reasons, cuts, prompts, dispatches and close timing. Check return alone, a quiet option after the tail, changed amount and negation, rapid second cut, late final, reconnect and goodbye. Before admitting native, repeat the long-playback and silent-range checks, then listen for a quiet answer after playback.
+3. Stop on lost speech, self-cut, missed cut, stale or duplicate turn, wrong repeat, premature close or audio truncation. No server, provider socket or real-call measurement was used here.
+
+#### Test changes and commands
+
+Appended six test functions and two fractional-position helpers at N:9603–9934. No old assertion, runtime file, golden, setting or board row changed. The following compares the same 55 rows by full test ID, loading the parent adapter from `git show 199171a0:voice_runtime/sarvam_realtime_stt.py` in memory.
+
+| New selection | Rows | Passed on `199171a0` | Passed on `8c5cbaa2` |
+|---|---:|---:|---:|
+| Fractional end in both workers | 12 | 8 | 12 |
+| Unkeyed provider end at an even or odd mark | 10 | 4 | 10 |
+| Sound split over packet edges | 15 | 9 | 15 |
+| Prefix ages during a hold | 6 | 6 | 3 |
+| Zero samples versus quiet-side sound | 7 | 5 | 4 |
+| Short result across long playback | 5 | 5 | 3 |
+| **Total** | **55** | **37** | **47** |
+
+Seventeen improved, seven regressed, one failed on both and 30 passed on both. I tested the two proposed conditions together only in memory, in `_provider_only_ok`. I limited the raw guard intersection to the part before the oldest mark, tested guarded sound on the retained part, and rejected known all-zero ranges only when fully retained and within `_handed_bytes`. All 55 new and all 48 round-15 cases passed in that trial.
+
+| Check | Result |
+|---|---|
+| Round-15 selection | 48 passed, exit 0. All 16 prior failures resolved. |
+| Round-16 selection | Parent 37 passed, 18 failed. Handover 47 passed, 8 failed. Both exited 1. |
+| Five equivalence files on the final test tree | 2276 passed, 60 failed, 3 warnings, exit 1. The exact 52 deferred IDs plus the 8 new failures. |
+| Seventeen related files including transport and gate | 996 passed, 4 warnings, exit 0 |
+| Four golden checks | Brain, assembly, reply and dialog each exited 0 |
+| In-memory diagnostic, N rounds 14–16 and `test_sarvam_realtime_repair.py` | 604 passed, 3 failed, exit 1. Only R14S2 twice and R14N1 once. |
+
+Commands omit output filters. Import comparisons used `pytest.main` with the focused flags below. I did not run the full, timing or integration suite. Nothing staged or committed.
+
+```sh
+n=tests/unit/test_turn_enforce_equivalence_native_vad.py
+K=$(awk 'NR > 9190 && NR <= 9602 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+K=$(awk 'NR > 9602 && /^def test_/ {sub(/\(.*/, "", $2); printf "%s%s", sep, $2; sep=" or "}' "$n")
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=short "$n" -k "$K"
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+git diff --check
+```
