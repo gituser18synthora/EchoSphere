@@ -93,12 +93,14 @@ _MATCH_WAYS = 32
 # a reference of the same word over and over would take seconds. Beyond it,
 # what was found stands (no match found is no echo).
 _MATCH_WORK = 1500
-# The most ways (readings of the rest of the transcript) one judgment weighs,
-# over all its states: a state weighs the ways of those it reaches, so a
-# repeated amount can multiply them past any state count. Long natural
-# sentences weigh a few hundred, a prompt repeated four times a few
-# thousand. Beyond it, as beyond ``_MATCH_WORK``, what was found stands.
-_MATCH_PATHS = 8000
+# The most places one judgment weighs: each way (a reading of the rest of
+# the transcript) is weighed by every state that reaches it, place by
+# place, so a repeated amount, or a long transcript of one word over and
+# over, can multiply that work past any state count. Long natural sentences
+# weigh up to about 9,000 (a few ms), a prompt repeated four times about
+# 42,000. Beyond it, as beyond ``_MATCH_WORK``, what was found stands, even
+# in the middle of weighing a state's ways (no match found is no echo).
+_MATCH_PLACES = 150_000
 #: Words kept: the TTS router adds a reply when it starts synthesising it,
 #: well before its last sentence is played, so the window must hold a whole
 #: long reply (the longest greeting in use is ~50 words).
@@ -490,6 +492,47 @@ def _digit_like(parts) -> bool:
     return bool(parts) and all(kind in ("unit", "digits", "repeat") for kind, _ in parts)
 
 
+def _identity(entry) -> Any:
+    """A word in one version, whatever its validity says now: (serial,
+    valid from) for an entry that has them, the entry itself otherwise."""
+    return (entry[3], entry[6]) if isinstance(entry, tuple) and len(entry) > 7 else entry
+
+
+def _meaning_start(chosen: list, begin: int) -> int:
+    """``begin`` (the first word of a window of ``chosen``, entries in the
+    order recorded) moved back, inside its sentence, over what gives that
+    word its meaning as the matcher reads it: the rest of an amount it is
+    part of (its first words, its sign, a connector inside it), the amount
+    a unit at the edge belongs to, and a negation within reach before it
+    ("do not ever | remove"). Never across the start of a sentence."""
+    if not begin or any(len(entry) < 8 for entry in chosen):
+        return begin
+    items = [(entry[0], entry[2], entry[3], int(entry[4]), bool(entry[5])) for entry in chosen]
+    run_at, _ = _number_runs(items)
+
+    def amount(k: int) -> bool:
+        return run_at[k] is not None or any(ch.isdigit() for ch in items[k][0])
+
+    while begin and items[begin][3] != _HARD:     # nothing before a sentence's start governs it
+        first, run = items[begin], run_at[begin]
+        if run is not None and (run.first if run.sign is None else min(run.first, run.sign)) < begin:
+            begin = run.first if run.sign is None else min(run.first, run.sign)
+        elif first[3] == 0 and items[begin - 1][1] == _SIGN and amount(begin):
+            begin -= 1                   # the sign of a written amount
+        elif first[3] == 0 and first[0] in _UNIT_KEYS and (amount(begin - 1) or items[begin - 1][0] in _UNIT_KEYS):
+            begin -= 1                   # the amount of a unit (or the unit's first word)
+        else:
+            # A negation it reads under: the matcher's reach (``governed``).
+            negation = next((
+                k for k in (begin - 1, begin - 2)
+                if k >= 0 and items[k][4] and all(items[j][3] == 0 for j in range(k + 1, begin + 1))
+            ), None)
+            if negation is None:
+                break
+            begin = negation
+    return begin
+
+
 def _shared_words(earlier: list[tuple], later: list[tuple]) -> int:
     """How many words at the start of ``later`` are the last words of
     ``earlier``, the same words of the bot's (by serial): a later view of
@@ -724,14 +767,32 @@ class SpokenTextReference:
         (default: all kept) heard by ``moment`` and in the version valid
         then (default: the current one), with all of the text the last of
         them belongs to."""
+        chosen = self._valid(entries, moment)
+        return tuple(chosen[self._window_start(chosen):])
+
+    def held_at(self, entries=None, moment: float | None = None) -> tuple:
+        """What sound captured at ``moment`` is judged against: ``as_of``,
+        its first word moved back, within its sentence, over the words that
+        give it its meaning. The matcher reads a word with those: without
+        them "six" of "twenty six" reads as six, and "remove" after "do not"
+        as the opposite instruction."""
+        chosen = self._valid(entries, moment)
+        return tuple(chosen[_meaning_start(chosen, self._window_start(chosen)):])
+
+    def _valid(self, entries, moment: float | None) -> list:
+        """``entries`` (default: all kept) heard by ``moment``, each in the
+        version valid then (default: the current one)."""
         pool = self._words if entries is None else entries
         if moment is None:
-            chosen = [entry for entry in pool if len(entry) < 8 or entry[7] == math.inf]
-        else:
-            chosen = [
-                entry for entry in pool
-                if entry[1] <= moment and (len(entry) < 8 or entry[6] <= moment < entry[7])
-            ]
+            return [entry for entry in pool if len(entry) < 8 or entry[7] == math.inf]
+        return [
+            entry for entry in pool
+            if entry[1] <= moment and (len(entry) < 8 or entry[6] <= moment < entry[7])
+        ]
+
+    def _window_start(self, chosen: list) -> int:
+        """Where the last ``window`` of ``chosen`` begins, with all of the
+        text the last of them belongs to."""
         begin = max(0, len(chosen) - self._window)
         if begin and len(chosen[-1]) > 7:
             # The text being said then is held from its first word: its sound
@@ -739,12 +800,12 @@ class SpokenTextReference:
             latest = chosen[-1][6]
             while begin and len(chosen[begin - 1]) > 7 and chosen[begin - 1][6] == latest:
                 begin -= 1
-        return tuple(chosen[begin:])
+        return begin
 
     def supported(self, start: float | None, times, kept=()) -> set:
         """The serials of the words sound captured at ``times`` could hold,
         the bot saying the words recorded from ``start``: at each capture,
-        its window (``as_of`` then). The window moves only when a text is
+        its window (``held_at`` then). The window moves only when a text is
         added, so one capture between two additions stands for all of
         them. A word recorded between two words held was said while the
         sound was captured: it is held too, so no word the bot said between
@@ -759,7 +820,7 @@ class SpokenTextReference:
             if step in seen:
                 continue
             seen.add(step)
-            serials.update(entry[3] for entry in self.as_of(pool, t) if len(entry) > 3)
+            serials.update(entry[3] for entry in self.held_at(pool, t) if len(entry) > 3)
         if serials:
             low, high = min(serials), max(serials)
             serials.update(entry[3] for entry in pool if len(entry) > 3 and low < entry[3] < high)
@@ -850,10 +911,17 @@ class SpokenTextReference:
 
     def merged(self, *views) -> tuple:
         """The entries of several views (``as_of`` results), each once, in
-        the order they were recorded."""
-        wanted = set()
+        the order said: by serial, then version. A word in one version is
+        one entry however its validity changed since the view was taken,
+        and one the store has let go of (a closed speech's own) is kept."""
+        chosen: dict = {}
         for view in views:
-            wanted.update(view)
+            for entry in view:
+                chosen.setdefault(_identity(entry), entry)
+        entries = list(chosen.values())
+        if all(isinstance(entry, tuple) and len(entry) > 7 for entry in entries):
+            return tuple(sorted(entries, key=lambda entry: (entry[3], entry[6])))
+        wanted = set(entries)
         return tuple(entry for entry in self._words if entry in wanted)
 
     def entries_between(self, start: float | None, end: float | None = None) -> tuple:
@@ -1054,13 +1122,20 @@ class SpokenTextReference:
 
         found_ways: dict = {}
         onward_ways: dict = {}
-        work = [0, 0]                    # states evaluated, ways weighed
+        work = [0, 0, False]             # states evaluated, places weighed, places over their bound
 
         def spent() -> bool:
-            """Whether this judgment's work is over its bound (counting the
-            state about to be evaluated)."""
+            """Whether no further state may be evaluated (counting the one
+            about to be): what was found stands, and is still read on."""
             work[0] += 1
-            return work[0] > _MATCH_WORK or work[1] > _MATCH_PATHS
+            return work[0] > _MATCH_WORK or work[2]
+
+        def weighed(places: int) -> bool:
+            """Count ``places`` weighed. Once over their bound, nothing more
+            is weighed, not even what was found before: it stands as it is."""
+            work[1] += places
+            work[2] = work[2] or work[1] > _MATCH_PLACES
+            return work[2]
 
         def coalesced(ways: list, seg: int, going_on: bool) -> tuple:
             """One way per outcome. Inside a piece every number word, sign,
@@ -1074,9 +1149,10 @@ class SpokenTextReference:
             out a negation, sign or unit beside one of the pieces it decides
             (``stands``): those go here, wherever they are found, and never
             take the place of one that stands."""
-            work[1] += len(ways)
             seen, kept = set(), []
             for way in ways:
+                if weighed(len(way) or 1):
+                    break                # bounded work: what is weighed by now stands
                 groups: list = []
                 for a, b in way:
                     if groups and groups[-1][0] == seg_of[a]:
@@ -1143,11 +1219,13 @@ class SpokenTextReference:
             ``got``: the bot's words this piece has matched so far, up to
             two. ``first``: the transcript word this piece began at, whose
             share of words passed over (``left``) is its own."""
+            if work[2]:
+                return ()                # bounded work: what is found by now stands
             key = (i, at, left, got, seg, first)
             if key in found_ways:
                 return found_ways[key]
             if spent():
-                return ()                # bounded work: what is found by now stands
+                return ()
             ways: list = []
             if i == count:
                 if got >= ECHO_TEXT_MIN_WORDS:
@@ -1175,6 +1253,8 @@ class SpokenTextReference:
             """After a match: read on in this return or, with two of its
             words matched and no more passed over than its own words allow,
             go on in a later one with an allowance of its own."""
+            if work[2]:
+                return ()
             key = (i, at, left, got, seg, first)
             if key in onward_ways:
                 return onward_ways[key]
@@ -1185,6 +1265,7 @@ class SpokenTextReference:
             if got >= ECHO_TEXT_MIN_WORDS and i < count and passed <= (i - first) // ECHO_STRETCH_EXTRA:
                 ends = at == seg_end[seg] or reference[at][3] == _HARD
                 last = reference[at - 1][2]
+                known = None                 # the amounts the ways found enter, once past the cap
                 for later in range(seg + 1, len(seg_start)):
                     places = range(seg_start[later], seg_end[later])
                     # Where a sentence (or the return) begins, every time; the
@@ -1196,11 +1277,32 @@ class SpokenTextReference:
                         for b in group:
                             if last >= 0 and 0 <= reference[b][2] <= last:
                                 continue     # not further on in what the bot was given
-                            ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
                             if capped and len(ways) >= _MATCH_WAYS:
-                                break    # a final's ways here all stand (``coalesced``)
+                                # Past the cap (a final's ways here all stand,
+                                # ``coalesced``), only where an amount begins
+                                # that no way found enters: the proof only it
+                                # can give.
+                                run = run_at[b]
+                                if run is None or b not in (run.first, run.sign):
+                                    continue
+                                known = entered(ways) if known is None else known
+                                if run.proof in known:
+                                    continue
+                                found = follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i)
+                                ways.extend(found)
+                                known |= entered(found)
+                                continue
+                            ways.extend(follows(i, b, (count - i) // ECHO_STRETCH_EXTRA, 0, later, i))
             onward_ways[key] = coalesced(ways, seg, True)
             return onward_ways[key]
+
+        def entered(ways: list) -> set:
+            """The amounts ``ways`` enter at their first word (or sign)."""
+            weighed(sum(len(way) for way in ways))
+            return {
+                run_at[k].proof for way in ways for a, b in way for k in range(a, b)
+                if run_at[k] is not None and k in (run_at[k].first, run_at[k].sign)
+            }
 
         def cut_off(first: int, last: int) -> bool:
             """The stretch leaves out part of an amount at its edge: the sign

@@ -5459,7 +5459,7 @@ class TestRound22:
         assert spoken.echo_match_returns("read code blue tray", views, whole=True) is not None
         assert spoken.echo_match_returns("read code blue tray", views[:2], whole=True) is None
 
-    def test_the_ways_one_judgment_weighs_are_bounded(self, clock, monkeypatch):
+    def test_the_places_one_judgment_weighs_are_bounded(self, clock, monkeypatch):
         spoken = SpokenTextReference()
         views = []
         for n in range(2):
@@ -5467,8 +5467,131 @@ class TestRound22:
             spoken.add("two lights.", reply=f"r{n}")
             views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
         assert len(spoken.echo_match_returns("two lights", views)) == 2     # each place it fits vouches
-        monkeypatch.setattr(rt_spoken, "_MATCH_PATHS", 0)
+        monkeypatch.setattr(rt_spoken, "_MATCH_PLACES", 6)                  # the first return's reading takes 6
         assert len(spoken.echo_match_returns("two lights", views)) == 1     # what was found by the bound stands
-        monkeypatch.setattr(rt_spoken, "_MATCH_PATHS", 1_000_000)
+        monkeypatch.setattr(rt_spoken, "_MATCH_PLACES", 12)
+        assert len(spoken.echo_match_returns("two lights", views)) == 2
+        monkeypatch.setattr(rt_spoken, "_MATCH_PLACES", 1_000_000)
         monkeypatch.setattr(rt_spoken, "_MATCH_WORK", 5)
         assert len(spoken.echo_match_returns("two lights", views)) == 1     # the state bound still applies
+
+
+class TestRound23:
+    """Review round 23: what sound captured at a moment is judged against
+    keeps the words that give its first word its meaning; views merge by
+    identity; a partial reaches every amount past the cap; and the places
+    one judgment weighs are bounded."""
+
+    TAIL = " ".join(["and", "keep", "it"] * 25)
+
+    def flushed(self, clock, first, following):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add(first, reply="r")
+        clock.t = 2.0
+        spoken.add(" ".join((following + " " + self.TAIL).split()[:60]) + ".", reply="r")
+        return spoken
+
+    @pytest.mark.parametrize("first, following, held", [
+        ("For now please do not", "remove the green tag", ["not", "remove"]),
+        ("For now please do not ever", "remove the green tag", ["not", "ever", "remove"]),
+        ("Keep the dial at minus", "twenty six degrees", ["minus", "twenty", "six"]),
+        ("Keep the dial at minus twenty", "six degrees", ["minus", "twenty", "six"]),
+        ("Please bring twenty", "six silver clips", ["twenty", "six", "silver"]),
+        ("Please bring one hundred and", "twenty six silver clips", ["one", "hundred", "and", "twenty"]),
+        ("Use 40 kilo", "watt hours", ["40", "kilogram", "wat"]),
+        ("Keep the dial at minus", "4.5 degrees", ["minus", "4.5", "degres"]),       # a written amount's sign
+        ("Please do not.", "remove the green tag", ["remove", "the"]),             # a sentence's start
+        ("For now do not please kindly", "remove the green tag", ["remove", "the"]),   # beyond its reach
+        ("For now please do not,", "remove the green tag", ["remove", "the"]),       # past a pause: not its own
+    ])
+    def test_a_window_keeps_the_words_that_give_its_first_word_its_meaning(self, clock, first, following, held):
+        spoken = self.flushed(clock, first, following)
+        public = [entry[0] for entry in spoken.as_of(moment=2.5)]
+        assert public[0] == rt_spoken.echo_word(following.split()[0]) and len(public) == 60   # as it was
+        words = [entry[0] for entry in spoken.held_at(moment=2.5)]
+        assert words[:len(held)] == held and words[-60:] == public
+
+    @pytest.mark.parametrize("first, following, exact, opposite", [
+        ("For now please do not", "remove the green tag", "not remove the green tag", "remove the green tag"),
+        ("Keep the dial at minus", "twenty six degrees", "minus twenty six degrees", "twenty six degrees"),
+    ])
+    def test_a_continuation_first_heard_after_its_flush_reads_with_its_governing_words(
+        self, clock, first, following, exact, opposite,
+    ):
+        spoken = self.flushed(clock, first, following)
+        view = spoken.resolve(0.5, spoken.supported(0.5, [2.5]), 2.5)
+        assert spoken.echo_match_returns(exact, [view], whole=True) is not None
+        assert spoken.echo_match_returns(opposite, [view], whole=True) is None
+        stt = TestRound14.bare([], 0)
+        stt._spoken_text = spoken
+        span = rt._Span(id=1, epoch=0, started_at=2.1, start_pos=0)
+        span.ref_from = 0.5
+        [own] = [stt._reference_for(span, None, 2.5)]                     # the speech's own reference too
+        assert spoken.echo_match_returns(opposite, [own], whole=True) is None
+
+    def test_a_continuation_proves_only_the_whole_amount_it_holds(self, clock):
+        spoken = self.flushed(clock, "Please bring twenty", "six silver clips")
+        view = spoken.resolve(0.5, spoken.supported(0.5, [2.5]), 2.5)
+        whole = spoken.echo_match_returns("twenty six silver clips", [view])
+        assert whole and spoken.echo_match_returns("26 silver clips", [view], numbers_as_spoken=whole, whole=True) is not None
+        part = spoken.echo_match_returns("six silver clips", [view])
+        assert part == frozenset()                                         # "six" of "twenty six" proves nothing
+        assert spoken.echo_match_returns("6 silver clips", [view], numbers_as_spoken=part, whole=True) is None
+
+    def test_views_merge_by_identity_in_the_order_said(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Raise the dial +40", reply="r")
+        early = spoken.as_of(moment=1.5)
+        clock.t = 2.0
+        spoken.add("per cent today", reply="r")                           # retires "+40": a new tuple for it
+        late = spoken.as_of(moment=2.5)
+        merged = spoken.merged(early, late)
+        # "dial +40" read again with its unit: "dial" in two versions, "+40" replaced.
+        assert [entry[0] for entry in merged] == ["raise", "the", "dial", "dial", "+40", "plus", "40", "percent", "today"]
+        again = spoken.as_of(moment=1.5)                                   # the same versions, ended since
+        assert len(again) == 4 and again != early and spoken.merged(early, again) == early
+        for n in range(60):
+            spoken.add("one more word here", reply=f"x{n}")              # the store lets them go
+        assert spoken.merged(early, late) == merged
+        assert spoken.merged(early, early) == early
+
+    def test_a_partial_reaches_an_amount_only_an_inner_place_holds(self, clock):
+        spoken = SpokenTextReference()
+        views = []
+        for n, text in enumerate([
+            "Read code.",
+            " ".join(["Twenty six trays."] * 16),
+            " ".join(["Twenty six trays."] * 16) + " Use twenty six plates.",
+        ]):
+            clock.t = 1.0 + n
+            spoken.add(text, reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        proofs = spoken.echo_match_returns("read code twenty six", views)
+        last = [entry for entry in views[2] if entry[0] == "twenty"][-1]
+        assert (last[3], "26") in proofs
+        assert spoken.echo_match_returns("read code 26 plates", views, numbers_as_spoken=proofs, whole=True) is not None
+
+    def test_a_prompt_said_four_times_is_still_read_past_the_state_bound(self, clock):
+        spoken = SpokenTextReference()
+        views = []
+        for n in range(4):
+            clock.t = 1.0 + n
+            spoken.add("Please hold. Please hold. Please hold the line. Please hold the line while we connect you.", reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        heard = "please hold please hold please hold the line please hold the line while we connect you please hold"
+        # Past the state bound no new state is evaluated, but what is cached
+        # is still read on: the return is found.
+        assert spoken.echo_match_returns(heard, views, whole=True) is not None
+
+    def test_the_places_bound_stops_all_weighing(self, clock, monkeypatch):
+        spoken = SpokenTextReference()
+        views = []
+        for n in range(2):
+            clock.t = 1.0 + n
+            spoken.add("two lights.", reply=f"r{n}")
+            views.append(spoken.as_of(spoken.entries_between(clock.t - 0.1), clock.t + 0.5))
+        assert len(spoken.echo_match_returns("two lights", views)) == 2
+        monkeypatch.setattr(rt_spoken, "_MATCH_PLACES", 0)
+        assert spoken.echo_match_returns("two lights", views) is None             # nothing weighed: no match

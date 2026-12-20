@@ -1247,7 +1247,7 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
         moment = self._heard_by(positions, now)
         # The last words of the reply as they were then: words recorded or
         # completed later neither add evidence nor push it out.
-        return () if moment is None else self._spoken_text.as_of(entries, moment)
+        return () if moment is None else self._spoken_text.held_at(entries, moment)
 
     def _heard_by(self, positions: tuple[int, int] | None, now: float) -> float | None:
         """When the last sound a transcript covers that can hold the bot's

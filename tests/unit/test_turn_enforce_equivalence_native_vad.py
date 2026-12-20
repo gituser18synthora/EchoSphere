@@ -14311,3 +14311,396 @@ def test_invalid_sentence_starts_do_not_consume_the_only_unopposed_middle_match(
     test_three_distinct_returns_on_one_utterance(
         realtime, ("Read code.", earlier, earlier + last), phrase, phrase, valid,
     )
+
+
+# Sarvam realtime repair, round 23. The result can start after the
+# first flush of a sentence while still including its trailing sound.
+def _long_continuation_at_flush(kind, size):
+    first, following = {
+        "negation": ("For now please do not", "remove the green tag"),
+        "sign": ("Keep the dial at minus", "twenty six degrees"),
+        "number": ("Please bring twenty", "six silver clips"),
+        "unit": ("Set the level at 40", "per cent in the lounge"),
+        "new-sentence": ("Please do not.", "remove the green tag"),
+        "emphasis": ("For now please do not ever", "remove the green tag"),
+        "inner": ("Keep the dial at minus twenty", "six degrees"),
+        "group": ("Please bring one hundred and", "twenty six silver clips"),
+        "abbreviation": ("Check shelf no.", "26 for the green tag"),
+    }[kind]
+    tail = (
+        "and keep the box with the other tools on the work bench until the small lamp on "
+        "the far side goes out and the fan stops so that our team can look at the parts "
+        "in the front of the case in good light before the next group arrives from the "
+        "main hall"
+    )
+    # Only lengthen the last clause, out of the returned sound.
+    extension = size - len(following.split()) - len(tail.split())
+    endings = ("", " today", " for lunch", " for lunch today", " for lunch at noon", " for lunch at noon today")
+    assert 0 <= extension < len(endings)
+    second = following + " " + tail + endings[extension] + "."
+    assert len(second.split()) == size and len(second) < 390
+    return first, second
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("extra", [0, 1])
+@pytest.mark.parametrize("kind, partial, final, echo", [
+    ("negation", "not remove the green tag", "not remove the green tag", True),
+    ("negation", "remove the green tag", "remove the green tag", False),
+    ("sign", "minus twenty six degrees", "-26 degrees", True),
+    ("sign", "twenty six degrees", "26 degrees", False),
+    ("number", "twenty six silver clips", "26 silver clips", True),
+    ("number", "six silver clips", "6 silver clips", False),
+    ("number", "six silver clips", "7 silver clips", False),
+    ("unit", "40 per cent in the lounge", "40 percent in the lounge", True),
+    ("new-sentence", "remove the green tag", "remove the green tag", True),
+    ("emphasis", "remove the green tag", "remove the green tag", False),
+    ("emphasis", "not ever remove the green tag", "not ever remove the green tag", True),
+    ("inner", "twenty six degrees", "26 degrees", False),
+    ("inner", "minus twenty six degrees", "-26 degrees", True),
+    ("group", "one hundred and twenty six silver clips", "126 silver clips", True),
+    ("group", "twenty six silver clips", "26 silver clips", False),
+    ("abbreviation", "26 for the green tag", "26 for the green tag", True),
+], ids=[
+    "full", "opposite", "negative", "positive", "twenty-six", "six", "seven", "two-word-unit",
+    "period", "emphasis-change", "emphasis-echo", "sign-change", "sign-echo", "126", "26", "abbreviation",
+])
+def test_a_long_continuation_keeps_its_governing_words(
+    channel_call, channel, confirmation, extra, kind, partial, final, echo,
+):
+    """The first sound on the microphone follows the second output by
+    70 ms. Lengthening the unrelated end must not change the meaning of
+    the beginning, or let a partial prove just the six in twenty six.
+    """
+    from voice_runtime.frames import TTSFlushHintFrame
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = channel_call
+    native_mode = isinstance(call, NativeCall)
+    assert _confirm_on_input(call) == 0.3
+    speaker, wire, audio = _tagged_output(call, RawPCMSerializer())
+    base = {"inner": 58, "emphasis": 58, "unit": 60, "group": 57 if echo else 58}.get(kind, 59)
+    first, second = _long_continuation_at_flush(kind, base + extra)
+    with speaker as tts:
+        call.at(250)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        call.at(550)
+        tts.put(TTSFlushHintFrame())
+        call.at(650)
+        call.bot()
+        audio(225, 1080)
+        call.at(810)
+        tts.put(frames.TextFrame(second))
+        tts.put(frames.LLMFullResponseEndFrame())
+        call.at(1570)
+        tts.final()
+        call.at(1740)
+        audio(226, 2040)
+        for i in range(40):
+            _at_mic(call, 1810 + 32 * i, _tone20(i))
+            if i == 21 and native_mode:
+                call.provider(True, idx=0)
+        end = call.socket.received
+        call.at(3100)
+        call.receive(partial, idx=0, partial=True, bounds=(0, end))
+        for i in range(12):
+            _at_mic(call, 3110 + 32 * i, bytes(1024))
+        if native_mode:
+            call.at(3490)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(3510)
+        call.receive(final, idx=0, bounds=(0, end))
+        call.at(3840)
+        tts.final()
+        call.bot(False)
+        call.at(8950)
+    got = _finish_user_words(call)
+    assert tts.sent == [first, second] and call.stt._span_seq == 1
+    assert len(wire) == 78
+    credits = list(call.stt._spoken_text._credits)
+    assert [round((t - call.loop.origin) * 1000) for t, _ in credits] == [650, 1740]
+    assert credits[0][1] == credits[1][1]
+    assert got == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [3510 * MS])
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("size", [59, 60])
+@pytest.mark.parametrize("timing", ["one-run", "tail-expires", "sound-throughout"])
+@pytest.mark.parametrize("reading", ["exact", "correction", "different"])
+def test_expiry_of_an_earlier_reply_does_not_erase_a_middle_word(
+    channel_call, channel, confirmation, size, timing, reading,
+):
+    """One sentence over three credits. In the second schedule only,
+    the earlier tail runs out between two captures with no intervening
+    sound. A change of the lower time bound must not make a new sentence.
+    """
+    from voice_runtime.frames import TTSFlushHintFrame
+    from voice_runtime.serializer import RawPCMSerializer
+
+    call = channel_call
+    native_mode = isinstance(call, NativeCall)
+    assert _confirm_on_input(call) == 0.3
+    first, middle = "Please do", "not"
+    _, last = _long_continuation_at_flush("negation", size)
+    phrase = {
+        "exact": "please do not remove the green tag",
+        "correction": "please do remove the green tag",
+        "different": "please do remove the blue tag",
+    }[reading]
+    speaker, _, audio = _tagged_output(call, RawPCMSerializer())
+    with speaker as tts:
+        if timing != "one-run":
+            call.at(210)
+            tts.put(frames.LLMFullResponseStartFrame())
+            tts.put(frames.TextFrame("Start here."))
+            tts.put(frames.LLMFullResponseEndFrame())
+            call.at(250)
+            call.bot()
+            audio(231, 400)
+            call.at(700)
+            tts.final()
+            call.at(850)
+            call.bot(False)
+        call.at(965)
+        tts.put(frames.LLMFullResponseStartFrame())
+        tts.put(frames.TextFrame(first + " "))
+        tts.put(TTSFlushHintFrame())
+        call.at(1010)
+        call.bot()
+        audio(232, 400)
+        call.at(1030)
+        tts.put(frames.TextFrame(middle + " "))
+        tts.put(TTSFlushHintFrame())
+        for i in range(13):
+            _at_mic(call, 1040 + 32 * i, _tone20(i))
+        call.at(1430)
+        tts.final()
+        call.at(1452)
+        audio(233, 120)
+        call.at(1454)
+        tts.put(frames.TextFrame(last))
+        tts.put(frames.LLMFullResponseEndFrame())
+        for i in range(5):
+            packet = _tone20(13 + i) if timing == "sound-throughout" else bytes(1024)
+            _at_mic(call, 1456 + 32 * i, packet)
+        call.at(1587)
+        tts.final()
+        call.at(1600)
+        audio(234, 1120)
+        for i in range(21):
+            _at_mic(call, 1616 + 32 * i, _tone20(18 + i))
+            if i == 8 and native_mode:
+                call.provider(True, idx=0)
+        end = call.socket.received
+        for i in range(12):
+            _at_mic(call, 2300 + 32 * i, bytes(1024))
+        if native_mode:
+            call.at(2670)
+            call.provider(False, idx=None, at_byte=end)
+        call.at(2690)
+        call.receive(phrase, idx=0, bounds=(0, end))
+        call.at(2820)
+        tts.final()
+        call.bot(False)
+        call.at(7710)
+    got = _finish_user_words(call)
+    assert tts.sent[-3:] == [first, middle, last] and call.stt._span_seq == 1
+    credits = list(call.stt._spoken_text._credits)[-3:]
+    assert [round((t - call.loop.origin) * 1000) for t, _ in credits] == [1010, 1452, 1600]
+    assert len({key for _, key in credits}) == 1
+    echo = reading == "exact"
+    assert got == ("" if echo else phrase)
+    assert len(call.records("final")) == int(not echo)
+    assert call.audit.cuts == ([] if echo else [2690 * MS])
+
+
+@pytest.mark.parametrize("change", ["keep", "first-gone", "all-gone", "complete", "no-positions"])
+@pytest.mark.parametrize("late", [False, True], ids=["before-update", "after-update"])
+@pytest.mark.parametrize("origin", ["first", "last", "caller"])
+def test_a_closed_snapshot_also_protects_one_word_evidence(realtime, change, late, origin):
+    """A single returned word is passed as an interim. It does not
+    become evidence of lost caller speech when the live reference moves.
+    """
+    call = realtime
+    ref = call.stt._spoken_text
+    finish_unit = change in ("complete", "no-positions")
+    call.at(120)
+    ref.add("Raise the dial +40" if finish_unit else "Raise the violet screen.", reply="screen")
+    call.at(135)
+    call.bot()
+    call.at(210)
+    call.vad(True)
+    _send_sound_between(call, 260, 610)
+    end = call.socket.received
+    if isinstance(call, NativeCall):
+        call.at(630)
+        call.provider(True, idx=0)
+    call.at(690)
+    call.vad(False)
+    span = call.stt._spans[-1]
+    if isinstance(call, NativeCall):
+        call.at(705)
+        call.provider(False, idx=None, at_byte=end)
+    text = {
+        "first": "dial" if finish_unit else "raise",
+        "last": "+40" if finish_unit else "screen",
+        "caller": "bronze",
+    }[origin]
+
+    def partial(t):
+        call.at(t)
+        call.receive(text, partial=True, idx=0, bounds=(0, end), positions=change != "no-positions")
+
+    if not late:
+        partial(725)
+    if finish_unit:
+        call.at(790)
+        ref.add("per cent today", reply="screen")
+    else:
+        # Force eviction of none, one or all of the four frozen words.
+        count = {"keep": 236, "first-gone": 237, "all-gone": 240}[change]
+        for i in range(0, count, 60):
+            call.at(740 + i)
+            ref.add(" ".join(("keep the case dry " * 15).split()[:count - i]), reply="case")
+    if late:
+        partial(1050)
+    words = span.heard
+    call.at(1280)
+    call.bot(False)
+    call.at(5400)
+    assert _finish_user_words(call) == ""
+    assert not call.audit.cuts and len(call.records("interim")) == 1
+    assert len(span.ref) == 4
+    reports = [f.heard for f in call.audit.output if type(f) is manual.MISSING]
+    expected = text if origin == "caller" else ""
+    assert (words, reports) == (expected, [expected])
+    assert len(call.events("stt_repeat_requested")) == int(bool(expected))
+
+
+@pytest.mark.parametrize("copies", [15, 16])
+@pytest.mark.parametrize("anchor", [True, False], ids=["sentence", "inside"])
+@pytest.mark.parametrize("reading", ["digits", "spoken", "changed"])
+def test_a_proof_on_the_last_amount_survives_other_valid_places(realtime, copies, anchor, reading):
+    """All earlier locations are valid for the partial. Only the last
+    location can give evidence for the digit final beside 'plates'.
+    """
+    repeated = "Twenty six trays. " * copies
+    prefix = "" if anchor else "Use "
+    prompts = "Read code.", repeated, repeated + prefix + "twenty six plates."
+    final = {
+        "digits": "read code 26 plates",
+        "spoken": "read code twenty six plates",
+        "changed": "read code 28 plates",
+    }[reading]
+    test_three_distinct_returns_on_one_utterance(
+        realtime, prompts, "read code twenty six", final, reading != "changed",
+    )
+
+
+@pytest.mark.parametrize("delay", ["while-open", "closed", "closed-evicted"])
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 1, 0), (1, 2, 0)], ids=["ordered", "reversed", "middle-first"])
+@pytest.mark.parametrize("form", ["energy", "percent", "ordinal"])
+def test_each_span_reads_its_own_version_at_its_own_sound(realtime, delay, order, form):
+    """The first two positions belong to closed spans. Send the last
+    three results out of order, also while the third span is still open.
+    """
+    call = realtime
+    native_mode = isinstance(call, NativeCall)
+    ref = call.stt._spoken_text
+    parts, heard = {
+        "percent": (
+            ("Check the limit +40", "per", "cent for today."),
+            ("check the limit +40", "check the limit +40 per", "check the limit +40% for today"),
+        ),
+        "energy": (
+            ("Check the limit +40", "kilowatt", "hours for today."),
+            ("check the limit +40", "check the limit +40kW", "check the limit +40kWh for today"),
+        ),
+        "ordinal": (
+            ("Select shelf no.", "26 and take", "six small pins."),
+            ("select shelf no", "select shelf no 26 and take", "take six small pins"),
+        ),
+    }[form]
+    spans, bounds = [], []
+    call.at(110)
+    call.bot()
+    for i, part in enumerate(parts):
+        start = 160 + 400 * i
+        call.at(start)
+        ref.add(part, reply="current")
+        call.at(start + 20)
+        call.vad(True)
+        spans.append(call.stt._span)
+        lo = call.socket.received
+        _send_sound_between(call, start + 60, start + 260)
+        end = call.socket.received
+        bounds.append((lo, end))
+        if native_mode:
+            call.at(start + 275)
+            call.provider(True, idx=i)
+        if i < 2 or delay != "while-open":
+            call.at(start + 320)
+            call.vad(False)
+        if native_mode:
+            call.at(start + 335)
+            call.provider(False, idx=None, at_byte=end)
+    if delay == "closed-evicted":
+        for i in range(4):
+            call.at(1300 + 10 * i)
+            ref.add("keep the case dry " * 15, reply="spill")
+    for j, i in enumerate(order):
+        call.at(1350 + 40 * j)
+        call.receive(heard[i], idx=i, bounds=bounds[i])
+    if delay == "while-open":
+        call.at(1480)
+        call.vad(False)
+    call.at(1580)
+    call.bot(False)
+    call.at(5400)
+    assert _finish_user_words(call) == ""
+    assert [s.echo for s in spans] == [1, 1, 1] and not call.records("final")
+    assert not call.events("stt_final_missing") and not call.audit.cuts
+
+
+@pytest.mark.parametrize("prefix, end, whole, clipped", [
+    ("Set the limit +40", "per cent for today", "set the limit +40%", "set the limit +40"),
+    ("Reserve +40", "kilowatt hours in total", "reserve +40kWh", "reserve +40"),
+    ("Reserve 40 kilowatt", "hours in total", "reserve 40kWh", "reserve 40kW"),
+], ids=["percent", "signed-energy", "power-or-energy"])
+@pytest.mark.parametrize("separate", [False, True], ids=["same-reply", "next-reply"])
+@pytest.mark.parametrize("completed", [False, True], ids=["old-reading", "completed"])
+def test_a_later_reply_cannot_revise_an_earlier_amount(
+    realtime, prefix, end, whole, clipped, separate, completed,
+):
+    text = whole if completed else clipped
+    _flushed_sentence_return(realtime, prefix, end, text, text, 860, completed != separate, separate=separate)
+
+
+@pytest.mark.parametrize("line, partial, final, echo", [
+    ("Do not select twenty six trays.", "select twenty six", "select 26 trays", False),
+    ("Do not select twenty six trays.", "select twenty six", "do not select 26 trays", True),
+    ("Set the strip at twenty six mm.", "set the strip at twenty six", "set the strip at 26", False),
+    ("Set the strip at twenty six mm.", "set the strip at twenty six", "set the strip at 26 mm", True),
+    ("Set the dial to minus twenty six.", "twenty six", "-26", False),
+    ("Set the dial to minus twenty six.", "minus twenty six", "-26", True),
+    ("Set the dial to minus twenty six.", "minus twenty six", "26 degrees", False),
+], ids=["opposite", "governed", "unit-lost", "unit-present", "sign-unproved", "sign-proved", "other"])
+def test_partial_proof_does_not_displace_the_final_guards(realtime, line, partial, final, echo):
+    call = realtime
+    call.at(110)
+    call.stt._spoken_text.add(line, reply="control")
+    call.at(150)
+    call.bot()
+    call.at(200)
+    call.vad(True)
+    _send_sound_between(call, 250, 650)
+    if isinstance(call, NativeCall):
+        call.at(680)
+        call.provider(True, idx=0)
+    result, _ = _finish_two_returns(call, "overlap", 720, (0, call.socket.received), partial, final)
+    assert not call.records("interim")
+    assert result == ("" if echo else final)
+    assert len(call.records("final")) == int(not echo)
