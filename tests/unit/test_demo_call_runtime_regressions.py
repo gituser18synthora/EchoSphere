@@ -1283,3 +1283,42 @@ async def test_an_older_final_taken_in_keeps_the_newer_report():
     assert brain._pending_segments == ["open the other hatch"]
     assert brain._missing_stt_parked is parked and parked["older_text"]
     await brain.cleanup()
+
+
+class TestClarifiedFragmentRewound:
+    """R11B4: a fragment the bot asked to clarify, whose turn is rewound by
+    the caller going on, is said once: the rewind already put it back."""
+
+    @staticmethod
+    def clarified(brain, fragment):
+        import time as clock
+
+        from voice_runtime.recording import TurnRecord
+
+        user, bot = TurnRecord(role="user", text=fragment), TurnRecord(role="bot", text="sorry, say more?")
+        brain._history.extend([{"role": "user", "content": fragment}, {"role": "assistant", "content": bot.text}])
+        brain._recorder.turns.extend([user, bot])
+        brain._clarify_rollback = (fragment, user, bot, clock.monotonic() + 30)
+        return user
+
+    async def test_the_rewound_fragment_is_not_merged_again(self):
+        from tests.unit.test_brain_turn_taking import make_brain
+
+        brain = make_brain()
+        user = self.clarified(brain, "seven")
+        await brain._rollback_open_turn(("seven", user, None))
+        assert brain._pending_segments == ["seven"] and brain._clarify_rollback is None
+        assert await brain._merge_clarified_fragment("seven five") == "seven five"
+
+    async def test_another_turn_rewound_keeps_the_clarification(self):
+        from tests.unit.test_brain_turn_taking import make_brain
+        from voice_runtime.recording import TurnRecord
+
+        brain = make_brain()
+        self.clarified(brain, "seven")
+        other = TurnRecord(role="user", text="hello")
+        brain._history.append({"role": "user", "content": "hello"})
+        brain._recorder.turns.append(other)
+        await brain._rollback_open_turn(("hello", other, None))
+        assert brain._clarify_rollback is not None
+        assert await brain._merge_clarified_fragment("five") == "seven five"

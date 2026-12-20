@@ -4904,6 +4904,12 @@ class ConversationBrain(FrameProcessor):
                         self._reply_saves, self._reply_saved_by = self._reply_saves + 1, _current_task()
                     break
         self._pending_segments.insert(0, text)
+        if self._clarify_rollback is not None and record is not None and self._clarify_rollback[1] is record:
+            # The turn a clarification asked about is the one just rewound:
+            # its fragment is back in front of the buffer and the exchange is
+            # gone from history and transcript. Merging it again would say
+            # the fragment twice.
+            self._clarify_rollback = None
         await language_follow.rewound(
             self, text, heard=self._reply_audio_started if heard is None else heard,
         )
