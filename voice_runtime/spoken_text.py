@@ -607,6 +607,9 @@ class SpokenTextReference:
         self._window = max(1, int(window_words))
         self._words: deque[tuple] = deque(maxlen=self._window * 4)
         self._added = 0
+        # (recorded at, reply) of each text added: which reply a stretch of
+        # bot audio played, as far as the TTS context says.
+        self._credits: deque[tuple[float, Any]] = deque(maxlen=64)
         self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
         self._tail_at = -math.inf
         self._reply: Any = None      # the reply the last text belonged to (the TTS context)
@@ -624,6 +627,7 @@ class SpokenTextReference:
         reply never does. Without it, a text continues one added at most
         ``CONTINUATION_S`` before."""
         now = time.monotonic()
+        self._credits.append((now, reply))
         if reply is not None or self._reply is not None:
             continues = reply == self._reply
         else:
@@ -710,6 +714,15 @@ class SpokenTextReference:
     def added(self) -> int:
         """Words recorded over the call (evidence for the call review)."""
         return self._added
+
+    def distinct_since(self, moment: float) -> bool:
+        """Whether every text recorded after ``moment`` belongs to a named
+        reply none of whose text was recorded at or before it (a reply of
+        its own, not one going on), and at least one text was."""
+        after = [reply for at, reply in self._credits if at > moment]
+        if not after or any(reply is None for reply in after):
+            return False
+        return not {reply for at, reply in self._credits if at <= moment}.intersection(after)
 
     def entries_between(self, start: float | None, end: float | None = None) -> tuple:
         """The kept words recorded from ``start`` to ``end`` (monotonic
