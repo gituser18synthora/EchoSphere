@@ -12684,3 +12684,152 @@ env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W 
 git diff --check
 git diff --cached --quiet
 ```
+
+
+### Sarvam realtime repair: implementation review (Codex), round 24
+
+**Verdict — hold the isolated manual diagnostic. A1 is open in both manual and native at 350 ms.** On `b6161d9f` the original 276 round-23 rows pass. Two structural failures remain in the reference used to recognise a return. One can lose a changed number as well as cut the bot on its own unchanged number. The other loses an explicit positive sign. I found no need to change the wire policy.
+
+| Round 23 | Status | Independent result |
+|---|---|---|
+| R23B1 | Partly repaired | All 64 original flush and 36 tail-expiry cases pass. The first word can now recover its own governing words. A positive sign and a completion of the **earlier** capture still fall out (R24B1–B2). |
+| R23S1 | Repaired | All 60 one-word and 54 ordered version cases pass, including late partials and eviction. The 24 new merge controls and 21,600 synthetic multi-view comparisons agree on identity and order. |
+| R23S2 | Partly repaired | The original 24 last-amount cases pass. After 32 fits, an interior word before a number, or a number already entered in another fit, can still be the only start that proves what follows (R24S1). |
+| R23S3 | Repaired | The long repeated cases now stop and admit unproved words. The 40-amount case proves all 40. The state and place limits have distinct, observable effects below. |
+
+N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`, T is `voice_runtime/spoken_text.py` and R is `voice_runtime/sarvam_realtime_stt.py`. Times are ms on the virtual call clock. P and F are the scripted partial and final for the same index. The cases use synthetic PCM and words. They test what happens given those recognitions. They cannot measure the frequency of a particular acoustic return or recognition on a call.
+
+#### Findings
+
+**R24B1 · An explicit positive sign falls off a held amount. Blocking, A1, 14 failures.** N:14711–14827, T:278,352–358,378–408,501–533,652,773–780, R:1233–1250,1268–1303. The tokenizer gives a signed positive measure a separate `plus`. The backwards step for a sign checks `_SIGN`, which denotes a negative. Landing on the unit first can recover the number but still leave off the positive sign.
+
+Run N:14763 with the browser pipeline, 300 ms local confirmation and the paced output at 350 ms. The two credits are at 650 and 1740 in one reply. Start the mic at 1810, P3100 and F3510. Only the end of the second text changes, outside the returned words.
+
+| First credit ends with | Start of next credit | Return | Shorter continuation | Longer continuation |
+|---|---|---|---|---|
+| `plus` | `forty millimetres` | P spoken, F `+40 mm` or spoken unchanged | 59 words, filtered | 60, admitted and cut at 3510 |
+| `+40mm` | `on the large scale` | `+40 mm on the large scale` | 57, filtered | 58, admitted and cut |
+| `+2.5 per cent` | `on the large scale` | Same signed percentage and following words | 57, filtered | 58, admitted and cut |
+| `plus` | `forty kilowatt hours` | P spoken, F `+40 kilowatt hours` | 60, filtered | 61, admitted and cut |
+
+The spaced `+40 mm` fails at both 58 and 59. Negative measures, a lone `+` carried to the next credit and genuine sign changes behave correctly. The exact spoken return needs no transcription mistake. Keep a preceding positive sign when extending the left edge over its number, with the same adjacency and sentence checks. Preserve its polarity and keep phone prefixes and identifiers literal.
+
+**R24B2 · A number, unit or prohibition can lose its ending between captures. Blocking, A1, 18 failures.** N:14848–14928, R:536–565,651–667,1268–1350,2158–2197, T:805–856,1020–1056,1339–1373. `supported` fills only between serials inside one run. The next run starts under a different time floor. It can legally see the intervening words, but its first held word does not need them. `replaced_between` correctly says the missing serial is still valid. The adapter consequently keeps two separate views and the first one supplies evidence for a truncated quantity.
+
+1. End an earlier reply at 850. In one new reply credit `Open box twenty` at 1010, `six,` at 1452 and `please check the tape …` at 1600. Capture before and after five 32 ms silent packets spanning the earlier tail's expiry. One local speech. P2280, F2690.
+2. At 59 words in the last credit the joined reading proves 26. At 60 the views end at `twenty` and begin at `please`. The portion describing the box has not changed.
+3. With P ending at `twenty`, the proof changes from `(4, "26")` to `(4, "20")`. F20 goes from a caller turn and a cut to **no turn and no cut**. F26 goes from echo to a cut and a caller turn, with either the short or complete P. F27 always passes.
+4. Repeat with `Use forty | mm, | please place a mark`, or `Seal hatana | mana hai, | please leave the strip in place`. The intact return cuts and the shorter correction disappears. A full stop after the prohibition also reproduces it. Both word counts pass without the earlier reply, or with sound through the gap.
+
+I also spaced the two flush hints by the brain's actual stall rule (`voice_runtime/brain.py:410,11158–11202`, `voice_runtime/tts_router.py:662–676,1365–1369`). Supply text at 320 and 950, hints at 930 and 1555, previous stop 1010, new credits 1100, 1640 and 1780. Feed 32 ms blocks from 800, five silent blocks from 1632, then sound from 1792 to 2112. The first run held 21,120 bytes at 16 kHz. P2130 and F2540. Adding just `today` after 59 words produced the same four failures across both modes. An exploratory 256 ms gap without the early blocks lost the first sound before admission, so I excluded that schedule from this evidence.
+
+**Smallest correction.** At the join, recover a still-valid intervening completion of the earlier sentence when the later floor still admits the earlier end and the missing words, both captures and the completion belong to one known reply, and there is no intervening sentence start. Check missing serials for actual retirement. Resolve at the later capture. If the following text itself opens a sentence, finish the earlier view and preserve that boundary. Leave unknown history, different replies and words below the floor separate. Use the credited reply identity. Where two credits tie in time, require unambiguous ownership. Filling arbitrary gaps across contexts could suppress the caller.
+
+**R24S1 · Starting at the first word of a fresh amount still misses valid proofs. Should fix, C, eight failures.** T:1252–1305,1356–1373, N:14957–15027. `entered` treats touching a sign as entering the amount. Even genuinely proving an amount on one path says nothing about what starting there could prove next. Neither global budget binds in these failures.
+
+Use N:10938 with three returns at 200, 2050 and 3900. The first says `Read code.` The second repeats the indicated sentence 16 times. The third does the same and adds the indicated last sentence. Local start 4550, P4950, F5170. Prefix P and F with `read code`. Stock passes F and cuts in both modes. Fifteen copies work.
+
+| Repeat and last sentence | P → F | Stock proofs → exploring all starts | Why |
+|---|---|---:|---|
+| `Take twenty six crates.` then `Now take twenty six plates.` | `take twenty six` → `take 26 plates` | 32 → 33 | The necessary start is `take`, before the number. |
+| `Two trays two things.` then `Set two trays two trays two plates.` | `two trays two` → `2 trays 2 plates` | 66 → 67 | The second two ends one fit and begins the only fit reaching the third two. |
+| `Minus five minus six.` then `Use minus five minus five minus eleven.` | `minus five minus` → `-5 minus eleven` | 33 → 34 | The first fit touched only the second sign. It proved nothing about the second five. |
+
+The shorter list reproduction uses N:14971–15027. After the code prompt use `Choose one` with six colours, `Press two` with six colours, then `For help choose one press two now.` P6800 ends in `choose one press two`. F7020 ends in `choose 1 press 2 now`. The two lists give 36 fits before that last interior start. At five colours each F is filtered. At six F cuts. The six-colour P uses only 126 states and 1,268 places. Exploring all starts takes 163 states and 1,146 places and filters F. Changed digits and the unchanged spoken F behave correctly. This requires repeated alternatives from several replies in one recognition. Its frequency on calls is unknown.
+
+**Smallest correction.** Once the cap is reached, still visit an interior start if the next transcript word can match there. A piece cannot start with a skip. Test the existing literal, sign and proved-written-number predicates before expanding it. Keep both global budgets, the serial check and the terminal guards. This avoids using `entered` to guess whether a new proof is reachable.
+
+#### Mutation decisions and work bounds
+
+I changed one decision at a time in disposable Python processes. All four mutations have witnesses, including two that improve recognition. See T:1123–1184,1222–1228,1256–1305.
+
+| Change | Paired observation | Recommendation |
+|---|---|---|
+| Explore every interior start after 32 | All 52 N:14957 and N:15020 rows pass, up from 44. The ordinary-word prefix is sufficient to distinguish it. | Remove the blanket exclusion of other starts. Prefilter impossible first words. |
+| Omit only `known \|= entered(found)` | 48/52 pass. The overlapping number and sign are recovered. The verb and lists still fail. | Remove this pruning with the preceding change. |
+| Omit the charge inside `entered` | The 12-copy stress below changes from no proof to 41 proved amounts. The adapter suppresses both frames in place of a cut at 7020. | Charge scans if retained. If the scans go, remove the charge with them. |
+| Let both functions read cached results past the place bound | Same no-match decision, but 11 nonempty cached ways leave `follows` after exhaustion. Stock returns zero. | Keep the early returns. This protects work, even when the caller sees no difference. |
+
+To reproduce at the real limits, use N:14971 with four texts, each `One two.` repeated 12 times. Prepend `Read code.` to the first and append `Now one two on the last shelf.` to the last. P and F both say `read code` followed by four `one two` pairs. With 11 copies there are 38 proofs and no cut. With 12, the first excess is at 1,446 state checks and 150,001 places. The counter finishes at 150,014, including visits while unwinding. With just the scan charge removed it finishes at 112,208, with 51,276 scanned places uncharged. Lifting only the place limit counts 163,484. The two adapter modes agree at 11, 12 and 13 copies. For the cache check I counted returned ways of calls entered with `work[2]` already set using `sys.setprofile`. With the early returns removed the final counter reaches 150,020. I saw the difference in `follows`, no independent hit in `onward`. The smaller cache witness uses two returns of five `Please hold.`, three pairs heard, and 500 places. Four cached ways are read after exhaustion. These diagnostics avoid pinning a particular traversal cost in the tests.
+
+**CPU.** Local thread CPU in ms, synthetic partial plus final, with no provider or wall-clock delay included. The search budget gives no latency guarantee.
+
+| Input | P + F, ms | Outcome |
+|---|---:|---|
+| Four returns of ten `two panels.`, four pairs heard | 45 + 94 in T, best individual times | 40 proofs. Best adapter F alone 94 manual, 87 native. |
+| Four returns of 60 `two.`, 170 words heard | 60 + 88 manual, 54 + 83 native | Admitted on exhaustion, down from 795 + 1227 and 774 + 1074. |
+| Sixteen returns of 15 `two.`, same transcript | 72 + 119 manual, 76 + 109 native | Admitted on exhaustion, down from 1079 + 1691 and 909 + 1440. |
+| 32 returns of three `one two.` pairs, six pairs heard | 77 + 153 in T, best individual times | Admitted. Slowest uninstrumented selected stress pair, 231–238 ms combined in three runs. |
+| Nine distinct menu choices, twelve-digit read-back, six time slots | 12, 1.2, 11 combined in T, best of three respectively | All matched. |
+
+In 1,570 additional bounded list and repetition probes, only the four-return `one two` family above hit the new place limit (three inputs). A further sweep covered 724 phrase, 971 digit, 540 menu and repeat, 700 number-choice and 2,036 list and contrast cases. It found no additional place-limit loss. Lifting only the 1,500-state limit did recover 12 very repetitive menu endings in the last set. The two short lists in R24S1 fail before either limit. I found no ordinary menu or read-back that warrants raising the place limit. Preserve the state-cache distinction. The repeated hold prompt in `TestRound23` needs cached continuations even after new states stop.
+
+#### Capture and version controls
+
+- T:501–533,546–663,765–837. Grouped scales, a connector after a pause, spaced written digits, alternatives, negative decimals, a two-word negation reach, commas and sentence ends are exercised in N:15074. All 28 passed. Bare 82 and 20000 become caller turns without a live cut (`too_short`). Longer corrections cut. In 35,341 candidate left edges, 13,023 moved, none crossed a hard start. Removing the loop's hard-start check changed none, including 4,921 hard edges. Keep L4 as an explicit invariant. The current amount, adjacency and reach predicates already enforce it.
+- The matcher understands `per cent` and `kilowatt hours`. It treats `kilometres per hour` as multiple words and a spoken decimal using `point` as multiple parts. I could clip their earlier words at a raw window boundary, as for an ordinary noun before a long continuation. These are coverage limits beyond the supported amount grammar. I would not expand the window indefinitely or add phrase-specific exceptions.
+- T:733–837,859–870,912–926 and R:2197. For 7,200 live and 7,200 frozen selections I recomputed the union from the held words at each time, filtered entries by floor, retirement and capture, and compared the resolved versions. There was no mismatch or out-of-time word, including 1,162 frozen selections after eviction. Three orderings per selection gave 21,600 identity comparisons. In 4,236 selections a serial had multiple versions. When forcing identical ticks, 342 selections included conflicting negation metadata for the same identity. The keys and number parts consumed by `in_order` agreed in every order. A snapshot cannot supply a word absent at close. The live store still has the 240-entry limit.
+- In a disposable comparison I retained a positive sign at the edge, filled the eligible same-reply completion described in R24B2, and tested viable first words beyond the cap. The 1,340 witnesses of rounds 21–24 plus 653 repair and echo-guard cases passed together (**1,993 passed**). This is evidence for the causes. The release verdict uses the unmodified runtime.
+
+#### Release gate at 350 ms
+
+| Realtime path | A1 empty? | Recommendation |
+|---|---|---|
+| Manual | **No.** R24B1 and R24B2, 16 red. | Hold the supervised browser trial, including round-21 option 2. Isolation protects other tenants but the trial itself exercises these failures. |
+| Native | **No.** Same two findings, 16 red. | Require the same corrections and a clean manual diagnostic first. |
+
+| Gate | Added this round | Earlier 48 deferred rows, separate from this gate |
+|---|---|---|
+| A1, structural | 32. Identical returned audio schedules change disposition with unrelated later words. | 6. Shared R7S2 idle expiry 1. At pause 0, R6B7 lost flush 3 and R9S2 within-flush estimate 2. |
+| A2, ambiguous by text alone | 0. A missing word can still be ambiguous. R24B2 shows the stored value itself changing and the complete return cutting too. | 8 R7N2, clipped returns versus genuine repetition. Owner listening decision. |
+| B, provider or network contingency | 0 | 16. R7S2 retry 1, R8S2 cancelled retry 4, R9S2 combined final 2 at pause 0, R11S2–S5 transport 6, R13S3 stale repeat 1, R14S2 absent range 2. |
+| C, defensive schedules | 8 R24S1. Excessive repetition at the work limit was diagnostic only. | 18. R11S2–S5 transport 11, R12S2 history 4, R12S3 signed join 2, R14N1 within-packet silence 1. |
+
+**Inherited shared A1 controls.** Separately replayed the 27 scripted schedules in each mode. All 54 gave the same cuts, inputs, reports, finals and reasons as round 23. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/brain.py:3384–3426,3625–3643`, `voice_runtime/transcript_gate.py:664–675` and R:148–181.
+
+- Sustained VAD can still cut at 1210 after echo rejection at 505. A cut at 440 can precede rejection for `noise_duration`.
+- A previous final can cut the next reply at 800. A duplicate stop at 392 after 365 removes a cut at 475. Both 865 and 915 second starts admit two inputs. Only the latter produces the second cut at 1195.
+- Recovery at 1700 can precede F1730. F2400 cuts while F2401 can dispatch without a cut.
+
+**Once clear, supervised diagnostic conditions**
+
+1. Option 2 only, separate checkout, API, worker, credentials, state and authenticated route in both directions. One operator and synthetic browser bot. Keep ordinary DEMO untouched, recording, side effects and background workers off.
+2. Compare flag-off and manual at 350 ms. Listen for onset loss, self-interruption, signs, grouped amounts, long continuations and postposed prohibitions, repeated options, a true stop, consecutive cuts, missing and late finals, reconnects and goodbye. For native also check quiet leads, provider-only admission, padding and usage.
+3. Stop and revert the trial on a missed or duplicate input, wrong amount or action, false or missed cut, wrong repeat, truncated speech or material delay.
+
+#### Part 4 — wire policy
+
+**Hardening only. No row requires changing the wire.** R24B1 needs just one local speech. In R24B2 the missing credit is inside one new reply after its start. Manual staging or a native silence top-up at reply start cannot restore it. R24S1 reproduces in the matcher alone. Preserve early manual decoding, the pre-roll margin, the unpositioned manual fallback and one local turn owner.
+
+#### Test changes and commands
+
+Appended seven tests and two helpers to N after line 14706. The original file is byte-identical through that line. No runtime, golden or existing test change.
+
+| Stock witnesses | Passed | Failed |
+|---|---:|---:|
+| N:14763 positive sign and controls | 34 | 14 |
+| N:14848 two captures, including a period and comma | 102 | 18 |
+| N:14957 interior start, sign, overlapping amounts | 34 | 6 |
+| N:15020 paired colour lists | 10 | 2 |
+| N:15038 forced exhaustion and changed words | 8 | 0 |
+| N:15074 grouped amount, identifier, decimal and reach | 28 | 0 |
+| N:15103 identity and eviction | 24 | 0 |
+| **Total** | **240** | **40** |
+
+I also loaded T and R from `41406e5e` in memory. The 248 cases using interfaces available in both versions gave **170 pass, 78 fail** on the parent and **208 pass, 40 fail** on HEAD. All 40 failures were present on the parent. The first attempt included 32 cases that need the new `held_at` or `_MATCH_PLACES` interfaces and produced teardown errors. The paired rerun excluded those incompatible cases. All 32 ran and passed on stock HEAD.
+
+**Requested stock checks.** Five equivalence files **4,289 passed, 88 failed** (exit 1), by exact ID the original 48 plus these 40, 20 new per mode. All **1,192 passed** in the 17 related files. All four golden checks returned zero. The phone cut check with runtime and unraisable warnings treated as errors also passed. Local scripted sockets only. No full suite, timing set, integration, live socket, staging or commit.
+
+```sh
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+printf 'witness exit %s\n' "$?"
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+printf 'other exit %s\n' "$?"
+for gate in brain assembly reply dialog; do
+env/bin/python -B -m tests.golden.$gate.record --check >/dev/null 2>&1
+printf 'tests.golden.%s.record --check exit %s\n' "$gate" "$?"
+done
+env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning tests/unit/test_filler_buffer_cleanup.py -k a_cut_queued_before_a_cue
+git diff --check
+git diff --cached --quiet
+```
