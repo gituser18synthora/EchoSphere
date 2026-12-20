@@ -367,3 +367,80 @@ async def test_the_mark_keeps_the_protection_of_its_audio():
     await sender.handle_audio_frame(text)
     [mark] = [frame for frame in queued(sender) if isinstance(frame, EchoPlayedFrame)]
     assert mark.interruptible is False
+
+
+# ── R11B6: the end of a reply reaches a packetizing phone serializer ───────
+
+async def test_an_uncut_reply_end_flushes_what_the_serializer_holds_but_a_cut_does_not(monkeypatch):
+    transport, sender = make_sender(20)
+    for name in ("_cancel_clock_task", "_cancel_video_task", "_cancel_audio_task"):
+        monkeypatch.setattr(sender, name, AsyncMock())
+    for name in ("_create_clock_task", "_create_video_task", "_create_audio_task"):
+        monkeypatch.setattr(sender, name, lambda: None)
+    monkeypatch.setattr(transport, "push_frame", AsyncMock())
+    ends = []
+
+    async def end():
+        ends.append(sender._bot_speaking)
+
+    transport._end_reply_on_wire = end
+    sender._bot_speaking = True
+    await sender._bot_stopped_speaking()
+    assert ends == [False]                                    # after Pipecat's own stop
+    await sender._bot_stopped_speaking()                      # not speaking: nothing ended
+    assert ends == [False]
+    sender._bot_speaking = True
+    await sender.handle_interruptions(InterruptionFrame())
+    assert ends == [False]                                    # a cut clears its audio instead
+
+
+async def test_only_a_serializer_holding_reply_audio_gets_the_flush():
+    from types import SimpleNamespace
+
+    from voice_runtime.serializer import RawPCMSerializer
+
+    class Ambience:
+        sample_rate = 8000
+
+        def __init__(self):
+            self.sent, self.flushed = [], 0
+
+        def note_sent(self, seconds):
+            self.sent.append(seconds)
+
+        def note_remnant_flushed(self):
+            self.flushed += 1
+
+    class Holder:
+        def __init__(self):
+            self._pending_audio = bytearray(b"\x01\x00" * 400)    # 50 ms at 8 kHz
+
+    written = []
+
+    async def write(frame):
+        written.append(frame)
+        holder._pending_audio.clear()
+
+    holder, ambience = Holder(), Ambience()
+    phone = SimpleNamespace(_params=SimpleNamespace(serializer=holder), _write_frame=write, _ambience=ambience)
+    await FillerOutputTransportMixin._end_reply_on_wire(phone)
+    assert [frame.message for frame in written] == [{"type": "audio_flush"}]
+    assert ambience.sent == [pytest.approx(0.05)] and ambience.flushed == 1
+    browser = SimpleNamespace(_params=SimpleNamespace(serializer=RawPCMSerializer()), _write_frame=write)
+    await FillerOutputTransportMixin._end_reply_on_wire(browser)
+    assert len(written) == 1                                  # nothing new on the browser's wire
+
+
+async def test_a_phone_reply_keeps_its_last_packet_when_the_next_reply_comes_late():
+    from tests.unit.test_background_ambience import Call, until
+
+    async with Call("vaani", ambience=False) as call:
+        await asyncio.sleep(0.2)
+        queued = await call.reply(330, frame_ms=110)              # its last packet is partial
+        await until(lambda: call.first_speech_after(queued) is not None)
+        await asyncio.sleep(0.9)                                  # longer than the stale bound
+        serializer = call.output._params.serializer
+        assert not serializer._pending_audio
+        await call.reply(110, frame_ms=110)
+        await asyncio.sleep(0.4)
+    assert serializer.stale_audio_dropped == 0

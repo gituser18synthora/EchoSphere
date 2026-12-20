@@ -80,6 +80,24 @@ class FillerOutputTransportMixin:
                 keep.append((target, played))
         self._echo_pending = keep
 
+    async def _end_reply_on_wire(self) -> None:
+        """A reply ended without being cut: a serializer that packetizes
+        (and so still holds part of its last packet) sends it now. Others,
+        the browser's included, get nothing: no new message on their wire.
+        The room (background ambience) is told what went out, as when it
+        flushes that remnant itself before resuming."""
+        serializer = getattr(self._params, "serializer", None)
+        pending = getattr(serializer, "_pending_audio", None)
+        if not pending:
+            return
+        held = len(pending)
+        await self._write_frame(OutputTransportMessageFrame(message={"type": AUDIO_FLUSH_MESSAGE_TYPE}))
+        sent = held - len(getattr(serializer, "_pending_audio", None) or b"")
+        ambience = getattr(self, "_ambience", None)
+        if ambience is not None and sent > 0:
+            ambience.note_sent(sent / (ambience.sample_rate * 2))
+            ambience.note_remnant_flushed()
+
     def _echo_lost(self, left_before: int) -> None:
         """The serializer dropped what it held (a clear, a stale remnant):
         entries whose sound was in it never went on the line."""
@@ -100,6 +118,7 @@ class FillerOutputTransportMixin:
             self._playback_paused = False
             self._playback_gate = asyncio.Event()
             self._playback_gate.set()
+            self._interrupting = False
 
         @property
         def playback_paused(self) -> bool:
@@ -124,6 +143,30 @@ class FillerOutputTransportMixin:
             await super().stop(frame)
 
         async def handle_interruptions(self, frame):
+            # The bot stops here because its audio was cut: what a phone
+            # serializer still holds of it is cleared with that audio, never
+            # sent (see _bot_stopped_speaking).
+            self._interrupting = True
+            try:
+                await self._handle_interruptions(frame)
+            finally:
+                self._interrupting = False
+
+        async def _bot_stopped_speaking(self):
+            """Pipecat ends a reply here (its TTS stop, or no audio for a
+            while) without telling the serializer. A packetizing phone
+            serializer (FreeSWITCH Stream, Vaani) then kept the reply's last
+            partial packet and, when the next reply came more than half a
+            second later, dropped it as stale: the end of every such reply
+            was never heard. After a reply that was not cut, what it still
+            holds goes out now, in media order behind the audio already
+            written (this runs from the audio task)."""
+            speaking = self._bot_speaking
+            await super()._bot_stopped_speaking()
+            if speaking and not self._interrupting:
+                await self._transport._end_reply_on_wire()
+
+        async def _handle_interruptions(self, frame):
             # Base cleanup clears partial PCM only if bot-speaking began.
             # A sub-chunk packet can exist before that event (plain audio,
             # or synthesis interrupted before its first full output chunk).
