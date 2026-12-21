@@ -15128,8 +15128,19 @@ def test_each_held_version_survives_a_merge_in_any_order(realtime, order, evict,
     merged = ref.merged(*(views[i] for i in order))
     identities = sorted({(entry[3], entry[6]) for view in views for entry in view})
     assert [(entry[3], entry[6]) for entry in merged] == identities
-    before, after = [e for e in merged if e[0] == key]
-    assert before[3] == after[3] and before[6] < moment < after[6]
+    if noun == "ordinal":
+        before, after = [e for e in merged if e[0] == key]
+        assert before[3] == after[3] and before[6] < moment < after[6]
+    else:
+        # Round 28 (Claude): only "+40" reads differently with its unit. It
+        # ends, and its reading follows as new words; "dial" reads as it
+        # did and keeps its one version.
+        (dial,) = [e for e in merged if e[0] == key]
+        (ended,) = [e for e in merged if e[0] == "+40"]
+        reading = [e for e in merged if e[0] in ("plus", "40", "percent")]
+        assert [e[0] for e in reading] == ["plus", "40", "percent"]
+        assert dial[6] < moment and ended[6] < moment < min(e[6] for e in reading)
+        assert ended[3] < min(e[3] for e in reading)
     assert ref.in_order("check shelf 26" if noun == "ordinal" else "raise dial percent", merged)
     assert not ref.in_order("26 shelf" if noun == "ordinal" else "percent dial", merged)
     call.finish()
@@ -15717,3 +15728,361 @@ def test_a_pending_sign_cannot_flip_the_reading_of_an_abbreviation(label, sign, 
         assert ref.echo_match(f"{label} {body}", whole=True) is not None
         decisions.append(ref.echo_match(answer, whole=True) is not None)
     assert decisions[0] == decisions[1]
+
+
+# Round 27. Keep the reply, physical speech and transcript fixed while
+# changing only the placement of a text flush or the writing of a sign.
+@pytest.mark.parametrize("store", ["live", "snapshot"])
+@pytest.mark.parametrize("edge", ["initial", "after-stop", "tied", "cut", "ambiguous"])
+@pytest.mark.parametrize("end", ["cent,", "cent. Beacon"])
+def test_a_replaced_opening_needs_its_own_credit_in_the_later_floor(realtime, store, edge, end):
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(100)
+    if edge == "ambiguous":
+        ref.add("Map.", reply="other")
+    start = call.loop.time()
+    ref.add("Finish earlier. +40" if edge == "after-stop" else "+40", reply="read")
+    if edge != "tied":
+        call.at(180)
+    ref.add("per", reply="read")
+    earlier = call.loop.time()
+    first = ref.held_at(moment=earlier)
+    call.at(220)
+    ref.add(end, reply="read")
+    call.at(300)
+    ref.add(_continuation_after_amount("place the lid here", 60), reply="read")
+    later = call.loop.time()
+    floor = start + 0.001 if edge == "cut" else start
+    last = ref.held_at(ref.entries_between(floor), later)
+    assert [v[0] for v in first[-2:]] == ["+40", "per"]
+    assert last[0][0] == "place"
+    saved = ref.entries_between(None) if store == "snapshot" else ()
+    if saved:
+        call.at(450)
+        ref.add("later " * 250, reply="other")
+        assert ref.entries_between(None, later) == ()
+    joined = call.stt._join_continuations([(first, None, earlier), (last, floor, later)], saved)
+    call.finish()
+    if edge in ("cut", "ambiguous"):
+        assert joined == [first, last]
+    else:
+        assert len(joined) == (2 if end.endswith("Beacon") else 1)
+        assert all(e[0] != "beacon" for view in joined for e in view)
+        assert ref.echo_match_returns("+40 per cent", joined, whole=True) is not None
+        assert ref.echo_match_returns("-40 per cent", joined, whole=True) is None
+        assert ref.echo_match_returns("+40 per", joined, whole=True) is None
+
+
+@pytest.mark.parametrize("count", [2, 3, 5])
+@pytest.mark.parametrize("barrier", ["none", "owner", "time", "floor", "still-present"])
+def test_only_the_contiguous_retired_suffix_can_supply_a_sentence_start(count, barrier):
+    """Drive completion_between directly beyond today's two-token suffix."""
+    from voice_runtime.spoken_text import _HARD
+
+    ref = SpokenTextReference()
+    inf = float("inf")
+    for pos in range(count):
+        at = 1.0 + pos / 10
+        ref._credits.append((at, "other" if pos == 0 and barrier == "owner" else "read"))
+        until = 2.0
+        if pos == 0:
+            until = {"still-present": inf, "time": 1.8}.get(barrier, until)
+        ref._words.append(("unit", at, None, pos, 0 if pos else _HARD, False, at, until))
+    ref._credits.extend([(2.0, "read"), (3.0, "read")])
+    ref._words.extend([
+        ("plus", 2.0, None, count, _HARD, False, 2.0, inf),
+        ("40", 2.0, ("digits", "40"), count + 1, 0, False, 2.0, inf),
+        ("next", 2.0, None, count + 2, _HARD, False, 2.0, inf),
+        ("read", 3.0, None, count + 3, 0, False, 3.0, inf),
+    ])
+    floor = 1.05 if barrier == "floor" else 1.0
+    result = ref.completion_between(floor, count - 1, count + 3, 3.5)
+    assert result == (({count, count + 1}, False) if barrier == "none" else None)
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("first, rest, heard, echo", [
+    ("Set + 40 per", "cent on the dial", None, True),
+    ("Set + 40 per", "cent on the dial", "Set +40% on the dial", True),
+    ("Set + 40 per", "cent on the dial", "Set plus 40 per cent on the dial", True),
+    ("Set + 40 per", "cent on the dial", "Set -40% on the dial", False),
+    ("Set + 40 per", "cent on the dial", "Set +41% on the dial", False),
+    ("Set + 40 per", "cent on the dial", "Set + 40 per", False),
+    ("Set + 40", "per cent on the dial", None, True),
+    ("Set +40 per", "cent on the dial", None, True),
+    ("Set - 40 per", "cent on the dial", None, True),
+    ("Set + 2.5 per", "cent on the dial", None, True),
+    ("Set + 2,500 per", "cent on the dial", None, True),
+    ("Set + 40 kilowatt", "hours on the dial", None, True),
+], ids=[
+    "same", "symbols", "spoken-sign", "correction", "value", "incomplete",
+    "earlier", "attached", "minus", "decimal", "grouped", "energy",
+])
+def test_a_split_two_word_unit_can_complete_a_spaced_positive_amount(
+    channel_call, channel, confirmation, first, rest, heard, echo,
+):
+    partial = first + " " + rest
+    test_the_amount_at_the_window_edge_keeps_its_positive_sign(
+        channel_call, channel, confirmation, 0, first, rest, 49 + len(rest.split()),
+        partial, heard or partial, echo,
+    )
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("first, middle, rest", [
+    ("Set it to +", "40 per", "cent on the dial"),
+    ("Set it to + 40", "per", "cent on the dial"),
+    ("Set it to +40", "per", "cent on the dial"),
+    ("Set it to +", "40", "mm on the dial"),
+    ("Box no. +", "40", "mm on the dial"),
+    ("Box no.", "+ 40", "mm on the dial"),
+    ("Box no. +", "40", "per cent on the dial"),
+    ("Box no. +", "40", "for the tape"),
+    ("Box no. -", "40", "mm on the dial"),
+    ("Use ref. +", "40", "mm for the tag"),
+], ids=[
+    "carried", "spaced", "attached", "one-word", "after-stop", "with-number",
+    "both-parts-later", "prefix", "minus", "another-label",
+])
+def test_the_next_credit_can_finish_a_measure_after_a_carried_sign(
+    channel_call, channel, confirmation, first, middle, rest,
+):
+    same = " ".join((first, middle, rest))
+    test_the_end_of_an_amount_or_prohibition_between_two_captures(
+        channel_call, channel, confirmation, 56, "one-run", first, middle, rest, same, same, True,
+    )
+
+
+@pytest.mark.parametrize("given, heard, echo", [
+    ("“+F2”", "+F2", True),
+    ("“+F2”", "“-F2”", False),
+    ("“-F2”", "“+F2”", False),
+    ("“+F2”", "“+F2”", True),
+    ("“+F2”", "“+F3”", False),
+    ("‘-A12’", "minus A12", True),
+    ("«+A12»", "«-A12»", False),
+    ("「+A12」", "+A12", True),
+    ("【+A12】", "【-A12】", False),
+    ("(+A12)", "(-A12)", False),
+    ("(+ A12)", "(- A12)", False),
+    ("(+ A12)", "+A12", True),
+    ("‘+ F2’", "‘- F2’", False),
+    ("(+ 44) 123", "(- 44) 123", False),
+    ("(+44) 123", "(-44) 123", False),
+    ("(+ 44) 123", "+44 123", True),
+], ids=[
+    "unquote", "reverse", "reverse-back", "identical", "different-code",
+    "single", "angle", "corner", "brackets", "plain", "separate", "rejoin",
+    "quoted-separate", "prefix", "tight-prefix", "unbracket-prefix",
+])
+def test_surrounding_marks_cannot_erase_an_explicit_sign(realtime, given, heard, echo):
+    _flushed_sentence_return(
+        realtime, "Enter", given + " for details",
+        "Enter " + given + " for details", "Enter " + heard + " for details", 785, echo,
+    )
+
+
+@pytest.mark.parametrize("wrapper", ["({})", "“{}”"], ids=["plain", "quotes"])
+@pytest.mark.parametrize("code", [
+    "F2", "क२", "ट२", "ব২", "ક૨", "ਸ੨", "ந௨", "న౨", "ನ೨", "വ൨", "କ୨", "ب۲",
+    "Ｆ２", "F₂", "A12-7",
+], ids=["en", "hi", "mr", "bn", "gu", "pa", "ta", "te", "kn", "ml", "or", "ur", "wide", "sub", "dash"])
+def test_a_quoted_code_keeps_the_sign_for_every_digit_script(code, wrapper):
+    from voice_runtime.spoken_text import echo_words
+
+    for glyph, sign, opposite in (
+        ("+", "+", "-"), ("＋", "+", "-"), ("-", "-", "+"),
+        ("−", "-", "+"), ("－", "-", "+"), ("‑", "-", "+"),
+    ):
+        item = wrapper.format(glyph + code)
+        other = wrapper.format(opposite + code)
+        assert echo_words(item) != echo_words(other), glyph
+        assert echo_words(item) == echo_words(sign + " " + code), glyph
+
+
+@pytest.mark.parametrize("first, second", [
+    ("Select + 40,", "+ 20 for the tag"),
+    ("Select + 40, +", "20 for the tag"),
+    ("Select + 40,", "+20 for the tag"),
+    ("Select 40,", "+ 20 for the tag"),
+    ("Set 5,", "＋ 4 units now"),
+    ("Set 5,", "× 4 units now"),
+    ("Set 5, ×", "4 units now"),
+    ("Set 5,", "÷ 4 units now"),
+    ("Set 5", "× 4 units now"),
+    ("Set 5 ×", "4 units now"),
+    ("Set five,", "× 4 units now"),
+], ids=[
+    "two-prefixes", "before-value", "attached", "one-prefix", "wide",
+    "times", "after-times", "divide", "no-pause", "after", "spelled",
+])
+def test_a_pause_at_the_flush_does_not_change_an_explicit_operator(realtime, first, second):
+    same = first + " " + second
+    _flushed_sentence_return(realtime, first, second, same, same, 785, True)
+
+
+@pytest.mark.parametrize("first, rest, heard, echo", [
+    ("Set 4 mm", "× 5 mm now", "Set 4 mm ÷ 5 mm now", False),
+    ("Set 4mm", "× 5mm now", "Set 4mm ÷ 5mm now", False),
+    ("Set 4 mm", "× 5 mm now", "Set 4 mm times 5 mm now", True),
+    ("Set 4 mm", "× 5 mm now", "Set 4 mm × 5 mm now", True),
+    ("Set 4 mm", "× 5 mm now", "Set 4 mm × 6 mm now", False),
+    ("Set 5.5 cm", "÷ 2 cm now", "Set 5.5 cm × 2 cm now", False),
+    ("Set 4", "× 5 mm now", "Set 4 ÷ 5 mm now", False),
+    ("Set", "4 kg × 5 now", "Set 4 kg ÷ 5 now", False),
+    ("Select", "a level ≤ 5 today", "Select a level ≥ 5 today", False),
+    ("Use", "5 < 4 now", "Use 5 > 4 now", False),
+    ("Use", "5 ≠ 4 now", "Use 5 = 4 now", False),
+], ids=[
+    "dimensions", "attached-unit", "spoken-operator", "unchanged", "different-value",
+    "decimal", "bare", "inside", "threshold", "reverse-order", "equality",
+])
+def test_a_different_operation_on_the_same_quantity_is_a_correction(
+    realtime, first, rest, heard, echo,
+):
+    _flushed_sentence_return(realtime, first, rest, first + " " + rest, heard, 785, echo)
+
+
+@pytest.mark.parametrize("given, heard, echo", [
+    ("＋４０ mm", "+40 mm", True),
+    ("＋４０ kg", "+40 kg", True),
+    ("＋４０ per cent", "+40%", True),
+    ("＋４０mm", "+40 mm", True),
+    ("＋４０％", "+40%", True),
+    ("＋ ４０ per cent", "+40%", True),
+    ("+ 40 ％", "+40%", True),
+    ("＋４０ mm", "-40 mm", False),
+    ("＋４０ mm", "+41 mm", False),
+    ("＋４０ mm", "+40 m", False),
+    ("+ 1,250.75 mm", "+1250.75 mm", True),
+    ("+ 40, then mm", "+40, then mm", True),
+], ids=[
+    "mm", "mass", "two-words", "tight-mm", "tight-percent", "separate", "wide-percent",
+    "opposite", "value", "unit", "grouped", "later",
+])
+def test_compatibility_width_cannot_turn_a_measure_into_a_phone_prefix(
+    realtime, given, heard, echo,
+):
+    _flushed_sentence_return(
+        realtime, "Set", given + " today", "Set " + given + " today", "Set " + heard + " today",
+        785, echo,
+    )
+
+
+@pytest.mark.parametrize("given, heard, echo", [
+    ("+ 1-800-555-0100", "+1-800-555-0100", True),
+    ("+1-800-555-0100", "+ 1-800-555-0100", True),
+    ("+ 44-20-555-0111", "+44-20-555-0111", True),
+    ("+ 44-20-555-0111", "+44-20-555-0112", False),
+    ("+ 44-20-555-0111", "-44-20-555-0111", False),
+    ("+ 44-20-555-0111", "44-20-555-0111", False),
+    ("+ 44 20", "+44 20", True),
+    ("+ 44 20", "44 20", False),
+], ids=["attach", "separate", "another", "correction", "opposite", "unsigned", "space", "loss"])
+def test_spacing_before_a_grouped_dial_string_keeps_every_inner_separator(
+    realtime, given, heard, echo,
+):
+    _flushed_sentence_return(
+        realtime, "Dial", given + " for details", "Dial " + given + " for details",
+        "Dial " + heard + " for details", 785, echo,
+    )
+
+
+@pytest.mark.parametrize("label", ["no.", "rs.", "ext.", "dept.", "mana.", "code."])
+@pytest.mark.parametrize("item", [
+    "44 20", "26", "nine", "F2", "+ F2", "- 44", "+ 44", "+44", "＋４４", "+2.5",
+    "+ 40 mm", "(+44)", "+ 40 per cent",
+], ids=[
+    "unsigned", "single", "spoken", "code", "positive-code", "negative", "separate", "attached",
+    "wide", "decimal", "measure", "parentheses", "two-word-unit",
+])
+def test_a_sign_cannot_change_the_label_when_the_number_crosses_a_flush(
+    label, item, monkeypatch,
+):
+    """The label and its boundary must agree. This makes no choice about
+    a clipped recognition. Check what earlier audio could hear as well.
+    """
+    from voice_runtime import spoken_text
+
+    clock = SimpleNamespace(t=0.0)
+    monkeypatch.setattr(spoken_text, "time", SimpleNamespace(monotonic=lambda: clock.t))
+    head = f"Check {label}"
+    body = f"{item} here"
+    script = head + " " + body
+    reference = SpokenTextReference()
+    reference.add(script, reply="one")
+    fixed = reference.as_of()
+    expected = fixed[1][5], fixed[2][4]
+    for cut in range(2, len(script.split())):
+        parts = script.split()
+        clock.t = 1.0
+        ref = SpokenTextReference()
+        ref.add(" ".join(parts[:cut]), reply="one")
+        past = ref.held_at(moment=1.0)
+        clock.t = 2.0
+        ref.add(" ".join(parts[cut:]), reply="one")
+        current = ref.as_of()
+        assert [(v[0], v[3:7]) for v in ref.held_at(moment=1.0)] == [(v[0], v[3:7]) for v in past]
+        assert (current[1][5], current[2][4]) == expected, cut
+
+
+@pytest.mark.parametrize("script", [
+    "Press Shift −F२ now",
+    "Enter (+A12) exactly",
+    "Enter − 2FA here",
+    "Use A+12 and A12+ now",
+    "Type +F2-7 today",
+    "Enter 2nd or 4G here",
+    "Use +user2@example.invalid today",
+    "See https://demo.invalid/v2+x today",
+    "Call + ९१ ०८ today",
+    "Dial + 44-20-555-0111 today",
+    "Select + १,२३४.५ per cent",
+    "Set + 2.5 per cent now",
+    "Set +40 per cent now",
+    "Set + 2.5 kilowatt hours",
+    "Set + 40 today then mm",
+    "Write + 1.5 and plus 2",
+    "Use no. + 40 kg",
+    "Use ref. + 5 per cent",
+    "Choose 40, + 20 today",
+    "Use ४ × २ today",
+    "Use ４ ÷ ２ today",
+    "Use 5, × 4 today",
+    "Choose M × L now",
+    "Apply 60 + today",
+    "Set 2. Then + 4 now",
+], ids=[
+    "native-digit", "delimiters", "numeric-first", "inner-and-trailing", "dash", "suffix",
+    "mail", "url", "prefix", "grouped-phone", "decimal-script", "percent", "tight-percent",
+    "energy", "delayed-unit", "word-and-symbol", "after-no", "after-ref", "pause-prefix",
+    "product", "division", "pause-product", "letters", "trailing", "stop",
+])
+def test_one_reply_keeps_its_operators_at_all_word_partitions(script, monkeypatch):
+    test_same_keys_and_exact_echo_at_every_word_split(script, monkeypatch)
+
+
+@pytest.mark.parametrize("given, heard, echo", [
+    ("Dial + 91 20", "Dial +91 20", True),
+    ("Read plus 40 mm", "Read +40 mm", True),
+    ("Read plus 40 mm", "Read minus 40 mm", False),
+    ("Use Prism Plus 91 20", "Use Prism +91 20", False),
+    ("Use 60 + 40 20", "Use 60 +40 20", False),
+    ("Choose 40 now mm", "Choose 40 mm now", False),
+    ("Enter +1A now", "Enter -1A now", False),
+    ("Enter A+12 now", "Enter A-12 now", False),
+    ("Type a+9@example.invalid", "Type a-9@example.invalid", False),
+    ("Read https://demo.invalid/a2+b", "Read https://demo.invalid/a2-b", False),
+], ids=[
+    "dial", "spoken", "reversal", "brand", "qualifier", "late-unit",
+    "digit-first", "internal", "mail", "url",
+])
+def test_sign_cleanup_must_preserve_the_role_and_spelling_of_the_operand(given, heard, echo):
+    words = given.split()
+    for cut in range(1, len(words)):
+        ref = SpokenTextReference()
+        ref.add(" ".join(words[:cut]), reply="same")
+        ref.add(" ".join(words[cut:]), reply="same")
+        assert ref.echo_match(given, whole=True) is not None
+        assert (ref.echo_match(heard, whole=True) is not None) is echo, cut

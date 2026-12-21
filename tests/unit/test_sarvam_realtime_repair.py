@@ -5548,14 +5548,29 @@ class TestRound23:
         spoken.add("per cent today", reply="r")                           # retires "+40": a new tuple for it
         late = spoken.as_of(moment=2.5)
         merged = spoken.merged(early, late)
-        # "dial +40" read again with its unit: "dial" in two versions, "+40" replaced.
-        assert [entry[0] for entry in merged] == ["raise", "the", "dial", "dial", "+40", "plus", "40", "percent", "today"]
+        # "+40" read again with its unit: replaced; "dial" reads as it did: one version.
+        assert [entry[0] for entry in merged] == ["raise", "the", "dial", "+40", "plus", "40", "percent", "today"]
         again = spoken.as_of(moment=1.5)                                   # the same versions, ended since
         assert len(again) == 4 and again != early and spoken.merged(early, again) == early
         for n in range(60):
             spoken.add("one more word here", reply=f"x{n}")              # the store lets them go
         assert spoken.merged(early, late) == merged
         assert spoken.merged(early, early) == early
+
+    def test_a_word_read_again_merges_in_both_versions(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Open box no.", reply="r")
+        early = spoken.as_of(moment=1.5)
+        clock.t = 2.0
+        spoken.add("26 today", reply="r")                                # "no." becomes an abbreviation
+        late = spoken.as_of(moment=2.5)
+        merged = spoken.merged(early, late)
+        assert [(entry[0], entry[3], entry[5]) for entry in merged] == [
+            ("open", 0, False), ("box", 1, False), ("no", 2, True), ("no", 2, False), ("26", 3, False),
+            ("today", 4, False),
+        ]
+        assert spoken.merged(late, early) == merged
 
     def test_a_partial_reaches_an_amount_only_an_inner_place_holds(self, clock):
         spoken = SpokenTextReference()
@@ -5897,3 +5912,158 @@ class TestRound26:
         spoken._words[0] = ("+40", 0.5, None, 0, hard, False, 0.5, 2.0)    # recorded for another reply
         spoken._credits = deque(((0.5, "other"), (1.0, "r"), (2.0, "r"), (3.0, "r")), maxlen=64)
         assert spoken.completion_between(None, 1, 5, 3.5) is None
+
+
+class TestRound27:
+    """Review round 27: a text that goes on with a sentence is read with the
+    end of it that could still read differently (back to its last plain
+    word or end of a sentence), so every flush gives the reading of the
+    whole; units need an amount right before them, operators and comparisons
+    are words next to amounts, signs keep their meaning inside marks and in
+    other widths, and an abbreviation names only a number with no sign."""
+
+    SCRIPTS = [
+        "Set + 40 per cent on the dial",
+        "Box no. + 40 mm on the dial",
+        "Contact no. + 44 20 for details",
+        "Check no. 26 here",
+        "Select + 40, + 20 for the tag",
+        "Set 5, × 4 units now",
+        "Set 4 mm ÷ 5 mm now",
+        "Use 4×5 and <5 today",
+        "Select a level ≤ 5 today",
+        "Enter “+F2” or (+ A12) now",
+        "Set ＋４０ mm today",
+        "Dial + 1-800-555-0100 for details",
+        "Score + 4-7 today",
+        "Use ref. + 5 per cent now",
+        "Then mana. +40 mm here",
+        "Set 2. Then + 4 now",
+        "Read 40, then mm",
+        "Set 4 mm × now",
+        "Set 4 volt × now",
+        "Set forty mm today",
+        "Set six. Then go",
+        "Set 40 per cent. Then go",
+    ]
+
+    @pytest.mark.parametrize("script", SCRIPTS)
+    def test_every_flush_reads_as_the_whole(self, clock, script):
+        from itertools import product
+
+        def reading(spoken):
+            return [(entry[0], entry[2], entry[4], entry[5]) for entry in spoken.as_of()]
+
+        clock.t = 1.0
+        whole = SpokenTextReference()
+        whole.add(script, reply="r")
+        expected = reading(whole)
+        tokens = script.split()
+        for ends in product([False, True], repeat=len(tokens) - 1):
+            spoken = SpokenTextReference()
+            start = 0
+            for stop, end in enumerate((*ends, True), 1):
+                if end:
+                    clock.t += 1
+                    earlier = [(entry[0], entry[3:7]) for entry in spoken.held_at(moment=clock.t - 0.5)]
+                    spoken.add(" ".join(tokens[start:stop]), reply="r")
+                    # what audio captured before this text is judged against stays as it was
+                    assert [(entry[0], entry[3:7]) for entry in spoken.held_at(moment=clock.t - 0.5)] == earlier
+                    start = stop
+            assert reading(spoken) == expected, ends
+            serials = [entry[3] for entry in spoken.as_of()]
+            assert serials == sorted(set(serials)), ends
+
+    @pytest.mark.parametrize("given, same", [
+        ("Use 4×5 today", "Use 4 × 5 today"),
+        ("Use <5 today", "Use < 5 today"),
+        ("Use 5≠4 today", "Use 5 ≠ 4 today"),
+        ("Set ＋４０ mm today", "Set +40 mm today"),
+        ("Set + 40 ％ today", "Set +40% today"),
+        ("Dial + 1-800-555-0100 now", "Dial +1-800-555-0100 now"),
+        ("Enter “+F2” now", "Enter + F2 now"),
+        ("Enter (+ A12) now", "Enter +A12 now"),
+        ("Enter ‘- F2’ now", "Enter - F2 now"),
+        ("Select a level ≤ - 5", "Select a level ≤ -5"),
+    ])
+    def test_the_same_writing_reads_the_same(self, given, same):
+        assert rt_spoken.echo_words(given) == rt_spoken.echo_words(same)
+
+    @pytest.mark.parametrize("given, other", [
+        ("Use 4×5 today", "Use 4÷5 today"),
+        ("Use 5 < 4 today", "Use 5 > 4 today"),
+        ("Use a level ≤ 5", "Use a level ≥ 5"),
+        ("Use 5 = 4 now", "Use 5 ≠ 4 now"),
+        ("Set 4 mm × 5 mm", "Set 4 mm ÷ 5 mm"),
+        ("Enter “+F2” now", "Enter “-F2” now"),
+        ("Enter (+ A12) now", "Enter (- A12) now"),
+        ("Call (+ 44) 123", "Call (- 44) 123"),
+        ("Dial + 1-800-555-0100 now", "Dial 1-800-555-0100 now"),
+    ])
+    def test_a_different_sign_or_operation_reads_differently(self, given, other):
+        assert rt_spoken.echo_words(given) != rt_spoken.echo_words(other)
+
+    def test_what_stays_as_it_was(self):
+        words = rt_spoken.echo_words
+        assert words("Choose M × L now") == words("Choose M L now")                    # letters: no operation
+        assert words("Score + 4-7 today") == words("Score plus 4-7 today")             # a range is no dial string
+        assert rt_spoken._raw_words("Read 40, mm now")[2] == "mm"                       # a pause: not its unit
+        assert rt_spoken._raw_words("Read 40 mm now")[2] == "millimetre"
+        assert rt_spoken._raw_words("Set + 40, then mm") == ["Set", "+40,", "then", "mm"]   # not next to it
+        assert rt_spoken._raw_words("Apply 60 + today") == ["Apply", "60", "plus", "today"]  # a trailing qualifier
+        assert rt_spoken._raw_words("Choose 40, + 20 today") == ["Choose", "40,", "+20", "today"]   # not across a pause
+        assert rt_spoken._raw_words("Set + 40, mm here") == ["Set", "+40,", "mm", "here"]        # nor looked for past it
+        assert rt_spoken._raw_words("Set 4 mm × now")[3] == "times"                               # a measure is an operand
+
+    def test_a_sign_on_a_code_keeps_the_mark_written_after_it(self):
+        entries = rt_spoken._entries
+        attached = rt_spoken._raw_words_and_sign("Enter +F2． now")[0]
+        spaced = rt_spoken._raw_words_and_sign("Enter + F2． now")[0]
+        assert [entry[0] for entry in entries(attached, 1.0, 2)[0]] == ["enter", "plus", "f2", "now"]
+        assert entries(attached, 1.0, 2)[0] == entries(spaced, 1.0, 2)[0]
+
+    @pytest.mark.parametrize("item, label", [
+        ("26", True), ("nine", True), ("F2", True), ("+44", False), ("+ 44", False), ("(+44)", False),
+        ("＋４４", False), ("+2.5", False), ("- 44", False), ("+ F2", False), ("+ 40 mm", False),
+    ])
+    def test_an_abbreviation_names_a_number_with_no_sign(self, item, label):
+        spoken = SpokenTextReference()
+        spoken.add(f"Check no. {item} here", reply="r")
+        no = spoken.as_of()[1]
+        assert no[0] == "no" and no[5] is (not label)      # a label is no negation
+        assert (spoken.as_of()[2][4] == 0) is label        # ... and ends no sentence
+
+    def test_only_the_open_end_is_read_again(self, clock):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add("Please read the first line on the dial", reply="r")
+        assert spoken._open == []                                   # it ends in a plain word
+        clock.t = 2.0
+        spoken.add("and then + 40 per", reply="r")
+        assert spoken._open == ["+", "40", "per"]                   # the rest may still read differently
+        clock.t = 3.0
+        spoken.add("cent today. Box no.", reply="r")
+        assert spoken._open == ["no."]                              # an abbreviation, perhaps
+        assert spoken._open_before == 0                             # ... after "Box"
+        whole = "Please read the first line on the dial and then + 40 per cent today. Box no."
+        assert spoken.words == rt_spoken.echo_words(whole)
+
+    def test_a_long_open_end_is_let_go_of(self, clock):
+        spoken = SpokenTextReference(window_words=400)
+        clock.t = 1.0
+        spoken.add(" ".join(["40"] * 70), reply="r")               # no plain word, no full stop
+        assert spoken._open == [] and spoken._open_keys == ()
+        clock.t = 2.0
+        spoken.add("mm here", reply="r")                            # read on its own
+        assert spoken.words[-3:] == ["40", rt_spoken.echo_word("mm"), "here"]
+
+    def test_what_was_kept_of_the_open_end_may_be_gone(self, clock):
+        spoken = SpokenTextReference(window_words=10)
+        clock.t = 1.0
+        spoken.add("Set + 40 per", reply="r")
+        assert spoken._open_keys == ("+40", "per")
+        spoken._words.extend([("x", 1.0, None, 99, 0, False, 1.0, float("inf"))])   # not what was kept
+        clock.t = 2.0
+        spoken.add("cent now", reply="r")                           # read on its own, nothing changed
+        assert spoken.words == ["set", "+40", "per", "x", "cent", "now"]
+        assert all(entry[7] == float("inf") for entry in spoken._words)

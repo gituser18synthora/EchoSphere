@@ -161,10 +161,20 @@ _GROUPING = re.compile(r"(?<=\d),(?=\d)")
 _WRITTEN = re.compile(r"-?\d+")
 _LEADING = "\"'`([{<,;:!?*_~ \t"
 _TRAILING = "\"'`)]}>.,;:!?*_~ \t"
-_LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-", "+": "+"}
 # An operator written between two amounts is a word of its own: "5 × 4" is
 # not "5 ÷ 4", and neither is "5 4".
 _OPERATORS = {"\u00d7": "times", "\u00f7": "divided"}
+# A comparison between amounts is one too: "≤ 5" is not "≥ 5", "5 ≠ 4" is not
+# "5 = 4". The word names it; a voice may read it in more than one way.
+_COMPARISONS = {
+    "<": "lessthan", ">": "greaterthan", "\u2264": "atmost", "\u2265": "atleast",
+    "=": "equals", "\u2260": "notequal",
+}
+_SYMBOLS = {**_OPERATORS, **_COMPARISONS}
+# An amount with an operator or a comparison written onto it ("4×5", "<5").
+_ATTACHED = re.compile(r"((?:[+-]?\.?\d[\d.,]*[a-z%]*)?)([\u00d7\u00f7<>\u2264\u2265=\u2260])([+-]?\.?\d[\d.,]*[a-z%]*)")
+# A dial string of three groups or more ("1-800-555-0100"); not a range ("4-7").
+_DIAL = re.compile(r"\d+(?:-\d+){2,}")
 _BARE_NUMBER = re.compile(r"\.?\d[\d.,]*")
 # What may follow an amount and belong to it ("60+", "10 %", "40mm", "20 V"):
 # a qualifier or a unit, each its own word with one spelling, written joined
@@ -191,6 +201,7 @@ _UNIT_NAMES = {
     "hertz": ("hz", "hertz"), "kilohertz": ("khz", "kilohertz"), "gigahertz": ("ghz", "gigahertz"),
 }
 _UNITS = {spelling: name for name, spellings in _UNIT_NAMES.items() for spelling in spellings}
+_PAIR_FIRSTS = frozenset(spelling.split()[0] for spelling in _UNITS if " " in spelling)   # "per" of "per cent"
 _AMOUNT = re.compile(r"([+-]?)(\.?\d[\d.,]*)([a-z%+]*)")
 # Dashes that stand for a minus inside or before a written number.
 _DASHES = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-"})
@@ -303,115 +314,193 @@ def _mark_at_end(raw: str) -> int:
 
 def _unit_starts(raws: list[str], n: int) -> bool:
     """Whether a unit (of one word, or of two without a pause between them)
-    begins at ``raws[n]``."""
+    begins at ``raws[n]``, read in its compatibility form ("％", "ｍｍ")."""
     if n >= len(raws):
         return False
-    first = raws[n].casefold()[:_mark_at_end(raws[n])]
-    if first in _UNITS:
+    first = unicodedata.normalize("NFKC", raws[n]).casefold()
+    end = _mark_at_end(first)
+    if first[:end] in _UNITS:
         return True
-    return (
-        n + 1 < len(raws) and _mark_at_end(raws[n]) == len(raws[n])
-        and first + " " + raws[n + 1].casefold()[:_mark_at_end(raws[n + 1])] in _UNITS
-    )
+    if n + 1 < len(raws) and end == len(first):
+        second = unicodedata.normalize("NFKC", raws[n + 1]).casefold()
+        return first + " " + second[:_mark_at_end(second)] in _UNITS
+    return False
+
+
+def _opening(folded: str) -> int:
+    """How many marks open ``folded`` (its dashes already "-"): those a word
+    may start with in ASCII, and every other script's punctuation (quotes
+    and brackets: "“", "‘", "«", "「", "【")."""
+    start = 0
+    while start < len(folded) and (
+        folded[start] in _LEADING
+        or (not folded[start].isascii() and unicodedata.category(folded[start])[0] in "PZ")
+    ):
+        start += 1
+    return start
+
+
+def _lone_sign(raw: str) -> str:
+    """The sign ``raw`` is when it is one standing alone, after any marks
+    that open it ("+", "−", "＋", "(+", "“-"); "" when it is not one."""
+    folded = unicodedata.normalize("NFKC", raw).translate(_DASHES)
+    rest = folded[_opening(folded):]
+    return rest if rest in ("+", "-") else ""
 
 
 def _signed_code(raw: str) -> tuple[str, str] | None:
     """A sign written onto a code that starts with a letter and has a digit
-    in it ("+F2", "(-A12)", "−F२"): the sign's word, and the code without
-    the sign, as written. None for anything else: an amount ("+91", "-5")
-    is read as one, and a word with no digit keeps its own spelling."""
+    in it ("+F2", "(-A12)", "“+F2”", "−F२"): the sign's word, and the code
+    without the sign (the marks that open it kept, those that close it as
+    written). None for anything else: an amount ("+91", "-5") is read as
+    one, and a word with no digit keeps its own spelling."""
     folded = unicodedata.normalize("NFKC", raw).translate(_DASHES)
-    start = 0
-    while start < len(folded) and folded[start] in "([{\"'`<":
-        start += 1
+    start = _opening(folded)
     if start >= len(folded) or folded[start] not in "+-":
         return None
     rest = folded[start + 1:]
     body = _strip_edges(_ascii_digits(rest.casefold()))
     if not body or not body[0].isalpha() or not any(ch.isdigit() for ch in body):
         return None
-    return (_MINUS_WORD if folded[start] == "-" else "plus"), folded[:start] + rest
+    word = _MINUS_WORD if folded[start] == "-" else "plus"
+    return word, folded[:start] + rest[:_mark_at_end(rest)] + raw[_mark_at_end(raw):]
 
 
-def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str], str]:
-    """The words of ``text``, and a sign standing alone at its very end (the
-    next text of the same sentence may bring its number).
+def _attached(raw: str) -> list[str]:
+    """``raw`` as the words written together in it: an operator or a
+    comparison written onto an amount is a word of its own, as when written
+    apart ("4×5" is "4 × 5", "<5" is "< 5")."""
+    folded = _ascii_digits(unicodedata.normalize("NFKC", raw).casefold()).translate(_DASHES)
+    match = _ATTACHED.fullmatch(folded[:_mark_at_end(folded)])
+    if match is None:
+        return [raw]
+    first, symbol, second = match.groups()
+    return ([first] if first else []) + [symbol, second + raw[_mark_at_end(raw):]]
+
+
+def _number_starts(raws: list[str], n: int) -> bool:
+    """Whether an amount, signed or not, begins at ``raws[n]``."""
+    if n < len(raws) and _lone_sign(raws[n]):
+        n += 1
+    return n < len(raws) and _is_number(raws[n])
+
+
+def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
+    """The words of the written words ``raws``, the sign standing alone at
+    their very end (the next text of the same sentence may bring its
+    number), and the index in ``raws`` each word was read from.
 
     A sign standing alone before a number is that number's ("- 17", "- .5",
     "- seventeen" are "minus 17", "minus .5", "minus seventeen"); a plus
     before bare digits is the written prefix it stands for ("+ 91" is
-    "+91"). Before a code with a digit in it, or written onto one, a sign is
-    a word of its own ("+ F2" and "+F2" are "plus F2"), as when the text ends
-    in the sign and the next brings it. An operator between amounts is a
-    word ("5 × 4" is "5 times 4"); signs and operators written in another
-    width are the same. An amount
-    is its parts: sign, digits, unit. A unit or qualifier spelled out on its
-    own takes its one spelling. A hyphenated number is its words."""
+    "+91"), and so is a plus before a dial string of three groups or more
+    ("+ 1-800-555-0100"). Before a code with a digit in it, or written onto
+    one, a sign is a word of its own ("+ F2" and "+F2" are "plus F2"), the
+    marks that open it aside ("(+ F2)", "“+F2”"). An amount is its parts:
+    sign, digits, unit. A unit or qualifier written next to an amount,
+    nothing between, belongs to it ("40 mm", "60 +"; not "40, mm"), and
+    takes its one spelling. An operator or a comparison next to an amount
+    (its unit with it), or before one, is a word ("5 × 4", "4 mm ÷ 2",
+    "5, × 4", "≤ 5"); written onto the amount it is the same ("5×4"); between
+    letters it is not ("M × L"). Signs, units and operators written in
+    another width are the same. A hyphenated number is its words. The
+    reading of a word depends only on the words next to it within its
+    sentence."""
+    pieces: list[str] = []
+    sources: list[int] = []
+    for index, raw in enumerate(raws):
+        for piece in _attached(raw):
+            pieces.append(piece)
+            sources.append(index)
     out: list[str] = []
+    origins: list[int] = []
     sign = ""
-    raws = caller_text(text or "").split()
+    unit = False                     # the last word is the unit of an amount: with it, an operand
+
+    def put(words: list[str], source: int, is_unit: bool = False) -> None:
+        nonlocal unit
+        out.extend(words)
+        origins.extend([source] * len(words))
+        unit = is_unit
+
     n = 0
-    while n < len(raws):
-        raw = raws[n]
+    while n < len(pieces):
+        source = sources[n]
+        raw = pieces[n]
         n += 1
         if not any(_kept(ch) for ch in raw):
             raw = unicodedata.normalize("NFKC", raw)   # "＋", "－": the signs they are
-        mark = _mark_at_end(raw)
-        bare = raw.casefold()[:mark]
-        follows_number = (
-            (any(ch.isdigit() for ch in out[-1]) or _number_word(out[-1]) is not None)
-            and _trailing_mark(out[-1]) != _HARD        # "tray 2. M is ...": a new sentence
-        ) if out else after_number
-        if not sign and follows_number and n < len(raws) and mark == len(raw):
-            following = raws[n]
-            pair = bare + " " + following.casefold()[:_mark_at_end(following)]
+        low = unicodedata.normalize("NFKC", raw).casefold()
+        mark = _mark_at_end(low)
+        bare = low[:mark]
+        marks = raw[_mark_at_end(raw):]
+        prev = out[-1] if out else ""
+        number = bool(prev) and (any(ch.isdigit() for ch in prev) or _number_word(prev) is not None)
+        going_on = bool(prev) and _trailing_mark(prev) != _HARD    # "tray 2. M is ...": a new sentence
+        adjacent = number and _mark_at_end(prev) == len(prev)      # nothing between them
+        if not sign and adjacent and n < len(pieces) and mark == len(low):
+            following = unicodedata.normalize("NFKC", pieces[n]).casefold()
+            pair = bare + " " + following[:_mark_at_end(following)]
             if pair in _UNITS:
-                out.append(_UNITS[pair] + following[_mark_at_end(following):])   # "per cent", "kilowatt hours।"
+                # "per cent", "kilowatt hours।": read from the second word,
+                # which ends it (a sentence ending there starts after it).
+                put([_UNITS[pair] + pieces[n][_mark_at_end(pieces[n]):]], sources[n], True)
                 n += 1
                 continue
-        if not sign and bare in _UNITS and follows_number:
-            out.append(_UNITS[bare] + raw[mark:])   # "60 +", "10 %", "40 mm।", "forty mm"
+        if not sign and adjacent and bare in _UNITS:
+            put([_UNITS[bare] + marks], source, True)   # "60 +", "10 %", "40 mm।", "forty mm"
             continue
-        if not sign and bare in _OPERATORS and follows_number:
-            out.append(_OPERATORS[bare] + raw[mark:])   # "5 × 4"
+        if not sign and bare in _SYMBOLS and (((number or unit) and going_on) or _number_starts(pieces, n)):
+            put([_SYMBOLS[bare] + marks], source)       # "5 × 4", "4 mm × 5 mm", "5, × 4", "≤ 5"
             continue
-        if raw in _LONE_SIGNS:
-            sign = _LONE_SIGNS[raw]
+        lone = _lone_sign(raw)
+        if lone:
+            sign = lone
             continue
         code = _signed_code(raw)
         if code is not None:
-            out.extend(code[:1] + tuple(_compound(code[1])))   # "+F2": "plus F2"
+            put([code[0], *_compound(code[1])], source)   # "+F2": "plus F2"
             sign = ""
             continue
         parts = _split_amount(raw)
-        plus = _AMOUNT.fullmatch(_ascii_digits(raw)) if parts is None and raw[:1] == "+" and mark == len(raw) else None
-        if plus is not None and not plus.group(3) and _unit_starts(raws, n):
-            # "+40 mm", "+40 per cent": a signed measure, its unit next.
-            parts = ["plus", plus.group(2)]
+        if parts is None and mark == len(low) and low[:1] == "+":
+            plus = _AMOUNT.fullmatch(_ascii_digits(low))
+            if plus is not None and not plus.group(3) and _unit_starts(pieces, n):
+                parts = ["plus", plus.group(2)]   # "+40 mm", "＋４０ per cent": a signed measure, its unit next
         if sign:
+            given, sign = sign, ""
+            word = _MINUS_WORD if given == "-" else "plus"
+            ahead = mark == len(low) and _unit_starts(pieces, n)   # its unit next, nothing between
             if (
-                sign == "+" and parts is not None and len(parts) == 1 and not _unit_starts(raws, n)
+                given == "+" and parts is not None and len(parts) == 1 and not ahead
                 and _BARE_NUMBER.fullmatch(parts[0][:_mark_at_end(parts[0])] or "")
             ):
-                out.append("+" + parts[0])   # "+ 91": the written prefix "+91", kept as it is
-                sign = ""
+                put(["+" + parts[0]], source)    # "+ 91": the written prefix "+91", kept as it is
+                continue
+            if given == "+" and parts is None and _DIAL.fullmatch(_ascii_digits(low)[:mark]):
+                put(["+" + raw], source)         # "+ 1-800-555-0100": as written onto it
                 continue
             if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
                 if parts is None or parts[0] not in (_MINUS_WORD, "plus"):
-                    out.append(_MINUS_WORD if sign == "-" else "plus")
+                    put([word], source)
             elif all(_number_word(piece) is not None for piece in _compound(raw)):
-                out.append(_MINUS_WORD if sign == "-" else "plus")   # "- seventeen", "+ forty"
+                put([word], source)              # "- seventeen", "+ forty"
             elif any(ch.isdigit() for ch in echo_word(raw)):
-                # "Shift + F2": the operator as a word, the identifier as it
-                # is; as when a text ends in the sign and the next brings
-                # the identifier (``SpokenTextReference.add``).
-                out.append(_MINUS_WORD if sign == "-" else "plus")
-            sign = ""
+                # "Shift + F2": the operator as a word, the identifier as it is.
+                put([word], source)
         if parts is not None:
-            out.extend(parts)
+            last = parts[-1][:_mark_at_end(parts[-1])]
+            put(parts, source, len(parts) > 1 and last in _UNIT_NAMES)
         else:
-            out.extend(_compound(raw))
-    return out, sign
+            put(_compound(raw), source)
+    return out, sign, origins
+
+
+def _raw_words_and_sign(text: str) -> tuple[list[str], str]:
+    """The words of ``text`` and the sign standing alone at its very end
+    (see ``_read``)."""
+    words, sign, _ = _read(caller_text(text or "").split())
+    return words, sign
 
 
 def _raw_words(text: str) -> list[str]:
@@ -487,6 +576,13 @@ def _is_number(raw: str) -> bool:
     return any(ch.isdigit() for ch in key) or _number_word(raw) is not None
 
 
+def _unsigned_number(raw: str) -> bool:
+    """A number with no sign written on it: what an abbreviation before it
+    names ("no. 26", "no. F2", "no. nine"). "+44" and "plus 40" (from
+    "+ 40 mm") are not; whatever the flush, the same words decide."""
+    return _is_number(raw) and echo_word(raw)[:1] not in "+-"
+
+
 def _maybe_abbreviation(raw: str, key: str, mark: int) -> bool:
     """A short word with a full stop that is not a number ("no.", "Rs.").
     Followed by a number it is an abbreviation, not the end of a sentence."""
@@ -496,31 +592,79 @@ def _maybe_abbreviation(raw: str, key: str, mark: int) -> bool:
     )
 
 
-def _entries(words: list[str], at: float, boundary: int) -> tuple[list[tuple], int]:
+def _entries(words: list[str], at: float, boundary: int, index: list | None = None) -> tuple[list[tuple], int]:
     """``(key, recorded at, part of a number or None, boundary before it,
     a negation)`` per word, and the boundary its last word leaves.
+    ``index``, when given, gets the position in ``words`` of each.
 
     ``boundary`` is what comes before the first word: a text the TTS is
     given after one that did not end a sentence (a length flush inside a
     long sentence, a pause in the stream) continues it. A full stop after a
-    word that is followed by a number is an abbreviation ("box no. 26"):
-    neither the end of a sentence nor, for "no.", a negation. A number
-    word with a full stop after it ends its sentence ("twenty six. Do...")."""
+    word that is followed by a number with no sign is an abbreviation ("box
+    no. 26"): neither the end of a sentence nor, for "no.", a negation. A
+    number word with a full stop after it ends its sentence ("twenty six.
+    Do...")."""
     out = []
     for n, raw in enumerate(words):
         key = echo_word(raw)
         mark = _trailing_mark(raw)
         abbreviation = (
-            _maybe_abbreviation(raw, key, mark) and n + 1 < len(words) and _is_number(words[n + 1])
+            _maybe_abbreviation(raw, key, mark) and n + 1 < len(words) and _unsigned_number(words[n + 1])
         )
         if abbreviation:
             mark = 0
         if key:
             out.append((key, at, _number_part(raw, key), boundary, key in _NEGATION_KEYS and not abbreviation))
+            if index is not None:
+                index.append(n)
             boundary = mark
         else:
             boundary = max(boundary, mark or _SOFT)     # a dash or a mark standing alone is a pause
     return out, boundary
+
+
+# The most words left open at the end of what a reply has said (no plain
+# word and no end of a sentence among them): past it, the next text is read
+# on its own.
+_OPEN_WORDS = 64
+
+
+def _plain(raw: str) -> bool:
+    """A word that reads the same whatever is around it and makes nothing
+    around it read differently: letters and no digit; not a number word,
+    a unit or the first word of one, a sign, an operator or an abbreviation."""
+    low = unicodedata.normalize("NFKC", raw).casefold()
+    bare = low[:_mark_at_end(low)]
+    if not any(ch.isalpha() for ch in bare) or any(ch.isdigit() for ch in low):
+        return False
+    if bare in _UNITS or bare in _PAIR_FIRSTS or bare in _SYMBOLS or _lone_sign(raw):
+        return False
+    if any(_number_word(piece) is not None for piece in _compound(raw)):
+        return False
+    return not _maybe_abbreviation(raw, echo_word(raw), _trailing_mark(raw))
+
+
+def _open_start(raws: list[str], words: list[str], origins: list[int], before: int) -> tuple[int, int | None]:
+    """Where in ``raws`` (read as ``words``, each from ``origins``) the end a
+    next text may still read differently begins, and the boundary before
+    it: after the last end of a sentence (a full stop that cannot be an
+    abbreviation's: a number after "no." makes it one) or the last plain
+    word (``_plain``), whichever is later. Nothing before that point reads
+    differently whatever follows, and nothing after it depends on what
+    came before. ``(len(raws), None)`` when more than ``_OPEN_WORDS`` are
+    open: the next text is read on its own, after the boundary its last
+    word leaves."""
+    read_from: dict = {}
+    for word, source in zip(words, origins):
+        read_from.setdefault(source, []).append(word)
+    start, edge = 0, before
+    for word, source in zip(words, origins):
+        mark = _trailing_mark(word)
+        if mark == _HARD and not _maybe_abbreviation(word, echo_word(word), mark):
+            start, edge = source + 1, _HARD
+        elif read_from[source] == [raws[source]] and _plain(raws[source]):
+            start, edge = source + 1, mark
+    return (start, edge) if len(raws) - start <= _OPEN_WORDS else (len(raws), None)
 
 
 class _Run:
@@ -737,12 +881,15 @@ class SpokenTextReference:
         # that same moment may have been of another reply, so no word
         # recorded by then has a known reply any more.
         self._let_go_at = -math.inf
-        self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
+        self._tail = _HARD           # what the last word added left
         self._tail_at = -math.inf
         self._reply: Any = None      # the reply the last text belonged to (the TTS context)
-        self._open_abbreviation = False   # the last word may be an abbreviation the next text completes
-        self._open_sign = ""              # ... or a sign standing alone, whose number the next text brings
-        self._tail_raw = ""               # the last words of an unfinished sentence, as written
+        # The end of the reply's text so far that the next text may still
+        # read differently (``_open_start``), as written; the boundary before
+        # it; and the keys of its words as kept, the last ones kept.
+        self._open: list[str] = []
+        self._open_before = _HARD
+        self._open_keys: tuple = ()
 
     def add(self, text: str, reply: Any = None) -> None:
         """Record the words of a text the bot is saying now (the output has
@@ -752,7 +899,17 @@ class SpokenTextReference:
         the same reply continues the previous one when that did not end a
         sentence (a length flush, a pause in the stream); a text of another
         reply never does. Without it, a text continues one added at most
-        ``CONTINUATION_S`` before."""
+        ``CONTINUATION_S`` before.
+
+        A text that continues a sentence is read with the end of it that
+        could still read differently (back to its last plain word), as one
+        text: wherever the flushes fell, the sentence reads as it would have
+        read whole ("+ 40 per" + "cent", "Box no." + "+ 40", "Set 5," + "×
+        4"). A word that stays as it was keeps its
+        version; from the first that reads differently on, the words get a
+        new reading, valid from now (the earlier one stays, valid until
+        then, for audio captured before): with the same identity while they
+        are the same words, as new words after."""
         now = time.monotonic()
         if len(self._credits) == self._credits.maxlen:
             self._let_go_at = max(self._let_go_at, self._credits[0][0])   # the oldest goes now
@@ -761,74 +918,49 @@ class SpokenTextReference:
             continues = reply == self._reply
         else:
             continues = now - self._tail_at <= CONTINUATION_S
-        before = self._tail if continues else _HARD
-        after_number = bool(continues and self._words and before == 0 and (
-            self._words[-1][2] not in (None, _SIGN) or any(ch.isdigit() for ch in self._words[-1][0])
-        ))
-        words, sign = _raw_words_and_sign(text, after_number)
-        raws = caller_text(text or "").split()
-        kept = []
-        unfinished = continues and before == 0       # this text goes on the sentence before it
-        if unfinished and self._tail_raw and words:
-            # The end of the unfinished sentence and this text may make one
-            # thing ("40 per" + "cent", "40 kilowatt" + "hours", "+40" +
-            # "mm"): they are read together. Words that stay what they were
-            # keep when they were heard; what the join completes is heard
-            # now, with its finishing piece.
-            alone = _raw_words_and_sign(self._tail_raw)[0]
-            joined, joined_sign = _raw_words_and_sign(self._tail_raw + " " + text)
-            keys = [key for key in (echo_word(w) for w in alone) if key]
-            count = len(keys)
-            current = [n for n, entry in enumerate(self._words) if entry[7] == math.inf][-count:] if count else []
-            if (
-                count and joined != alone + words and len(current) == count
-                and [self._words[n][0] for n in current] == keys
-            ):
-                kept = [self._words[n] for n in current]
-                for n in current:
-                    self._words[n] = self._words[n][:7] + (now,)   # valid until now: the earlier view
-                before = kept[0][4]
-                words, sign = joined, joined_sign
-        # A sign comes first, whether carried from the last text or written
-        # in this one, alone or on the number ("box no. +" then "F2", "box
-        # no." then "+ F2" or "+F2", "mana." then "+40"): what follows is then
-        # a signed amount or code, not the number an abbreviation names.
-        signed = bool(raws) and unicodedata.normalize("NFKC", raws[0]).translate(_DASHES)[:1] in "+-"
-        if (
-            continues and self._open_abbreviation and words and not self._open_sign and not signed
-            and _is_number(words[0]) and self._words
+        raws = (caller_text(text or "") or "").split()
+        opened, before, current = [], _HARD, []
+        if continues:
+            opened, before = self._open, self._open_before
+            if self._open_keys:
+                current = [n for n, entry in enumerate(self._words) if entry[7] == math.inf][-len(self._open_keys):]
+                if [self._words[n][0] for n in current] != list(self._open_keys):
+                    # What was kept of it is gone: this text is read on its own.
+                    opened, before, current = [], self._tail, []
+        written = opened + raws
+        words, _, origins = _read(written)
+        index: list[int] = []
+        entries, end = _entries(words, now, before, index)
+        stored = [self._words[n] for n in current]
+        first = 0                                    # the first word that reads differently
+        while (
+            first < min(len(stored), len(entries)) and stored[first][0] == entries[first][0]
+            and (stored[first][2], stored[first][4], stored[first][5]) == entries[first][2:]
         ):
-            # "box no." at the end of the last text, the number at the start of this one.
-            # A new reading of that word, valid from now: audio captured
-            # before keeps the earlier one.
-            key, at, part, serial, boundary, negation, since, until = self._words[-1]
-            self._words[-1] = (key, at, part, serial, boundary, negation, since, now)
-            self._words.append((key, at, part, serial, boundary, False, now, math.inf))
-            before = 0
-        if continues and self._open_sign and words and not kept:
-            # "set the value at -" at the end of the last text: read with this
-            # text, as if written together ("+" and "91" are "+91").
-            words, sign = _raw_words_and_sign(self._open_sign + " " + text, after_number)
-        entries, tail = _entries(words, now, before)
-        same = 0                                     # how many words the join left as they were
-        while same < min(len(kept), len(entries)) and kept[same][0] == entries[same][0]:
+            first += 1
+        same = first                                 # ... and the words after it that are still the same words
+        while same < min(len(stored), len(entries)) and stored[same][0] == entries[same][0]:
             same += 1
-        for n, (key, at, part, boundary, negation) in enumerate(entries):
-            if n < same:
-                # Unchanged: the same word, heard when it was, with the same
-                # identity (what a partial vouched for stays vouched).
-                self._words.append((key, kept[n][1], part, kept[n][3], boundary, negation, now, math.inf))
+        for n in current[first:]:
+            self._words[n] = self._words[n][:7] + (now,)   # valid until now: the earlier reading
+        for k in range(first, len(entries)):
+            key, at, part, boundary, negation = entries[k]
+            if k < same:
+                # The same word, heard when it was, with the same identity
+                # (what a partial vouched for stays vouched): a new reading.
+                self._words.append((key, stored[k][1], part, stored[k][3], boundary, negation, now, math.inf))
                 continue
             self._words.append((key, at, part, self._added, boundary, negation, now, math.inf))
             self._added += 1
-        self._tail = tail if entries else max(before, tail)
+        start, edge = _open_start(written, words, origins, before)
+        if edge is None:
+            start, edge = len(written), end
+        self._open = written[start:]
+        self._open_before = edge
+        self._open_keys = tuple(entry[0] for entry, n in zip(entries, index) if origins[n] >= start)
+        self._tail = end
         self._tail_at = now
-        self._tail_raw = " ".join(((self._tail_raw.split() if unfinished else []) + raws)[-2:])
         self._reply = reply
-        self._open_sign = sign
-        if words:
-            last = words[-1]
-            self._open_abbreviation = _maybe_abbreviation(last, echo_word(last), _trailing_mark(last))
 
     def as_of(self, entries=None, moment: float | None = None) -> tuple:
         """The words to judge against: the last ``window`` of ``entries``
@@ -1506,9 +1638,9 @@ class SpokenTextReference:
         self._words.clear()
         self._tail = _HARD
         self._reply = None
-        self._open_abbreviation = False
-        self._open_sign = ""
-        self._tail_raw = ""
+        self._open = []
+        self._open_before = _HARD
+        self._open_keys = ()
 
 
 __all__ = [
