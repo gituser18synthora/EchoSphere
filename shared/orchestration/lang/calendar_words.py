@@ -30,6 +30,7 @@ class CalendarWords:
     ordinal_change: tuple[str, str] = ("", "")
     # Compound stems for twenty and thirty before a separate unit word.
     tens: tuple[str, str] = ("", "")
+    ordinal_units: str = ""
     day_cases: str = ""
     declines: str = ""
     bound_endings: str = ""
@@ -40,3 +41,7 @@ def modern_chillu(text: str) -> str:
     for old, new in zip("ണനരലളക", "ൺൻർൽൾൿ"):
         text = text.replace(old + "്‍", new)
     return text
+
+
+MIXED_REFUSALS = "नहीं नही मत ना nahi nahin nahee nhi mat not no nope never cannot cancel refuse don't can't"
+MIXED_BOUNDS = "पहले बाद तक से या pehle baad tak se ya before after by until till between from through within around deadline earlier later past"

@@ -1330,6 +1330,11 @@ def resolve_ask(ctx: AskContext) -> AskContext:
         return ctx
     if resolve_explicit_identifier_confirmation(ctx):
         return ctx
+    validation = ctx.config.get("validation")
+    if (isinstance(validation, dict) and validation.get("type") == _validation.VALIDATION_TYPE
+            and _validation.unsafe_visit(ctx.text, ctx.lang)):
+        outcome_retry(ctx)
+        return ctx
     reconcile_question_label(ctx)
     prepare_digits(ctx)
     for handler in PRE_HANDLERS:

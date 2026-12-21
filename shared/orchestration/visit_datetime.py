@@ -55,6 +55,7 @@ from __future__ import annotations
 import calendar
 import re
 import unicodedata
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -153,6 +154,7 @@ _PERIOD_ENDS = {"morning": 12 * 60, "afternoon": 17 * 60, "evening": 21 * 60, "n
                 "a": 12 * 60, "p": 24 * 60}  # a/p = a bare "AM"/"PM" answer
 
 
+@lru_cache(maxsize=256)
 def _word(words: tuple[str, ...]) -> re.Pattern:
     # Latin words need \b; Devanagari has no \w boundary, so guard with a
     # "not a Devanagari letter" look-around instead; a word of a script whose
@@ -288,7 +290,14 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
 
 
 def _pack_day(text, today):
-    mentions = _local.day_expression(text, _LEGACY_MONTH, _DAY_CAPTURE_RE)
+    hits, invalid = _clock_parts(text)
+    if invalid or _bad_clock(hits):
+        return None
+    return _resolve_pack_day(text, today, hits)
+
+
+def _resolve_pack_day(text, today, hits):
+    mentions = _local.day_expression(text, _LEGACY_MONTH, _DAY_CAPTURE_RE, hits)
     if not mentions:
         return None
     # A weekday constrains a stated date even beyond the coming week.
@@ -529,22 +538,33 @@ _LEGACY_CLOCK_WORD = re.compile(
     rf"{_guarded(HOUR_WORDS)}(?:\s+{_guarded(MINUTE_WORDS_EN)})?|{_guarded(FRACTION_WORDS)}", re.I)
 
 
+_LEGACY_SCRIPT = re.compile(rf"[a-zA-Z{_DEV}]")
+_CLOCK_OPERAND = re.compile(rf"\d|{_guarded(HOUR_WORDS)}|{_guarded(SPECIAL_TIMES)}", re.I)
+
+
 def _clock_parts(text):
     """Keep offsets in the folded input, including evidence outside pack hits."""
     hits = _local.clocks(text)
-    if not hits:
-        return [], False
-    # Separate anchored hours cannot be re-tokenized as adjacent HH MM.
-    if sum(any(c.isdigit() for c in value) for _, _, value in hits) > 1:
-        return hits, True
     rest = _local.mask(text, hits, "#")
-    rest = _local.mask(rest, [m.span() for m in _DAY_CAPTURE_RE.finditer(rest)])
-    for pattern in (_TIME_CAPTURE_RE, _LEGACY_CLOCK_WORD):
-        extra = [(*m.span(), m[0]) for m in pattern.finditer(rest)]
-        hits.extend(extra)
-        rest = _local.mask(rest, extra, "#")
-    invalid = (_WORD_MINUTES.search(rest) or _local.UNBOUND.search(rest) or re.search(r"\d|#:", rest)
-               or _local.EXTRA_NUMBER.search(rest) or _local.REFUSAL.search(text[min(h[0] for h in hits):]))
+    mixed = _LEGACY_SCRIPT.search(rest)
+    if not mixed:
+        # No more clock offsets are needed. Avoid scanning long runs of mask characters.
+        rest = re.sub("#+", "#", rest)
+    day_pattern = _DAY_CAPTURE_RE if mixed else _local.DATE
+    rest = _local.mask(rest, [m.span() for m in day_pattern.finditer(rest)], "#")
+    if day_pattern is _local.DATE:
+        rest = _local.mask(rest, [m.span() for m in _local.NUMERIC.finditer(rest)], "#")
+    if _LEGACY_SCRIPT.search(rest):
+        for pattern in (_TIME_CAPTURE_RE, _LEGACY_CLOCK_WORD):
+            extra = [(*m.span(), m[0]) for m in pattern.finditer(rest)]
+            hits.extend(extra)
+            rest = _local.mask(rest, extra, "#")
+    # Separate anchored hours cannot be re-tokenized as adjacent HH MM.
+    if sum(bool(_CLOCK_OPERAND.search(value)) for _, _, value in hits) > 1:
+        return hits, True
+    invalid = (_local.blocked(rest) or _local.UNBOUND.search(rest)
+               or (_LEGACY_SCRIPT.search(rest) and _WORD_MINUTES.search(rest))
+               or re.search(r"\d|#:", rest) or _local.EXTRA_NUMBER.search(rest))
     return sorted(hits), bool(invalid)
 
 
@@ -564,14 +584,27 @@ def parse_time(text) -> TimeResult:
     local = _local.LOCAL.search(t)
     if local:
         hits, invalid = _clock_parts(t)
-        if invalid or _local.REFUSAL.search(t) or (not hits and _local.UNBOUND.search(t)):
+        if invalid and (hits or _local.UNBOUND.search(t) or _local.blocked(t)):
             return TimeResult("unknown")
         if hits:
             t = " ".join(h[2] for h in hits)
         elif t in _local.NUMBERS:
             t = str(_local.NUMBERS[t])
-        if len(_AMPM_RE.findall(t)) > 1:
+        elif _local.DATE.search(t) or _local.NUMERIC.search(t):
             return TimeResult("unknown")
+    return _read_clock(t, bool(local))
+
+
+def _bad_clock(hits):
+    if not hits:
+        return False
+    value = " ".join(h[2] for h in hits)
+    return _read_clock(value, True).kind in ("unknown", "invalid")
+
+
+def _read_clock(t, local):
+    if local and len(_AMPM_RE.findall(t)) > 1:
+        return TimeResult("unknown")
     periods = [name for name, p in _PERIOD_RE.items() if p.search(t)]
     if len(periods) > 1:
         return TimeResult("unknown")
@@ -828,6 +861,7 @@ def extract_time(text) -> str | None:
     """
     raw = fold_text(text)
     if _local.LOCAL.search(raw):
+        raw = _local.modern_chillu(raw)
         folded = _ascii_digits(raw)
         hits, invalid = _clock_parts(folded)
         if hits:
@@ -836,12 +870,12 @@ def extract_time(text) -> str | None:
             captured = " ".join(raw[a:b] for a, b, _ in hits)
             # Dropping the pack date must not disable the conflict check
             # for a clock expressed entirely in the legacy vocabulary.
-            if not _local.LOCAL.search(captured) and parse_time(raw).kind in ("unknown", "invalid"):
+            if not _local.LOCAL.search(captured) and _bad_clock(hits):
                 return raw
             return captured
         if folded.strip() in _local.NUMBERS and _local.NUMBERS[folded.strip()] <= 12:
             return raw.strip()
-        raw = folded
+        return None
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _TIME_CAPTURE_RE)
     negated = _negated_ranges(raw, candidates)
@@ -1183,6 +1217,21 @@ def pending_time_variable(config: dict) -> str:
     """Slot that holds a refused bare hour while its morning/evening is asked."""
     time_vars = [str(v) for v in (config.get("timeVariables") or []) if str(v).strip()]
     return str(config.get("pendingTimeVariable") or (f"{time_vars[0]}_pending" if time_vars else ""))
+
+
+def unsafe_visit(text, locale):
+    """Veto the entire turn before either the primary or companion slot changes."""
+    t = _local.modern_chillu(_norm(text))
+    if not (_local.LOCAL.search(t) or _local.vocabulary(locale)):
+        return False
+    hits, invalid = _clock_parts(t)
+    if invalid or _bad_clock(hits):
+        return True
+    rest = _local.mask(t, hits, "#")
+    if _local.DATE.search(rest) or _DAY_CAPTURE_RE.search(rest):
+        day = _resolve_pack_day(t, now_in(DEFAULT_TIMEZONE).date(), hits)
+        return day is None or day[1].value is None
+    return bool(_local.unknown_month(rest) or _LEGACY_MONTH.search(rest))
 
 
 def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verdict:

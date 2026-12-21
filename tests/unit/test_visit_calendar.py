@@ -24,7 +24,7 @@ ROWS = [
 def test_pack_visits(code, number, month, period, hour, unit, digit, no, day, half):
     pack = lang.get(code)
     tomorrow, following = pack.calendar.relative[1:]
-    assert vd.extract_day(f"{tomorrow} {no}, {following}") == following
+    assert vd.extract_day(f"{tomorrow} {no}, {following}") is None
     assert vd.extract_day(f"{tomorrow} 2033") is None
     assert vd.extract_day(f"{month} {unit} {number}") is None
     for text in (f"{number} {month} 2033", f"{month} {number} 2033"):
