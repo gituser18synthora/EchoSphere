@@ -287,16 +287,45 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
+def _pack_day(text, today):
+    mentions = _local.day_expression(text, _LEGACY_MONTH, _DAY_CAPTURE_RE)
+    if not mentions:
+        return None
+    # A weekday constrains a stated date even beyond the coming week.
+    weekdays = set()
+    resolved = []
+    for span, value in mentions:
+        weekday = next((n for n, pattern in _WEEKDAY_RE.items() if pattern.search(value)), None)
+        if weekday is not None:
+            weekdays.add(weekday)
+        else:
+            resolved.append((span, _parse_legacy_day(_norm(value), today)))
+    if len(weekdays) > 1:
+        return None
+    if not resolved:
+        span, value = mentions[0]
+        resolved.append((span, _parse_legacy_day(_norm(value), today)))
+    (a, b), day = resolved[0]
+    if any(other != day for _, other in resolved):
+        return None
+    if weekdays and (not day.value or day.value.weekday() not in weekdays):
+        return None
+    return (a, b), day
+
+
 def parse_day(text, today: date) -> DayResult:
     """Resolve a spoken day against ``today``; unknown phrasing is 'unknown'."""
     t = _norm(text)
     if not t:
         return DayResult("unknown")
     if _local.LOCAL.search(t):
-        result = _local.day_expression(t, _LEGACY_MONTH)
-        if not result:
-            return DayResult("unknown")
-        t = result[1] or result[0]
+        result = _pack_day(_local.modern_chillu(t), today)
+        return result[1] if result else DayResult("unknown")
+    return _parse_legacy_day(t, today)
+
+
+def _parse_legacy_day(t: str, today: date) -> DayResult:
+    """Read a normalized mention once, including mixed-script ordinals."""
     # Longest phrase first: "day after tomorrow" contains "tomorrow".
     for offset in sorted(_RELATIVE_RE, reverse=True):
         if _RELATIVE_RE[offset].search(t):
@@ -495,6 +524,30 @@ def _clock_readings(tokens: list[str]) -> list[tuple[int, int]]:
     return readings
 
 
+_WORD_MINUTES = _word(tuple(MINUTE_WORDS_EN) + tuple(MINUTE_WORDS_HI) + tuple(_MINUTE_UNITS))
+_LEGACY_CLOCK_WORD = re.compile(
+    rf"{_guarded(HOUR_WORDS)}(?:\s+{_guarded(MINUTE_WORDS_EN)})?|{_guarded(FRACTION_WORDS)}", re.I)
+
+
+def _clock_parts(text):
+    """Keep offsets in the folded input, including evidence outside pack hits."""
+    hits = _local.clocks(text)
+    if not hits:
+        return [], False
+    # Separate anchored hours cannot be re-tokenized as adjacent HH MM.
+    if sum(any(c.isdigit() for c in value) for _, _, value in hits) > 1:
+        return hits, True
+    rest = _local.mask(text, hits, "#")
+    rest = _local.mask(rest, [m.span() for m in _DAY_CAPTURE_RE.finditer(rest)])
+    for pattern in (_TIME_CAPTURE_RE, _LEGACY_CLOCK_WORD):
+        extra = [(*m.span(), m[0]) for m in pattern.finditer(rest)]
+        hits.extend(extra)
+        rest = _local.mask(rest, extra, "#")
+    invalid = (_WORD_MINUTES.search(rest) or _local.UNBOUND.search(rest) or re.search(r"\d|#:", rest)
+               or _local.EXTRA_NUMBER.search(rest) or _local.REFUSAL.search(text[min(h[0] for h in hits):]))
+    return sorted(hits), bool(invalid)
+
+
 def parse_time(text) -> TimeResult:
     """Read a spoken time: digits or hour words, fraction words, periods, am/pm.
 
@@ -508,16 +561,17 @@ def parse_time(text) -> TimeResult:
     t = _norm(text)
     if not t:
         return TimeResult("unknown")
-    if _local.LOCAL.search(t):
-        hits = _local.clocks(t)
-        if _local.REFUSAL.search(t) or _local.UNBOUND.search(_local.mask(t, hits)):
+    local = _local.LOCAL.search(t)
+    if local:
+        hits, invalid = _clock_parts(t)
+        if invalid or _local.REFUSAL.search(t) or (not hits and _local.UNBOUND.search(t)):
             return TimeResult("unknown")
         if hits:
-            if len(hits) > 1 and sum(any(c.isdigit() for c in h[2]) for h in hits) != 1:
-                return TimeResult("unknown")
             t = " ".join(h[2] for h in hits)
         elif t in _local.NUMBERS:
             t = str(_local.NUMBERS[t])
+        if len(_AMPM_RE.findall(t)) > 1:
+            return TimeResult("unknown")
     periods = [name for name, p in _PERIOD_RE.items() if p.search(t)]
     if len(periods) > 1:
         return TimeResult("unknown")
@@ -542,6 +596,9 @@ def parse_time(text) -> TimeResult:
             if hour == 0:
                 hour = 12
     if hour is None:
+        if local and (ampm and period or _phrase_hit(FRACTION_WORDS, t)
+                      or _WORD_MINUTES.search(t)):
+            return TimeResult("unknown")
         if re.search(r"\bnoon\b", t):
             return TimeResult("exact", (12 * 60,), "afternoon")
         if period:
@@ -551,6 +608,12 @@ def parse_time(text) -> TimeResult:
         return TimeResult("unknown")
     if hour > 23 or minute > 59:
         return TimeResult("invalid")
+    if local and ampm and not 1 <= hour <= 12:
+        return TimeResult("unknown")
+    if local and period and (ampm or hour >= 13 or hour == 0):
+        actual = hour if not ampm else hour % 12 + (12 if ampm == "p" else 0)
+        if _period_of(actual) != period:
+            return TimeResult("unknown")
     if ampm:
         hour = hour % 12 + (12 if ampm == "p" else 0)
         return TimeResult("exact", (hour * 60 + minute,), period)
@@ -584,6 +647,17 @@ def compose_time(answer_text, pending_text) -> str | None:
         return None
     parsed = parse_time(answer)
     if parsed.kind != "period":
+        return None
+    if _local.LOCAL.search(pending + answer):
+        # Keep the parked hour (including its minutes) and only use the
+        # answer to select one of its two candidates.
+        prior = parse_time(pending)
+        if prior.kind != "ambiguous":
+            return None
+        combined = f"{pending} {answer}"
+        resolved = parse_time(combined)
+        if resolved.kind == "exact" and resolved.candidates[0] in prior.candidates:
+            return combined
         return None
     if parsed.period in ("a", "p"):
         return f"{pending} {parsed.period.upper()}M"
@@ -755,11 +829,16 @@ def extract_time(text) -> str | None:
     raw = fold_text(text)
     if _local.LOCAL.search(raw):
         folded = _ascii_digits(raw)
-        hits = _local.clocks(folded)
+        hits, invalid = _clock_parts(folded)
         if hits:
-            if _local.REFUSAL.search(folded[hits[0][0]:]) or _local.UNBOUND.search(_local.mask(folded, hits)):
+            if invalid:
                 return raw
-            return " ".join(raw[a:b] for a, b, _ in hits)
+            captured = " ".join(raw[a:b] for a, b, _ in hits)
+            # Dropping the pack date must not disable the conflict check
+            # for a clock expressed entirely in the legacy vocabulary.
+            if not _local.LOCAL.search(captured) and parse_time(raw).kind in ("unknown", "invalid"):
+                return raw
+            return captured
         if folded.strip() in _local.NUMBERS and _local.NUMBERS[folded.strip()] <= 12:
             return raw.strip()
         raw = folded
@@ -858,13 +937,12 @@ def extract_day(text, today: date | None = None) -> str | None:
     """
     raw = fold_text(text)
     if _local.LOCAL.search(raw):
-        result = _local.day_expression(_ascii_digits(raw), _LEGACY_MONTH)
+        raw = _local.modern_chillu(raw)
+        result = _pack_day(_ascii_digits(raw), today or now_in(DEFAULT_TIMEZONE).date())
         if not result:
             return None
-        if result[1]:
-            a, b = result[0]
-            return raw[a:b]
-        raw = result[0]
+        (a, b), _ = result
+        return raw[a:b]
     today = today or now_in(DEFAULT_TIMEZONE).date()
     # A number that belongs to a time expression ("शाम 5 को") is not a day.
     clock_spans = [(a, b) for a, b, span in _candidate_spans(raw, _TIME_CAPTURE_RE)
@@ -1140,6 +1218,8 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     time_text = _first_filled(slots, time_vars)
     if pending and time_text:
         composed = compose_time(time_text, pending)
+        if not composed and _local.LOCAL.search(pending + time_text) and parse_time(time_text).kind == "period":
+            return Verdict(False, "time_unclear", tuple(time_vars) + companions)
         if composed:
             for name in time_vars:
                 slots[name] = composed

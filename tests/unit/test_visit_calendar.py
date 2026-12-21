@@ -101,3 +101,52 @@ def test_numeric_month_is_not_a_trailing_hour():
 def test_unattached_calendar_detail_requires_clarification(text):
     assert vd.extract_day(text) is None
     assert vd.parse_day(text, TODAY).kind == "unknown"
+
+
+@pytest.mark.parametrize("code", ["te", "kn", "ml", "ta", "gu"])
+def test_pack_day_repetition_and_conflicting_constraints(code):
+    from datetime import timedelta
+
+    pack = lang.get(code)
+    for offset in (0, 1, 2, 8, 29, 100, 370, 730):
+        day = TODAY + timedelta(days=offset)
+        readback = vd.spoken_day(day, TODAY, code)
+        assert vd.parse_day(vd.extract_day(readback, TODAY), TODAY).value == day
+        wrong = vd._WEEKDAYS_EN[(day.weekday() + 1) % 7]
+        assert vd.extract_day(f"{readback}, {wrong}", TODAY) is None
+    month = pack.month_words[4][0]
+    ordinal = pack.ordinal_suffixes[0]
+    for mixed in (f"9{ordinal} April", f"April 9{ordinal}"):
+        assert vd.parse_day(vd.extract_day(mixed, TODAY), TODAY).value == date(2027, 4, 9)
+    assert vd.extract_day(f"{month}xyz 9 {pack.date_words[0]}", TODAY) is None
+    assert vd.extract_day(f"{pack.calendar.relative[1]}, 23/12/2026", TODAY) is None
+
+
+@pytest.mark.parametrize("code", ["te", "kn", "ml", "ta", "gu"])
+def test_pack_clock_preserves_all_minutes_and_markers(code):
+    cal = lang.get(code).calendar
+    evening = cal.periods[2].split()[0]
+    unit = cal.units.split()[0]
+    minutes = cal.minutes.split()[0]
+    for tail in ("5:", "5:03:12", "5 PM AM", "5 AM", "05:30 AM", "18 AM",
+                 f"5 {unit} thirty", "5 minutes", f"5 {unit} 10 {unit}", f"5:30 {unit} 10 {minutes}", f"5 {unit} 40"):
+        captured = vd.extract_time(f"{evening} {tail}")
+        assert captured and vd.parse_time(captured).kind in ("unknown", "invalid")
+    assert vd.normalize_time(vd.parse_time(vd.extract_time(f"{evening} six thirty"))) == "18:30"
+    mixed = f"{cal.relative[1]} 18:00 morning"
+    assert vd.parse_time(vd.extract_time(mixed)).kind == "unknown"
+    for period in ("evening", "PM", evening):
+        composed = vd.compose_time(period, f"6:35 {unit}")
+        assert vd.normalize_time(vd.parse_time(composed)) == "18:35"
+
+
+@pytest.mark.parametrize("code,expected", [("te", 24), ("kn", 25), ("ml", 27), ("ta", 31), ("gu", 27)])
+def test_more_spoken_days(code, expected):
+    pack = lang.get(code)
+    month = pack.month_words[3][0]
+    words = pack.calendar.numbers.split()
+    stems = pack.calendar.tens[expected // 10 - 2].split()
+    numbers = [words[expected - 1]] + [f"{stem} {words[expected % 10 - 1]}" for stem in stems]
+    for number in numbers:
+        for text in (f"{month} {number}", f"{number} {month}"):
+            assert vd.parse_day(vd.extract_day(text, TODAY), TODAY).value == date(2027, 3, expected)

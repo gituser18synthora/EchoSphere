@@ -2,6 +2,7 @@
 import re
 
 from . import lang
+from .lang.calendar_words import modern_chillu
 from .lang.scripts import CHILLU_LETTERS, INDIC_LETTERS, VIRAMAS, word_stems
 
 PACKS = [p for p in lang.packs() if p.calendar]
@@ -61,29 +62,49 @@ for pack in PACKS:
         FRACTIONS[pack.calendar.half_prefix] = 30
     NUMBERS.update(pack.calendar.number_variants)
     HALVES.update(pack.calendar.half_variants)
+DAY_NUMBERS = NUMBERS.copy()
+for pack in PACKS:
+    cal = pack.calendar
+    if cal.spoken_months:
+        MONTHS.update({w: i for i, w in enumerate(cal.spoken_months.split(), 1)})
+    endings, replacement = cal.ordinal_change
+    for n, word in enumerate(cal.numbers.split(), 1):
+        if word[-1] in endings:
+            DAY_NUMBERS[word[:-1] + replacement] = n
+    units = dict(zip(cal.numbers.split()[:9], range(1, 10)))
+    units.update((word, n) for word, n in cal.number_variants if n <= 9)
+    for base, stems in zip((20, 30), cal.tens):
+        for stem in stems.split():
+            for word, n in units.items():
+                if base + n <= 31:
+                    DAY_NUMBERS[f"{stem} {word}"] = base + n
+
 PERIOD = {w: key for p in PACKS for key, group in zip(PERIODS, p.calendar.periods)
           for w in group.split()}
 NOUN = alt(w for p in PACKS for w0 in p.date_words for w in forms([w0], p.calendar.date_endings))
 LINK = alt(words("links"))
 MONTH = alt(MONTHS) + RIGHT + rf"(?:\s+{LINK}{RIGHT})?"
-ORD = alt(s.lstrip("-") for p in PACKS for s in p.ordinal_suffixes)
-NUMBER = rf"(?:\d{{1,2}}(?!\d)|{alt(NUMBERS)})"
+ORD = alt([s.lstrip("-") for p in PACKS for s in p.ordinal_suffixes] + words("day_cases"))
+NUMBER = rf"(?:\d{{1,2}}(?!\d)|{alt(DAY_NUMBERS)})"
 DAY = rf"{NUMBER}(?:[ –-]*{ORD})?(?:\s*{NOUN})?{RIGHT}"
 YEAR = r"(?:,?\s*(?P<year>\d{4})(?!\d))?"
 # A bare digit may touch the month. Never strip the beginning of a longer number.
 DATE = re.compile(
-    LEFT + r"(?<!\d)(?:" +
-    rf"(?P<first>{NUMBER})(?:[ –-]*{ORD})?(?:\s*{NOUN})?\s*(?P<month>{MONTH})"
-    rf"|(?P<leading>{MONTH})\s+(?P<last>{DAY})"
+    LEFT + r"(?<!\d)(?:(?:" +
+    rf"(?:(?P<prefix_year>\d{{4}})\s+)?(?:(?P<first>{NUMBER})(?:[ –-]*{ORD})?(?:\s*{NOUN})?\s*(?P<month>{MONTH})"
+    rf"|(?P<leading>{MONTH})\s+(?P<last>{DAY}))"
     rf"|(?P<single>{NUMBER})(?:[ –-]*{ORD})?\s*{NOUN}{RIGHT}"
-    rf"|(?P<relative>{alt(RELATIVE)}){RIGHT}|(?P<weekday>{alt(WEEKDAYS)}){RIGHT}"
-    ")" + YEAR)
+    rf"){YEAR}|(?P<relative>{alt(RELATIVE)}){RIGHT}|(?P<weekday>{alt(WEEKDAYS)}){RIGHT})"
+)
 EXPLICIT = re.compile(LEFT + MONTH + rf"|{LEFT}{LINK}{RIGHT}|(?<!\d)\d{{4}}(?!\d)")
-NEG = alt({w for p in PACKS for w in p.negation_words | p.bare_no} | {"not", "no"})
+NEG = alt({w for p in PACKS for w in p.negation_words | p.bare_no} | set(words("declines")) | {"not", "no"})
 REFUSAL = re.compile(LEFT + NEG + RIGHT, re.I)
 STOP = re.compile(LEFT + alt(words("past") + words("ranges") +
                   [w for p in PACKS for w in p.alternative_words] +
                   ["last", "previous", "or", "to", "yesterday"]) + RIGHT, re.I)
+BOUND = re.compile(alt(words("bound_endings")) + RIGHT)
+MONTH_STEM = re.compile(LEFT + alt(stem for p in PACKS for group in p.month_words.values()
+                                  for w in group for stem in word_stems(w) if len(stem) >= 3))
 UNIT = alt(words("units")) + RIGHT
 MINUTE = alt(words("minutes")) + RIGHT
 PART = alt(PERIOD) + RIGHT
@@ -94,7 +115,7 @@ CLOCK = re.compile(
     rf"(?:(?P<half>{alt(HALVES)}){RIGHT}|(?P<prefix>{alt(FRACTIONS)})\s*(?P<base>{HOUR})"
     rf"|(?P<hour>{HOUR}))"
     rf"(?:\s*(?P<unit>{UNIT})(?:\s*(?P<minute>\d{{1,2}})\s*{MINUTE})?)?"
-    rf"(?:\s*(?P<ampm>[ap]\.?m\.?)(?![a-z]))?", re.I)
+    rf"(?:\s*(?P<ampm>[ap]\.?m\.?)(?![a-z])(?:\s*{UNIT})?)?", re.I)
 TRAILING = re.compile(LEFT + rf"(?<![\d:.])(?P<hour>{HOUR})\s+(?P<part>{PART})")
 BARE = re.compile(LEFT + PART)
 UNBOUND = re.compile(LEFT + rf"(?:{UNIT}|{MINUTE})|\d:\d")
@@ -129,7 +150,10 @@ def clocks(text):
         else:
             value = str(NUMBERS.get(hour, hour))
         if m["minute"]:
-            value += f':{int(m["minute"]):02}'
+            if ":" in value or "." in value:
+                value = "99:99"
+            else:
+                value += f':{int(m["minute"]):02}'
         parts = [PERIOD.get(m["lead"]), value, m["ampm"]]
         hits.append((*m.span(), " ".join(x for x in parts if x)))
     # A following period can qualify an hour, but never steal a month-first
@@ -145,7 +169,8 @@ def clocks(text):
     return sorted(hits)
 
 
-EXTRA_NUMBER = re.compile(LEFT + alt(NUMBERS) + RIGHT)
+TENS = [w for p in PACKS for stems in p.calendar.tens for w in stems.split()]
+EXTRA_NUMBER = re.compile(LEFT + alt(list(DAY_NUMBERS) + TENS) + RIGHT)
 TOKEN = re.compile(NUMBER)
 WEEKDAY_NAMES = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
 
@@ -154,48 +179,45 @@ def key(token):
     return " ".join(token.split())
 
 
-def day_expression(text, other_months):
-    """Return the original span and a canonical reading, or defer to legacy dates."""
+def day_expression(text, other_months, legacy):
+    """Collect disjoint native and legacy mentions before choosing a date."""
     reserved = clocks(text)
     rest = mask(text, reserved, "#")
+    if STOP.search(rest) or BOUND.search(rest) or UNBOUND.search(rest):
+        return None
     dates = list(DATE.finditer(rest))
-    numeric = list(NUMERIC.finditer(rest))
-    if sum(any(ch.isdigit() for ch in v) for _, _, v in reserved) > 1:
+    residue = mask(rest, [m.span() for m in dates], "#")
+    others = list(legacy.finditer(residue))
+    residue = mask(residue, [m.span() for m in others])
+    if EXPLICIT.search(residue) or other_months.search(residue) or MONTH_STEM.search(residue):
         return None
-    if STOP.search(rest) or UNBOUND.search(rest):
+    if not dates and not others:
         return None
-    if not dates:
-        if EXPLICIT.search(mask(rest, [m.span() for m in numeric])) or REFUSAL.search(rest):
+    if re.search(r"\d", residue) or EXTRA_NUMBER.search(residue):
+        return None
+    mentions = [(m.span(), m[0]) for m in others]
+    for m in dates:
+        year = m["prefix_year"] or m["year"]
+        if year and (int(year) < 1000 or m["single"] or (m["prefix_year"] and m["year"])):
             return None
-        return LOCAL.sub(" ", rest.replace("#", " ")), None
-    residue = mask(rest, [m.span() for m in dates])
-    if (numeric or EXPLICIT.search(residue) or other_months.search(residue)
-            or re.search(r"\d", residue) or EXTRA_NUMBER.search(residue)):
-        return None
-    remaining = []
-    for i, m in enumerate(dates):
-        gap = rest[m.end():dates[i+1].start() if i+1 < len(dates) else None]
-        if REFUSAL.search(gap):
-            continue
-        if i == 0 and REFUSAL.search(rest[:m.start()]):
-            continue
-        remaining.append(m)
-    if len(remaining) != 1:
-        return None
-    m = remaining[0]
-    year = m["year"]
-    if year and (int(year) < 1000 or not (m["month"] or m["leading"])):
-        return None
-    if m["relative"]:
-        value = ("today", "tomorrow", "day after tomorrow")[RELATIVE[key(m["relative"])]]
-    elif m["weekday"]:
-        value = WEEKDAY_NAMES[WEEKDAYS[key(m["weekday"])]]
-    else:
-        token = TOKEN.match(m["first"] or m["last"] or m["single"])[0]
-        number = NUMBERS.get(token, token)
-        if m["single"]:
-            value = f"{number} tarikh"
+        if m["relative"]:
+            value = ("today", "tomorrow", "day after tomorrow")[RELATIVE[key(m["relative"])]]
+        elif m["weekday"]:
+            value = WEEKDAY_NAMES[WEEKDAYS[key(m["weekday"])]]
         else:
-            month = MONTHS[(m["month"] or m["leading"]).split()[0]]
-            value = f"{number}/{month}" + (f"/{year}" if year else "")
-    return m.span(), value
+            token = key(TOKEN.match(m["first"] or m["last"] or m["single"])[0])
+            number = DAY_NUMBERS.get(token, token)
+            if m["single"]:
+                value = f"{number} tarikh"
+            else:
+                month = MONTHS[(m["month"] or m["leading"]).split()[0]]
+                value = f"{number}/{month}" + (f"/{year}" if year else "")
+        mentions.append((m.span(), value))
+    mentions.sort()
+    positive = []
+    for i, ((a, b), value) in enumerate(mentions):
+        end = mentions[i+1][0][0] if i+1 < len(mentions) else len(rest)
+        if REFUSAL.search(rest[b:end]) or (not i and REFUSAL.search(rest[:a])):
+            continue
+        positive.append(((a, b), value))
+    return positive or None

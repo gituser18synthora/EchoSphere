@@ -26,3 +26,17 @@ class CalendarWords:
     half_variants: tuple[tuple[str, int], ...] = ()
     fractions: tuple[tuple[str, int], ...] = ()
     half_ending: str = ""
+    # Replace a final vowel sign with the ordinal ending.
+    ordinal_change: tuple[str, str] = ("", "")
+    # Compound stems for twenty and thirty before a separate unit word.
+    tens: tuple[str, str] = ("", "")
+    day_cases: str = ""
+    declines: str = ""
+    bound_endings: str = ""
+
+
+def modern_chillu(text: str) -> str:
+    """Fold Malayalam consonant + virama + ZWJ before computing spans."""
+    for old, new in zip("ണനരലളക", "ൺൻർൽൾൿ"):
+        text = text.replace(old + "്‍", new)
+    return text
