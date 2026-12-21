@@ -11,6 +11,8 @@ same session resumes from the last checkpoint.
 """
 
 import asyncio
+from collections import Counter
+from functools import lru_cache
 import json
 import logging
 import re
@@ -429,37 +431,63 @@ def _caller_letters(lang: str) -> str:
     return written_in.letters if written_in is not None else ""
 
 
-def _edge_options(node: dict | None, edges: list[dict], node_ids, lang: str) -> dict[str, dict]:
-    """Answer options read from an intent hub's own edges for a caller whose
-    script its labels are not written in (see above); {} otherwise. A yes
-    or no signal stays on an option only when no other option carries it."""
-    if not isinstance(node, dict) or node.get("kind") != "intent" or _answer_options(node, node_ids):
+_OFFER_LANGS = ("te", "kn", "ta", "ml", "gu")
+_MAX_INFERRED_OPTIONS = 16
+
+
+def _edge_options(node, edges, node_ids, lang):
+    if not node or _answer_options(node, node_ids):
         return {}
-    letters = _caller_letters(lang)
-    if not letters or any(re.search(f"[{letters}]", str(edge.get("label") or "")) for edge in edges):
+    return _infer_options(node, _edge_meta(edges), node_ids, lang.split("-")[0].lower())
+
+
+def _infer_options(node, meta, ids, code, blocked=None):
+    config = _node_config(node)
+    if (node.get("kind") != "intent" or code not in _OFFER_LANGS
+            or config.get("elseIsAnswer") or config.get("semanticCapture")):
         return {}
-    options: dict[str, dict] = {}
-    for edge, tokens, signals in _edge_meta(edges):
-        target = str(edge.get("to") or "").strip()
-        if not tokens or target not in node_ids:
-            continue
-        option_id = str(edge.get("id") or "").strip() or f"to_{target}"
-        if option_id in options:
-            continue
-        written = [token for token in tokens if token.isascii()] or tokens
-        # Authors list the closest words first and often end in plain English.
-        words = list(dict.fromkeys(written[:4] + written[-6:]))
-        signal = next((name for name in _OPTION_SIGNALS if name in signals), None)
-        options[option_id] = {
-            "id": option_id, "meaning": ("says: " + "; ".join(words[:10]))[:_MAX_OPTION_MEANING_CHARS],
-            "to": target, "signal": signal, "not_on_question": False,
-        }
-    for name in _OPTION_SIGNALS:
-        carrying = [option for option in options.values() if option["signal"] == name]
-        if len(carrying) > 1:
-            for option in carrying:
-                option["signal"] = None
+    rows = [(edge, tokens, signals) for edge, tokens, signals in meta
+            if tokens and edge.get("to") in ids]
+    # Fall back to the complete literal matcher, never a partial menu.
+    if not rows or len(rows) > _MAX_INFERRED_OPTIONS:
+        return {}
+    local = re.compile(f"[{_caller_letters(code)}]")
+    if all(any(c.isalpha() and local.fullmatch(c) for token in tokens for c in token)
+           for _, tokens, _ in rows):
+        return {}
+    owners = {}
+    for edge, tokens, _ in rows:
+        for token in tokens:
+            owners.setdefault(token.casefold(), set()).add(edge["to"])
+    keys = [str(edge.get("id") or "").strip() for edge, _, _ in rows]
+    counts = Counter(k.casefold() for k in keys)
+    options = {}
+    meanings = {}
+    vocabularies = {}
+    ambiguous = _ambiguous(meta) if blocked is None else blocked
+    for index, (edge, tokens, signals) in enumerate(rows):
+        key = keys[index]
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", key)
+                or key.lower() in ("null", "none") or counts[key.casefold()] > 1):
+            key = f"pick_{index}"
+            while key in counts:
+                key += "_"
+        vocabulary = frozenset(t.casefold() for t in tokens)
+        if vocabularies.setdefault(vocabulary, edge["to"]) != edge["to"]:
+            return {}
+        words = sorted(dict.fromkeys(tokens), key=lambda t: len(owners[t.casefold()]))
+        meaning = ("says: " + "; ".join(words[:10]))[:_MAX_OPTION_MEANING_CHARS]
+        if meanings.setdefault(meaning.casefold(), edge["to"]) != edge["to"]:
+            return {}
+        unique = [name for name in _OPTION_SIGNALS if name in signals and name not in ambiguous]
+        options[key] = dict(id=key, meaning=meaning, to=edge["to"], signals=unique,
+                            signal=next(iter(unique), None), not_on_question=True)
     return options
+
+
+def _ambiguous(meta):
+    return {name for name in _OPTION_SIGNALS
+            if len({e["to"] for e, _, signals in meta if name in signals}) > 1}
 
 
 def _hub_edges(definition: dict | None, node: dict | None) -> tuple[list[dict], set[str]]:
@@ -470,6 +498,12 @@ def _hub_edges(definition: dict | None, node: dict | None) -> tuple[list[dict], 
         if str(e.get("from") or "") == node_id and str(e.get("to") or "") in ids
     ]
     return edges, ids
+
+
+def _hub_fields(graph, node, language):
+    if node and node.get("kind") == "intent" and hasattr(graph, "hub_fields"):
+        return graph.hub_fields(str(node["id"]), (language or "").split("-")[0].lower())
+    return dict(awaitingSignals=None, awaitingEdges=None, awaitingOptions=None, awaitingPlainYes=None)
 
 
 def _awaiting_plain_yes(definition: dict | None, node: dict | None, lang: str = "") -> str | None:
@@ -1387,6 +1421,33 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         if (options := _answer_options(node, nodes_by_id))
     }
 
+    graph_key = f"def:{definition.get('id')}:v{definition.get('version')}"
+
+    @lru_cache(maxsize=512)
+    def hub_offer(hub, code):
+        node = nodes_by_id[hub]
+        meta = edge_meta_from.get(hub, [])
+        authored = options_from.get(hub)
+        blocked = _ambiguous(meta) if not authored and code in _OFFER_LANGS else set()
+        options = authored or _infer_options(node, meta, nodes_by_id, code, blocked)
+        plain = "agreement" if _node_config(node).get("answerAgreementWords") is True else "explicit"
+        return options, blocked, plain if options else None
+
+    def hub_fields(hub, code):
+        options, blocked, plain = hub_offer(hub, code)
+        meta = edge_meta_from.get(hub, [])
+        return {
+            "awaitingSignals": sorted({s for _, _, signals in meta for s in signals}),
+            "awaitingEdges": [dict(tokens=list(t), signals=sorted(signals))
+                              for _, t, signals in meta if t],
+            "awaitingOptions": [dict(id=o["id"], meaning=o["meaning"])
+                                for o in options.values()] or None,
+            "awaitingPlainYes": plain,
+            "hubContext": None if hub in options_from else {
+                "key": (graph_key, hub, code), "blocked": sorted(blocked), "inferred": bool(options),
+            },
+        }
+
     start_node = next(
         (n for n in (definition.get("nodes") or []) if n.get("kind") == "start"), None
     ) or next(iter((definition.get("nodes") or [])), None)
@@ -1479,12 +1540,11 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         return canned("wf_retry_prefix", lang) + _short_question(base, lang)
 
     def _resolved_option(
-        hub: str | None, chosen_id: str | None, walked: list[str], now_awaiting,
+        hub: str | None, chosen_id: str | None, walked: list[str], now_awaiting, options: dict,
     ) -> str | None:
         """The option an answered hub's reply resolved to this turn: the one
         chosen, else the one whose target the authored labels reached first.
         None when the hub is still waiting or declares no options."""
-        options = options_from.get(hub or "") or {}
         if not options or now_awaiting == hub:
             return None
         if chosen_id:
@@ -1632,6 +1692,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         handoff_data: dict[str, str] = {}
         # The option hub this turn answered and the option it resolved to.
         answer_hub: str | None = None
+        effective_options = {}
         answered_option: str | None = None
         text = (state.get("user_text") or "").strip()
         # Semantic signal: the Goal Engine's validated decision (passed per
@@ -1809,7 +1870,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         status = ask.status
             elif kind == "intent":
                 out_edges = edges_from.get(awaiting, [])
-                chosen, why = _choose_intent_edge(
+                chosen, why, matched = _choose_intent_edge_detailed(
                     edge_meta_from.get(awaiting, []), text, signal, behavior,
                     option_hub=_node_config(node).get("optionHub") is True,
                 )
@@ -1823,12 +1884,32 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # At an answerOptions hub, check for a reaction, then a plain
                 # answer with an authored signal, then the decision's option.
                 # A yes/no word inside a longer sentence cannot decide it alone.
-                options = options_from.get(awaiting) or _edge_options(
-                    node, edges_from.get(awaiting, []), nodes_by_id, lang)
+                key = state.get("offer_key")
+                code = lang.split("-")[0].lower()
+                valid_offer = not key or tuple(key[:2]) == (graph_key, awaiting)
+                if key and valid_offer:
+                    code = key[2]
+                options, blocked, _ = hub_offer(awaiting, code)
+                effective_options = options
+                inferred = bool(options and awaiting not in options_from)
+                bare = yes_no_polarity(text, with_thanks=True) if blocked else None
+                ambiguous = any(_OPTION_SIGNALS[name] == bare for name in blocked)
+                if signal in blocked and why == "signal":
+                    chosen, why, matched = _choose_intent_edge_detailed(
+                        edge_meta_from[awaiting], text, None, behavior)
+                    if not _specific_answer_token(matched):
+                        chosen, why = None, "no_option"
+                parked = ambiguous or (inferred and (
+                    signal in ("question", "hold") or "?" in text or looks_like_question(text)))
+                if parked:
+                    chosen, why = None, "no_option"
                 option_pick = None
                 reaction_reply = ""
-                if options and text:
-                    requested = str(state.get("option_override") or "").strip()
+                if options and text and not parked:
+                    literal = (inferred and why == "token" and _specific_answer_token(matched)
+                               and len({e["to"] for e, tokens, _ in edge_meta_from[awaiting]
+                                        if matched in tokens}) == 1)
+                    requested = str(state.get("option_override") or "").strip() if valid_offer else ""
                     # A hub that PROPOSES something ("may I forward it?")
                     # declares ``answerAgreementWords``: there "ठीक है" / "ok"
                     # is agreement. At any other question such a word may
@@ -1846,7 +1927,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     if polarity is not None:
                         plain_option = next(
                             (option for option in options.values()
-                             if _OPTION_SIGNALS.get(option["signal"]) == polarity), None)
+                             if any(_OPTION_SIGNALS.get(name) == polarity
+                                    for name in option.get("signals", [option["signal"]]))), None)
                     if reaction:
                         # "hello", "hmm", "haan boliye", "thank you": the
                         # caller reacted, they did not answer. The question is
@@ -1873,7 +1955,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     ):
                         option_pick, why = options[requested], "option"
                     if (not reaction and option_pick is None
-                            and state.get("option_judged") is True
+                            and not literal and valid_offer and state.get("option_judged") is True
                             and (signal in ("question", "clarify", "hold", "complaint")
                                  or len(text.split()) > _SHORT_REPLY_WORDS)):
                         # The decision read the whole reply against every
@@ -1895,10 +1977,6 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         }
                     elif (not reaction and why != "no_option" and chosen is not None
                           and why == "token" and polarity is None):
-                        _edge, _why, matched = _choose_intent_edge_detailed(
-                            edge_meta_from.get(awaiting, []), text, signal, behavior,
-                            option_hub=_node_config(node).get("optionHub") is True,
-                        )
                         if _bare_yes_no_token(matched):
                             # The token itself is only a yes/no/courtesy word.
                             audit.append({"action": "generic_token_ignored",
@@ -1926,7 +2004,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # request) wins over incidental digits in the same sentence.
                 # Treat digits as a correction only when no normal intent
                 # branch consumed the utterance.
-                correction = _intent_correction(node, text) if chosen is None else None
+                correction = _intent_correction(node, text) if chosen is None and not parked else None
                 if correction is not None:
                     variable, value, target = correction
                     node_retries.pop(awaiting, None)
@@ -1970,10 +2048,10 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                             )
                             if literal is not None and literal_why == "token":
                                 chosen, why = literal, "correction_literal"
-                if correction is None and why not in (
+                if correction is None and ((inferred and not parked) or why not in (
                     "correction_edge", "option", "option_signal", "reaction",
                     "unanswered_else", "no_option",
-                ):
+                )):
                     # A hub with a declared "correction" edge: whatever edge the
                     # signal picked (a "नहीं" that also matches the decline edge),
                     # a changed answer in the same breath takes the correction
@@ -1990,7 +2068,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                             _apply_also_capture(node, text, slots, audit, awaiting)
                             captured_here = True
                         if captured_correction():
-                            chosen, why = declared, "correction_edge"
+                            chosen, why, answered_option = declared, "correction_edge", None
                 fixed_reply = (
                     _unmatched_reply(node, signal if why == "off_script" else None, lang)
                     if chosen is None else ""
@@ -2139,7 +2217,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     # question a third time helps nobody. Questions, requests
                     # to repeat and "one moment" are conversation, not misses.
                     unanswered_else = None
-                    if options and signal not in ("question", "clarify", "hold"):
+                    if options and not parked and signal not in ("question", "clarify", "hold"):
                         misses = node_retries.get(awaiting, 0) + 1
                         node_retries[awaiting] = misses
                         if misses > _option_misses_allowed(node):
@@ -2698,12 +2776,12 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
             "signal": signal,
             "signal_override": None,  # input-only; never survives the turn
             "signal_authoritative": False,
-            "option_override": None,
+            "offer_key": None, "option_override": None,
             "option_judged": False,
             "call_control": None,
             "call_control_handled": control if control_target is not None else None,
             "answered_option": _resolved_option(
-                answer_hub, answered_option, trace, awaiting),
+                answer_hub, answered_option, trace, awaiting, effective_options),
             "turn_side_effects": any(
                 entry.get("action") in ("api_call", "handover")
                 for entry in audit[turn_audit_start:]
@@ -2726,7 +2804,9 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
     graph.add_node("step", _step)
     graph.set_entry_point("step")
     graph.add_edge("step", END)
-    return graph.compile(checkpointer=checkpointer)
+    compiled = graph.compile(checkpointer=checkpointer)
+    compiled.hub_fields = hub_fields
+    return compiled
 
 
 # Checkpoint connections. The saver serialises its own operations, so one
@@ -2879,6 +2959,11 @@ class WorkflowEngine:
         if key not in self._graphs:
             self._graphs[key] = builder(await self._get_checkpointer())
         return self._graphs[key]
+
+    def refresh_hub(self, graph_key, hub, code):
+        """Use the same compiled version that produced the pending menu."""
+        graph = self._graphs.get(graph_key)
+        return graph.hub_fields(hub, code) if graph is not None else None
 
     async def _get_definition_graph(self, definition: dict):
         """The compiled graph of a saved definition, built once per version.
@@ -3085,6 +3170,7 @@ class WorkflowEngine:
         signal_authoritative: bool = False,
         answer_option: str | None = None,
         answer_option_judged: bool = False,
+        offer_key: tuple | None = None,
         call_control: str | None = None,
         identity_resolution: str | None = None,
         initial_slots: dict | None = None,
@@ -3219,10 +3305,7 @@ class WorkflowEngine:
                 "awaitingAsk": ({"kind": "yes_no", "options": ["yes", "no"]}
                                 if identifier_confirmation else _awaiting_ask_shape(pending)),
                 "awaitingIdentifierConfirmation": identifier_confirmation,
-                "awaitingSignals": _awaiting_edge_signals(definition, pending),
-                "awaitingEdges": _awaiting_edges(definition, pending),
-                "awaitingOptions": _awaiting_options(definition, pending, language or ""),
-                "awaitingPlainYes": _awaiting_plain_yes(definition, pending, language or ""),
+                **_hub_fields(graph, pending, language),
                 "awaitingExactAhead": _exact_wording_ahead(definition, pending),
                 "spokenNodes": [],
                 "identityGateEncountered": _node_config(pending).get("confirmationRole") == "identity",
@@ -3238,6 +3321,7 @@ class WorkflowEngine:
             "mock_tool_results": mock_tool_results,
             "signal_override": signal,
             "signal_authoritative": bool(signal_authoritative),
+            "offer_key": offer_key,
             "option_override": str(answer_option).strip() if answer_option else None,
             # True when a model decision judged this reply against the hub's
             # options (whatever it chose); False for a deterministic or
@@ -3447,11 +3531,7 @@ class WorkflowEngine:
                             else _awaiting_ask_shape(awaiting_node)),
             "awaitingIdentifierConfirmation": identifier_confirmation,
             # Signals the paused intent hub's edges carry (None elsewhere).
-            "awaitingSignals": _awaiting_edge_signals(definition, awaiting_node),
-            "awaitingEdges": _awaiting_edges(definition, awaiting_node),
-            # Semantic answer options of the paused hub (None when it has none).
-            "awaitingOptions": _awaiting_options(definition, awaiting_node, language or ""),
-            "awaitingPlainYes": _awaiting_plain_yes(definition, awaiting_node, language or ""),
+            **_hub_fields(graph, awaiting_node, language),
             # An exact-wording / compliance line can follow the paused step.
             "awaitingExactAhead": _exact_wording_ahead(definition, awaiting_node),
             # A node spoken this turn that declares ``coversKnowledgeQuestion``

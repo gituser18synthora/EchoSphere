@@ -872,7 +872,7 @@ class GoalEngine:
         if chosen is None or isinstance(chosen, (dict, list, bool)):
             return True, None
         chosen = str(chosen).strip()
-        return True, (None if not chosen or chosen.lower() in ("null", "none") else chosen[:64])
+        return True, (None if not chosen or chosen.lower() in ("null", "none") or len(chosen) > 64 else chosen)
 
     def _json_mode_kwargs(self) -> dict:
         """Provider JSON mode for the decision call, when the engine supports it.

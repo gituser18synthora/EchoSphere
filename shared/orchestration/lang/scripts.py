@@ -54,6 +54,9 @@ def devanagari(text: str) -> str:
     """``text`` with every Brahmic letter written as its Devanagari twin."""
     out = []
     for ch in unicodedata.normalize("NFC", text):
+        if ch in CHILLU_LETTERS:
+            out.append(_TWINS[ch])
+            continue
         point = ord(ch)
         block = point & ~0x7F
         if block in BRAHMIC_BLOCKS:
@@ -61,4 +64,13 @@ def devanagari(text: str) -> str:
             if unicodedata.name(candidate, ""):
                 ch = candidate
         out.append(_TWINS.get(ch, ch))
-    return "".join(out)
+    result = "".join(out).replace("ळ", "ल")
+    for pair, key in {"ड़": "r", "ढ़": "rh", "फ़": "f", "ज़": "z", "क़": "q"}.items():
+        result = result.replace(pair, key)
+    return result
+
+
+# Surface forms specific to language requests, including changed final vowels.
+NAME_VARIANTS = "ஆங்கிலம் तेलुगू ఆంగ్లం ಇಂಗ್ಲೀಷ್ ತೆಲುಗಿನಲ್ಲಿ മലയാളത്തിൽ மலையாளத்தில் கன்னடம்".split()
+NAME_ENDINGS = ("లో", "లోనే", "ನಲ್ಲಿ", "ದಲ್ಲಿ", "ಯಲ್ಲಿ", "ಲ್ಲಿ", "இல்", "ில்",
+                "യിൽ", "ിൽ", "ത്തിൽ", "માં", "થી", "માંજ", "ல", "லே")

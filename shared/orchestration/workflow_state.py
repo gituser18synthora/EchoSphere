@@ -73,6 +73,7 @@ class WorkflowState(TypedDict, total=False):
     option_override: str | None
     # Input-only: a model decision judged this reply against the hub's options
     # (it may have chosen none). Cleared with the override.
+    offer_key: tuple | None
     option_judged: bool
     # Output of the turn: the answer option the paused hub's reply resolved to
     # (chosen by the decision, a plain yes/no, or the option whose target the

@@ -253,7 +253,7 @@ class ConversationDecision(BaseModel):
             return None
         text = str(v).strip()
         # The model writes JSON null as a string often enough to matter.
-        return None if not text or text.lower() in ("null", "none") else text[:64]
+        return None if not text or text.lower() in ("null", "none") or len(text) > 64 else text
 
     @field_validator("context_question", mode="before")
     @classmethod

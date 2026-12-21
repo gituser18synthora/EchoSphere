@@ -26,8 +26,15 @@ from __future__ import annotations
 
 import difflib
 import re
-
 import unicodedata
+from functools import lru_cache
+
+from shared.orchestration import visit_datetime
+from shared.orchestration.spoken_numbers import normalize_script_digits, verbalized_digits
+from shared.orchestration.identifier_confirmation import identifier_sequence
+from shared.orchestration.deterministic_answers import yes_no_polarity
+from shared.orchestration.router import classify_user_signal, detect_do_not_call, detect_hangup
+from shared.orchestration.lang.scripts import NAME_ENDINGS, NAME_VARIANTS
 
 from shared.orchestration import lang as _lang
 from shared.orchestration.lang.scripts import devanagari, word_stems
@@ -58,33 +65,70 @@ def skeleton(text: str) -> str:
     return _REPEATS.sub(r"\1", "".join(words))
 
 
-def same_sounds(heard: str, reread: str) -> bool:
-    """Whether ``reread`` says the sounds of ``heard`` (in any script)."""
-    first, second = skeleton(heard), skeleton(reread)
-    if not first or not second:
+def _words(text):
+    normalized = unicodedata.normalize("NFC", text.casefold())
+    return "".join(c if unicodedata.category(c)[0] in "LM" else " " for c in normalized).split()
+
+
+def _facts(text, today):
+    # Preserve order, signs, separators, leading zeros and alphanumeric codes.
+    numbers = re.findall(r"[+−-]?\d+(?:[.,:/-]\d+)*", text)
+    codes = re.findall(r"[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*", text)
+    day = visit_datetime.extract_day(text, today)
+    clock = visit_datetime.extract_time(text)
+    return (numbers, codes, re.findall(r"\d+", verbalized_digits(text)), identifier_sequence(text),
+            visit_datetime.parse_day(text, today),
+            visit_datetime.parse_time(text),
+            visit_datetime.parse_day(day, today) if day else None,
+            visit_datetime.parse_time(clock) if clock else None,
+            detect_hangup(text), detect_do_not_call(text))
+
+
+def same_sounds(heard: str, reread: str, *, english=False, capture=None) -> bool:
+    """Veto conflicting evidence before considering acoustic similarity."""
+    heard, reread = normalize_script_digits(heard), normalize_script_digits(reread)
+    today = visit_datetime.now_in(visit_datetime.DEFAULT_TIMEZONE).date()
+    if _facts(heard, today) != _facts(reread, today):
         return False
+    if capture and capture.candidate(heard) != capture.candidate(reread):
+        return False
+    polarity = yes_no_polarity(heard, with_thanks=True)
+    signal = classify_user_signal(heard)
+    negatives = _lang.union("negation_words") | _lang.union("negative_number_words")
+
+    def negations(text):
+        return [i for i, word in enumerate(_words(text)) if word in negatives]
+
+    # English lookalikes can be unclassified fragments of a local answer.
+    if english and not polarity and not signal and not negations(heard):
+        if negations(reread) and not yes_no_polarity(reread, with_thanks=True):
+            return False
+        return classify_user_signal(reread) in (None, "affirm", "refusal")
+    if (polarity != yes_no_polarity(reread, with_thanks=True)
+            or signal != classify_user_signal(reread)
+            or negations(heard) != negations(reread)):
+        return False
+    first, second = skeleton(heard), skeleton(reread)
+    if min(len(first), len(second)) < 3:
+        # Require the vowels and voicing too for very short words.
+        full = transliterate(devanagari(heard)).casefold()
+        return bool(first and first == second and _VOWELS.search(full)
+                    and full == transliterate(devanagari(reread)).casefold())
     if min(len(first), len(second)) / max(len(first), len(second)) < _LENGTH_RATIO:
         return False
     return difflib.SequenceMatcher(None, first, second).ratio() >= SAME_SOUNDS
 
 
-def _names() -> tuple[str, ...]:
-    forms = []
-    for name in _lang.union("language_names"):
-        forms.extend(word_stems(name.casefold()))
-    return tuple(sorted(set(forms), key=len, reverse=True))
+@lru_cache(maxsize=1)
+def _names():
+    forms = set()
+    for name in (*_lang.union("language_names"), *NAME_VARIANTS):
+        for word in _words(name):
+            forms.add(word)
+            for stem in word_stems(word):
+                forms.update(unicodedata.normalize("NFC", stem + ending) for ending in NAME_ENDINGS)
+    return forms
 
 
 def names_a_language(text: str) -> bool:
-    """Whether a word of ``text`` names a language, in any script ("Telugu",
-    with an ending too): a short turn about language is the caller's own
-    evidence for the language follower and is never read again."""
-    names = _names()
-    for raw in (text or "").casefold().split():
-        word = "".join(ch for ch in raw if unicodedata.category(ch)[0] in "LM")
-        if not word:
-            continue
-        for name in names:
-            if word == name or (len(name) >= 4 and word.startswith(name)):
-                return True
-    return False
+    return not _names().isdisjoint(_words(text or ""))

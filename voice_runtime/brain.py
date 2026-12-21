@@ -196,7 +196,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import closing_lifecycle, language_follow, overlap_speech, reread_check, turn_recovery
+from voice_runtime import closing_lifecycle, hub_context, language_follow, overlap_speech, reread_check, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -4082,7 +4082,7 @@ class ConversationBrain(FrameProcessor):
                 "short_segment_retranscribe_failed", reason="empty"
             )
             return None
-        if (detected or "").split("-")[0].lower() != "en" and not reread_check.same_sounds(text, recovered):
+        if not reread_check.same_sounds(text, recovered, english=(detected or "").lower().split("-")[0] == "en", capture=self._identifier_capture):
             # Another of the bot's languages, really spoken: read in the call's
             # language it comes back translated. What was heard stands.
             self._recorder.add_event("short_segment_retranscribe_failed", reason="different_words")
@@ -7422,8 +7422,8 @@ class ConversationBrain(FrameProcessor):
             self._open_turn.completed_at = time.monotonic()
 
     async def _handle_turn(self, text: str) -> None:
-        started = time.perf_counter()
-        turn_timestamp = time.time()
+        hub_context.refresh(self, text)
+        started, turn_timestamp = time.perf_counter(), time.time()
         audio_started_at = self._turn_audio_start.get()
         close_turn = None
         if closing_lifecycle.has_close(self):
@@ -7973,7 +7973,7 @@ class ConversationBrain(FrameProcessor):
                     await self._generate_reply(text, decision, started)
             elif decision.kind == RouteKind.WORKFLOW and self._workflows is not None:
                 await self._handle_workflow(
-                    decision, text, started, signal=signal,
+                    decision, text, started, signal=hub_context.workflow_signal(self._pending_hub_edges, signal, orchestrated),
                     classification=classification,
                     signal_authoritative=orchestrated is not None,
                     identity_resolution=identity_resolution,
@@ -8344,7 +8344,7 @@ class ConversationBrain(FrameProcessor):
         ``route`` is the router's decision (None while prefetching).
         """
         if (
-            not self._deterministic_answers
+            not self._deterministic_answers or hub_context.ambiguous(self._pending_hub_edges, text)
             or self._policy is not None
             or (
                 self._runtime_context is not None
@@ -9432,6 +9432,7 @@ class ConversationBrain(FrameProcessor):
         result = await self._workflows.handle_turn_detailed(
             signal=signal if signal_authoritative else signal or decision.signal,
             signal_authoritative=signal_authoritative,
+            **hub_context.inputs(self._pending_hub_edges),
             **({"answer_option": answer_option} if answer_option else {}),
             **({"answer_option_judged": True} if answer_option_judged else {}),
             **({"call_control": call_control} if call_control else {}),
@@ -9606,7 +9607,7 @@ class ConversationBrain(FrameProcessor):
         )
         hub_edges = result.get("awaitingEdges")
         self._pending_hub_edges = (
-            [dict(e) for e in hub_edges if isinstance(e, dict)]
+            hub_context.PendingEdges(hub_edges, result.get("hubContext"))
             if isinstance(hub_edges, list) and not result["done"] else None
         )
         hub_options = result.get("awaitingOptions")
