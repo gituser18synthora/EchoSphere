@@ -195,7 +195,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import closing_lifecycle, language_follow, overlap_speech, turn_recovery
+from voice_runtime import closing_lifecycle, language_follow, overlap_speech, reread_check, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -4006,7 +4006,7 @@ class ConversationBrain(FrameProcessor):
         detected = to_platform_language(self._config.stt.get("provider", ""), raw)
         current = self._conversation_language
         detected_base = (detected or "").split("-")[0].lower()
-        if not detected_base or detected_base == current.split("-")[0].lower():
+        if not detected_base or detected_base == current.split("-")[0].lower() or reread_check.names_a_language(text):
             return None
         if current.split("-")[0].lower() == "en":
             return None
@@ -4079,6 +4079,11 @@ class ConversationBrain(FrameProcessor):
             self._recorder.add_event(
                 "short_segment_retranscribe_failed", reason="empty"
             )
+            return None
+        if (detected or "").split("-")[0].lower() != "en" and not reread_check.same_sounds(text, recovered):
+            # Another of the bot's languages, really spoken: read in the call's
+            # language it comes back translated. What was heard stands.
+            self._recorder.add_event("short_segment_retranscribe_failed", reason="different_words")
             return None
         rescued_quality = replace(quality, language=current, language_probability=None)
         rescued_verdict = assess_transcript(

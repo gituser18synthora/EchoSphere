@@ -406,12 +406,78 @@ def _answer_options(node: dict | None, node_ids) -> dict[str, dict]:
     return options
 
 
-def _awaiting_plain_yes(definition: dict | None, node: dict | None) -> str | None:
+# Labels are word lists in the languages their author wrote them in (Hindi
+# and English, say). A reply in another of the bot's languages matches none
+# of them and took the else edge: on DEMO (2026-12-21) a Telugu "no, the
+# address is not correct" at an address check went on to ask for the visit
+# date, though the decision model had read it right. For a caller whose
+# script a hub's labels are not written in, each edge is an answer option
+# whose meaning is its own label's words, so the decision model can name it
+# in any language, as for a hub that declares ``answerOptions``. A hub that
+# declares options, or whose labels are written in the caller's script, is
+# read exactly as before.
+
+def _caller_letters(lang: str) -> str:
+    """Regex class body of the letters ``lang`` is written in; "" for a
+    language written in Latin letters or one without a pack."""
+    pack = _lang.get((lang or "").split("-")[0].lower())
+    if pack is None:
+        return ""
+    if pack.letters:
+        return pack.letters
+    written_in = _lang.get(pack.script) if pack.script else None
+    return written_in.letters if written_in is not None else ""
+
+
+def _edge_options(node: dict | None, edges: list[dict], node_ids, lang: str) -> dict[str, dict]:
+    """Answer options read from an intent hub's own edges for a caller whose
+    script its labels are not written in (see above); {} otherwise. A yes
+    or no signal stays on an option only when no other option carries it."""
+    if not isinstance(node, dict) or node.get("kind") != "intent" or _answer_options(node, node_ids):
+        return {}
+    letters = _caller_letters(lang)
+    if not letters or any(re.search(f"[{letters}]", str(edge.get("label") or "")) for edge in edges):
+        return {}
+    options: dict[str, dict] = {}
+    for edge, tokens, signals in _edge_meta(edges):
+        target = str(edge.get("to") or "").strip()
+        if not tokens or target not in node_ids:
+            continue
+        option_id = str(edge.get("id") or "").strip() or f"to_{target}"
+        if option_id in options:
+            continue
+        written = [token for token in tokens if token.isascii()] or tokens
+        # Authors list the closest words first and often end in plain English.
+        words = list(dict.fromkeys(written[:4] + written[-6:]))
+        signal = next((name for name in _OPTION_SIGNALS if name in signals), None)
+        options[option_id] = {
+            "id": option_id, "meaning": ("says: " + "; ".join(words[:10]))[:_MAX_OPTION_MEANING_CHARS],
+            "to": target, "signal": signal, "not_on_question": False,
+        }
+    for name in _OPTION_SIGNALS:
+        carrying = [option for option in options.values() if option["signal"] == name]
+        if len(carrying) > 1:
+            for option in carrying:
+                option["signal"] = None
+    return options
+
+
+def _hub_edges(definition: dict | None, node: dict | None) -> tuple[list[dict], set[str]]:
+    node_id = str((node or {}).get("id"))
+    ids = {str(n.get("id")) for n in (definition or {}).get("nodes") or []}
+    edges = [
+        e for e in (definition or {}).get("edges") or []
+        if str(e.get("from") or "") == node_id and str(e.get("to") or "") in ids
+    ]
+    return edges, ids
+
+
+def _awaiting_plain_yes(definition: dict | None, node: dict | None, lang: str = "") -> str | None:
     """``awaitingPlainYes`` for the result payload: how a hub with answer
     options reads a plain yes — "agreement" (it proposes something, so "ठीक
     है" / "ok" agree) or "explicit" (only yes / haan / ji do); None when the
     hub declares no options."""
-    if _awaiting_options(definition, node) is None:
+    if _awaiting_options(definition, node, lang) is None:
         return None
     return "agreement" if _node_config(node or {}).get("answerAgreementWords") is True else "explicit"
 
@@ -447,13 +513,14 @@ def _call_control_target(definition: dict | None, control: str | None) -> str | 
     return target if target and any(str(n.get("id")) == target for n in nodes) else None
 
 
-def _awaiting_options(definition: dict | None, node: dict | None) -> list[dict] | None:
+def _awaiting_options(definition: dict | None, node: dict | None, lang: str = "") -> list[dict] | None:
     """``awaitingOptions`` for the result payload: the paused intent hub's
-    answer options as ``{"id", "meaning"}`` in authored order, None when the
-    hub declares none or the flow waits elsewhere. The brain offers them to
-    the decision model and returns the chosen id with the next turn."""
-    ids = {str(n.get("id")) for n in (definition or {}).get("nodes") or []}
-    options = _answer_options(node, ids)
+    answer options as ``{"id", "meaning"}`` in authored order (read from its
+    edges for a caller of another script, ``_edge_options``), None when it
+    has none or the flow waits elsewhere. The brain offers them to the
+    decision model and returns the chosen id with the next turn."""
+    edges, ids = _hub_edges(definition, node)
+    options = _answer_options(node, ids) or _edge_options(node, edges, ids, lang)
     if not options:
         return None
     return [{"id": o["id"], "meaning": o["meaning"]} for o in options.values()]
@@ -1756,7 +1823,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # At an answerOptions hub, check for a reaction, then a plain
                 # answer with an authored signal, then the decision's option.
                 # A yes/no word inside a longer sentence cannot decide it alone.
-                options = options_from.get(awaiting) or {}
+                options = options_from.get(awaiting) or _edge_options(
+                    node, edges_from.get(awaiting, []), nodes_by_id, lang)
                 option_pick = None
                 reaction_reply = ""
                 if options and text:
@@ -3153,8 +3221,8 @@ class WorkflowEngine:
                 "awaitingIdentifierConfirmation": identifier_confirmation,
                 "awaitingSignals": _awaiting_edge_signals(definition, pending),
                 "awaitingEdges": _awaiting_edges(definition, pending),
-                "awaitingOptions": _awaiting_options(definition, pending),
-                "awaitingPlainYes": _awaiting_plain_yes(definition, pending),
+                "awaitingOptions": _awaiting_options(definition, pending, language or ""),
+                "awaitingPlainYes": _awaiting_plain_yes(definition, pending, language or ""),
                 "awaitingExactAhead": _exact_wording_ahead(definition, pending),
                 "spokenNodes": [],
                 "identityGateEncountered": _node_config(pending).get("confirmationRole") == "identity",
@@ -3382,8 +3450,8 @@ class WorkflowEngine:
             "awaitingSignals": _awaiting_edge_signals(definition, awaiting_node),
             "awaitingEdges": _awaiting_edges(definition, awaiting_node),
             # Semantic answer options of the paused hub (None when it has none).
-            "awaitingOptions": _awaiting_options(definition, awaiting_node),
-            "awaitingPlainYes": _awaiting_plain_yes(definition, awaiting_node),
+            "awaitingOptions": _awaiting_options(definition, awaiting_node, language or ""),
+            "awaitingPlainYes": _awaiting_plain_yes(definition, awaiting_node, language or ""),
             # An exact-wording / compliance line can follow the paused step.
             "awaitingExactAhead": _exact_wording_ahead(definition, awaiting_node),
             # A node spoken this turn that declares ``coversKnowledgeQuestion``

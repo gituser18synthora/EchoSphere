@@ -31,4 +31,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("ପୁଣି",),
     no_tokens=("ନା", "ନାହିଁ"),
+    language_names=frozenset({"odia", "oriya", "ଓଡ଼ିଆ", "ओड़िया", "उड़िया"}),
 )

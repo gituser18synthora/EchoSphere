@@ -563,4 +563,7 @@ PACK = LanguagePack(
         r"""consent\s+(?:nahi|नहीं|withdraw)""",
     ),
     short_token_floor=2,
+    language_names=frozenset({
+        "hindi", "हिंदी", "हिन्दी", "హిందీ", "ಹಿಂದಿ", "ഹിന്ദി", "இந்தி", "ஹிந்தி", "હિન્દી", "હિંદી",
+    }),
 )

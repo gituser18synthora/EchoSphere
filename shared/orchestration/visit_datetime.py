@@ -58,6 +58,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
+from shared.orchestration import lang as _lang
+from shared.orchestration.lang import scripts as _scripts
 from shared.orchestration.time_context import resolve_zone
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -85,17 +87,59 @@ def fold_text(text) -> str:
     return unicodedata.normalize("NFC", "".join(ch for ch in decomposed if ch != _NUKTA))
 
 
+def _ascii_digits(text: str) -> str:
+    """Decimal digits of every script as 0-9 (a recognizer may write them)."""
+    return "".join(str(unicodedata.decimal(ch)) if not ch.isascii() and ch.isdecimal() else ch for ch in text)
+
+
 def _norm(text) -> str:
-    return " ".join(fold_text(text).translate(_DEV_DIGITS).lower().split())
+    return " ".join(_ascii_digits(fold_text(text).translate(_DEV_DIGITS)).lower().split())
+
+
+# Scripts whose words take endings (Bengali to Malayalam): a calendar word
+# of theirs is read from the start of a word, and a word of up to two
+# letters still stands whole. Latin, Devanagari and Arabic words stand whole
+# as before. See ``shared.orchestration.lang.scripts``.
+_SUFFIXING = _scripts.SUFFIXING_LETTERS
+_INDIC = _scripts.INDIC_LETTERS
+_suffixing = _scripts.suffixing
+_stems = _scripts.word_stems
+
+
+def _boundary(word: str) -> str:
+    """One vocabulary word as a guarded regex alternative."""
+    esc = re.escape(word).replace(r"\ ", r"\s+")
+    if _suffixing(word):
+        end = "" if len(word) > 2 else f"(?![{_SUFFIXING}])"
+        return rf"(?<![{_INDIC}]){esc}{end}"
+    if re.search(r"[\u0900-\u097f]", word):
+        return rf"(?<![{_DEV}]){esc}(?![{_DEV}])"
+    return rf"\b{esc}\b"
+
+
+def _with_packs(table: dict, attr: str) -> dict:
+    """``table`` with every language pack's words of the same kind."""
+    merged = {key: tuple(words) for key, words in table.items()}
+    for pack in _lang.packs():
+        for key, words in getattr(pack, attr).items():
+            forms = tuple(form for word in words for form in (_stems(word) if _suffixing(word) else [word]))
+            merged[key] = merged.get(key, ()) + forms
+    return merged
+
+
+# What follows a day number: "22nd", or a pack's ordinal ending.
+_ORD_SUFFIX = "(?:" + "|".join(
+    ["st", "nd", "rd", "th"] + sorted({re.escape(s) for s in _lang.union("ordinal_suffixes")}, key=len, reverse=True)
+) + ")"
 
 
 # ── vocab ────────────────────────────────────────────────────────────────────
 
-_RELATIVE = {
+_RELATIVE = _with_packs({
     0: ("today", "aaj", "ajj", "आज"),
     1: ("tomorrow", "kal", "कल"),
     2: ("day after tomorrow", "parso", "parson", "parsoon", "परसों"),
-}
+}, "day_words")
 _WEEKDAYS = {
     0: ("monday", "somvar", "somwar", "सोमवार"),
     1: ("tuesday", "mangalvar", "mangalwar", "मंगलवार"),
@@ -105,6 +149,7 @@ _WEEKDAYS = {
     5: ("saturday", "shanivar", "shaniwar", "शनिवार"),
     6: ("sunday", "ravivar", "raviwar", "रविवार"),
 }
+_WEEKDAYS = _with_packs(_WEEKDAYS, "weekday_words")
 _MONTHS = {
     1: ("january", "jan", "जनवरी"), 2: ("february", "feb", "फरवरी", "फ़रवरी"),
     3: ("march", "mar", "मार्च"), 4: ("april", "apr", "अप्रैल"), 5: ("may", "मई"),
@@ -113,6 +158,7 @@ _MONTHS = {
     10: ("october", "oct", "अक्टूबर", "अक्तूबर"), 11: ("november", "nov", "नवंबर", "नवम्बर"),
     12: ("december", "dec", "दिसंबर", "दिसम्बर"),
 }
+_MONTHS = _with_packs(_MONTHS, "month_words")
 _PERIODS = {
     "morning": ("morning", "subah", "subha", "सुबह"),
     "afternoon": ("afternoon", "dopahar", "dopehar", "दोपहर", "noon"),
@@ -126,25 +172,23 @@ _PERIOD_ENDS = {"morning": 12 * 60, "afternoon": 17 * 60, "evening": 21 * 60, "n
 
 def _word(words: tuple[str, ...]) -> re.Pattern:
     # Latin words need \b; Devanagari has no \w boundary, so guard with a
-    # "not a Devanagari letter" look-around instead.
-    parts = []
-    for w in sorted(words, key=len, reverse=True):
-        if re.search(r"[ऀ-ॿ]", w):
-            parts.append(rf"(?<![{_DEV}]){re.escape(w)}(?![{_DEV}])")
-        else:
-            parts.append(rf"\b{re.escape(w)}\b")
-    return re.compile("|".join(parts), re.I)
+    # "not a Devanagari letter" look-around instead; a word of a script whose
+    # words take endings is read from a word start (``_boundary``).
+    return re.compile("|".join(_boundary(w) for w in sorted(words, key=len, reverse=True)), re.I)
 
 
 _RELATIVE_RE = {n: _word(w) for n, w in _RELATIVE.items()}
 _WEEKDAY_RE = {n: _word(w) for n, w in _WEEKDAYS.items()}
 _MONTH_WORDS = {w: m for m, words in _MONTHS.items() for w in words}
-_MONTH_ALT = "|".join(sorted((re.escape(w) for w in _MONTH_WORDS), key=len, reverse=True))
+_MONTH_ALT = "|".join(
+    re.escape(w) + (f"(?![{_SUFFIXING}])" if _suffixing(w) and len(w) <= 2 else "")
+    for w in sorted(_MONTH_WORDS, key=len, reverse=True)
+)
 _DAY_MONTH_RE = re.compile(
-    rf"(?<![\d])(\d{{1,2}})(?:st|nd|rd|th)?\s*(?:of\s+)?({_MONTH_ALT})(?![a-z{_DEV}])"
+    rf"(?<![\d])(\d{{1,2}}){_ORD_SUFFIX}?\s*(?:of\s+)?({_MONTH_ALT})(?![a-z{_DEV}])"
     rf"(?:,?\s*(\d{{4}}))?", re.I)
 _MONTH_DAY_RE = re.compile(
-    rf"(?<![a-z{_DEV}])({_MONTH_ALT})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
+    rf"(?<![a-z{_INDIC}])({_MONTH_ALT})[{_SUFFIXING}]*\s+(\d{{1,2}}){_ORD_SUFFIX}?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
 DAY_WORDS_ROMAN = {
     "ek": 1, "do": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5,
     "chhe": 6, "che": 6, "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9, "das": 10, "dus": 10,
@@ -178,7 +222,10 @@ ORDINAL_WORDS_EN = {
 }
 DAY_WORDS = {**DAY_WORDS_ROMAN, **DAY_WORDS_HI, **ORDINAL_WORDS_EN}
 # "तारीख" as STT writes it: long/short i, ख/क, a transliterated Odia "तारिख".
-_TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख)"
+_TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख" + "".join(
+    "|" + _boundary(form) for word in sorted(_lang.union("date_words"), key=len, reverse=True)
+    for form in (_stems(word) if _suffixing(word) else [word])
+) + ")"
 _MONTH_NEXT_WORDS = ("अगले", "अगला", "आने वाले", "next", "agle", "agla", "aane wale", "coming")
 _MONTH_THIS_WORDS = ("इस", "इसी", "this", "is", "isi", "same")
 _MONTH_NOUN_WORDS = ("महीने", "महीना", "महिने", "month", "mahine", "mahina", "mahiney")
@@ -187,15 +234,9 @@ _OF_WORDS = r"(?:\s+(?:की|के|का|ki|ke|ka|in))?"
 
 def _guarded(words) -> str:
     """Alternation of whole words; Devanagari words get letter look-arounds
-    (no \b there), multi-word phrases accept any whitespace."""
-    parts = []
-    for w in sorted(words, key=len, reverse=True):
-        esc = re.escape(w).replace(r"\ ", r"\s+")
-        if re.search(r"[\u0900-\u097f]", w):
-            parts.append(rf"(?<![{_DEV}]){esc}(?![{_DEV}])")
-        else:
-            parts.append(rf"\b{esc}\b")
-    return "(?:" + "|".join(parts) + ")"
+    (no \b there), words of scripts that take endings are read from a word
+    start (``_boundary``), multi-word phrases accept any whitespace."""
+    return "(?:" + "|".join(_boundary(w) for w in sorted(words, key=len, reverse=True)) + ")"
 
 
 _DAY_NUM = rf"(?:\d{{1,2}}|{_guarded(DAY_WORDS)})"
@@ -213,11 +254,11 @@ _MONTH_MOD_RE = re.compile(
 # Day of month without a month name: "24 तारीख", "chaubis tarikh", "24 को",
 # "24th" / "the twenty fourth", or a bare number next to a month modifier.
 _TARIKH_RE = re.compile(
-    rf"(?<![\d])(?P<day>{_DAY_NUM})(?:st|nd|rd|th)?\s*(?:{_TARIKH}|(?=\s*(?:को|ko)(?![a-z{_DEV}])))", re.I)
+    rf"(?<![\d])(?P<day>{_DAY_NUM}){_ORD_SUFFIX}?\s*(?:{_TARIKH}|(?=\s*(?:को|ko)(?![a-z{_DEV}])))", re.I)
 _ORDINAL_RE = re.compile(
     rf"(?:the\s+(?P<day>\d{{1,2}}(?=st|nd|rd|th)|{_guarded(ORDINAL_WORDS_EN)})"
     rf"|(?<![\d])(?P<day2>\d{{1,2}})(?=st|nd|rd|th)|(?P<day3>{_guarded(_ORD_DOUBLE)}))(?:st|nd|rd|th)?(?![\d])", re.I)
-_DAY_RANGE_RE = re.compile(rf"(?<![\d]){_DAY_NUM}{_RANGE_JOIN}{_DAY_NUM}(?:st|nd|rd|th)?\s*{_TARIKH}", re.I)
+_DAY_RANGE_RE = re.compile(rf"(?<![\d]){_DAY_NUM}{_RANGE_JOIN}{_DAY_NUM}{_ORD_SUFFIX}?\s*{_TARIKH}", re.I)
 _MOD_DAY_RE = re.compile(
     rf"{_MONTH_MOD_RE.pattern}\s*(?P<day>{_DAY_NUM})(?![\d])|(?P<day2>{_DAY_NUM})(?![\d])\s+(?:of\s+)?(?:next|this)\s+month", re.I)
 
@@ -621,11 +662,11 @@ def day_capture_regex() -> str:
     mod = rf"(?:{_MONTH_MOD_RE.pattern}\s*)?"
     mod_after = r"(?:\s+(?:of\s+)?(?:next|this)\s+month)?"
     alternatives = [
-        rf"(?<!\d)\d{{1,2}}(?:st|nd|rd|th)?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
-        rf"{months}\s+\d{{1,2}}(?:st|nd|rd|th)?(?!\d)(?:,?\s*\d{{4}})?",
+        rf"(?<!\d)\d{{1,2}}{_ORD_SUFFIX}?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
+        rf"{months}[{_SUFFIXING}]*\s+\d{{1,2}}{_ORD_SUFFIX}?(?!\d)(?:,?\s*\d{{4}})?",
         r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)",
         r"(?<!\d)\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?(?!\d)",
-        rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?(?:st|nd|rd|th)?\s*{_TARIKH}{mod_after}",
+        rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?{_ORD_SUFFIX}?\s*{_TARIKH}{mod_after}",
         rf"{mod}{_ORDINAL}{mod_after}",
         rf"{mod}(?<!\d){_DAY_NUM}\s*(?:को|ko)(?![a-z{_DEV}])",
         rf"{_MONTH_MOD_RE.pattern}\s*{_DAY_NUM}(?![\d])",

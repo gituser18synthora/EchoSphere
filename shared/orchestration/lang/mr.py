@@ -38,4 +38,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("पुन्हा",),
     no_tokens=("नाही", "नको"),
+    language_names=frozenset({"marathi", "मराठी"}),
 )

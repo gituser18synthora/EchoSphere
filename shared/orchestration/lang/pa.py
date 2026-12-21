@@ -39,4 +39,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("ਦੁਬਾਰਾ",),
     no_tokens=("ਨਹੀਂ", "ਨਾ"),
+    language_names=frozenset({"punjabi", "ਪੰਜਾਬੀ", "पंजाबी"}),
 )

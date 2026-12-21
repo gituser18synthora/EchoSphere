@@ -38,4 +38,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("আবার",),
     no_tokens=("না", "নাহ"),
+    language_names=frozenset({"bengali", "bangla", "বাংলা", "बांग्ला", "बंगाली"}),
 )

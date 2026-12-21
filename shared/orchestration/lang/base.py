@@ -132,3 +132,19 @@ class LanguagePack:
     # The list words that offer alternatives ("or"), as opposed to those that
     # add an item ("and"): digits before "or" are choices, not one code.
     alternative_words: frozenset[str] = frozenset()
+    # ── calendar words (a spoken day: "kal", "ನಾಳೆ", "22 ಡಿಸೆಂಬರ್") ───────────
+    # The day a word names counted from today (0 today, 1 tomorrow, 2 the
+    # day after), the weekdays (0 Monday … 6 Sunday) and the months (1 …
+    # 12) as this language says and writes them, English names in its script
+    # included; its word for a date of the month ("tarikh") and what follows
+    # a day number ("22nd"). A word of a script whose words take endings is
+    # read from the start of a word ("ನಾಳೆಗೆ", "டிசம்பரில்").
+    day_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    weekday_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    month_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    date_words: tuple[str, ...] = ()
+    ordinal_suffixes: tuple[str, ...] = ()
+    # How this language is named, in each script of the platform ("Telugu",
+    # "तेलुगु", "తెలుగు"): a short turn that names a language is about
+    # language, whatever it is labelled.
+    language_names: frozenset[str] = frozenset()

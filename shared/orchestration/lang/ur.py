@@ -39,4 +39,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("پھر سے",),
     no_tokens=("نہیں",),
+    language_names=frozenset({"urdu", "اردو", "उर्दू"}),
 )
