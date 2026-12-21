@@ -149,6 +149,9 @@ def natural_conversation_audio(
                 for option in ladder_cue_options(language, kind)
             ]
         entry["defaultSelection"] = default_cue_selection(language)
+        native = default_cue_selection(language, native=True)
+        if native != entry["defaultSelection"]:
+            entry["nativeSelection"] = native
         cues[base] = entry
 
     human_speech = config.human_speech or {}

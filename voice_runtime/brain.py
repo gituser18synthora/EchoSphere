@@ -151,6 +151,7 @@ from shared.orchestration.naturalness import (
     TurnSpeechPlan,
     contains_critical_content,
     is_serious_caller_state,
+    native_filler_check,
 )
 from shared.orchestration.router import (
     is_bare_hmm,
@@ -1726,11 +1727,12 @@ class ConversationBrain(FrameProcessor):
         # The planner's voiced-cue decision for the dispatched turn (kept for
         # the re-arm after an early acknowledgement).
         self._latency_cue_plan = None
-        # Acknowledgements play as cached latency-filler PCM, never through
-        # the reply's TTS queue. Only actual playback consumes the per-turn
-        # allowance or suppresses a subsequent tool preface.
+        # Acknowledgements play as cached latency-filler PCM, never through the reply's TTS queue. Only
+        # actual playback consumes the per-turn allowance or suppresses a subsequent tool preface.
         self._early_ack_spoken_turn: int | None = None
         if latency_filler is not None:
+            if getattr(self._naturalness, "native_acknowledgements", False) is True:
+                latency_filler.active_language = lambda: self._conversation_language
             latency_filler.acknowledgement_hook = self._on_latency_ack_played
             # A voiced ladder cue was heard: neither the next acknowledgement
             # nor the next cue repeats that word.
@@ -5122,9 +5124,8 @@ class ConversationBrain(FrameProcessor):
         # The reply for THIS turn has produced no audio yet.
         self._reply_audio_started = False
         self._begin_reply_tracking()
-        # From here the caller is waiting on us: if no reply audio starts
-        # within the configured delay, a gender-matched breath fills the gap
-        # (then, on a long wait, a voiced cue in the bot's own voice).
+        # From here the caller is waiting on us: if no reply audio starts within the configured delay, a
+        # gender-matched breath fills the gap (then, on a long wait, a voiced cue in the bot's own voice).
         await self._arm_latency_filler(text)
         # No transient TTS response may precede this generation. The latency
         # processor owns any delayed acknowledgement and never waits for it
@@ -6705,6 +6706,7 @@ class ConversationBrain(FrameProcessor):
             signal == "question"
             or _QUESTION_MARK_RE.search(text)
             or _QUESTION_WORD_RE.search(text)
+            or native_filler_check(self._naturalness, "question", self._conversation_language, text)
         ):
             return "thinking"
         if signal in ("complaint", "hardship", "wrong_person") or _CONCERN_RE.search(text):
@@ -6777,6 +6779,10 @@ class ConversationBrain(FrameProcessor):
             self._latency_filler_turn_id = self._turn_counter + 1
         gender = self._active_identity().gender
         planner = self._naturalness
+        exact = getattr(self, "_identifier_capture", None) is not None or bool(getattr(self, "_pending_exact_ahead", None))
+        if native_filler_check(planner, "withhold", self._conversation_language, text, exact_pending=exact):
+            await self._cancel_latency_filler("critical_content")
+            return
         filler_kind = getattr(planner, "latency_filler_kind", "breath")
         select_clips = getattr(planner, "filler_selection_for", None)
         if not resume:
@@ -6916,6 +6922,7 @@ class ConversationBrain(FrameProcessor):
             signal == "question"
             or _QUESTION_MARK_RE.search(text)
             or _QUESTION_WORD_RE.search(text)
+            or native_filler_check(self._naturalness, "question", self._conversation_language, text)
         ):
             return "question"
         if signal in ("complaint", "hardship", "wrong_person") or _CONCERN_RE.search(text):
@@ -7199,6 +7206,8 @@ class ConversationBrain(FrameProcessor):
         if plan is None or not plan.has_preface:
             return ""
         preface, plan.preface = plan.preface, ""
+        if native_filler_check(self._naturalness, "stale", self._conversation_language, plan.telemetry.get("language")):
+            return ""
         return preface
 
     async def _speak_preface(self) -> None:
@@ -7683,9 +7692,8 @@ class ConversationBrain(FrameProcessor):
                 self._discard_speculation("hold")
             elif plan is not None or goal_close or will_run_tool or will_refresh_account:
                 self._discard_speculation("policy_or_tool")
-        # Naturalness is planned only after route, validated caller signal,
-        # policy action and tool intent are known. This prevents a streamed
-        # preface from escaping before a high-risk response category is known.
+        # Naturalness is planned only after route, validated caller signal, policy action and tool intent are
+        # known, so a streamed preface never escapes before a high-risk response category is known.
         naturalness_started = time.perf_counter()
         self._record_speaker_turn_context(decision, signal, plan)
         critical_reason = self._naturalness_critical_reason(
@@ -7707,8 +7715,8 @@ class ConversationBrain(FrameProcessor):
             turn_index=self._turn_counter,
             critical=bool(critical_reason),
             critical_reason=critical_reason,
-            # Only a non-financial generic lookup gets an unambiguous
-            # "one moment, let me verify" preface. High-risk routes suppress it.
+            # Only a non-financial generic lookup gets an unambiguous "one moment, let me verify" preface.
+            caller_text=text,
             allow_safe_tool_preface=critical_reason == "tool_result",
             early_ack_spoken=self._early_ack_spoken_turn == self._turn_counter,
         )

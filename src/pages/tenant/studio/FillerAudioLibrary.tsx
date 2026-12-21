@@ -178,6 +178,7 @@ export default function FillerAudioLibrary({ botId, override, inherited, disable
   const selectionOverridden = Object.prototype.hasOwnProperty.call(override, "filler_audio_selection");
   const cueSelection: CueSelection = override.latency_filler_cue_selection ?? inherited.latency_filler_cue_selection ?? {};
   const cueOverridden = Object.prototype.hasOwnProperty.call(override, "latency_filler_cue_selection");
+  const nativeAcks = override.native_acknowledgements ?? inherited.native_acknowledgements ?? false;
   const adaptiveCues = override.adaptive_latency_cues ?? inherited.adaptive_latency_cues ?? false;
   /* Which family each part of the library belongs to. The two are
      independent: the breath sounds follow Breathing, the voiced cues follow
@@ -406,6 +407,14 @@ export default function FillerAudioLibrary({ botId, override, inherited, disable
           <span className="t-strong">Voiced cues on long waits <span className="t-micro">· part of Filler words</span></span>
           {cueOverridden && <Button size="sm" variant="ghost" disabled={disabled} onClick={inheritCues}>Inherit</Button>}
         </div>
+        {Object.values(catalog.cues).some(entry => entry.nativeSelection) && (
+          <label className="row gap-6">
+            <input type="checkbox" disabled={disabled}
+              checked={nativeAcks}
+              onChange={(event) => onChange({ ...override, native_acknowledgements: event.target.checked })} />
+            Conversational acknowledgements, cue rotation and lookup phrases in Telugu, Kannada, Malayalam, Tamil and Gujarati
+          </label>
+        )}
         {!cuesOn && (
           <div data-testid="filler-words-off-note">
             <Callout tone="info">
@@ -425,7 +434,8 @@ export default function FillerAudioLibrary({ botId, override, inherited, disable
         </p>
         {Object.keys(catalog.cues).length === 0 && <span className="t-micro">No voiced cues for this bot&apos;s languages.</span>}
         {Object.entries(catalog.cues).map(([base, entry]) => {
-          const choice = cueSelection[base] ?? entry.defaultSelection ?? null;
+          const defaults = nativeAcks && entry.nativeSelection ? entry.nativeSelection : entry.defaultSelection;
+          const choice = cueSelection[base] ?? defaults ?? null;
           const overriddenHere = !!cueSelection[base];
           return (
             <div key={base} className="col gap-4" style={{ border: "1px solid var(--hairline)", borderRadius: 10, padding: 12 }}>

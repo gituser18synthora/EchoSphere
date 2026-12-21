@@ -1,0 +1,72 @@
+"""The opt-in native filler pack's brain checks, question exclusions and the
+cue-selection validation of saved values (synthetic text only)."""
+import random
+
+import pytest
+
+from shared.orchestration.lang import lines
+from shared.orchestration.naturalness import (
+    SpeechNaturalnessPlanner,
+    native_filler_check,
+    validate_human_speech,
+)
+
+
+def _planner(native: bool) -> SpeechNaturalnessPlanner:
+    return SpeechNaturalnessPlanner({"native_acknowledgements": native}, rng=random.Random(1))
+
+
+QUESTION = {"te": "మీరు ఎప్పుడు వస్తారు", "kn": "ನೀವು ಯಾವಾಗ ಬರ್ತೀರಾ", "ml": "നിങ്ങൾ എപ്പോ വരും",
+            "ta": "அது என்ன", "gu": "તમે ક્યારે આવશો"}
+
+
+@pytest.mark.parametrize("lang", sorted(QUESTION))
+def test_every_check_is_off_for_a_bot_that_did_not_opt_in(lang):
+    off = _planner(False)
+    assert native_filler_check(off, "question", lang, QUESTION[lang]) is False
+    assert native_filler_check(off, "withhold", lang, "2500", exact_pending=True) is False
+    assert native_filler_check(off, "stale", lang, "hi") is False
+    assert native_filler_check(object(), "question", lang, QUESTION[lang]) is False
+
+
+@pytest.mark.parametrize("lang", sorted(QUESTION))
+def test_an_opted_in_bot_reads_a_native_question_even_at_the_end_of_the_turn(lang):
+    assert native_filler_check(_planner(True), "question", lang, QUESTION[lang]) is True
+
+
+@pytest.mark.parametrize("lang,text", [
+    ("kn", "ನಾನು ಯಾವಾಗಲೂ ಮನೆಯಲ್ಲೇ ಇರ್ತೀನಿ"),
+    ("kn", "ಯಾಕೆಂದ್ರೆ ನಾನು ಊರಲ್ಲಿಲ್ಲ"),
+    ("gu", "હું ઘરે નથી કેમ કે બહાર છું"),
+    ("gu", "મને ક્યારેય call નથી આવ્યો"),
+    ("te", "ఎలాగైనా రేపు రండి"),
+])
+def test_a_statement_that_only_contains_a_question_word_is_not_a_question(lang, text):
+    assert native_filler_check(_planner(True), "question", lang, text) is False
+
+
+def test_withhold_follows_critical_content_and_a_pending_exact_value():
+    on = _planner(True)
+    assert native_filler_check(on, "withhold", "te", "నా అకౌంట్ నంబర్ చెప్తాను") is True
+    assert native_filler_check(on, "withhold", "te", "సరే అండి", exact_pending=False) is False
+    assert native_filler_check(on, "withhold", "te", "సరే అండి", exact_pending=True) is True
+    assert native_filler_check(on, "withhold", "hi", "ठीक है", exact_pending=True) is False
+
+
+def test_a_preface_planned_for_another_language_is_stale_only_when_opted_in():
+    on = _planner(True)
+    assert native_filler_check(on, "stale", "te-IN", "hi") is True
+    assert native_filler_check(on, "stale", "te-IN", None) is True
+    assert native_filler_check(on, "stale", "te-IN", "te") is False
+
+
+def test_the_exclusion_lists_only_name_pack_languages_with_question_terms():
+    assert set(lines.FILLER_QUESTION_EXCLUDES) <= set(lines.FILLER_QUESTIONS)
+
+
+def test_a_saved_cue_selection_keeps_saving_while_a_new_unknown_one_is_refused():
+    saved = {"latency_filler_cue_selection": {"te": {"primary": "gone_cue", "alternates": []}}}
+    assert validate_human_speech(saved, existing=saved) == []
+    assert validate_human_speech(saved, existing={})
+    fresh = {"latency_filler_cue_selection": {"te": {"primary": "positive_ack", "alternates": ["hmm"]}}}
+    assert validate_human_speech(fresh, existing={}) == []

@@ -603,6 +603,27 @@ class TestEscalationLadder:
             hmm_after_ms=hmm, spoken_after_ms=spoken,
         )
 
+    @pytest.mark.parametrize("with_ack", [False, True])
+    async def test_switch_before_playback_drops_old_language(self, monkeypatch, with_ack):
+        from shared.orchestration.lang.lines import NATIVE_ACKS
+
+        library = _AcknowledgementCueStub(clip_ms=60)
+        filler = self.make(monkeypatch, cue_library=library)
+        language = "te-IN"
+        filler.active_language = lambda: language
+        ack = {"text": NATIVE_ACKS["te"]["ack_answer"][0]} if with_ack else None
+        await filler.arm(turn_id=1, gender="female", language=language, engine={"voice": "tanya"},
+                         acknowledgement=ack, ack_after_ms=20)
+        await wait(0.005)
+        language = "ta-IN"
+        await wait(0.25)
+        assert not filler._recorder.data("latency_filler_played")
+        await filler.arm(turn_id=2, gender="female", language=language, engine={"voice": "tanya"})
+        await wait(0.35)
+        assert filler.rungs_played["hmm"] == 1
+        assert len(library.ack_requests) == int(with_ack)  # Only the synchronous cache prime.
+        assert library.requests[0][1] == language
+
     async def test_rungs_play_in_order_as_plain_audio_when_the_reply_stays_away(
         self, monkeypatch
     ):
@@ -977,10 +998,10 @@ class _FillerStub:
 GRACE = 0.02
 
 
-def make_brain(filler, tts=None) -> ConversationBrain:
+def make_brain(filler, tts=None, human_speech=None) -> ConversationBrain:
     config = ResolvedBotConfig(
         tenant_id="tn-x", bot_id="bot-x", bot_name="Test", version="v1",
-        published=True, language="hi-IN", languages=["hi-IN"],
+        published=True, language="hi-IN", languages=["hi-IN"], human_speech=human_speech or {},
         stt={"provider": "sarvam"}, system_prompt="You are Test.",
         tts=tts if tts is not None else {
             "provider": "sarvam", "voice": "anushka", "voice_gender": "female",
@@ -1033,6 +1054,32 @@ async def caller_turn(brain, text="हाँ बोल रहा हूँ"):
 
 
 class TestBrainWiring:
+    async def test_native_turns_use_active_language_and_skip_critical_dispatch(self):
+        from shared.orchestration.lang.lines import FILLER_CRITICAL_TERMS, FILLER_QUESTIONS
+
+        filler = _FillerStub()
+        brain = make_brain(filler, human_speech={"native_acknowledgements": True})
+        for lang, terms in FILLER_CRITICAL_TERMS.items():
+            brain._conversation_language = lang + "-IN"
+            assert filler.active_language() == brain._conversation_language
+            for text in (*terms, "OTP", "12/08", "ID 1234", "₹50", "this call is being recorded"):
+                await brain._arm_latency_filler(text)
+                assert not filler.arms
+            question = FILLER_QUESTIONS[lang][0]
+            assert brain._latency_cue_context(question, None) == "thinking"
+            await brain._arm_latency_filler(question)
+            assert filler.arms.pop()["language"] == brain._conversation_language
+
+    async def test_switch_discards_pending_native_tool_preface(self):
+        brain = make_brain(_FillerStub(), human_speech={"native_acknowledgements": True, "tool_ack_probability": 1})
+        brain._turn_speech_plan = brain._naturalness.plan_turn(
+            language="te-IN", turn_index=1, route_kind="tool", critical=True,
+            critical_reason="tool_result", allow_safe_tool_preface=True,
+        )
+        assert brain._turn_speech_plan.has_preface
+        brain._conversation_language = "ml-IN"
+        assert brain._consume_speech_preface() == ""
+
     async def test_dispatch_arms_the_filler_with_the_active_voice_gender(self):
         filler = _FillerStub()
         brain = make_brain(filler)
@@ -1657,6 +1704,18 @@ class TestVoicedCueSelection:
             n = RATE // 8 + 40 * len(text)
             return np.full(n, 5000, dtype="<i2").tobytes(), RATE
         return render
+
+    async def test_native_render_and_readiness_per_language(self, tmp_path):
+        from shared.orchestration.lang.lines import NATIVE_CUES
+
+        calls = []
+        lib = VoicedCueLibrary(tmp_path, renderer=self.renderer(calls))
+        engine = {"provider": "sarvam", "model": "bulbul:v3", "voice": "tanya"}
+        for lang, cues in NATIVE_CUES.items():
+            for cue, text in cues.items():
+                assert await lib.render_now(engine, lang, "hmm", cue, RATE)
+                assert lib.ready(engine, lang, "hmm", cue)
+                assert calls[-1] == text
 
     def test_cue_choices_default_selected_and_unknown_ids(self):
         assert VoicedCueLibrary.cue_choices("hi-IN", "hmm") == [("hmm", "Hmm…")]

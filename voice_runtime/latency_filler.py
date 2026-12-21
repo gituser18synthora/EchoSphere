@@ -759,6 +759,7 @@ class LatencyFillerProcessor(FrameProcessor):
         # voiced "hmm" cue starts, so the planner never repeats that word on
         # the next turn (as an acknowledgement or as a cue).
         self.cue_played_hook = None
+        self.active_language = None
         self._armed: _ArmedTurn | None = None
         self._task: asyncio.Task | None = None
         self._bot_speaking = False
@@ -1235,7 +1236,7 @@ class LatencyFillerProcessor(FrameProcessor):
                     await self._stream(armed)
                 finally:
                     self._end_cue_window(armed)
-                if armed.owner.cancelled:
+                if armed.owner.cancelled or (self.active_language and self.active_language() != armed.language):
                     return
                 if self._emit_flush_marker:
                     await self.push_frame(
@@ -1281,6 +1282,8 @@ class LatencyFillerProcessor(FrameProcessor):
                 await asyncio.sleep(delay)
             if self._armed is not armed or armed.owner.cancelled:
                 return False
+            if self.active_language and self.active_language() != armed.language:
+                return False
             if not self._bot_speaking:
                 return True
             # Dispatched while the previous reply's tail was still audible:
@@ -1323,7 +1326,7 @@ class LatencyFillerProcessor(FrameProcessor):
             wait = due - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
-            if armed.owner.cancelled:
+            if armed.owner.cancelled or (self.active_language and self.active_language() != armed.language):
                 return
             if has_voiced_gap and not word_ended and offset >= word_bytes:
                 word_ended = True
