@@ -639,6 +639,11 @@ def test_only_the_generic_repairs_are_read():
     _guidance_episode(s, 0, [_reject("no_speech")])
     other = _guidance_episode(s, 1000, _repair_turn("identity_reask", "too_short"))
     assert (other["outcome"], other["clarify"], other["wf_repeat"]) == ("understood", "none", "none")
+    s.push("generation_open", 1010 * MS, context=replace(BASE_CONTEXT, ask_presented=True))
+    s.push("generation_close", 1100 * MS)
+    _guidance_episode(s, 2000, [_reject("no_speech")])
+    second = _guidance_episode(s, 3000, [_reject("no_speech")])     # no shared cooldown from it (§5)
+    assert (second["decision"], second["reason"]) == ("deliver", None)
 
 
 @pytest.mark.parametrize("repair", [_event("silence_prompt", attempt=1, after_hold=False),
