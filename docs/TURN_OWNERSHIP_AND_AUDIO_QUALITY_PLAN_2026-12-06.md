@@ -12959,3 +12959,143 @@ nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no 
 git diff --check
 git diff --cached --quiet
 ```
+
+### Sarvam realtime repair: implementation review (Codex), round 26
+
+**Verdict — hold the supervised manual trial, including the isolated round-21 option 2. A1 is open in both manual and native at 350 ms.** On `c3e17633` the 290 original round-25 cases pass. With the browser defaults I still got a cut from the bot's complete return and lost a correction that reversed a sign. Moving one space can now cause a cut that the parent avoided. I found three blocking issues and two smaller consistency issues. None needs a wire change.
+
+| Round 25 | Status | Independent result |
+|---|---|---|
+| R25B1 | Partly repaired | A retired last word can identify its replacement. When the sentence began **one word earlier** in the same retired suffix, the code still loses the replacement. R26B1 reproduces it with the real router, output and local detector. |
+| R25B2 | Repaired | The prefix through the unit survives a true sentence start in the gap. All 32 prior sentence cases and 28 new edge controls pass. The inherited edge in R26B1 has a different cause. |
+| R25B3 | Partly repaired | All 40 prior identifier cases pass. The same sequence of tokens now gives the same keys across the tested flushes. The abbreviation flag can still change when a lone sign crosses a flush (R26S2). Moving a space on the identifier exposes R26B2. |
+| R25S1 | Repaired | All six prior and 21 new clock cases pass. No evicted or ambiguous credit gave a word to a different reply, including partial eviction of a tie. |
+
+N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`, T is `voice_runtime/spoken_text.py` and R is `voice_runtime/sarvam_realtime_stt.py`. P and F are a partial and final at the same provider index. Times are milliseconds on the virtual call clock. All words, audio and socket events were synthetic. The observations establish the outcomes for the supplied recognitions. I did not measure how often a real voice or recognizer produces these spellings.
+
+#### Findings
+
+**R26B1 · A two-word replacement loses the sentence boundary of its first word. Blocking, A1, 26 cases.** T:725–771,880–925, R:1268–1305,1335–1369,2177–2203, N:14848–14928,15401,15419. This also fails on `2b216bb2`.
+
+End the prior reply at 850. In one named reply, credit `+40 per` at 1010, `cent,` at 1452 and `please check the tape …` at 1600. Use 32 ms browser packets with five quiet packets starting at 1456 while the previous tail expires. The adapter sees one local speech. P2280 and F2690 cover the same audio. Only the far end of the third text changes.
+
+| P and F | 59 words in the last text | 60 words |
+|---|---|---|
+| `+40 per cent please check the tape` | Filtered | Caller input and cut at 2690 |
+| `+40 per` | Caller input and cut | Filtered |
+| `-40 per cent please check the tape` | Caller input and cut | Caller input and cut |
+
+With serials numbered from this reply, the earlier words are `+40` (0, sentence start) and `per` (1, no boundary). Both retire at the same credit. The new `plus` (2) inherits the start of 0, followed by 40 and percent (3–4). When the later window starts at 5, T:920 checks only the boundary of **1**. It mistakes 2 for a new sentence, so the adapter keeps the obsolete pair. At 59 the later view still reaches the amount. A single run, continuing sound through the gap, an introductory word or a leading minus all work. An initial signed decimal and a full stop after the unit also fail. Of the 26 failures, 10 use the workers and 16 check the adapter's views with and without eviction.
+
+A separate replay with hints at 930 and 1555, credits at 1100, 1640 and 1844 and a 200 ms middle piece gave the same reversal at F2540. The intact reading alone establishes the defect even if the short reading is ambiguous.
+
+**Smallest fix.** Associate the inherited boundary with the start of the retired suffix. In this two-token reader the preceding serial suffices when it also retired at the same credit, has no surviving version and belongs to the same known reply inside the permitted floor. Keep the first genuinely new sentence separate. Preserve the existing checks on birth, ownership and snapshots.
+
+**R26B2 · Attaching the sign to an alphanumeric identifier erases it. Blocking, A1, 40 cases.** T:207–240,255–279,314–371,1090–1113, N:11704–11758,15520. R25B3 added an explicit word for a separate sign before a digit-bearing identifier. The attached form falls through the amount parser and T:233–234 strips a leading sign followed by a letter. Both `+F2` and `-F2` therefore compare as `f2`. An internal sign in `A+12` and a trailing one in `A12+` survive.
+
+Give the router two texts in the same reply with a hint at 770, audio at 785 and 2085, local start at 3500 and P3970 equal to the full script. The table shows F4170. Use `Press Shift … for details` with the key on either side of the hint. Each result holds in both modes.
+
+| Spoken script | Final | Parent `2b216bb2` | HEAD |
+|---|---|---|---|
+| `+ F2` | `+F2` | Filtered | Caller turn and cut |
+| `+F2` | `+ F2` | Filtered | Caller turn and cut |
+| `+F2` | `plus F2` | Caller turn and cut | Caller turn and cut |
+| `+F2` | `-F2` | Filtered | Filtered, correction lost |
+| `+ F2` | `-F2` | Filtered | Caller turn and cut, correct |
+| `+F2` | `+F3` | Caller turn and cut | Caller turn and cut, correct |
+
+Twenty of the 40 red cases here are regressions. The other 20 already failed on the parent. Leading minus, parenthesised codes, a code with a hyphen inside, subscript digits and digits of another script are covered. The two sign-bearing recognitions contain different information even without interpreting a missing word.
+
+**Smallest fix.** Before trimming punctuation, separate a leading operator from a letter-led identifier containing digits. Use the same sign tokens and digit folding on both sides. Check the identifier inside surrounding punctuation. Preserve the rest of the code literally, including its inner operators, repeated letters, leading zeros and suffix. Keep numeric prefixes distinct.
+
+**R26B3 · A space in a written phone prefix admits the bot's own number. Blocking, A1, eight cases.** T:261–284,337–369,407–417,1151–1169, N:15552. Present on the parent. On the same schedule, send `Dial` and `+91 987 for details`. With P identical and F changing only to `Dial + 91 987 for details`, both modes pass the final and cut at 4170. Reversing the space gives the same failure. The attached prefix is deliberately literal. The other reading is `plus` followed by bare digits. The exact prefix filters. A different suffix, changed country code, absent or opposite sign and a lost zero all pass correctly.
+
+**Smallest fix.** Recognise the same explicit positive prefix before another digit group on either side of a space. Require identical digits and grouping beyond that space. Keep an attached prefix literal and keep a separate suffix qualifier with the preceding amount. A diagnostic that folded the already-normalised word `plus` was too broad. It confused a service name ending in Plus and a preceding `60+` with a prefix. Retaining the origin of the written sign through matching avoided both collisions. No wider equivalence between identifiers and numbers is warranted.
+
+**R26S1 · Other explicit operators become empty comparison keys. Should fix, A1 when those symbols are sent and returned, ten cases.** T:164,221–240,326–369,383,1090–1095, N:15568. Use the same schedule with `Use 5 × 4 for details`. P matches. A final changing multiplication to division is dropped in both directions. The factors survive, both operators disappear. A changed factor passes. The same collision occurs between standalone fullwidth plus and minus. Switching a fullwidth plus before `A12` to ordinary plus now causes a self-cut instead (two new regressions). Rarity is unknown. These are distinct supplied symbols, with no need for a broken socket.
+
+**Smallest fix.** Apply compatibility folding before looking up standalone signs. Keep distinct arithmetic operators between numeric operands as distinct keys. Preserve pauses and avoid treating arbitrary punctuation as an operator. I checked the actual texts sent by the router (`voice_runtime/tts_router.py:470–475,693–702,1187–1224`). These symbols reached the scripted provider. Asterisks and hashes are removed upstream by `shared/audio/text.py:245–250`. I excluded those from the matcher findings.
+
+**R26S2 · A pending sign can change an abbreviation's polarity. Should fix for consistency, four direct cases.** T:441–480,724–760, N:15706. In a single reply flush `Box no. +` then `F2 for details`, or flush `Box no.` then `+ F2 for details`. Both give the same keys. With a pending sign, the abbreviation check sees F2 before the sign is put back, and clears the negation. With the inline sign it sees plus, retains the negation and starts a sentence. In both workers P equal to the script and F `box + F2 for details` filter in the first schedule and cut at 4170 in the second. The complete return filters in both. The parent flips the omitted-word result the other way for this example.
+
+**Smallest fix.** Make the abbreviation decision on the same logical next token in both paths, after accounting for a carried sign. The test requires the same result whichever side of the hint holds the operator. The owner's A2 choice on the omitted word is left open. This differs from the deferred R12S3 measure whose unit arrives later.
+
+**Browser confirmation.** I also used N:14763's browser input and paced raw PCM output with a short second text, credits at 650 and 1740, P3100 and F3510. Manual and native agreed in all 20 pairs. A space on the key or the phone prefix caused a cut at 3510. An opposite attached sign on F2 or A12, or changing multiplication to division, gave two `echo_text` decisions (P and F), no admitted final and no cut. Same-spelling returns filtered and different digits passed. This comparison uses one local speech during one reply.
+
+#### Cross-checks and limits
+
+- **Who owns the completion.** In 6,930 histories the adapter made 964 joins with 1,834 words absent from the two raw views, split evenly between live and snapshot joins. Of the words, 744 followed a retired anchor. No added word failed the version, moment, serial interval, sentence, later floor or known-reply checks. Of 264 eligible intact readings, 252 matched. The 12 misses were R26B1. Rechecking the start of the retired suffix recovered all 264, with 988 joins and no failed eligibility check. Unnamed, conflicting, expired and tied credits were included.
+- **Floors and time.** In 23,166 pairs of floors (4,950 with an empty side), 1,688 joins supplied 3,736 words. No added word violated the floor or lacked an eligible anchor. In 400 combinations of 25 readings, four capture schedules and four window lengths, 18 intact matches were lost, all with an inherited edge. The same 18 recovered with the diagnostic. This covered a signed measure completed in stages, a kilowatt reading becoming kilowatt-hours with earlier serials retained, abbreviations and sentence ends. In 1,080 further time and snapshot checks, no future word appeared. Rechecking the same two historical views after later additions or eviction preserved their readings.
+- **Credit expiry.** In 16,992 lookups across 288 histories, 8,014 had a known owner. All agreed with an independent lookup using all the timestamps, the highest evicted time and the complete set of owners at the queried time. At a clock reversal a retained credit can conservatively become unknown. Production uses monotonic time. No stale ownership was restored.
+- **Partitioning.** All 2,614 intact scripts matched. Across 28,838 alternative partitions the keys and intact decisions agreed. Boundary or negation metadata differed in 9,544 partitions. Among them, 2,152 included `no.`, and all 2,152 gained a match for the reading omitting it. Accounting for the pending sign before checking the abbreviation removed the metadata differences. The committed split tests cover all 196 partitions of 14 scripts, including the unsplit ones.
+- **Independent cause checks.** In-memory diagnostics only. In 800 comparisons varying sign, spacing, script, prefix and changed digits, stock missed 148 key equivalents, accepted 61 opposite signs as echo and missed 20 equivalent prefixes. A narrower check preserving sign provenance and handling punctuation around the code agreed with all 800 and kept the service-name and suffix controls distinct. These are deliberately balanced probes with repeated controls, not traffic frequencies. An intermediate fold passed 2,673 checks (rounds 21–26, repair and echo tests), yet still missed eight of 32 partitions after an abbreviation and misread a qualifier in 16 of 32 partitions. Preserving the source of the sign until matching gave the intended result across 216 partitions of ten scripts, including those two groups. That final in-memory diagnostic passed 1,333 checks (rounds 25–26, repair and echo tests). No diagnostic was applied to runtime files.
+
+#### Release gate at 350 ms
+
+| Realtime path | Is A1 empty? | Decision |
+|---|---|---|
+| Manual | **No.** R26B1–B3 alone give 37 failed checks, including 29 through workers. | Hold the isolated supervised browser trial under round-21 option 2. |
+| Native | **No.** Same 37 failures and the same browser outcomes. | Hold. Require the fixes and a clean supervised manual comparison first. |
+
+**New findings.** The three blockers account for 74 failures. R26S1 adds five structural operator cases per mode, conditional on the actual glyphs. R26S2 adds four mode-independent A1 consistency checks for the effect of the flush. Whether to treat a missing word itself as clipping or correction is A2, as is a genuine repetition indistinguishable from a return. None of the three blockers depends on resolving that trade-off. I found no new fault requiring a malfunctioning socket or a clock reversal.
+
+**Inherited shared A1 controls, separate from the reviewed path.** I reran 27 schedules per mode. All 54 matched round 25 on cut times, inputs, reports, finals and reasons. See `voice_runtime/barge_in.py:388–440,516–648`, `voice_runtime/brain.py:3384–3426,3625–3643`, `voice_runtime/transcript_gate.py:664–675` and R:148–181.
+
+- Local speech can still cut at 1210 despite echo rejection at 505. A cut at 440 can precede a noise-duration rejection.
+- An earlier final can cut the next reply at 800. A duplicate stop at 392 after 365 can remove the cut at 475. Both second starts at 865 and 915 lead to two inputs. Only the latter cuts again at 1195.
+- A repeat at 1700 can precede F1730. F2400 cuts, while F2401 can dispatch without cutting.
+
+**Previously deferred 48 rows**
+
+| Class | Rows | Controls |
+|---|---:|---|
+| Shared A1 and pause 0 | 6 | R7S2 idle expiry 1. At zero pause, R6B7 lost flush 3 and R9S2 attribution within a flush 2. Exclude zero pause. |
+| A2 | 8 | R7N2, clipped returns and genuine repetitions. Owner listening decision. |
+| B | 16 | R7S2 retry 1, R8S2 cancelled retry 4, R9S2 combined final at zero pause 2, R11S2–S5 transport 6, R13S3 stale repeat 1, R14S2 absent positions 2. |
+| C | 18 | R11S2–S5 transport 11, R12S2 history 4, R12S3 signed join 2, R14N1 interior silence 1. |
+
+**Supervised diagnostic after clearance**
+
+1. Use option 2 with a separate checkout, API, worker, credentials, state and authenticated routing both ways. Allow one operator and one synthetic browser bot. Disable recording, side effects and background jobs. Leave ordinary DEMO untouched.
+2. Compare flag-off with manual at 350 ms. Check onsets, split replies, signed measures and keys, prefixes, genuine stops and corrections, echo, repeated cuts, missing and late results, reconnects and goodbye. For native add quiet leads, provider-only admission, padding and usage.
+3. Stop and revert the trial on false or missed cuts, missing or duplicate input, a wrong value or action, bad recovery, truncation or material delay.
+
+#### Part 4 — wire policy
+
+**Hardening only. No round-26 row requires either change.** Staging unclaimed manual sound or adding native silence before a reply can reduce unrelated returns in one provider utterance. R26B1 happens inside one local speech and one named reply. R26B2–B3 and both smaller issues can be shown using text comparison alone. A wire change cannot recover a boundary lost in the reference or an operator discarded before matching. Retain the existing early decoding and onset margin.
+
+#### Test changes and commands
+
+Appended 369 cases in 11 functions at N:15382–15719. No earlier witness, runtime, flag, golden or pin was changed. No skips or expected failures were added. The old 290 rows are byte-identical to the round-25 submission. I also loaded the parent's separate floor and tied-owner checks for `TestRound24` in memory. Both still pass. The new floor and owner cases exercise the same constraints on a replaced word and partial log eviction.
+
+| N | New cases | Red with parent T/R | Red on HEAD |
+|---|---:|---:|---:|
+| 15401 browser boundary and amount | 108 | 14 | 10 |
+| 15419 live and snapshot versions | 60 | 52 | 16 |
+| 15462 true sentence edges | 28 | 24 | 0 |
+| 15520 keys, signs and scripts | 72 | 32 | 40 |
+| 15552 phone prefixes | 20 | 8 | 8 |
+| 15568 other operators | 14 | 8 | 10 |
+| 15577 floors and ownership | 24 | 8 | 0 |
+| 15613, 15632 ties and clock reversal | 21 | 13 | 0 |
+| 15673 every word split | 14 | 6 | 0 |
+| 15706 abbreviation consistency | 8 | 6 | 4 |
+| **Total** | **369** | **171** | **88** |
+
+With only T and R loaded from `2b216bb2` in memory, 198 passed. On stock HEAD 281 passed. By ID, 105 recovered, 22 regressed, 66 remained red and 176 passed both. Of the 88 red, 68 run through workers, 16 inspect adapter views and four check the decision under both partitions directly. They remain active.
+
+**Stock checks.** The final five-file run gave **4,900 passed and 136 failed** (exit 1). I compared test IDs. All 48 deferred rows remain, plus exactly the 88 above. The **17 related files passed all 1,213 tests**. The four golden checks exited zero. The extra phone cut check treating runtime and unraisable warnings as errors passed. Local scripted tests only. No server, deployment, live socket, full suite, timing suite, integration run, stage or commit.
+
+```sh
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+printf 'witness exit %s\n' "$?"
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+printf 'other exit %s\n' "$?"
+for gate in brain assembly reply dialog; do
+env/bin/python -B -m tests.golden.$gate.record --check >/dev/null 2>&1
+printf 'tests.golden.%s.record --check exit %s\n' "$gate" "$?"
+done
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning tests/unit/test_filler_buffer_cleanup.py -k a_cut_queued_before_a_cue
+git diff --check
+git diff --cached --quiet
+```
