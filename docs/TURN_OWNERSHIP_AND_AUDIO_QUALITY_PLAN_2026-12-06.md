@@ -13347,3 +13347,120 @@ As a result, the shared cooldown misses those deliveries, and an unclear turn an
 **Real-call part, with the owner.**
 - The owner's DEMO calls give the first shadow records on the legacy Sarvam path, which runs with `SARVAM_REALTIME_STT=false` and `TURN_POLICY=shadow`.
 - The realtime path waits for the owner's choice of isolation for the supervised trial (Sarvam repair, round 21 PART 5).
+
+### Sarvam realtime repair: implementation review (Codex), round 28
+
+**Verdict — hold the supervised manual trial, including round-21 option 2. A1 is open at 350 ms in both manual and native.** Two blocking defects remain in the way the reader separates numbers and operators. A pair of parentheses can now make a return cut the reply. An explicit correction can disappear when a symbol touches a unit. Both failures reproduce with one reply on a healthy scripted socket.
+
+I reviewed `98bc00be` on the docs-only HEAD `78d44a1e` against `47fdcf3d`. All 358 round-27 cases pass. T is `voice_runtime/spoken_text.py`, R is `voice_runtime/sarvam_realtime_stt.py` and N is `tests/unit/test_turn_enforce_equivalence_native_vad.py`.
+
+| Round 27 | Status | Evidence |
+|---|---|---|
+| B1 | Repaired | A spaced positive amount can acquire either unit across a flush. The exact return and the changed value take different paths. The old reading survives for earlier audio. |
+| B2 | Repaired | The opening punctuation cases pass, including a mark on the sign alone. All 79 Unicode Ps and 12 Pi characters worked with both layouts in the sign scan. R28N3 covers decorative symbols outside those categories. |
+| B3 | Repaired | The comma list, pause before an operator, delayed unit and sentence-end controls now agree. R28B2 concerns a different tokenization. |
+| S1 | Partly repaired | Separate operations, including those after units, work. Grouped, partly attached and some worded operands still lose the operation (R28B1, B2, S1). |
+| S2 | Partly repaired | All earlier width controls pass. An attached fullwidth percent sign can still be counted twice (R28S2). |
+| S3 | Repaired | In 5,688 cuts across 72 accepted abbreviation candidates and 30 successor forms, no change in key, number part, boundary, negation or earlier capture. |
+| S4 | Partly repaired | The ASCII form and leading zeros work. Changing to a dash already recognised by the key reader reopens the spacing discrepancy (R28S3). |
+
+**The round-23 measure test edit is right.** At N:15102–15143 the same `dial` keeps its identity, original credit and validity. Only the old `+40` expires when the unit arrives. The ordinal really changes its negation flag, so its two versions share a serial. N:16326–16413 additionally checks actual retirement time, historical views, reverse merge order, `replaced_between`, `completion_between` and the adapter join with live and evicted words. All 52 pass.
+
+#### Findings
+
+I used generated samples and scripted sockets. In the browser controls the local start setting is 0.3 s, both credits are in one reply at 650 and 1740 ms, and one speech supplies P3100 and F3510 on the same index and range. P and F mean partial and final. Each reported cut has one admitted final. A lost correction has two `echo_text` decisions, zero finals and no cut. A second short browser schedule with no long tail reproduced both outcomes at F3865. Other worker checks use N:11704, P3970 and F4170. Each example below ran in both modes. Live frequency of those forms remains unknown.
+
+**R28B1 · Grouping marks change the operation. Blocking, A1.** T:330–340,369–378,431–455, N:16116,16163,16456. 16 failures. Credit `Size the board` then `(4×5) for the frame`. Return the operation as `4 times 5` in **both** P and F, keeping the rest of the line. Neither is rejected as echo and F cuts. Remove only the parentheses from the script and both are filtered. With the symbol in P and F and only the parentheses removed in F, the parent filtered the return and HEAD cuts. Conversely `(≤ 5)` changed to `(≥ 5)` loses the correction. The two leading symbols produce no key. A standalone `≤` reversed to `≥` works.
+
+`_attached` does not look through an opener, and the separate-symbol test compares the opener plus symbol against a bare key. Separate outer marks from the operand and symbol before recognising the expression. Keep trailing punctuation on the last word and protect literal comparison signs.
+
+**R28B2 · Spaces can erase the operation or its minus sign. Blocking, A1.** T:164–177,306–312,369–385,433–455, N:16116,16163,16456. 14 failures. In `4 mm× 5 mm`, switch only multiplication to division in F. Both unit tokens lose the symbol, so the correction is suppressed. Give the unchanged return as `4 millimetres times 5 millimetres` and the reply cuts instead. A space before the operator fixes both. With `≤- 5`, removing the minus is also suppressed because it became trailing punctuation. Moving that space before the minus preserves it.
+
+Recognise an operator on either side of a token boundary with a numeric operand, including its unit, and reserve a pending sign for the next amount before removing trailing marks. Leave ordinary lettering alone. In 288 matched probes (eight symbols, three operand layouts, four spacings, three wrappers), equivalent spaced returns filtered rose from 87 to 160 and lost reversals fell from 90 to 24. All 24 were attached on the left to a separate unit.
+
+**R28S1 · The lookahead misses a real numeric operand. Should fix, conditional A1.** T:269–277,381–385,453–456,574–576, N:16163. Eight failures. Reverse `≤` to `≥` before `twenty-six`, `minus five`, `negative five` or `₹ 300`. All four corrections disappear. The controls with `twenty six`, `-5` and `₹300` pass. Look ahead to the first actual number part using the reader's compound and sign rules, including a separate currency marker followed by a value. Require the value. A pair of arbitrary words is insufficient.
+
+**R28S2 · Width folding appends a second percent sign. Should fix, conditional A1.** T:306–312,369–378, N:16163. Four failures. Return `≤５％` as `≤ 5%`, or `＜＋４０％` as `< +40%`. F cuts. The signed case filtered on the parent. The folded amount already contains ASCII percent and the original suffix adds the fullwidth mark again. The key ends in `%%`. Spacing the unit or changing the value's sign is handled correctly. Extract the punctuation once, using the same folded classification for both slices and preserving the original terminal mark.
+
+**R28S3 · Grouped prefixes use a different spelling test from the digit key. Should fix, conditional A1.** T:176–177,207,245–254,280–294,480–490, N:16194. Twelve failures. Attach the plus in `+ 01‑000‑002` using ordinary hyphens in F. The unchanged number cuts. Across 12 digit sets and two plus widths, 48/48 ASCII or fullwidth-hyphen cases matched, 0/120 using the five other supported dashes matched. All changed final digits got through. Also, `+(91) 000 123` cuts on `+ (91) 000 123` and loses a reversal to `-(91) 000 123`. With the sign inside the parentheses the reversal survives. Apply the existing dash fold to the dial test. Preserve an explicit sign immediately outside a parenthesised digit group before stripping edge characters. Keep the zeros, grouping, unsigned control and short ranges distinct.
+
+**Open-end counterexamples and defensive limits**
+
+- **R28N1 · A stop inside one raw token. Note, C, six failures.** T:369–378,411–414,647–667,955–960, N:16224,16257. In `Use 5․×4` then `mm now`, U+2024 folds to a period after the first number. All three pieces have the same origin. The stop advances past the second number too. The unit reads as a bare letter and the exact return cuts at 4170 on HEAD only. Even crediting the unit before the flush can change the earlier unit on the next addition. The router actually keeps this spelling together. It splits the ordinary ASCII period sooner. Decimal and comma controls pass. Commit a raw origin only at its last emitted part, or retain the entire origin when the cut is internal.
+- **R28N2 · A plain letter without a comparison key. Note, C, two failures.** T:606–622,632–667, N:16224. Place U+0950 or U+0933 alone after a negation, then flush before the verb. Inline, an empty key leaves a pause. Across the flush `_plain` accepts the letter and stores zero for the edge. This also changed whether a clipped verb passed at 4170. Require a nonempty key for a plain cut or carry the actual accumulated boundary. The invariant is partition agreement, irrespective of the clipping policy.
+- **R28N3 · Decorative quotes. Note, C, four failures.** T:225–232,330–366, N:16420,16441. With `❝+ F2❞`, removing just the ornaments cuts and reversing the sign inside them is suppressed. These are Unicode symbols. The paired punctuation controls work. If supported, handle this quote pair explicitly at both edges. Do not strip all symbols.
+- **Bound and CPU.** The 64-token cutoff and the independent next credit when stored keys expire behaved as specified. The threshold applies to the open suffix. A plain word or certain stop resets it. Empty and mark-only credits and another context in between behaved as expected. I found no floor, join or historical-version error in 6,930 checks, including 488 live and 488 snapshot fills. In a separate 34,660-partition sweep over 1,456 scripts every disagreement had the internal-stop shape. All 11,400 previous additional partitions matched the exact return, though 12 differed on the boundary.
+- The cap limits the raw token count. Expansion and byte length can still grow. With 19 measured iterations after two warmups, thread CPU for an ordinary 162-character continuation was 1.37 ms median. The heaviest observed pair under the usual 400-character flush size kept 64 tokens (238 entries) then added 64 copies of `5%≠2%`. In the loaded run, median 20.4 ms, peak 27.7 ms, parent median 2.59 ms. Three repeat medians were 8.42–8.44 ms on HEAD and 1.16–1.20 ms on the parent. A direct 64-token call with 80 hyphenated number parts per token peaked at 103.6 ms. That 30,719-character input is outside normal sentence delivery (`voice_runtime/aggregator.py:24–28,54–60`). These observations depend on host load. Profile repeated scans if real read-backs approach this density.
+
+#### Release gate at 350 ms
+
+| Reviewed path | Is A1 empty? | Decision |
+|---|---|---|
+| Manual | **No.** R28B1 and B2 alone give 15 failing browser checks. | Hold even with option 2. |
+| Native | **No.** The same 15 fail. | Hold. Recheck independently after manual. |
+
+R28B1 and B2 are structural. Across modes there are 54 A1 failures (30 blocking, 24 narrower) and 12 defensive C failures. R28S1–S3 depend on specific notations in a script or result. R28N1–N3 are class C edge controls for unusual typography. No new finding requires class B socket or network behaviour. A2 still includes a genuine repetition in the same words, a missing word that could be a clipping or a correction, and spoken `plus` as a name versus a literal prefix. For example, after `+ 1-800-555-0100`, a return beginning with the word `plus` now passes where the parent filtered it. That is the existing policy choice to keep the written prefix distinct from a spoken word. It differs from losing an explicit reversal.
+
+**Inherited shared A1 controls.** All 54 schedules, 27 per mode, reproduced round 27 independently of the matcher (see `barge_in.py:388–440,516–648`, `brain.py:3384–3426,3625–3643`, `transcript_gate.py:664–675` under `voice_runtime` and R:148–181).
+
+- A local start can still cut at 1210 after an echo veto at 505. A cut at 440 can precede rejection for noise duration.
+- A prior final can cut the next reply at 800. An extra stop at 392 after 365 can remove the cut at 475. Both second-start controls give two inputs, with a second cut at 1195 only for the 915 start.
+- A repeat at 1700 can precede F1730. F2400 cuts while F2401 can dispatch without cutting.
+
+| Inherited red group, separate from the gate above | Rows |
+|---|---:|
+| Shared A1 and zero pause — R7S2 idle expiry 1, R6B7 terminal 3, R9S2 within-flush attribution 2 | 6 |
+| A2 — R7N2 | 8 |
+| B — R7S2 retry 1, R8S2 4, R9S2 combined final 2, R11S2–S5 transport 6, R13S3 1, R14S2 2 | 16 |
+| C — R11S2–S5 transport 11, R12S2 4, R14N1 1 | 16 |
+
+**Once clear and authorised**
+
+1. Isolate checkout, API, one worker, state, credentials and authenticated routing both ways. One operator and synthetic browser bot only. Leave ordinary DEMO untouched. Disable recording, jobs and external effects.
+2. Compare flag-off with manual at 350 ms. Check grouped expressions, signs, read-backs, stalled streams, quiet answers, genuine stops, duplicate edges, recovery, reconnect and goodbye. Add native lead, padding, provider-only and usage checks when cleared.
+3. Stop and revert the diagnostic on a wrong value or action, missed or false cut, lost or duplicate input, wrong repeat, truncation or material delay.
+
+#### Part 4 — wire policy
+
+**Hardening only.** No new row requires staging unclaimed manual sound or a native silence top-up. The same errors occur within one named reply and one local speech. The collisions already exist in T before R:2177–2203 judges a transcript. Wire separation can reduce joins across replies and cannot recover a discarded operator. Retain the existing onset margin and early decoding.
+
+#### Part 5 — Steps 8, 7 and 9, static review only
+
+The order, shadow-only scope and deferral of enforcement agree with the gates. Count the planned calls as evidence only after observations and labels exist.
+
+- **8.** The field count is correct (35 turn + 11 gate → 36 + 11). Put the new section in the existing `turn_detection` group. Update both `ALL_KEYS` and 46 at `tests/unit/test_turn_admission_settings.py:46–54,116–117`, preserving the 25-key manifest. Compare old-key projections. Even profiles omitting the toggle acquire a new zero in the effective maps (`shared/turn_detection.py:140–163,338–384`). The old sanitizer ignores unknown keys on read. Use `admission.turn` at `pipeline.py:1570–1577`. A per-transport custom override alone cannot guarantee the proposed tenant-wide veto in every mode.
+- **7.** Name the payload `repair_kind`. `kind` is already the event name in `recording.py:274–279` and passing it twice raises a TypeError. Use a bounded reason code without an intent suffix. The description of the two current repair selections is accurate (`turn_shadow.py:42,425–436`). The two proposed sites alone miss `entry_reprompt` before CLARIFY (`brain.py:7973–7990`, `language_follow.py:1059–1077`) and the no-question ambiguity fallback at 7859–7867. Deduplicate the missing repeat at 5342–5354. Mark actual generic choices, preserving specific asks. Keep §5 intelligibility rejections and linked missing-final repairs. For a generic failure require a directed attempt with no usable input and a need to repair, including any proven workflow case. A route or generic fallback alone cannot establish that (`workflow_engine.py:3286–3288`). Empty input normally exits at `brain.py:5077`.
+- **7 timing and pins.** Defer success through disposition. Append can finalise an episode early and orchestration clears both the streak and selection (`turn_shadow.py:410–453`). Link the intended reply to its handoff. The next bot start is a proxy and the current cooldown clock uses the time the selection was read. Change the unknown pair pin at `test_turn_decisions.py:572`. Allow only typed event insertions in dialog. Nine stored `too_short` routes include policy paths, so count actual selections. The brain has 17 spare file lines but only four in `_handle_turn` and zero in `process_frame`.
+- **9.** Include §7.1 capacity, interleaved tenants, simultaneous overlaps, sample counts, CPU, RSS, queue/drop/media and latency metrics, with p99 checked at each concurrency. Track incomplete summaries and omitted decisions (`turn_shadow.py:179–204`, 500-decision ceiling). Events yield candidates only. Keep every channel shadow-only without paired labels and hardware evidence.
+
+#### Test changes and commands
+
+Appended 284 cases in N:16091–16465. No existing case changed. The two new version fixtures finish the worker before checking the saved evidence, including on a failing parent. Runtime, server, settings and recordings were untouched.
+
+| Same new IDs | Passed | Failed |
+|---|---:|---:|
+| Parent runtime loaded locally in memory | 152 | 132 |
+| HEAD | 218 | 66 |
+
+84 improved, 18 regressed and 48 failed on both. Of the 18 regressions, eight cover R28B1, two R28S2 and eight the defensive checks R28N1–N2. The 48 common failures are within the new set, separate from the 46 inherited failures. Of the 66 new failures, 40 are admitted returns with cuts, 22 are dropped corrections and four are reading differences. Both modes gave the same counts. There were no fixture errors on either final run. I counted 22 script entries in `TestRound27.SCRIPTS` at `test_sarvam_realtime_repair.py:5925–5948`.
+
+| Local check | Result |
+|---|---|
+| Round-27 test names in N | 358 passed |
+| Five equivalence files | 5,566 passed, 112 failed (46 inherited and the 66 above, matched by test ID) |
+| Seventeen related files | 1,306 passed |
+| Queued phone cut, warnings promoted to errors | 1 passed |
+| Brain, assembly, reply and dialog record checks | All four exited 0 |
+| `git diff --check` | Clean |
+
+```bash
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py
+nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning tests/unit/test_filler_buffer_cleanup.py -k a_cut_queued_before_a_cue
+env/bin/python -B -m tests.golden.brain.record --check
+env/bin/python -B -m tests.golden.assembly.record --check
+env/bin/python -B -m tests.golden.reply.record --check
+env/bin/python -B -m tests.golden.dialog.record --check
+```
+
+No full, integration, timing or live-socket run. Part 5 was static review only.
