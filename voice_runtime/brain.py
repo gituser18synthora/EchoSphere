@@ -6777,7 +6777,7 @@ class ConversationBrain(FrameProcessor):
             self._latency_filler_turn_id = self._turn_counter + 1
         gender = self._active_identity().gender
         planner = self._naturalness
-        exact = getattr(self, "_identifier_capture", None) is not None or bool(getattr(self, "_pending_exact_ahead", None))
+        exact = language_follow.native_field_pending(self)
         if native_filler_check(planner, "withhold", self._conversation_language, text, exact_pending=exact):
             await self._cancel_latency_filler("critical_content")
             return
@@ -7714,7 +7714,7 @@ class ConversationBrain(FrameProcessor):
             critical=bool(critical_reason),
             critical_reason=critical_reason,
             # Only a non-financial generic lookup gets an unambiguous "one moment, let me verify" preface.
-            caller_text=text,
+            caller_text=text, exact_pending=language_follow.native_field_pending(self),
             allow_safe_tool_preface=critical_reason == "tool_result",
             early_ack_spoken=self._early_ack_spoken_turn == self._turn_counter,
         )

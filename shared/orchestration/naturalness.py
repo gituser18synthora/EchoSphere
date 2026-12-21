@@ -41,7 +41,7 @@ from shared.audio.ambience_presets import (
     DEFAULT_AMBIENCE_PRESET,
     DEFAULT_AMBIENCE_VOLUME,
 )
-from shared.orchestration.lang import lines
+from shared.orchestration.lang import get as language_pack, lines
 
 from .voice_identity import VoiceIdentity, adapt_authored_speaker_grammar
 
@@ -300,7 +300,7 @@ _FIRST_REPLY_PREFACE_BOOST = 1.5
 _LONG_SENTENCE_WORDS = 10
 
 
-def validate_human_speech(value: object, *, existing: dict | None = None) -> list[str]:
+def validate_human_speech(value: object, *, existing: dict | None = None, tenant: bool = False) -> list[str]:
     """Strict validation for API-saved overrides (runtime merging is lenient).
 
     Returns a list of problems; empty means valid. Overrides are sparse —
@@ -312,6 +312,8 @@ def validate_human_speech(value: object, *, existing: dict | None = None) -> lis
     problems: list[str] = []
     if not isinstance(value, dict):
         return ["human_speech must be an object"]
+    if tenant and "native_acknowledgements" in value:
+        problems.append("'native_acknowledgements' can only be set on a bot")
     for key, item in value.items():
         if key in _BOOL_KEYS:
             if not isinstance(item, bool):
@@ -411,6 +413,9 @@ def resolve_human_speech(*layers: dict | None) -> dict:
                 cleaned = normalize_selection(value, depth=_SELECTION_KEYS[key])
                 if cleaned is not None:
                     merged[key] = cleaned
+    # Only the final (bot) layer can grant permission, including on legacy reads.
+    bot = layers[-1] if layers else None
+    merged["native_acknowledgements"] = isinstance(bot, dict) and bot.get("native_acknowledgements") is True
     return merged
 
 
@@ -464,6 +469,9 @@ def resolve_human_speech_with_sources(
                 )
                 if valid:
                     sources[key] = level
+    key = "native_acknowledgements"
+    if sources[key] != "bot":
+        effective[key], sources[key] = False, "platform"
     return effective, sources
 
 
@@ -1132,7 +1140,18 @@ class SpeechNaturalnessPlanner:
         lang = base_language(language)
         if not self.native_acknowledgements or lang not in lines.NATIVE_ACKS:
             return ""
+        from . import visit_calendar as calendar
+
+        text = unicodedata.normalize("NFC", text)
+        # Calendar patterns cover all scripts. Keep only this pack and Latin
+        # clock markers so an unrelated pack cannot classify the utterance.
+        local = re.sub(rf"[^\x00-\x7f{language_pack(lang).letters}\s\u200c\u200d–]", " ", text)
+        compact = re.sub(r"[\s.,·–—-]+", "", text)
         if (contains_critical_content(text) or any(c.isdigit() for c in text)
+                or any(term in compact for term in lines.FILLER_INITIALS[lang])
+                or re.search(r"(?i)\bo[\s.-]*t[\s.-]*p\b", text)
+                or calendar.DATE.search(local)
+                or calendar.clocks(local)
                 or any(term in text for term in lines.FILLER_CRITICAL_TERMS[lang])):
             return "critical"
         probe = f" {text} "  # a term written with a trailing space also matches at the end
@@ -1150,6 +1169,10 @@ class SpeechNaturalnessPlanner:
         chosen = selection_choice(
             self._config.get("latency_filler_cue_selection"), base_language(language)
         )
+        native_ids = lines.NATIVE_CUES.get(base_language(language))
+        if chosen and native_ids and not self.native_acknowledgements:
+            remaining = [cue for cue in selection_ids(chosen) if cue not in native_ids]
+            chosen = {"primary": remaining[0], "alternates": remaining[1:]} if remaining else None
         return chosen if chosen else default_cue_selection(language, native=self.native_acknowledgements)
 
     @property
@@ -1415,7 +1438,7 @@ class SpeechNaturalnessPlanner:
                   turn_index: int = 0, critical: bool = False,
                   critical_reason: str = "",
                   allow_safe_tool_preface: bool = False, caller_text: str = "",
-                  early_ack_spoken: bool = False) -> TurnSpeechPlan:
+                  early_ack_spoken: bool = False, exact_pending: bool = False) -> TurnSpeechPlan:
         """Plan delivery for the upcoming assistant turn.
 
         ``route_kind``: "tool" (a backend lookup runs before the reply),
@@ -1462,7 +1485,7 @@ class SpeechNaturalnessPlanner:
 
         words = self.filler_words_enabled
         native = self.native_acknowledgements and lang in lines.NATIVE_ACKS
-        if native and self.native_filler_context(lang, caller_text) == "critical":
+        if native_filler_check(self, "withhold", lang, caller_text, exact_pending=exact_pending):
             plan.telemetry["suppression_reason"] = "critical_content"
             return plan
         if critical:

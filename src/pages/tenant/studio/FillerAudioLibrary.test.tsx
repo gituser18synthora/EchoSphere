@@ -165,6 +165,24 @@ describe("FillerAudioLibrary", () => {
     expect(onChange).toHaveBeenLastCalledWith({});
   });
 
+  it("ignores inherited permission and retains a dormant native choice", async () => {
+    const catalog = structuredClone(CATALOG);
+    catalog.cues.te = { language: "te-IN", options: {
+      hmm: [{ id: "hmm", text: "Hmm", ready: true }, { id: "confirm", text: "Sare", ready: false }],
+      wait: [],
+    }, defaultSelection: { primary: "hmm", alternates: [] }, nativeSelection: { primary: "hmm", alternates: ["confirm"] } };
+    vi.mocked(api.getNaturalConversationAudio).mockResolvedValue(catalog);
+    const override = { latency_filler_cue_selection: { te: { primary: "confirm", alternates: [] } } };
+    const onChange = vi.fn();
+    render(<FillerAudioLibrary botId="bot_1" override={override} disabled={false} onChange={onChange}
+      inherited={{ ...inherited, native_acknowledgements: true }} />);
+    const toggle = await screen.findByRole("checkbox", { name: /Conversational acknowledgements/ });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByTestId("cue-row-te-hmm-confirm")).toBeNull();
+    await userEvent.setup().click(toggle);
+    expect(onChange).toHaveBeenCalledWith({ ...override, native_acknowledgements: true });
+  });
+
   it("shows native alternates and allows narrowing the rotation", async () => {
     const catalog = structuredClone(CATALOG);
     catalog.cues.te = { language: "te-IN", options: {

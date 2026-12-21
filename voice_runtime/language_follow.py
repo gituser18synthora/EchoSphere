@@ -820,8 +820,24 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
     await _speak_in(brain, target)
 
 
+def native_field_pending(brain) -> bool:
+    shape = getattr(brain, "_pending_ask_shape", None) or {}
+    return bool(
+        getattr(brain, "_identifier_capture", None) is not None
+        or getattr(brain, "_pending_exact_ahead", False)
+        or getattr(brain, "_pending_identifier_confirmation", False)
+        or shape.get("confirmationRole") == "identity"
+        or shape.get("kind") in ("number", "date", "time", "address", "identifier")
+    )
+
+
 async def _speak_in(brain, target: str) -> None:
     """The voice, the policy, the session and the client follow the call."""
+    planner = getattr(brain, "_naturalness", None)
+    if (getattr(planner, "native_acknowledgements", False) is True
+            and brain._conversation_language != target):
+        await brain._cancel_latency_filler("language_change")
+        brain._latency_cue_plan = None
     brain._conversation_language = target
     brain._voice_context = voice_context_values(active_voice_identity(brain._config.tts, target))
     if brain._policy is not None:

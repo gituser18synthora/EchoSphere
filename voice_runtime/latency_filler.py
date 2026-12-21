@@ -45,6 +45,7 @@ import logging
 import math
 import re
 import time
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -760,6 +761,9 @@ class LatencyFillerProcessor(FrameProcessor):
         # the next turn (as an acknowledgement or as a cue).
         self.cue_played_hook = None
         self.active_language = None
+        self._locale_epoch = 0
+        # A finished handoff can still have packets buffered downstream.
+        self._buffered_handoffs = weakref.WeakSet()
         self._armed: _ArmedTurn | None = None
         self._task: asyncio.Task | None = None
         self._bot_speaking = False
@@ -842,7 +846,12 @@ class LatencyFillerProcessor(FrameProcessor):
         clip is ready then; otherwise the schedule stays as it was, and never
         does anything but the acknowledgement play that early.
         """
+        epoch = self._locale_epoch
+        if epoch % 2 or (self.active_language and language != self.active_language()):
+            return
         await self._cut("rearmed")
+        if epoch != self._locale_epoch:
+            return
         if resume and not self.ladder_enabled:
             return
         now = time.monotonic()
@@ -912,7 +921,18 @@ class LatencyFillerProcessor(FrameProcessor):
             self._armed = None
 
     async def cancel(self, reason: str = "cancelled") -> None:
-        await self._cut(reason)
+        if reason != "language_change" or not self.active_language:
+            await self._cut(reason)
+            return
+        self._locale_epoch += 1  # block re-arms until the caller publishes the locale
+        try:
+            for owner in list(self._buffered_handoffs):
+                if not owner.cancelled and owner not in self._output_owners:
+                    self._output_owners.append(owner)
+            self._buffered_handoffs.clear()
+            await self._cut(reason)
+        finally:
+            self._locale_epoch += 1
 
     # -- internals -----------------------------------------------------
 
@@ -930,6 +950,8 @@ class LatencyFillerProcessor(FrameProcessor):
             self._reply_handoff_owner.cancel()
 
     async def _cut(self, reason: str, *, preserve: FillerAudioOwner | None = None) -> None:
+        if preserve is not None and self.active_language:
+            self._buffered_handoffs.add(preserve)
         self._retire_output_owners(preserve)
         self._voiced_handoff = None
         owners, self._output_owners = self._output_owners, []
