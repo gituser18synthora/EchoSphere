@@ -87,6 +87,28 @@ describe("buildTurnDetectionExport", () => {
   });
 });
 
+describe("a turn-detection toggle in a section of its own (plan Step 8)", () => {
+  const config: TurnDetectionConfig = {
+    ...CONFIG,
+    sections: [...CONFIG.sections, { id: "quality_guidance", label: "Quality Guidance", description: "Neutral repeat prompt." }],
+    fields: [...CONFIG.fields, {
+      group: "turn_detection", key: "quality_guidance_opt_out", section: "quality_guidance",
+      label: "Turn off quality guidance", description: "Never offer the neutral repeat prompt.", input: "toggle",
+      valueType: "boolean", unit: "on/off", min: 0, max: 1, step: 1,
+      default: { browser: 0, telephony: 0 }, recommended: { browser: 0, telephony: 0 },
+    }],
+  };
+
+  it("round-trips through export and import, true and false", () => {
+    for (const value of [true, false]) {
+      const overrides = { browser: { turn_detection: { quality_guidance_opt_out: value } } };
+      const result = parseTurnDetectionImport(config, buildTurnDetectionExport(config, "custom", overrides));
+      expect(result.errors).toEqual([]);
+      expect(result.document).toEqual({ mode: "custom", overrides });
+    }
+  });
+});
+
 describe("parseTurnDetectionImport", () => {
   const parse = (value: unknown) => parseTurnDetectionImport(CONFIG, JSON.stringify(value));
 

@@ -1085,6 +1085,15 @@ def build_user_turn_stop_strategies(
     return strategies
 
 
+def shadow_ledger_for(admission) -> ShadowLedger:
+    """A shadow call's ledger: its turn mode, its base pause and the
+    tenant's quality-guidance opt-out for the call's transport."""
+    return ShadowLedger(
+        admission.turn_mode, base_pause_ms=admission.turn["user_speech_timeout"] * 1000,
+        guidance_opted_out=admission.turn.get("quality_guidance_opt_out", 0.0) >= 0.5,
+    )
+
+
 def build_voice_pipeline(
     *,
     transport,
@@ -1571,7 +1580,7 @@ def build_voice_pipeline(
     if admission is not None and admission.policy == "shadow":
         try:
             context = BrainTurnContext(brain)
-            ledger = ShadowLedger(admission.turn_mode, base_pause_ms=admission.turn["user_speech_timeout"] * 1000)
+            ledger = shadow_ledger_for(admission)
             sink = ShadowSink()
             observer = ShadowTurnObserver(
                 context.snapshot, ledger, sink, lambda cursor: recorder.events[cursor:],

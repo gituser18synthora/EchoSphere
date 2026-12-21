@@ -49,7 +49,7 @@ ALL_KEYS = {
         hold_trust_decision_enabled identity_reask_before_entry_enabled background_speech_guard
         background_start_protection background_quiet_failopen_enabled background_quiet_max_holds
         background_speech_margin_db background_bot_audio_allowance_db background_baseline_min_segments
-        speaker_consistency_mode
+        speaker_consistency_mode quality_guidance_opt_out
     """.split()),
     "noise_gate": MANIFEST["noise_gate"] | {
         "enabled", "echo_margin_db", "echo_reference_mode", "echo_reference_max_lag_ms",
@@ -114,7 +114,7 @@ def test_every_field_in_isolation(transport, settings):
             _check_parity(profile, settings, (transport, group, key, value))
         exercised[group].add(key)
     assert exercised == ALL_KEYS
-    assert sum(map(len, exercised.values())) == 46
+    assert sum(map(len, exercised.values())) == 47
 
 
 @pytest.mark.parametrize("overridden", [("telephony",), TRANSPORTS])
