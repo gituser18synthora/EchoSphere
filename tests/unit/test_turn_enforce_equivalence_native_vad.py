@@ -15133,3 +15133,247 @@ def test_each_held_version_survives_a_merge_in_any_order(realtime, order, evict,
     assert ref.in_order("check shelf 26" if noun == "ordinal" else "raise dial percent", merged)
     assert not ref.in_order("26 shelf" if noun == "ordinal" else "percent dial", merged)
     call.finish()
+
+
+# Round 25. The browser, local speech detector, paced output, adapter
+# and worker all run on the same clock as the controls above.
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("first, rest, size, partial, final, echo", [
+    ("Set the dial to plus", "forty millimetres on this box", 60,
+     "plus forty millimetres", "+40 mm", True),
+    ("Set the dial to +", "4.5 volts on the box", 60,
+     "+4.5 V on the box", "+4.5 V on the box", True),
+    ("Set the level to +2.5%", "on this large display", 59,
+     "+2.5% on this large display", "+2.5 percent on this large display", True),
+    ("Set the level to +2.5 %", "on this large display", 59,
+     "+2.5% on this large display", "-2.5 percent on this large display", False),
+    ("Try Nimbus Plus", "after the local news", 60,
+     "after the local news", "after the local news", True),
+    ("Dial +91", "for this phone line", 59,
+     "+91 for this phone line", "+91 for this phone line", True),
+    ("Dial +91", "for this phone line", 59,
+     "+91 for this phone line", "+92 for this phone line", False),
+    ("Use pass plus", "A12 in this window", 60,
+     "plus A12 in this window", "plus A12 in this window", True),
+    ("Set it to plus,", "forty volts on the dial", 60,
+     "forty volts on the dial", "forty volts on the dial", True),
+    ("Use A12+", "for this service plan", 59,
+     "A12+ for this service plan", "A12+ for this service plan", True),
+], ids=[
+    "spoken", "decimal", "percent", "polarity", "service",
+    "prefix", "prefix-change", "identifier", "pause", "suffix",
+])
+def test_signs_and_literal_prefixes_at_the_first_held_word(
+    channel_call, channel, confirmation, first, rest, size, partial, final, echo,
+):
+    test_the_amount_at_the_window_edge_keeps_its_positive_sign(
+        channel_call, channel, confirmation, 0, first, rest, size, partial, final, echo,
+    )
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("size", [59, 60])
+@pytest.mark.parametrize("timing", ["one-run", "tail-expires", "sound-throughout"])
+@pytest.mark.parametrize("first, middle, last, final, echo", [
+    ("Choose +40", "mm,", "please check the tape", "choose +40 mm please check the tape", True),
+    ("Choose +40", "mm,", "please check the tape", "choose -40 mm please check the tape", False),
+    ("Choose +40", "mm,", "please check the tape", "choose +40", False),
+    ("Set the dial to 40 per", "cent,", "please check the tape",
+     "set the dial to 40 per cent please check the tape", True),
+    ("Keep the level at +2.5", "per cent,", "please check the tape",
+     "keep the level at +2.5% please check the tape", True),
+    ("Enter 40 kilowatt", "hours,", "please check the tape",
+     "enter 40 kilowatt hours please check the tape", True),
+    ("Enter 40 kilowatt", "hours,", "please check the tape", "enter 40 kilowatt", False),
+    ("Use +40", "per cent.", "Please check the tape", "use +40 per cent please check the tape", True),
+    ("Use +40", "per cent.", "Please check the tape", "use +40", False),
+], ids=[
+    "signed", "opposite", "bare", "unit-split", "decimal", "energy",
+    "power", "sentence", "sentence-bare",
+])
+def test_a_completion_replacing_the_last_serial_of_the_first_capture(
+    channel_call, channel, confirmation, size, timing, first, middle, last, final, echo,
+):
+    """The middle credit completes a word in the earlier view. The
+    completed word has a new serial when the later view is taken.
+    """
+    test_the_end_of_an_amount_or_prohibition_between_two_captures(
+        channel_call, channel, confirmation, size, timing, first, middle, last, final, final, echo,
+    )
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("size", [59, 60])
+@pytest.mark.parametrize("timing", ["one-run", "tail-expires"])
+@pytest.mark.parametrize("final, echo", [
+    ("adjust it to forty mm", True),
+    ("adjust it to forty", False),
+    ("adjust it to forty cm", False),
+    ("adjust it to fifty mm", False),
+], ids=["full", "no-unit", "other-unit", "other-value"])
+def test_a_unit_can_finish_before_a_new_sentence_in_the_same_credit(
+    channel_call, channel, confirmation, size, timing, final, echo,
+):
+    """The router sends 'mm. Next' together. The unit belongs to the
+    first sentence even though 'Next' starts the second.
+    """
+    test_the_end_of_an_amount_or_prohibition_between_two_captures(
+        channel_call, channel, confirmation, size, timing,
+        "Adjust it to forty", "mm. Next", "please check the tape", final, final, echo,
+    )
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["together", "apart"])
+@pytest.mark.parametrize("label, key, heard, echo", [
+    ("Press Shift", "F2", "press shift + F2 for details", True),
+    ("Press Shift", "F2", "press shift plus F2 for details", True),
+    ("Press Shift", "F2", "press shift + F3 for details", False),
+    ("Press Shift", "F2", "press shift plus F3 for details", False),
+    ("Choose pack", "A12", "choose pack + A12 for details", True),
+    ("Choose pack", "A12", "choose pack plus A12 for details", True),
+    ("Choose pack", "A12", "choose pack + A13 for details", False),
+    ("Choose pack", "A12", "choose pack plus A13 for details", False),
+    ("Set it to", "4mm", "set it to + 4mm for details", True),
+    ("Set it to", "4mm", "set it to - 4mm for details", False),
+], ids=[
+    "key", "spoken-key", "changed-key", "changed-spoken-key",
+    "pack", "spoken-pack", "changed-pack", "changed-spoken-pack", "measure", "minus",
+])
+def test_return_of_a_plus_beside_an_identifier_is_independent_of_the_flush(
+    realtime, split, label, key, heard, echo,
+):
+    """Move the hint without changing the text, return or reply ID."""
+    first, last = label + " +", "for details"
+    if split:
+        last = f"{key} {last}"
+    else:
+        first = f"{first} {key}"
+    _flushed_sentence_return(realtime, first, last, heard, heard, 785, echo)
+
+
+@pytest.mark.parametrize("location", ["sentence", "inside"])
+@pytest.mark.parametrize("repeat, last, partial, final, echo", [
+    ("Take twenty six trays.", "take twenty six plates", "take twenty six", "take 26 plates", True),
+    ("Take twenty six trays.", "take twenty six plates", "take twenty six", "take 16 plates", False),
+    ("Minus twenty six trays.", "minus twenty six plates", "negative twenty six", "-26 plates", True),
+    ("Minus twenty six trays.", "minus twenty six plates", "negative twenty six", "26 plates", False),
+    ("Minus twenty six trays.", "minus twenty six plates", "minus twenty six", "negative 26 plates", True),
+    ("Forty in red.", "forty in blue", "forty in blue", "40 in blue", True),
+    ("Zero, seven, four, two.", "zero, seven, four, two at the gate",
+     "zero seven four two", "0 74 2 at the gate", True),
+    ("Zero, seven, four, two.", "zero, seven, four, two at the gate",
+     "zero seven four two", "07 43 at the gate", False),
+    ("One hundred and six.", "one hundred and six crates", "one hundred and six", "106 crates", True),
+    ("Match tag A12.", "match tag A13", "match tag A13", "match tag A13", True),
+], ids=[
+    "verb", "other-value", "sign", "lost-sign", "other-sign-word",
+    "digits", "grouped", "grouped-change", "connector", "literal",
+])
+def test_the_first_word_of_a_later_piece_in_a_crowded_return(
+    realtime, location, repeat, last, partial, final, echo,
+):
+    earlier = (repeat + " ") * 16
+    prompt = last if location == "sentence" else "Now " + last
+    test_three_distinct_returns_on_one_utterance(
+        realtime, ("Read code.", earlier, earlier + prompt + "."),
+        "read code " + partial, "read code " + final, echo,
+    )
+
+
+@pytest.mark.parametrize("state, expect", [
+    ("known", "open box twenty six"),
+    ("other-middle", "open box twenty"),
+    ("unnamed", "open box twenty"),
+    ("other-end", "open box twenty"),
+    ("tie-same", "open box twenty six"),
+    ("tie-other", "open box twenty"),
+    ("past-end", "open box twenty"),
+    ("at-end", "open box twenty six"),
+    ("frozen", "open box twenty six"),
+    ("no-owner", "open box twenty"),
+])
+def test_which_reply_can_finish_a_word_held_before_the_gap(realtime, state, expect):
+    """A snapshot may supply evicted words, but cannot invent an owner.
+    At the exact floor the earlier credit is still eligible.
+    """
+    call = realtime
+    ref = call.stt._spoken_text
+    reply = None if state == "unnamed" else "pick"
+    call.at(120)
+    first = call.loop.time()
+    if state == "tie-other":
+        ref.add("Start now.", reply="start")
+    ref.add("Open box twenty", reply=reply)
+    old = ref.held_at(moment=first)
+    if state != "tie-same":
+        call.at(200)
+    ref.add("six,", reply="middle" if state == "other-middle" else reply)
+    call.at(310)
+    ref.add(
+        _continuation_after_amount("please check the tape", 60),
+        reply="end" if state == "other-end" else reply,
+    )
+    end = call.loop.time()
+    floor = {"past-end": first + 0.001, "at-end": first}.get(state)
+    kept = ref.entries_between(None)
+    last = ref.held_at(ref.entries_between(floor), end)
+    assert last[0][0] == "please"
+    call.at(320)
+    if state == "frozen":
+        ref.add("later " * 250, reply="later")
+        assert ref.entries_between(None, end) == ()
+    if state == "no-owner":
+        for i in range(64):
+            call.at(330 + i)
+            ref.add("later", reply="later")
+    first_view = call.stt._join_continuations([(old, None, first), (last, floor, end)], kept)[0]
+    call.finish()
+    assert [e[0] for e in first_view if e[3] >= old[-3][3]][:4] == expect.split()
+
+
+@pytest.mark.parametrize("newer", [62, 63, 64])
+def test_evicting_a_credit_cannot_give_its_word_to_a_different_reply(realtime, newer):
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(100)
+    ref.add("Label.", reply="label")
+    ref.add("Score.", reply="score")
+    old, current = ref.as_of()
+    assert ref.reply_of(old) is None and ref.reply_of(current) is None
+    for i in range(newer):
+        call.at(110 + i)
+        ref.add("Next.", reply="next")
+    assert old in ref.entries_between(None)
+    call.finish()
+    assert ref.reply_of(old) is None
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("after_second", [False, True])
+@pytest.mark.parametrize("first, middle, finish, phrase", [
+    ("Apply +40", "per", "cent,", "apply +40 per cent"),
+    ("Enter 40", "kilowatt", "hours,", "enter 40 kilowatt hours"),
+    ("Seal hatana", "bilkul", "mana hai,", "seal hatana bilkul mana hai"),
+], ids=["percent", "energy", "postposed"])
+def test_a_completion_can_replace_more_than_one_recorded_word(
+    realtime, snapshot, after_second, first, middle, finish, phrase,
+):
+    call = realtime
+    ref = call.stt._spoken_text
+    views = []
+    last = _continuation_after_amount("please check the tape", 60)
+    for i, text in enumerate((first, middle, finish, last)):
+        call.at(120 + 100 * i)
+        ref.add(text, reply="reading")
+        now = call.loop.time()
+        if i in (0, 3) or (i == 1 and after_second):
+            views.append((ref.held_at(moment=now), None, now))
+    kept = ref.entries_between(None) if snapshot else ()
+    if snapshot:
+        call.at(500)
+        ref.add("later " * 250, reply="later")
+        assert ref.entries_between(None, now) == ()
+    words = call.stt._join_continuations(views, kept)
+    got = ref.echo_match_returns(phrase, words, whole=True)
+    call.finish()
+    assert got is not None

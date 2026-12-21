@@ -316,7 +316,9 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
     next text of the same sentence may bring its number).
 
     A sign standing alone before a number is that number's ("- 17", "- .5",
-    "- seventeen" are "minus 17", "minus .5", "minus seventeen"). An amount
+    "- seventeen" are "minus 17", "minus .5", "minus seventeen"); before an
+    identifier with a digit in it, it is a word of its own ("+ F2" is "plus
+    F2"), as when the text ends in the sign and the next brings it. An amount
     is its parts: sign, digits, unit. A unit or qualifier spelled out on its
     own takes its one spelling. A hyphenated number is its words."""
     out: list[str] = []
@@ -356,6 +358,11 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
                     out.append(_MINUS_WORD if sign == "-" else "plus")
             elif all(_number_word(piece) is not None for piece in _compound(raw)):
                 out.append(_MINUS_WORD if sign == "-" else "plus")   # "- seventeen", "+ forty"
+            elif any(ch.isdigit() for ch in echo_word(raw)):
+                # "Shift + F2": the operator as a word, the identifier as it
+                # is; as when a text ends in the sign and the next brings
+                # the identifier (``SpokenTextReference.add``).
+                out.append(_MINUS_WORD if sign == "-" else "plus")
             sign = ""
         if parts is not None:
             out.extend(parts)
@@ -683,6 +690,10 @@ class SpokenTextReference:
         # (recorded at, reply) of each text added: which reply a stretch of
         # bot audio played, as far as the TTS context says.
         self._credits: deque[tuple[float, Any]] = deque(maxlen=64)
+        # The moment of the newest credit let go of: another text credited at
+        # that same moment may have been of another reply, so no word
+        # recorded by then has a known reply any more.
+        self._let_go_at = -math.inf
         self._tail = _HARD           # what the last word added left: the next text continues it unless a sentence ended
         self._tail_at = -math.inf
         self._reply: Any = None      # the reply the last text belonged to (the TTS context)
@@ -700,6 +711,8 @@ class SpokenTextReference:
         reply never does. Without it, a text continues one added at most
         ``CONTINUATION_S`` before."""
         now = time.monotonic()
+        if len(self._credits) == self._credits.maxlen:
+            self._let_go_at = max(self._let_go_at, self._credits[0][0])   # the oldest goes now
         self._credits.append((now, reply))
         if reply is not None or self._reply is not None:
             continues = reply == self._reply
@@ -842,46 +855,74 @@ class SpokenTextReference:
 
     def reply_of(self, entry) -> Any:
         """The reply the text that recorded this version of a word belonged
-        to, or None: unknown (unnamed, or no longer kept), or two texts of
-        different replies recorded at that same moment."""
-        if not isinstance(entry, tuple) or len(entry) < 8:
+        to, or None: unknown (unnamed, or its credit let go of, or another
+        credited at that same moment let go of), or two texts of different
+        replies recorded at that same moment."""
+        if not isinstance(entry, tuple) or len(entry) < 8 or entry[6] <= self._let_go_at:
             return None
         replies = {reply for at, reply in self._credits if at == entry[6]}
         return next(iter(replies)) if len(replies) == 1 else None
 
-    def completion_between(self, start: float | None, after: int, before: int, moment: float, kept=()) -> set | None:
-        """The serials between ``after`` and ``before`` when they finish the
-        sentence ``after`` is in and ``before`` goes on from: every one of
-        them is a word recorded from ``start`` that is still said at
-        ``moment`` (or was read again by the time ``before`` was first
-        recorded), none of them starts a sentence, and ``after``, they and
-        ``before`` are words of one and the same known reply. None when they
-        are not, or when ``after`` is not still said then, from ``start``."""
+    def completion_between(self, start: float | None, after: int, before: int, moment: float, kept=()) -> tuple | None:
+        """How the words between ``after`` and ``before`` finish the sentence
+        ``after`` ends: the serials, still said at ``moment``, to read with
+        it, and whether they reach ``before`` with no sentence starting
+        between; None when nothing finishes it so.
+
+        A word between that is no longer said must have been read again by
+        the time ``before`` was first recorded. ``after`` itself may have
+        been read again ("+40" with the "mm" after it): then it ended by
+        then, the first word between still said is its replacement (first
+        recorded when it ended), and that one may keep its sentence start.
+        ``after`` (as it was last said), every word read and ``before`` are
+        words of one and the same known reply, all recorded from ``start``
+        (the later view's floor)."""
         pool = self._pool(start, kept=kept)
-        valid = {entry[3]: entry for entry in pool if len(entry) > 7 and entry[6] <= moment < entry[7]}
-        born = min((entry[6] for entry in pool if len(entry) > 7 and entry[3] == before), default=None)
-        if after not in valid or before not in valid or born is None:
-            return None
-        reply = self.reply_of(valid[after])
-        if reply is None or self.reply_of(valid[before]) != reply:
-            return None
-        ends: dict = {}
+        versions: dict = {}
         for entry in pool:
-            if len(entry) > 7 and after < entry[3] < before:
-                ends[entry[3]] = max(ends.get(entry[3], -math.inf), entry[7])
-        if set(ends) != set(range(after + 1, before)):
-            return None              # a word between is not known from ``start``
-        held = set()
-        for serial, until in ends.items():
-            entry = valid.get(serial)
-            if entry is None:
-                if until > born:
-                    return None      # gone, but not read again by then
-                continue
-            if entry[4] == _HARD or self.reply_of(entry) != reply:
+            if len(entry) > 7:
+                versions.setdefault(entry[3], []).append(entry)
+        if after not in versions or before not in versions:
+            return None
+
+        def said(serial: int):
+            return next((entry for entry in versions.get(serial, ()) if entry[6] <= moment < entry[7]), None)
+
+        born = min(entry[6] for entry in versions[before])
+        upcoming = said(before)
+        reply = self.reply_of(upcoming) if upcoming is not None else None
+        if reply is None:
+            return None
+        end = said(after)
+        if end is None:
+            end = max(versions[after], key=lambda entry: entry[7])
+            replaced_at = end[7]             # read again then: by the time ``before`` began
+            if replaced_at > born:
                 return None
+        else:
+            replaced_at = None
+        if self.reply_of(end) != reply:
+            return None
+        held: set = set()
+        for serial in range(after + 1, before):
+            if serial not in versions:
+                return None                  # a word between not known from ``start``
+            entry = said(serial)
+            if entry is None:
+                if max(version[7] for version in versions[serial]) > born:
+                    return None              # gone, but not read again by then
+                continue
+            if self.reply_of(entry) != reply:
+                return None
+            replacement = replaced_at is not None and not held
+            if replacement and min(version[6] for version in versions[serial]) != replaced_at:
+                return None                  # what "after" was read as is not what follows it
+            if entry[4] == _HARD and not (replacement and end[4] == _HARD):
+                return ((held, False) if held else None)   # a sentence starts here: the earlier one ends before it
             held.add(serial)
-        return held
+        if replaced_at is not None and not held:
+            return None                      # read again, and its reading is not between
+        return (held, True) if held else None
 
     def replaced_between(self, start: float | None, after: int, before: int, kept=()) -> bool:
         """Whether every word recorded from ``start`` with a serial between

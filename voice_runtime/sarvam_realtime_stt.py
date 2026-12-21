@@ -1354,14 +1354,16 @@ class RealtimeSarvamSTTService(SarvamRealtimeSTTService):
                 # sentence: one known reply, which the later view's floor
                 # still holds. Its first word needs none of them, but the
                 # earlier view without them is a sentence the bot never said
-                # ("twenty" for "twenty six").
-                between = spoken.completion_between(floor, last, first_new, at, kept) if 0 <= last < first_new else None
-                if between:
-                    if not opens:
+                # ("twenty" for "twenty six", "+40" for "+40 mm").
+                found = spoken.completion_between(floor, last, first_new, at, kept) if 0 <= last < first_new else None
+                if found is not None:
+                    between, through = found
+                    if through and not opens:
                         out[-1] = (spoken.resolve(lo, had | between | has, at, kept), lo, at)
                         continue
-                    # The later view starts a sentence of its own: the earlier
-                    # one is finished, and the edge between them stays.
+                    # A sentence starts before the later view's words or with
+                    # them: the earlier one is finished up to it, the later
+                    # view stays apart, and the edge between them stays.
                     out[-1] = (spoken.resolve(lo, had | between, at, kept), lo, at)
             out.append((view, floor, moment))
         return [view for view, _, _ in out]

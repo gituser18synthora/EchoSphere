@@ -5656,48 +5656,90 @@ class TestRound24:
         (("r", "other", "r"), "six,"),                                    # another reply between
         (("r", "r", "other"), "six,"),                                    # the later view of another reply
         ((None, None, None), "six,"),                                     # replies not known
-        (("r", "r", "r"), "six. Then"),                                   # a sentence starts between
     ])
     def test_only_a_known_reply_finishing_its_own_sentence_joins(self, clock, replies, middle):
         spoken, stt, early, late = self.three(clock, "Open box twenty", middle, "please check the tape", replies)
         assert stt._join_continuations([early, late]) == [early[0], late[0]]      # both as they were
 
+    def test_a_sentence_starting_between_ends_the_earlier_one_there(self, clock):
+        spoken, stt, early, late = self.three(clock, "Open box twenty", "six. Then", "please check the tape")
+        views = stt._join_continuations([early, late])
+        assert len(views) == 2 and views[1] == late[0]
+        assert [entry[0] for entry in views[0]][-2:] == ["twenty", "six"]   # finished before "Then", not with it
+
     def test_what_a_completion_needs_of_each_word_between(self):
         from collections import deque
 
         inf = float("inf")
+        hard = rt_spoken._HARD
         spoken = SpokenTextReference()
 
-        def store(six=("six", 2.0, None, 2, 0, False, 2.0, inf), credits=((1.0, "r"), (2.0, "r"), (3.0, "r"))):
-            words = [("open", 1.0, None, 0, 2, False, 1.0, inf), ("twenty", 1.0, ("value", "20"), 1, 0, False, 1.0, inf)]
-            words += [six] if six else []
-            words += [("please", 3.0, None, 3, 1, False, 3.0, inf)]
+        def store(*between, end=("twenty", 1.0, ("value", "20"), 1, 0, False, 1.0, inf), credits=None):
+            words = [("open", 1.0, None, 0, hard, False, 1.0, inf), end, *between]
+            words.append(("please", 3.0, None, 2 + len(between), 1, False, 3.0, inf))
             spoken._words = deque(words, maxlen=240)
-            spoken._credits = deque(credits, maxlen=64)
-            return spoken.completion_between(None, 1, 3, 3.5)
+            spoken._credits = deque(credits or ((1.0, "r"), (2.0, "r"), (3.0, "r")), maxlen=64)
+            spoken._let_go_at = -inf
+            return spoken.completion_between(None, 1, 2 + len(between), 3.5)
 
-        assert store() == {2}
-        assert store(six=("six", 2.0, None, 2, rt_spoken._HARD, False, 2.0, inf)) is None    # starts a sentence
-        assert store(credits=((1.0, "r"), (2.0, "other"), (3.0, "r"))) is None              # of another reply
-        assert store(six=("six", 2.0, None, 2, 0, False, 2.0, 3.2)) is None                 # gone, never read again
-        assert store(six=("six", 2.0, None, 2, 0, False, 2.0, 3.0)) == set()                # read again into "please"
-        assert store(six=None) is None                                                      # not known here
-        assert store(credits=((1.0, None), (2.0, None), (3.0, None))) is None               # replies not known
+        six = ("six", 2.0, None, 2, 0, False, 2.0, inf)
+        more = ("more", 2.0, None, 3, 0, False, 2.0, inf)
+        assert store(six) == ({2}, True)
+        assert store(six, more) == ({2, 3}, True)
+        assert store(six[:4] + (hard,) + six[5:]) is None                                # starts a sentence at once
+        assert store(six, more[:4] + (hard,) + more[5:]) == ({2}, False)                 # ... later: up to it
+        assert store(six, credits=((1.0, "r"), (2.0, "other"), (3.0, "r"))) is None      # of another reply
+        assert store(six, credits=((1.0, "other"), (2.0, "r"), (3.0, "r"))) is None      # an end of another reply
+        assert store(six[:7] + (3.2,), more) is None                                     # gone, never read again
+        assert store(six[:7] + (3.0,), more) == ({3}, True)                              # read again by then
+        assert store(more[:3] + (2,) + more[4:]) == ({2}, True)
+        assert store() is None                                                           # nothing between
+        spoken._words = deque([("open", 1.0, None, 0, hard, False, 1.0, inf), ("twenty", 1.0, None, 1, 0, False, 1.0, inf),
+                               ("please", 3.0, None, 3, 1, False, 3.0, inf)], maxlen=240)
+        assert spoken.completion_between(None, 1, 3, 3.5) is None                        # a word between not known
+        assert store(six, credits=((1.0, None), (2.0, None), (3.0, None))) is None       # replies not known
 
-    def test_a_floor_past_the_earlier_end_keeps_the_views_apart(self, clock):
-        spoken, stt, early, late = self.three(clock, "Open box twenty", "six,", "please check the tape")
-        late = (spoken.held_at(spoken.entries_between(1.5, 3.5), 3.5), 1.5, 3.5)   # it no longer holds "twenty"
-        assert len(stt._join_continuations([early, late])) == 2
+    def test_an_end_read_again_is_finished_by_its_reading(self):
+        from collections import deque
 
-    def test_a_word_recorded_for_two_replies_at_once_belongs_to_neither(self, clock):
+        inf = float("inf")
+        hard = rt_spoken._HARD
+        spoken = SpokenTextReference()
+
+        def store(boundary=0, born=2.0, ended=2.0, first=0):
+            spoken._words = deque([
+                ("choose", 1.0, None, 0, hard, False, 1.0, inf),
+                ("+40", 1.0, None, 1, boundary, False, 1.0, ended),                     # read again with "mm"
+                ("plus", born, None, 2, first, False, born, inf),
+                ("40", born, ("digits", "40"), 3, 0, False, born, inf),
+                ("milimetre", born, None, 4, 0, False, born, inf),
+                ("please", 3.0, None, 5, 1, False, 3.0, inf),
+            ], maxlen=240)
+            spoken._credits = deque(((1.0, "r"), (2.0, "r"), (2.5, "r"), (3.0, "r"), (3.2, "r")), maxlen=64)
+            spoken._let_go_at = -inf
+            return spoken.completion_between(None, 1, 5, 3.5)
+
+        assert store() == ({2, 3, 4}, True)
+        assert store(born=2.5) is None                                   # not what it was read as
+        assert store(ended=3.2) is None                                  # not read again by then
+        assert store(ended=3.2, born=3.2) is None                        # ... even with its reading then
+        assert store(boundary=hard, first=hard) == ({2, 3, 4}, True)     # its reading keeps its sentence start
+        assert store(first=hard) is None                                 # a sentence of its own
+
+    def test_a_credit_tied_with_one_let_go_of_has_no_known_reply(self, clock):
         spoken = SpokenTextReference()
         clock.t = 1.0
-        spoken.add("open box", reply="a")
-        spoken.add("close lid", reply="b")                                # the same moment
-        assert spoken.reply_of(spoken.as_of()[0]) is None
-        clock.t = 2.0
-        spoken.add("now", reply="b")
-        assert spoken.reply_of(spoken.as_of()[-1]) == "b"
+        spoken.add("open", reply="a")
+        spoken.add("close", reply="b")                                    # the same moment
+        for n in range(62):
+            clock.t = 2.0 + n
+            spoken.add("more", reply="c")
+        tied = [entry for entry in spoken.entries_between(None) if entry[6] == 1.0]
+        assert len(tied) == 2 and all(spoken.reply_of(entry) is None for entry in tied)
+        clock.t = 100.0
+        spoken.add("now", reply="c")                                      # lets the first credit at 1.0 go
+        assert all(spoken.reply_of(entry) is None for entry in tied)      # not "b", whose credit is still kept
+        assert spoken.reply_of(spoken.as_of()[-1]) == "c"
 
     def test_a_start_the_next_word_cannot_take_costs_nothing(self, clock, monkeypatch):
         spoken = SpokenTextReference()
@@ -5732,3 +5774,31 @@ class TestRound24:
         proofs = spoken.echo_match_returns("read code take twenty six", views)
         assert spoken.echo_match_returns("read code take 26 plates", views, numbers_as_spoken=proofs, whole=True) is not None
         assert spoken.echo_match_returns("read code take 28 plates", views, numbers_as_spoken=proofs, whole=True) is None
+
+
+class TestRound25:
+    """Review round 25: a lone sign before an identifier reads the same
+    wherever the flush falls."""
+
+    @pytest.mark.parametrize("first, second", [
+        ("Press Shift + F2 for details", None),
+        ("Press Shift +", "F2 for details"),
+        ("Press Shift", "+ F2 for details"),
+    ])
+    def test_a_lone_sign_before_an_identifier_reads_the_same_whatever_the_flush(self, clock, first, second):
+        spoken = SpokenTextReference()
+        clock.t = 1.0
+        spoken.add(first, reply="r")
+        if second is not None:
+            clock.t = 2.0
+            spoken.add(second, reply="r")
+        keys = [entry[0] for entry in spoken.as_of()]
+        assert keys == [rt_spoken.echo_word(word) for word in "Press Shift plus F2 for details".split()]
+        assert spoken.is_echo("shift plus f2 for details") and not spoken.is_echo("shift plus f3 for details")
+
+    def test_the_sign_stays_where_it_was_elsewhere(self):
+        words = rt_spoken._raw_words_and_sign
+        assert words("Call +91 98")[0] == ["Call", "+91", "98"]                 # an attached prefix: literal
+        assert words("Over 60+ here")[0] == ["Over", "60", "plus", "here"]      # a trailing plus, as before
+        assert words("Press Shift + Tab")[0] == ["Press", "Shift", "Tab"]       # no digit in it: as before
+        assert words("Code - A12 now")[0] == ["Code", "minus", "A12", "now"]
