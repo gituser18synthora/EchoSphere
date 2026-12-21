@@ -98,3 +98,36 @@ class TestContextFlags:
         assert ctx.variable == "city" and ctx.guarded is True
         assert not ctx.semantic_active and not ctx.semantic_ask and not ctx.narrative_ask
         assert ctx.awaiting == "n_ask" and ctx.current is None
+
+
+class TestGenericRepeatMark:
+    """Plan Step 7: the flow's own generic "please say that again" is marked,
+    so the brain can record it as a repair; a reply of the flow is not."""
+
+    @staticmethod
+    def _engine_with_state(monkeypatch, state):
+        engine = _engine(monkeypatch, _definition({}))
+
+        class _Graph:
+            async def ainvoke(self, invocation, config=None):
+                return {"audit": [], "trace": [], "slots": {}, **state}
+
+        async def _graph(definition):
+            return _Graph()
+
+        monkeypatch.setattr(engine, "_get_definition_graph", _graph)
+        return engine
+
+    @pytest.mark.parametrize("state, marked", [
+        ({"status": "collecting", "reply": ""}, True),
+        ({"status": "collecting", "reply": "Kaunsa city?"}, False),
+        ({"status": "collecting", "reply": "", "off_script": True}, False),
+    ])
+    async def test_only_the_fallback_repeat_is_marked(self, monkeypatch, state, marked):
+        result = await _run(self._engine_with_state(monkeypatch, state), "Pune")
+        assert result["genericRepeat"] is marked
+        assert bool(result["reply"]) is not state.get("off_script", False)
+
+    async def test_a_real_flow_turn_is_not_marked(self, monkeypatch):
+        result = await _run(_engine(monkeypatch, _definition({})), "haan", "Pune se bol raha hoon")
+        assert result["genericRepeat"] is False

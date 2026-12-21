@@ -40,6 +40,11 @@ _TYPES = {
 _TRANSCRIPTS = {"final", "interim", "final_missing"}
 _LOOKBACK_NS = round(_SHORT_FINAL_VAD_LOOKBACK_S * 1_000_000_000)
 _REPEAT_PROMPTS = {"ask_repeat", "reask_pending_question"}
+# The generic repairs the brain records as ``repair_selected`` (plan Step 7),
+# and the reasons that make one an understanding failure: no usable content.
+# Low confidence alone, a business re-ask or another reason is not one (§5).
+_GENERIC_REPAIRS = {"clarify", "wf_repeat"}
+_FAILED_UNDERSTANDING = {"empty_input", "too_short"}
 _REASON_CODE = re.compile(r"[a-z][a-z0-9_]*(?::[a-z0-9_]+(?:\+[a-z0-9_]+)*)?")
 _UNKNOWN = "unknown"
 _UNSEEN_TYPE = object()
@@ -307,6 +312,15 @@ class _GuidanceEpisode:
     blocker: str | None = None
     recorded: bool = False
     closed_ns: int | None = None
+    repair: str | None = None            # the generic repair chosen for it
+    repair_delivered: bool = False
+
+
+def _repair_state(ep, repair):
+    """How a guidance record reports one generic repair of its episode."""
+    if ep.repair != repair:
+        return "none"
+    return "delivered" if ep.repair_delivered else "selected"
 
 
 class _Guidance:
@@ -318,6 +332,7 @@ class _Guidance:
         self.history = deque(maxlen=3)
         self.last_repair_ms = None
         self.selected_repair_ns = None
+        self.selected_repair_kind = None
         self.last_silence_prompt = None
         self.budget_used = 0
         self.hold = False
@@ -358,7 +373,7 @@ class _Guidance:
                     timestamp=timestamp, event_at_ns=ep.event_ns, event_time_source="read_at_push",
                     outcome=outcome, rejection_class=ep.rejection, rejection_reason=ep.reason,
                     decision=decision, reason=reason, budget_used=self.budget_used,
-                    clarify="unknown", wf_repeat="unknown")
+                    clarify=_repair_state(ep, "clarify"), wf_repeat=_repair_state(ep, "wf_repeat"))
 
     def observe(self, obs, edge, span, audible, turn_open, events):
         records = []
@@ -413,6 +428,9 @@ class _Guidance:
             read_ms = self.selected_repair_ns / 1_000_000
             self.last_repair_ms = read_ms if self.last_repair_ms is None else max(self.last_repair_ms, read_ms)
             self.selected_repair_ns = None
+            if ep is not None and ep.repair is not None and ep.repair == self.selected_repair_kind:
+                ep.repair_delivered = True
+            self.selected_repair_kind = None
         quiet = not audible and not turn_open and (span is None or span.closed_ns is not None)
         if ep is not None and ep.outcome is not None and (edge in ("terminal", "generation_open") or quiet):
             # A missing final by itself can still be superseded by real input.
@@ -424,33 +442,52 @@ class _Guidance:
 
     def _read_repair(self, ep, event, timestamp):
         kind = event.get("kind")
+        # The turn that chose a generic repair records its own
+        # orchestration_turn after it: that is the repair, not understanding.
+        repair_turn = kind == "orchestration_turn" and ep is not None and ep.repair is not None
         if kind == "silence_prompt":
             prompt = (ep.key if ep else None, event.get("attempt"))
             if prompt != self.last_silence_prompt:
                 self.last_silence_prompt = prompt
                 self.selected_repair_ns = timestamp
+                self.selected_repair_kind = None
         elif kind == "stt_repeat_requested" and event.get("action") in _REPEAT_PROMPTS:
             if ep is None or not ep.repeat_selected:
                 self.selected_repair_ns = timestamp
+                self.selected_repair_kind = None
                 if ep is not None:
                     ep.repeat_selected = True
-        elif kind in ("orchestration_turn", "stt_segment_appended", "hold_acknowledged"):
+        elif kind == "repair_selected" and event.get("repair") in _GENERIC_REPAIRS:
+            self.selected_repair_ns = timestamp
+            self.selected_repair_kind = event.get("repair")
+            if ep is not None:
+                ep.repair = event.get("repair")
+        elif kind in ("orchestration_turn", "stt_segment_appended", "hold_acknowledged") and not repair_turn:
             self.selected_repair_ns = None
         if kind == "hold_acknowledged":
             self.hold = True
         elif kind == "hold_ended" or kind == "silence_prompt" and event.get("after_hold"):
             self.hold = False
-        if kind == "orchestration_turn":
+        if kind == "orchestration_turn" and not repair_turn:
             self.history.clear()
 
     def _evidence(self, ep, kind, event, timestamp):
         if kind == "barge_in_background_suppressed":
             ep.background_suppressed = True
             return
+        if kind == "orchestration_turn" and ep.repair is not None:
+            return                       # the repair's own turn: what the repair says stands
         if kind in ("orchestration_turn", "stt_segment_appended"):
             ep.outcome, ep.pending_final, ep.directed = "understood", False, True
             if ep.recorded:
                 self.history.clear()
+        elif kind == "repair_selected" and event.get("repair") in _GENERIC_REPAIRS:
+            if ep.recorded:
+                return
+            # The bot answered this input with a generic repair: no usable
+            # content when the flow had no reply or the route found none.
+            failed = event.get("repair") == "wf_repeat" or event.get("reason") in _FAILED_UNDERSTANDING
+            ep.outcome, ep.pending_final, ep.directed = ("failure" if failed else "excluded"), False, True
         elif kind == "recording_announcement_ignored" and not ep.recorded:
             # A notice can be recognized only after earlier appended segments
             # are merged. Its final disposition excludes this episode.

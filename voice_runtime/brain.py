@@ -7987,6 +7987,7 @@ class ConversationBrain(FrameProcessor):
                     extra_system=(plan.instruction if plan else "") + tool_instruction,
                 )
             elif decision.kind == RouteKind.CLARIFY:
+                self._recorder.add_event("repair_selected", repair="clarify", reason=decision.reason)
                 bot_record = await self._say(canned("clarify", self._conversation_language))
                 if bot_record is not None:
                     # Too-short fragment: if the rest of the utterance lands
@@ -9676,6 +9677,8 @@ class ConversationBrain(FrameProcessor):
                 self._pending_context_clarification["clarification_question"] = self._last_bot_reply
             return
         reply = result["reply"]
+        if result.get("genericRepeat"):
+            self._recorder.add_event("repair_selected", repair="wf_repeat", reason=None)
         if result.get("knowledgeCovered") and kb_intent:
             # The flow's own document step (e.g. the onboarding-fee explanation)
             # answers the question this turn — no second, LLM-worded answer.

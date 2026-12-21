@@ -569,9 +569,76 @@ def test_guidance_persistence_shared_cooldown_and_lifetime_budget():
         assert (record["reason"], record["budget_used"]) == (expected, budget)
         assert record["timestamp"] == record["event_at_ns"] == (at + 3) * MS
         assert record["event_time_source"] == "read_at_push"
-        assert (record["wf_repeat"], record["clarify"]) == ("unknown", "unknown")
+        assert (record["wf_repeat"], record["clarify"]) == ("none", "none")   # plan Step 7: no longer unknown
     assert len(_records(s, "guidance_opportunity")) == 6
     assert "private rejected sentence" not in repr(s.decisions)
+
+
+def _repair_turn(repair, reason=None):
+    return [_event("stt_segment_appended"), _event("repair_selected", repair=repair, reason=reason),
+            _event("orchestration_turn")]
+
+
+def test_a_clarify_for_no_usable_content_is_a_failure_and_its_audio_starts_the_cooldown():
+    """Plan Step 7: the generic clarify is a repair, not understanding."""
+    s = Script()
+    first = _guidance_episode(s, 0, _repair_turn("clarify", "too_short"))
+    assert (first["outcome"], first["clarify"], first["wf_repeat"]) == ("failure", "selected", "none")
+    s.push("generation_open", 10 * MS, context=replace(BASE_CONTEXT, ask_presented=True))
+    s.push("generation_close", 100 * MS)
+    second = _guidance_episode(s, 1000, [_reject("no_speech")])
+    assert (second["outcome"], second["decision"], second["reason"]) == ("failure", "suppress", "cooldown")
+
+
+def test_a_low_confidence_clarify_is_no_failure_but_its_audio_starts_the_cooldown():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    low = _guidance_episode(s, 1000, _repair_turn("clarify", "low_confidence_intent:pay_now"))
+    assert (low["outcome"], low["clarify"]) == ("excluded", "selected")
+    s.push("generation_open", 1010 * MS, context=replace(BASE_CONTEXT, ask_presented=True))
+    s.push("generation_close", 1100 * MS)
+    third = _guidance_episode(s, 2000, [_reject("no_speech")])
+    assert (third["outcome"], third["decision"], third["reason"]) == ("failure", "suppress", "cooldown")
+
+
+def test_a_workflow_repeat_read_with_its_own_audio_is_a_delivered_failure():
+    s = Script()
+    context = replace(BASE_CONTEXT, ask_presented=True, bot_speaking=False)
+    s.push("vad_start", 0)
+    s.push("user_turn_start", MS)
+    s.push("vad_stop", 2 * MS)
+    s.push("user_turn_stop", 3 * MS, context=context)
+    s.push("generation_open", 900 * MS, context=replace(BASE_CONTEXT, ask_presented=True),
+           events=_repair_turn("wf_repeat"))
+    record = _records(s, "guidance_opportunity")[-1]
+    assert (record["outcome"], record["wf_repeat"], record["clarify"]) == ("failure", "delivered", "none")
+    assert (record["decision"], record["reason"]) == ("suppress", "not_eligible")   # the bot is answering
+    s.push("generation_close", 1000 * MS)
+    later = _guidance_episode(s, 2000, [_reject("no_speech")])
+    assert (later["decision"], later["reason"]) == ("suppress", "cooldown")
+
+
+def test_a_repair_chosen_but_never_heard_starts_no_cooldown():
+    s = Script()
+    first = _guidance_episode(s, 0, _repair_turn("clarify", "empty_input"))
+    assert (first["outcome"], first["decision"], first["reason"]) == ("failure", "suppress", "single_failure")
+    second = _guidance_episode(s, 1000, [_reject("no_speech")])      # the caller speaks before its audio
+    assert (second["outcome"], second["decision"], second["reason"]) == ("failure", "deliver", None)
+
+
+def test_a_second_failure_answered_by_a_clarify_is_where_guidance_would_go():
+    """The slot Step 7 would fill: the generic clarify after a first failure."""
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    slot = _guidance_episode(s, 1000, _repair_turn("clarify", "too_short"))
+    assert (slot["outcome"], slot["decision"], slot["budget_used"]) == ("failure", "deliver", 1)
+
+
+def test_only_the_generic_repairs_are_read():
+    s = Script()
+    _guidance_episode(s, 0, [_reject("no_speech")])
+    other = _guidance_episode(s, 1000, _repair_turn("identity_reask", "too_short"))
+    assert (other["outcome"], other["clarify"], other["wf_repeat"]) == ("understood", "none", "none")
 
 
 @pytest.mark.parametrize("repair", [_event("silence_prompt", attempt=1, after_hold=False),

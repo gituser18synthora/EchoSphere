@@ -3286,6 +3286,9 @@ class WorkflowEngine:
         return {
             "reply": "" if off_script
                      else (state.get("reply") or canned("wf_repeat", language)),
+            # The generic "please say that again" of the flow, not a reply of
+            # its own: a repair the turn-quality shadow counts (plan Step 7).
+            "genericRepeat": not off_script and not state.get("reply"),
             "done": done,
             "status": status,
             "source": source,

@@ -395,3 +395,33 @@ class TestHoldFastPath:
         assert len(engine.calls) == 1
         assert engine.calls[0]["signal"] == "callback"
         assert "hold_acknowledged" not in brain._recorder.event_kinds()
+
+
+class TestGenericRepairObservation:
+    """Plan Step 7: the brain records the two generic repairs as typed
+    events (kind and reason only, never text); a reply of the flow and a
+    specific re-ask are not repairs."""
+
+    async def test_the_flow_generic_repeat_is_recorded(self):
+        result = consumed_result("कृपया दोबारा बोलिए?")
+        result["genericRepeat"] = True
+        brain = make_brain(workflow_engine=_WorkflowStub(result), llm=_LLMStub())
+        brain._active_workflow = "edas_collection_call"
+        await brain._handle_turn("haan")
+        assert [d for k, d in brain._recorder.events if k == "repair_selected"] == [
+            {"repair": "wf_repeat", "reason": None}]
+
+    async def test_a_reply_of_the_flow_is_no_repair(self):
+        brain = make_brain(workflow_engine=_WorkflowStub(consumed_result("मैं समझ रहा हूँ।")), llm=_LLMStub())
+        brain._active_workflow = "edas_collection_call"
+        await brain._handle_turn("mere paas paise nahi hain")
+        assert "repair_selected" not in brain._recorder.event_kinds()
+
+    async def test_the_generic_clarify_is_recorded_with_its_route_reason(self):
+        brain = make_brain(llm=_LLMStub())
+        await brain._handle_turn("a")
+        repairs = [d for k, d in brain._recorder.events if k == "repair_selected"]
+        route = [d for k, d in brain._recorder.events if k == "orchestration_turn"]
+        assert route and route[-1]["route"] == "clarify"
+        assert repairs == [{"repair": "clarify", "reason": repairs[0]["reason"]}]
+        assert repairs[0]["reason"] in ("too_short", "empty_input")
