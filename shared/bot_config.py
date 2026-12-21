@@ -590,12 +590,24 @@ class ResolvedBotConfig:
     # latest saved version (pre-pinning releases and cached snapshots).
     workflow_pins: dict = field(default_factory=dict)
 
+    @staticmethod
+    def _checked_snapshot(data: dict) -> dict:
+        # Old cache writers resolved this bot-only permission from tenant settings.
+        key = "native_acknowledgements"
+        speech = data.get("human_speech") or {}
+        sources = data.get("human_speech_sources") or {}
+        if key in speech and sources.get(key) != "bot":
+            speech[key] = False
+            sources[key] = "platform"
+            data["human_speech_sources"] = sources
+        return data
+
     def to_json(self) -> str:
-        return json.dumps(asdict(self))
+        return json.dumps(self._checked_snapshot(asdict(self)))
 
     @classmethod
     def from_json(cls, raw: str) -> "ResolvedBotConfig":
-        return cls(**json.loads(raw))
+        return cls(**cls._checked_snapshot(json.loads(raw)))
 
 
 def _cache_key(tenant_id: str, bot_id: str) -> str:

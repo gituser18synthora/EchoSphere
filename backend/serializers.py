@@ -1088,7 +1088,8 @@ def serialize_tenant_settings(s: TenantSetting) -> dict:
         "notifications": s.notifications or [],
         "security": s.security or {},
         "retentionDays": s.retention_days,
-        "humanSpeech": s.human_speech or {},
+        "humanSpeech": {k: v for k, v in (s.human_speech or {}).items()
+                        if k != "native_acknowledgements"},
         "humanSpeechEffective": effective,
         "humanSpeechSources": sources,
         "humanSpeechInherited": inherited,

@@ -574,6 +574,13 @@ NATIVE_ACKS = {
 
 # High precision STT hints for the opt-in listening layer. The common
 # detector still handles currency signs, numeric dates and Latin spellings.
+FILLER_SCALES = (
+    "వంద", "వెయ్యి", "వేయి", "వేల", "లక్ష", "కోటి", "కోట్ల",
+    "ನೂರು", "ನೂರ", "ಸಾವಿರ", "ಲಕ್ಷ", "ಕೋಟಿ",
+    "നൂറ്", "നൂറ്റ", "ആയിര", "ായിര", "ലക്ഷ", "കോടി",
+    "நூறு", "நூற்ற", "ஆயிர", "ாயிர", "லட்ச", "இலட்ச", "கோடி",
+    "સો", "હજાર", "લાખ", "કરોડ", "सौ", "हजार", "हज़ार", "लाख", "करोड़",
+)
 FILLER_INITIALS = {
     "te": ("ఓటీపీ", "ఓటిపి", "ఒటిపి", "ఒటీపీ"),
     "kn": ("ಒಟಿಪಿ", "ಓಟಿಪಿ", "ಒಟೀಪಿ", "ಓಟೀಪಿ"),

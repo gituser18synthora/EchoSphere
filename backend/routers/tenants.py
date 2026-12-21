@@ -3,7 +3,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Body, Depends, Query, Request
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import extract, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -752,6 +752,14 @@ class TenantSettingsRequest(BaseModel):
     retention_days: int | None = Field(default=None, alias="retentionDays", ge=1, le=3650)
     # Tenant-wide human speech naturalness overrides ({} clears them).
     human_speech: dict | None = Field(default=None, alias="humanSpeech")
+
+    @field_validator("human_speech")
+    @classmethod
+    def strip_bot_permission(cls, value: dict | None) -> dict | None:
+        # A form opened before upgrade can still echo the legacy tenant key.
+        if value is None:
+            return None
+        return {k: v for k, v in value.items() if k != "native_acknowledgements"}
 
     model_config = {"populate_by_name": True}
 

@@ -6777,7 +6777,7 @@ class ConversationBrain(FrameProcessor):
             self._latency_filler_turn_id = self._turn_counter + 1
         gender = self._active_identity().gender
         planner = self._naturalness
-        exact = language_follow.native_field_pending(self)
+        exact = await language_follow.check_native_field(self)
         if native_filler_check(planner, "withhold", self._conversation_language, text, exact_pending=exact):
             await self._cancel_latency_filler("critical_content")
             return
@@ -7714,7 +7714,7 @@ class ConversationBrain(FrameProcessor):
             critical=bool(critical_reason),
             critical_reason=critical_reason,
             # Only a non-financial generic lookup gets an unambiguous "one moment, let me verify" preface.
-            caller_text=text, exact_pending=language_follow.native_field_pending(self),
+            caller_text=text, exact_pending=await language_follow.check_native_field(self),
             allow_safe_tool_preface=critical_reason == "tool_result",
             early_ack_spoken=self._early_ack_spoken_turn == self._turn_counter,
         )
@@ -9590,6 +9590,7 @@ class ConversationBrain(FrameProcessor):
             if not result["done"] else "",
             exact=result.get("nodePromptExact"),
             prompts=result.get("nodePromptByLanguage"),
+            hub=language_follow.pending_hub(workflow_name, result),
         )
         shape = result.get("awaitingAsk")
         self._pending_ask_shape = (

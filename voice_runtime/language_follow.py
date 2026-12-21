@@ -133,14 +133,17 @@ class PendingQuestion(str):
     value is a plain question to everything else, and what belongs to the
     step is restored with it when a turn is taken back."""
 
+    hub: tuple | None = None
+    sensitive: bool = False
     exact: bool = False
     short: dict = {}
     text: dict = {}
 
 
-def asked(question: str, *, exact: bool = False, prompts: object = None) -> PendingQuestion:
+def asked(question: str, *, exact: bool = False, prompts: object = None, hub=None) -> PendingQuestion:
     """``question`` as the workflow gave it, with its step's own rules."""
     pending = PendingQuestion(question or "")
+    pending.hub = hub
     pending.exact = bool(exact)
     for form in ("short", "text"):
         given = prompts.get(form) if isinstance(prompts, dict) else None
@@ -820,12 +823,59 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
     await _speak_in(brain, target)
 
 
+def pending_hub(workflow_name, result):
+    """Both paused and regular results identify the waiting hub in the trace."""
+    if result.get("done") or result.get("awaitingKind") != "intent" or result.get("source") != "definition":
+        return None
+    key = (result.get("hubContext") or {}).get("key")
+    node = key[1] if key else (result.get("trace") or [None])[-1]
+    return workflow_name, result.get("workflowId"), result.get("definitionVersion"), node
+
+
+async def check_native_field(brain) -> bool:
+    # Resolve only on opted-in native calls. Keep the result with the question
+    # so a rewind restores its guard without changing the routing ask shape.
+    from shared.orchestration.lang import lines
+
+    pending = getattr(brain, "_pending_workflow_question", None)
+    if (getattr(pending, "hub", None) and getattr(brain._naturalness, "native_acknowledgements", False) is True
+            and _base(brain._conversation_language) in lines.NATIVE_ACKS):
+        from shared.orchestration import extensions, workflow_engine
+
+        name, workflow_id, version, node = pending.hub
+        config = brain._config
+        pins = getattr(config, "workflow_pins", None)
+        sensitive = True
+        try:
+            definition = await asyncio.to_thread(
+                workflow_engine.load_workflow_definition, config.tenant_id, config.bot_id, name,
+                *((pins,) if pins else ()),
+            )
+            if (definition and definition.get("id") == workflow_id
+                    and (version is None or definition.get("version") == version)):
+                waiting = next(n for n in definition["nodes"] if n["id"] == node)
+                field = waiting.get("config") or {}
+                provider = extensions.semantic_provider_for(definition)
+                # Any semantic capture (a free answer such as an address) is treated as sensitive;
+                # the platform never names a tenant's extension here.
+                sensitive = bool(field.get("semanticCapture") and provider is not None)
+        except Exception:
+            # A missing definition must not interrupt dispatch or invite speech.
+            sensitive = True
+        if pending is not brain._pending_workflow_question:
+            return True
+        pending.sensitive = sensitive
+        pending.hub = None
+    return native_field_pending(brain)
+
+
 def native_field_pending(brain) -> bool:
     shape = getattr(brain, "_pending_ask_shape", None) or {}
     return bool(
         getattr(brain, "_identifier_capture", None) is not None
         or getattr(brain, "_pending_exact_ahead", False)
         or getattr(brain, "_pending_identifier_confirmation", False)
+        or getattr(getattr(brain, "_pending_workflow_question", None), "sensitive", False)
         or shape.get("confirmationRole") == "identity"
         or shape.get("kind") in ("number", "date", "time", "address", "identifier")
     )

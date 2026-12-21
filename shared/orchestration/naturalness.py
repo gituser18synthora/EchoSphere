@@ -41,7 +41,7 @@ from shared.audio.ambience_presets import (
     DEFAULT_AMBIENCE_PRESET,
     DEFAULT_AMBIENCE_VOLUME,
 )
-from shared.orchestration.lang import get as language_pack, lines
+from shared.orchestration.lang import lines
 
 from .voice_identity import VoiceIdentity, adapt_authored_speaker_grammar
 
@@ -1140,19 +1140,19 @@ class SpeechNaturalnessPlanner:
         lang = base_language(language)
         if not self.native_acknowledgements or lang not in lines.NATIVE_ACKS:
             return ""
-        from . import visit_calendar as calendar
+        from . import visit_calendar as calendar, visit_datetime as dates
 
-        text = unicodedata.normalize("NFC", text)
-        # Calendar patterns cover all scripts. Keep only this pack and Latin
-        # clock markers so an unrelated pack cannot classify the utterance.
-        local = re.sub(rf"[^\x00-\x7f{language_pack(lang).letters}\s\u200c\u200d–]", " ", text)
+        text = calendar.modern_chillu(unicodedata.normalize("NFC", text))
         compact = re.sub(r"[\s.,·–—-]+", "", text)
+        # A short answer can be in another supported script without moving the call.
         if (contains_critical_content(text) or any(c.isdigit() for c in text)
-                or any(term in compact for term in lines.FILLER_INITIALS[lang])
-                or re.search(r"(?i)\bo[\s.-]*t[\s.-]*p\b", text)
-                or calendar.DATE.search(local)
-                or calendar.clocks(local)
-                or any(term in text for term in lines.FILLER_CRITICAL_TERMS[lang])):
+                or any(term in compact for terms in lines.FILLER_INITIALS.values() for term in terms)
+                or re.search(r"(?i)\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|c[\s.-]*v[\s.-]*v)\b", text)
+                or re.search(r"(?i)\b(?:hundreds?|thousands?|lakhs?|lacs?|crores?|millions?|billions?)\b", text)
+                or any(term in text for term in lines.FILLER_SCALES)
+                or any(term in text for term in lines.FILLER_CRITICAL_TERMS[lang])
+                or calendar.DATE.search(text) or calendar.clocks(text)
+                or dates.extract_time(text) or dates.extract_day(text)):
             return "critical"
         probe = f" {text} "  # a term written with a trailing space also matches at the end
         for word in lines.FILLER_QUESTION_EXCLUDES.get(lang, ()):
