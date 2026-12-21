@@ -59,6 +59,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from shared.orchestration import lang as _lang
+from shared.orchestration import visit_calendar as _local
 from shared.orchestration.lang import scripts as _scripts
 from shared.orchestration.time_context import resolve_zone
 
@@ -96,35 +97,17 @@ def _norm(text) -> str:
     return " ".join(_ascii_digits(fold_text(text).translate(_DEV_DIGITS)).lower().split())
 
 
-# Scripts whose words take endings (Bengali to Malayalam): a calendar word
-# of theirs is read from the start of a word, and a word of up to two
-# letters still stands whole. Latin, Devanagari and Arabic words stand whole
-# as before. See ``shared.orchestration.lang.scripts``.
-_SUFFIXING = _scripts.SUFFIXING_LETTERS
 _INDIC = _scripts.INDIC_LETTERS
-_suffixing = _scripts.suffixing
-_stems = _scripts.word_stems
 
 
 def _boundary(word: str) -> str:
     """One vocabulary word as a guarded regex alternative."""
     esc = re.escape(word).replace(r"\ ", r"\s+")
-    if _suffixing(word):
-        end = "" if len(word) > 2 else f"(?![{_SUFFIXING}])"
-        return rf"(?<![{_INDIC}]){esc}{end}"
+    if _scripts.suffixing(word):
+        return _local.LEFT + esc + _local.RIGHT
     if re.search(r"[\u0900-\u097f]", word):
         return rf"(?<![{_DEV}]){esc}(?![{_DEV}])"
     return rf"\b{esc}\b"
-
-
-def _with_packs(table: dict, attr: str) -> dict:
-    """``table`` with every language pack's words of the same kind."""
-    merged = {key: tuple(words) for key, words in table.items()}
-    for pack in _lang.packs():
-        for key, words in getattr(pack, attr).items():
-            forms = tuple(form for word in words for form in (_stems(word) if _suffixing(word) else [word]))
-            merged[key] = merged.get(key, ()) + forms
-    return merged
 
 
 # What follows a day number: "22nd", or a pack's ordinal ending.
@@ -135,11 +118,11 @@ _ORD_SUFFIX = "(?:" + "|".join(
 
 # ── vocab ────────────────────────────────────────────────────────────────────
 
-_RELATIVE = _with_packs({
+_RELATIVE = {
     0: ("today", "aaj", "ajj", "आज"),
     1: ("tomorrow", "kal", "कल"),
     2: ("day after tomorrow", "parso", "parson", "parsoon", "परसों"),
-}, "day_words")
+}
 _WEEKDAYS = {
     0: ("monday", "somvar", "somwar", "सोमवार"),
     1: ("tuesday", "mangalvar", "mangalwar", "मंगलवार"),
@@ -149,7 +132,7 @@ _WEEKDAYS = {
     5: ("saturday", "shanivar", "shaniwar", "शनिवार"),
     6: ("sunday", "ravivar", "raviwar", "रविवार"),
 }
-_WEEKDAYS = _with_packs(_WEEKDAYS, "weekday_words")
+
 _MONTHS = {
     1: ("january", "jan", "जनवरी"), 2: ("february", "feb", "फरवरी", "फ़रवरी"),
     3: ("march", "mar", "मार्च"), 4: ("april", "apr", "अप्रैल"), 5: ("may", "मई"),
@@ -158,7 +141,7 @@ _MONTHS = {
     10: ("october", "oct", "अक्टूबर", "अक्तूबर"), 11: ("november", "nov", "नवंबर", "नवम्बर"),
     12: ("december", "dec", "दिसंबर", "दिसम्बर"),
 }
-_MONTHS = _with_packs(_MONTHS, "month_words")
+
 _PERIODS = {
     "morning": ("morning", "subah", "subha", "सुबह"),
     "afternoon": ("afternoon", "dopahar", "dopehar", "दोपहर", "noon"),
@@ -173,22 +156,23 @@ _PERIOD_ENDS = {"morning": 12 * 60, "afternoon": 17 * 60, "evening": 21 * 60, "n
 def _word(words: tuple[str, ...]) -> re.Pattern:
     # Latin words need \b; Devanagari has no \w boundary, so guard with a
     # "not a Devanagari letter" look-around instead; a word of a script whose
-    # words take endings is read from a word start (``_boundary``).
+    # words take endings also has a full-token guard (``_boundary``).
     return re.compile("|".join(_boundary(w) for w in sorted(words, key=len, reverse=True)), re.I)
 
 
 _RELATIVE_RE = {n: _word(w) for n, w in _RELATIVE.items()}
 _WEEKDAY_RE = {n: _word(w) for n, w in _WEEKDAYS.items()}
 _MONTH_WORDS = {w: m for m, words in _MONTHS.items() for w in words}
+_LEGACY_MONTH = _word(tuple(_MONTH_WORDS))
 _MONTH_ALT = "|".join(
-    re.escape(w) + (f"(?![{_SUFFIXING}])" if _suffixing(w) and len(w) <= 2 else "")
+    re.escape(w)
     for w in sorted(_MONTH_WORDS, key=len, reverse=True)
 )
 _DAY_MONTH_RE = re.compile(
     rf"(?<![\d])(\d{{1,2}}){_ORD_SUFFIX}?\s*(?:of\s+)?({_MONTH_ALT})(?![a-z{_DEV}])"
     rf"(?:,?\s*(\d{{4}}))?", re.I)
 _MONTH_DAY_RE = re.compile(
-    rf"(?<![a-z{_INDIC}])({_MONTH_ALT})[{_SUFFIXING}]*\s+(\d{{1,2}}){_ORD_SUFFIX}?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
+    rf"(?<![a-z{_INDIC}])({_MONTH_ALT})\s+(\d{{1,2}}){_ORD_SUFFIX}?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
 DAY_WORDS_ROMAN = {
     "ek": 1, "do": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5,
     "chhe": 6, "che": 6, "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9, "das": 10, "dus": 10,
@@ -223,8 +207,7 @@ ORDINAL_WORDS_EN = {
 DAY_WORDS = {**DAY_WORDS_ROMAN, **DAY_WORDS_HI, **ORDINAL_WORDS_EN}
 # "तारीख" as STT writes it: long/short i, ख/क, a transliterated Odia "तारिख".
 _TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख" + "".join(
-    "|" + _boundary(form) for word in sorted(_lang.union("date_words"), key=len, reverse=True)
-    for form in (_stems(word) if _suffixing(word) else [word])
+    "|" + _boundary(word) for word in sorted(_lang.union("date_words"), key=len, reverse=True)
 ) + ")"
 _MONTH_NEXT_WORDS = ("अगले", "अगला", "आने वाले", "next", "agle", "agla", "aane wale", "coming")
 _MONTH_THIS_WORDS = ("इस", "इसी", "this", "is", "isi", "same")
@@ -234,8 +217,7 @@ _OF_WORDS = r"(?:\s+(?:की|के|का|ki|ke|ka|in))?"
 
 def _guarded(words) -> str:
     """Alternation of whole words; Devanagari words get letter look-arounds
-    (no \b there), words of scripts that take endings are read from a word
-    start (``_boundary``), multi-word phrases accept any whitespace."""
+    (no \b there), words of scripts that take endings use full guards (``_boundary``), multi-word phrases accept any whitespace."""
     return "(?:" + "|".join(_boundary(w) for w in sorted(words, key=len, reverse=True)) + ")"
 
 
@@ -310,6 +292,11 @@ def parse_day(text, today: date) -> DayResult:
     t = _norm(text)
     if not t:
         return DayResult("unknown")
+    if _local.LOCAL.search(t):
+        result = _local.day_expression(t, _LEGACY_MONTH)
+        if not result:
+            return DayResult("unknown")
+        t = result[1] or result[0]
     # Longest phrase first: "day after tomorrow" contains "tomorrow".
     for offset in sorted(_RELATIVE_RE, reverse=True):
         if _RELATIVE_RE[offset].search(t):
@@ -521,6 +508,16 @@ def parse_time(text) -> TimeResult:
     t = _norm(text)
     if not t:
         return TimeResult("unknown")
+    if _local.LOCAL.search(t):
+        hits = _local.clocks(t)
+        if _local.REFUSAL.search(t) or _local.UNBOUND.search(_local.mask(t, hits)):
+            return TimeResult("unknown")
+        if hits:
+            if len(hits) > 1 and sum(any(c.isdigit() for c in h[2]) for h in hits) != 1:
+                return TimeResult("unknown")
+            t = " ".join(h[2] for h in hits)
+        elif t in _local.NUMBERS:
+            t = str(_local.NUMBERS[t])
     periods = [name for name, p in _PERIOD_RE.items() if p.search(t)]
     if len(periods) > 1:
         return TimeResult("unknown")
@@ -663,7 +660,7 @@ def day_capture_regex() -> str:
     mod_after = r"(?:\s+(?:of\s+)?(?:next|this)\s+month)?"
     alternatives = [
         rf"(?<!\d)\d{{1,2}}{_ORD_SUFFIX}?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
-        rf"{months}[{_SUFFIXING}]*\s+\d{{1,2}}{_ORD_SUFFIX}?(?!\d)(?:,?\s*\d{{4}})?",
+        rf"{months}\s+\d{{1,2}}{_ORD_SUFFIX}?(?!\d)(?:,?\s*\d{{4}})?",
         r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)",
         r"(?<!\d)\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?(?!\d)",
         rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?{_ORD_SUFFIX}?\s*{_TARIKH}{mod_after}",
@@ -673,6 +670,7 @@ def day_capture_regex() -> str:
         rf"(?:{_guarded(_NEXT_WORDS)}\s+)?(?:{weekdays}|{_guarded(_WEEK_WORDS)})",
         relative,
     ]
+    alternatives.append(re.sub(r"\(\?P<\w+>", "(?:", _local.DATE.pattern))
     return "(?i)(" + "|".join(alternatives) + ")"
 
 
@@ -755,6 +753,16 @@ def extract_time(text) -> str | None:
     validation asks for the time again instead of either reading being kept.
     """
     raw = fold_text(text)
+    if _local.LOCAL.search(raw):
+        folded = _ascii_digits(raw)
+        hits = _local.clocks(folded)
+        if hits:
+            if _local.REFUSAL.search(folded[hits[0][0]:]) or _local.UNBOUND.search(_local.mask(folded, hits)):
+                return raw
+            return " ".join(raw[a:b] for a, b, _ in hits)
+        if folded.strip() in _local.NUMBERS and _local.NUMBERS[folded.strip()] <= 12:
+            return raw.strip()
+        raw = folded
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _TIME_CAPTURE_RE)
     negated = _negated_ranges(raw, candidates)
@@ -849,6 +857,14 @@ def extract_day(text, today: date | None = None) -> str | None:
     None, so the flow asks instead of picking one.
     """
     raw = fold_text(text)
+    if _local.LOCAL.search(raw):
+        result = _local.day_expression(_ascii_digits(raw), _LEGACY_MONTH)
+        if not result:
+            return None
+        if result[1]:
+            a, b = result[0]
+            return raw[a:b]
+        raw = result[0]
     today = today or now_in(DEFAULT_TIMEZONE).date()
     # A number that belongs to a time expression ("शाम 5 को") is not a day.
     clock_spans = [(a, b) for a, b, span in _candidate_spans(raw, _TIME_CAPTURE_RE)
@@ -898,6 +914,16 @@ def spoken_day(d: date, today: date, lang: str) -> str:
     it differs): "शुक्रवार, 24 अक्टूबर को" / "on Friday, 24 October"."""
     delta = (d - today).days
     hi = (lang or "hi").split("-")[0].lower() != "en"
+    local = _local.vocabulary(lang)
+    if local:
+        if 0 <= delta <= 2:
+            return local.relative[delta]
+        pack = _lang.get(lang)
+        weekday = pack.weekday_words[d.weekday()][0] + local.weekday_tail
+        month = (local.spoken_months.split()[d.month - 1] if local.spoken_months
+                 else pack.month_words[d.month][0])
+        year = f"{d.year} " if d.year != today.year else ""
+        return f"{weekday}, {year}" + local.date_format.format(month=month, day=d.day)
     if delta == 0:
         return "आज" if hi else "today"
     if delta == 1:
@@ -929,6 +955,26 @@ def spoken_time(normalized: str, lang: str) -> str:
     hi = (lang or "hi").split("-")[0].lower() != "en"
     if not text:
         return ""
+    local = _local.vocabulary(lang)
+    if local:
+        labels = {k: v.split()[0] for k, v in zip(_local.PERIODS, local.periods)}
+        if text in labels:
+            return labels[text]
+        hour, minute = map(int, text.split(":"))
+        h = hour % 12 or 12
+        period = labels[_period_of(hour)]
+        unit = local.units.split()[0]
+        if minute == 30:
+            halves = local.halves.split()
+            if h <= len(halves):
+                clock = halves[h-1]
+                if local.half_includes_unit:
+                    return f"{period} {clock}"
+            else:
+                clock = f"{local.half_prefix} {h}"
+        else:
+            clock = f"{h}:{minute:02}" if minute else str(h)
+        return f"{period} {clock} {unit}"
     if text in PERIOD_WORDS:
         return _WINDOW_HI[text] if hi else f"in the {text}"
     hour, minute = (int(part) for part in text.split(":"))
@@ -1121,6 +1167,10 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     reason = resolved.reason or "day_unclear"
     if reason == "time_ambiguous" and pending_var and time_text:
         slots[pending_var] = time_text
+        # Keep a confirmed local day while the caller clarifies AM or PM.
+        if normalized[0] and resolved.iso_date and _local.LOCAL.search(_first_filled(slots, day_vars)):
+            slots[normalized[0]] = resolved.iso_date
+            companions = tuple(n for n in companions if n != normalized[0])
     clear = tuple(day_vars if reason.startswith("day_") else time_vars) + companions
     return Verdict(False, reason, clear)
 
@@ -1166,7 +1216,7 @@ _DEFAULT_REPLIES = {
 
 def rejection_reply(config: dict, reason: str, lang: str) -> str:
     """The configured reply for a rejection reason (``replyByLanguage``),
-    else the built-in bilingual default. English for en-*, Hindi otherwise."""
+    else the language pack default, with the legacy fallback for other locales."""
     locale = (lang or "").split("-")[0].lower() or "hi"
     configured = ((config or {}).get("replyByLanguage") or {}).get(reason) or {}
     if isinstance(configured, dict):
@@ -1175,6 +1225,11 @@ def rejection_reply(config: dict, reason: str, lang: str) -> str:
             return str(text)
     elif isinstance(configured, str) and configured.strip():
         return configured
+    local = _local.vocabulary(locale)
+    if local:
+        key = "time_unclear" if reason == "time_invalid" else reason
+        if key in _local.REASONS:
+            return local.replies[_local.REASONS.index(key)]
     defaults = _DEFAULT_REPLIES.get(reason) or {}
     return defaults.get(locale) or defaults.get("hi") or ""
 

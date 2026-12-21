@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Mapping
 
+from .calendar_words import CalendarWords
+
 
 @dataclass(frozen=True)
 class LanguagePack:
@@ -137,8 +139,8 @@ class LanguagePack:
     # day after), the weekdays (0 Monday … 6 Sunday) and the months (1 …
     # 12) as this language says and writes them, English names in its script
     # included; its word for a date of the month ("tarikh") and what follows
-    # a day number ("22nd"). A word of a script whose words take endings is
-    # read from the start of a word ("ನಾಳೆಗೆ", "டிசம்பரில்").
+    # a day number ("22nd"). Only explicit calendar endings may be consumed.
+    calendar: CalendarWords | None = None
     day_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     weekday_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     month_words: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
