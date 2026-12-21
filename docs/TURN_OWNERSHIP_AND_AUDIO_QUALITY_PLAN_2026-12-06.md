@@ -394,9 +394,9 @@ All three cause-specific messages stay shadow-only until a channel is calibrated
 | 6c | APPROVED, tests only. The mode cannot be reached; its repair is not built | `6b6a2a2d` | Claude, 2026-12-19 |
 | 6d | APPROVED, tests only. No real call runs in this mode | `a6f82cd3` | Claude, 2026-12-19 |
 | 6e | APPROVED, tests only. No real call runs in this mode | `b8bf7109` | Claude, 2026-12-19 |
-| 7 | TODO | — | — |
-| 8 | TODO | — | — |
-| 9 | TODO | — | — |
+| 7 | TODO (after 8; Claude implements, Codex reviews; see "Steps 7 to 9") | — | — |
+| 8 | IN PROGRESS (Claude, 2026-12-21) | — | — |
+| 9 | TODO (after 7) | — | — |
 
 Start future work on an owner instruction on `turn-ownership-audio-quality`. Follow the linked common rules for local work, one logical change per commit, existing tests and per-step review. Use offline provider doubles, in-memory persistence and local replay. Keep legacy as the default. Select a new policy only at admission. Run `tests/unit/test_core_ratchet.py` at every implementation commit. For Steps 6a–6e, use exactly the approved brain touch list for that mode, baseline pass-through and line/method accounting from Step 5. Extend and review it before touching another site.
 
@@ -13240,3 +13240,110 @@ nice -n 10 env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no 
 git diff --check
 git diff --cached --quiet
 ```
+
+### Steps 7 to 9: owner instruction, roles and what the gates allow (Claude, 2026-12-21)
+
+**Owner's instruction, 2026-12-21:** "7 se 9 ko bhi complit kar do": complete Steps 7 to 9 as well. They had been paused on 2026-12-19 for the Sarvam realtime repair. Deepgram work stays paused. The owner also asked which calls to make in the meantime. The call list given that day (in English) is the first real-call evidence for Step 9.
+
+**Roles.** Codex's thread is busy reviewing the Sarvam realtime repair round after round. So for Steps 7 to 9:
+- Claude writes the text, implements it and commits locally.
+- Codex reviews each step as a part of a review round, as in the Sarvam repair.
+- Protocol rules 1, 3, 5 and 6 apply to Claude unchanged: local only; the text wins; no existing test changed without saying so in the review request; the tree stays shippable.
+
+**What the gates allow today.** No mode is qualified for enforcement:
+- enforce cannot be admitted (`test_enforce_is_unavailable`);
+- Steps 6b to 6e are tests only;
+- 6a closed small.
+
+So:
+- **Step 7** cannot make any caller hear the neutral repair. It can make the shadow score that repair correctly: see every generic repair and its delivery, and honour the tenant opt-out. Step 9 can then judge a mode on real calls.
+- **Step 8** adds only a control that has an effect today.
+- **Step 9** reports per channel. Without labeled real-call evidence it keeps every channel shadow-only.
+
+Order of work: 8, 7, 9. Step 7 reads Step 8's control.
+
+### Step 8: text (Claude, 2026-12-21)
+
+**Purpose.** One new tenant control through the existing schema: `quality_guidance_opt_out`. It records the tenant's choice that the neutral repair prompt of §5 is never offered on its calls.
+
+**Change.**
+1. `shared/turn_detection.py`: a boolean toggle `quality_guidance_opt_out` in a new section `quality_guidance`, default and recommended 0 on both transports.
+   - Section label: "Quality Guidance". Section description: "A neutral 'please say that again' prompt after repeated unclear speech. It is measured on shadow calls only: no caller hears it until a channel is qualified."
+   - Field label: "Turn off quality guidance". Field description: "Never offer the neutral repeat prompt after repeated unclear speech. Today the prompt is only measured on shadow calls. The choice also applies once a channel is qualified."
+2. `voice_runtime/pipeline.py`: the shadow ledger gets `guidance_opted_out = turn.get("quality_guidance_opt_out", 0.0) >= 0.5` for the call's transport.
+3. Nothing else changes. The tenants router, `bot_config`, the model and the Studio are schema-driven; the identity re-ask field needed no change there.
+
+**Not added, and why.**
+- **Patience and responsiveness.** The end-of-turn deadlines they would steer belong to enforcement, which is not built (§3.5; 6a7 to 6a9). An inert control would mislead tenant admins.
+- **Wording IDs.** Only one approved wording exists, and the settings path carries only numbers and booleans.
+
+Each comes back together with the behavior it controls.
+
+**Tests.**
+- The field-count pins move from 46 to 47, and the new key joins the sweeps: every field in isolation; explicit false and zero; system default, Recommended and the custom shapes of the 25 observed override keys; the seeded sparse profiles.
+- The legacy maps are unchanged for every profile without the new key. With it, only the new key differs.
+- The pipeline passes the toggle to the shadow ledger, per transport. An opted-out shadow call records `suppress` / `opted_out`.
+- An edit applies to new calls only (pinned admission).
+- **Rollback:** the parent revision's resolver reads a stored profile that contains the new key and gives the same maps as without it.
+- **Studio:** save, import and export carry the toggle in its section, and the transfer round trip keeps it.
+- Fake persistence only.
+
+**Checks.** The tenant, admission, identity and shadow tests; `test_core_ratchet.py`; the four golden checks; the Studio tests of the two files.
+
+### Step 7: text (Claude, 2026-12-21)
+
+**Purpose.** Make the shadow's guidance record complete, so that Step 9 can judge the neutral repair of §5 on real calls. No caller hears that repair, because no mode is qualified.
+
+**Today's gap.** The shadow (`turn_shadow._Guidance`) sees only two repairs: `silence_prompt` and `stt_repeat_requested`.
+- It cannot see the generic `clarify` and `wf_repeat` replies. Its records say `clarify="unknown"` and `wf_repeat="unknown"`.
+- An `orchestration_turn` with a CLARIFY route counts as understood input.
+
+As a result, the shared cooldown misses those deliveries, and an unclear turn answered by "please say that again" counts as success.
+
+**Change.**
+1. **A typed observation where a generic repair is chosen,** never found by comparing prompt text: an event `repair_selected` with `kind` and `reason`.
+   - `clarify`: in `brain._handle_turn`, the CLARIFY branch without a collections policy, with the route's reason (`empty_input`, `too_short`, `entry_reprompt`, `low_confidence_intent:<name>`).
+   - `wf_repeat`: the workflow engine's generic fallback reply (`workflow_engine.py` around 3287). The engine marks the result, and the brain records it in `_handle_workflow`.
+   - Specific re-asks are not marked: the pending question again (`wf_retry_prefix` plus the question), the identity ladder, and `reask_pending_question`.
+2. **The shadow reads the event.** `turn_shadow._Guidance` reads `repair_selected` as a selected repair. Its delivery (the next `generation_open`) anchors the shared cooldown, as for the two repairs it reads today.
+   - Only `empty_input` and `too_short` make the episode a failure.
+   - Low confidence alone, a business re-ask and the entry re-prompt are not failures (§5), but once delivered they still anchor the cooldown.
+   - Records report `clarify` and `wf_repeat` as `none`, `selected` or `delivered` instead of `unknown`.
+3. **The opt-out of Step 8 reaches the ledger.** This is wired in Step 8.
+
+**Not built, for the day a mode qualifies (like 6a7 to 6a9).**
+- The enforce delivery itself: one per-call reservation, replacing an eligible generic slot at the next quiet boundary, the recheck before enqueue and handoff, the charge on first output handoff, and cancellation on resumed speech.
+- A new phrase key. The approved hi/en sentence of §5 is recorded here. The fixed-line tests require all 12 languages, and those need the multilingual review.
+
+**Brain budget.** `brain.py` has 17 lines of ratchet headroom. The records take two to four lines; anything more goes to a helper module.
+
+**Golden impact.** The dialog golden records events. A case that says the generic clarify or `wf_repeat` gets one added `repair_selected` line.
+- The re-recording may add only those lines.
+- A script compares the files before and after and allows only added `repair_selected` events. Everything else stays byte-identical.
+- Codex reviews that diff.
+
+**Tests.**
+- **Shadow:**
+  - a CLARIFY for empty input is a failure and, once delivered, starts the cooldown;
+  - a CLARIFY for low confidence starts the cooldown but is no failure;
+  - `wf_repeat` delivered starts the cooldown;
+  - selection without delivery starts nothing;
+  - `repair_selected` carries no caller text.
+- **Brain:** the event appears exactly at the two generic sites, and never for the specific re-asks.
+
+### Step 9: text (Claude, 2026-12-21)
+
+**Purpose.** For each channel (mode, codec and transport, path, known route): report what the evidence shows, then qualify the channel or keep it shadow-only by the §7 decision rule.
+
+**Local part, now.**
+1. **Repeat the existing checks:** the two-phase check, the goldens, the natural-conversation audio suite (`tests/integration/test_natural_conversation_audio.py`) and the equivalence files.
+2. **Run the §7.1 event-loop comparison:** legacy against shadow on identical warmed work, for one call and for a concurrent batch, in both orders (`tests/perf/test_turn_latency.py` and a scratch harness). Report p50, p95, p99 and maximum loop lag.
+3. **Write a read-only extraction script for DEMO calls.** It reads shadow records and decision events and outputs counts only, never caller words, per call and per channel:
+   - eligible and suppressed guidance opportunities;
+   - false and missed interruption candidates;
+   - unknowns.
+4. **Write the report:** counts, unknowns, failures and the decision. There is no labeled real-call corpus (zero confirmed genuine-overlap positives, §8), so every channel stays shadow-only. Promotion remains an owner decision.
+
+**Real-call part, with the owner.**
+- The owner's DEMO calls give the first shadow records on the legacy Sarvam path, which runs with `SARVAM_REALTIME_STT=false` and `TURN_POLICY=shadow`.
+- The realtime path waits for the owner's choice of isolation for the supervised trial (Sarvam repair, round 21 PART 5).
