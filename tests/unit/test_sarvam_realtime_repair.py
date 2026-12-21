@@ -5802,3 +5802,98 @@ class TestRound25:
         assert words("Over 60+ here")[0] == ["Over", "60", "plus", "here"]      # a trailing plus, as before
         assert words("Press Shift + Tab")[0] == ["Press", "Shift", "Tab"]       # no digit in it: as before
         assert words("Code - A12 now")[0] == ["Code", "minus", "A12", "now"]
+
+
+class TestRound26:
+    """Review round 26: a two-word reading keeps the sentence start of its
+    first word; a sign on a code, a written prefix, operators and signs of
+    another width read the same however they are spaced or split; and a
+    pending sign never changes how an abbreviation reads."""
+
+    @pytest.mark.parametrize("given, heard, same", [
+        ("+ F2", "+F2", True),
+        ("+F2", "plus F2", True),
+        ("+F2", "-F2", False),
+        ("(+A12)", "(-A12)", False),
+        ("+A12-7", "-A12-7", False),
+        ("− F२", "-F2", True),
+        ("+ F₂", "+F2", True),
+        ("A+12", "A-12", False),
+        ("+91 987", "+ 91 987", True),
+        ("+ 91 987", "+92 987", False),
+        ("+91 987", "91 987", False),
+        ("5 × 4", "5 ÷ 4", False),
+        ("5 × 4", "5 4", False),
+        ("＋ A12", "+ A12", True),
+        ("＋ A12", "－ A12", False),
+        ("2 － 4", "2 ＋ 4", False),
+        ("−F२", "-F2", True),                    # a minus of another kind, written on
+        ("+Tab", "+ Tab", True),                 # no digit: the sign stays off, attached or not
+        ("+ 40 mm", "+40 mm", True),             # a unit next: a signed measure, not a prefix
+        ("M × L", "M L", True),                  # not between amounts: no operator
+    ])
+    def test_signs_codes_prefixes_and_operators_keep_their_meaning(self, given, heard, same):
+        assert (rt_spoken.echo_words(given) == rt_spoken.echo_words(heard)) is same
+
+    @pytest.mark.parametrize("script", [
+        "Press Shift + F2 now", "Press Shift +F2 now", "Choose slot − A७ today", "Connect +91 987 today",
+        "Dial + 91 987 today", "Use 5 × 4 now", "Use ＋ A12 now", "Use box no. + F2 now", "Allow 60 + today",
+    ])
+    def test_every_split_of_a_script_reads_the_same(self, clock, script):
+        tokens = script.split()
+        expected = rt_spoken.echo_words(script)
+        for cut in range(1, len(tokens)):
+            spoken = SpokenTextReference()
+            clock.t += 1
+            spoken.add(" ".join(tokens[:cut]), reply="r")
+            clock.t += 1
+            spoken.add(" ".join(tokens[cut:]), reply="r")
+            assert spoken.words == expected, cut
+            assert spoken.echo_match(script, whole=True) is not None, cut
+
+    @pytest.mark.parametrize("label, sign, key", [
+        ("Box no.", "+", "F2"), ("Box no.", "-", "A12"), ("Contact no.", "+", "44 20"), ("Box no.", "−", "5"), ("Box no.", "＋", "5"),
+    ])
+    def test_a_pending_sign_reads_an_abbreviation_as_an_inline_one_does(self, clock, label, sign, key):
+        readings = []
+        for first, second in ((label, f"{sign} {key} for details"), (f"{label} {sign}", f"{key} for details")):
+            spoken = SpokenTextReference()
+            clock.t += 1
+            spoken.add(first, reply="r")
+            clock.t += 1
+            spoken.add(second, reply="r")
+            readings.append([(entry[0], entry[4], entry[5]) for entry in spoken.as_of()])
+        assert readings[0] == readings[1]
+        spoken = SpokenTextReference()                                     # ... and as an attached sign does
+        clock.t += 1
+        spoken.add(label, reply="r")
+        clock.t += 1
+        spoken.add(f"{sign}{key} for details", reply="r")
+        assert [(entry[0], entry[4], entry[5]) for entry in spoken.as_of()][:2] == readings[0][:2]
+
+    def test_a_reading_of_two_words_keeps_the_sentence_start_of_the_first(self):
+        from collections import deque
+
+        inf = float("inf")
+        hard = rt_spoken._HARD
+        spoken = SpokenTextReference()
+
+        def store(first_boundary=hard, first_ended=2.0):
+            spoken._words = deque([
+                ("+40", 1.0, None, 0, first_boundary, False, 1.0, first_ended),   # "+40 per" read again
+                ("per", 1.0, None, 1, 0, False, 1.0, 2.0),
+                ("plus", 2.0, None, 2, hard, False, 2.0, inf),                    # ... with its sentence start
+                ("40", 2.0, ("digits", "40"), 3, 0, False, 2.0, inf),
+                ("percent", 2.0, None, 4, 0, False, 2.0, inf),
+                ("please", 3.0, None, 5, 1, False, 3.0, inf),
+            ], maxlen=240)
+            spoken._credits = deque(((1.0, "r"), (2.0, "r"), (3.0, "r")), maxlen=64)
+            spoken._let_go_at = -inf
+            return spoken.completion_between(None, 1, 5, 3.5)
+
+        assert store() == ({2, 3, 4}, True)
+        assert store(first_boundary=0) is None                   # its start is a sentence of its own
+        assert store(first_ended=1.5) is None                    # not read again with it
+        spoken._words[0] = ("+40", 0.5, None, 0, hard, False, 0.5, 2.0)    # recorded for another reply
+        spoken._credits = deque(((0.5, "other"), (1.0, "r"), (2.0, "r"), (3.0, "r")), maxlen=64)
+        assert spoken.completion_between(None, 1, 5, 3.5) is None

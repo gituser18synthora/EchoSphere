@@ -15377,3 +15377,343 @@ def test_a_completion_can_replace_more_than_one_recorded_word(
     got = ref.echo_match_returns(phrase, words, whole=True)
     call.finish()
     assert got is not None
+
+
+# Round 26. Keep the credits, local speech and final fixed when comparing
+# the two sides of the window. Neither worker needs a provider connection.
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("size", [59, 60])
+@pytest.mark.parametrize("timing", ["one-run", "tail-expires", "sound-throughout"])
+@pytest.mark.parametrize("first, middle, final, echo", [
+    ("+40 per", "cent,", "+40 per cent please check the tape", True),
+    ("+40 per", "cent,", "+40 per cent", True),
+    ("+2.5 per", "cent,", "+2.5% please check the tape", True),
+    ("+25 per", "cent.", "+25 per cent please check the tape", True),
+    ("+40 per", "cent,", "-40 per cent please check the tape", False),
+    ("+40 per", "cent,", "+41 per cent please check the tape", False),
+    ("+40 per", "cent,", "+40 per", False),
+    ("-40 per", "cent,", "-40 per cent please check the tape", True),
+    ("Use +40 per", "cent,", "use +40 per cent please check the tape", True),
+], ids=[
+    "whole", "measure", "decimal", "new-sentence", "other-sign",
+    "other-value", "incomplete", "negative", "not-initial",
+])
+def test_the_sentence_began_on_the_first_of_two_replaced_words(
+    channel_call, channel, confirmation, size, timing, first, middle, final, echo,
+):
+    test_the_end_of_an_amount_or_prohibition_between_two_captures(
+        channel_call, channel, confirmation, size, timing,
+        first, middle, "please check the tape", final, final, echo,
+    )
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("capture", ["first", "second", "both"])
+@pytest.mark.parametrize("head, second, third, answer", [
+    ("+40", "per", "cent,", "+40 per cent"),
+    ("+40", "per", "cent. Next", "+40 per cent"),
+    ("Enter +40", "per", "cent. Next", "enter +40 per cent"),
+    ("+2", "kilowatt", "hours,", "+2 kilowatt hours"),
+    ("Box no.", "26.", "Next", "box no 26"),
+], ids=["initial", "two-edges", "prefixed", "kept-serial", "abbreviation"])
+def test_a_second_sound_during_a_completion_cannot_lose_the_first(
+    realtime, snapshot, capture, head, second, third, answer,
+):
+    """Hearing an extra packet before the new version should not lose
+    the completed phrase. A closed span can supply the evicted versions.
+    """
+    call = realtime
+    ref = call.stt._spoken_text
+    views = []
+    last = _continuation_after_amount("please check the tape", 60)
+    for i, piece in enumerate((head, second, third, last)):
+        call.at(100 + i * 100)
+        ref.add(piece, reply="reading")
+        now = call.loop.time()
+        if i == 2:
+            hidden_tail = ref.held_at(moment=now)[-1][3]
+        if i == 3 or (i == 0 and capture != "second") or (i == 1 and capture != "first"):
+            views.append((ref.held_at(moment=now), None, now))
+    assert views[-1][0][0][0] == "please"
+    kept = ref.entries_between(None) if snapshot else ()
+    if snapshot:
+        call.at(550)
+        ref.add("later " * 250, reply="later")
+        assert ref.entries_between(None, now) == ()
+    joined = call.stt._join_continuations(views, kept)
+    call.finish()
+    assert ref.echo_match_returns(answer, joined, whole=True) is not None
+    if "Next" in third:
+        assert len(joined) == 2
+        assert joined[-1] == views[-1][0]
+        assert all(e[3] != hidden_tail for view in joined for e in view)
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("first, middle, completes, separate", [
+    ("Take five.", "Next", "Take five", True),
+    ("Take +40", "mm. Next", "Take +40 mm", True),
+    ("Take +40", "mm.", "Take +40 mm", True),
+    ("Take +40", "mm,", "Take +40 mm", False),
+    ("Choose forty", "mm. Next", "Choose forty mm", True),
+    ("Read box", "No. 42. Next", "Read box No. 42", True),
+    ("Box no.", "26. Next", "Box no. 26", True),
+], ids=["first-edge", "finish-first", "last-opens", "pause", "unit", "internal-abbr", "revised-abbr"])
+def test_only_words_up_to_the_next_sentence_finish_the_earlier_return(
+    realtime, snapshot, first, middle, completes, separate,
+):
+    from voice_runtime.spoken_text import echo_words
+
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(100)
+    then = call.loop.time()
+    ref.add(first, reply="read")
+    old = ref.held_at(moment=then)
+    call.at(200)
+    ref.add(middle, reply="read")
+    call.at(300)
+    end = call.loop.time()
+    ref.add(_continuation_after_amount("please check the tape", 60), reply="read")
+    last = ref.held_at(moment=end)
+    assert last[0][0] == "please"
+    kept = ref.entries_between(None) if snapshot else ()
+    if snapshot:
+        call.at(500)
+        ref.add("later " * 250, reply="elsewhere")
+    result = call.stt._join_continuations([(old, None, then), (last, None, end)], kept)
+    call.finish()
+    assert len(result) == (2 if separate else 1)
+    if separate:
+        assert result[-1] == last
+    assert [entry[0] for view in result for entry in view] == (
+        echo_words(completes) + [entry[0] for entry in last]
+    )
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["first-credit", "second-credit"])
+@pytest.mark.parametrize("label, token, returned, echo", [
+    ("Press Shift", "+ F2", "+F2", True),
+    ("Press Shift", "+F2", "+ F2", True),
+    ("Press Shift", "+F2", "plus F2", True),
+    ("Press Shift", "+F2", "-F2", False),
+    ("Press Shift", "+ F2", "-F2", False),
+    ("Press Shift", "+F2", "+F3", False),
+    ("Choose code", "- A12", "-A12", True),
+    ("Choose code", "-A12", "+A12", False),
+    ("Choose code", "(+A12)", "(-A12)", False),
+    ("Choose code", "+A12-7", "-A12-7", False),
+    ("Choose code", "A+12", "A-12", False),
+    ("Choose code", "A12+", "A12-", False),
+    ("Choose code", "A1‑2", "A1-2", True),
+    ("Choose code", "A1‑2", "A1+2", False),
+    ("Press Shift", "− F२", "-F2", True),
+    ("Press Shift", "+ F₂", "+F2", True),
+    ("Press Shift", "− F२", "+ F2", False),
+    ("Choose code", "- A৭", "+ A7", False),
+], ids=[
+    "attach", "space", "say", "opposite", "opposite-attached", "different-key",
+    "attach-minus", "opposite-minus", "parentheses", "internal-hyphen",
+    "embedded", "suffix", "unicode-hyphen", "changed-hyphen",
+    "devanagari", "subscript", "opposite-devanagari", "opposite-bengali",
+])
+def test_a_sign_on_an_alphanumeric_key_survives_spacing_both_ways(
+    realtime, early, label, token, returned, echo,
+):
+    """The partial echoes exactly. The final can change formatting,
+    or it can change the key. A different sign changes the key too.
+    """
+    first, last = label, "for details"
+    if early:
+        first = f"{first} {token}"
+    else:
+        last = f"{token} {last}"
+    _flushed_sentence_return(
+        realtime, first, last, f"{label} {token} for details",
+        f"{label} {returned} for details", 785, echo,
+    )
+
+
+@pytest.mark.parametrize("display, heard, echo", [
+    ("+91 987", "+91 987", True),
+    ("+91 987", "+ 91 987", True),
+    ("+ 91 987", "+91 987", True),
+    ("+1 234", "+ 1 234", True),
+    ("+४४ ५६", "+ 44 56", True),
+    ("+91 987", "+ 91 978", False),
+    ("+ 91 987", "+92 987", False),
+    ("+91 987", "-91 987", False),
+    ("+91 987", "91 987", False),
+    ("+91 098", "+ 91 98", False),
+], ids=[
+    "identical", "insert-space", "remove-space", "short", "digit-script",
+    "change-suffix", "change-prefix", "change-sign", "lose-sign", "lose-zero",
+])
+def test_spacing_on_a_phone_prefix_preserves_sign_and_all_digits(realtime, display, heard, echo):
+    _flushed_sentence_return(
+        realtime, "Dial", display + " for details",
+        "Dial " + display + " for details", "Dial " + heard + " for details", 785, echo,
+    )
+
+
+@pytest.mark.parametrize("given, heard, echo", [
+    ("5 × 4", "5 × 4", True),
+    ("5 × 4", "5 ÷ 4", False),
+    ("5 ÷ 4", "5 × 4", False),
+    ("5 × 4", "5 × 6", False),
+    ("＋ A12", "+ A12", True),
+    ("＋ A12", "－ A12", False),
+    ("2 － 4", "2 ＋ 4", False),
+], ids=["product", "division", "reverse", "value", "width", "width-sign", "width-amount"])
+def test_an_explicit_operator_must_survive_the_return_of_a_quantity(realtime, given, heard, echo):
+    _flushed_sentence_return(
+        realtime, "Use", given + " for details",
+        "Use " + given + " for details", "Use " + heard + " for details", 785, echo,
+    )
+
+
+@pytest.mark.parametrize("cut", ["eligible", "exact", "past", "other-id", "unnamed", "expired"])
+@pytest.mark.parametrize("store", ["live", "snapshot"])
+def test_a_replacement_requires_the_previous_spelling_in_the_later_floor(realtime, cut, store):
+    call = realtime
+    ref = call.stt._spoken_text
+    reply = None if cut == "unnamed" else "task"
+    call.at(120)
+    initial = call.loop.time()
+    ref.add("Choose +40", reply=reply)
+    before = ref.held_at(moment=initial)
+    call.at(230)
+    ref.add("mm,", reply="other" if cut == "other-id" else reply)
+    call.at(340)
+    now = call.loop.time()
+    ref.add(_continuation_after_amount("please check the tape", 60), reply=reply)
+    floor = {"exact": initial, "past": initial + 0.001}.get(cut)
+    later = ref.held_at(ref.entries_between(floor), now)
+    assert later[0][0] == "please"
+    saved = ref.entries_between(None) if store == "snapshot" else ()
+    if saved:
+        call.at(420)
+        ref.add("late " * 250, reply="unrelated")
+    if cut == "expired":
+        for i in range(64):
+            call.at(500 + i)
+            ref.add("word", reply="another")
+    joined = call.stt._join_continuations([(before, None, initial), (later, floor, now)], saved)
+    call.finish()
+    if cut in ("eligible", "exact"):
+        assert len(joined) == 1
+        assert ref.echo_match_returns("choose +40 mm", joined, whole=True) is not None
+        assert ref.echo_match_returns("choose +40", joined, whole=True) is None
+    else:
+        assert joined == [before, later]
+
+
+@pytest.mark.parametrize("count", [2, 63, 64, 65, 128])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_credit_time_keeps_one_owner_only_until_a_tie_is_partly_evicted(realtime, count, mixed):
+    call = realtime
+    ref = call.stt._spoken_text
+    call.at(100)
+    for i in range(count):
+        ref.add("Map.", reply="first" if mixed and not i else "read")
+    entries = ref.as_of()
+    expected = None if mixed or count > 64 else "read"
+    owners = [ref.reply_of(item) for item in entries]
+    call.at(150)
+    ref.add("Check.", reply="fresh")
+    fresh = ref.as_of()[-1]
+    call.finish()
+    assert owners and all(owner == expected for owner in owners)
+    assert ref.reply_of(fresh) == "fresh"
+    if count >= 64:
+        assert all(ref.reply_of(item) is None for item in entries)
+
+
+def test_a_backward_clock_cannot_reopen_an_expired_tie(monkeypatch):
+    """Synthetic only. Production uses a monotonic clock."""
+    from voice_runtime import spoken_text
+
+    clock = SimpleNamespace(t=10.0)
+    monkeypatch.setattr(spoken_text, "time", SimpleNamespace(monotonic=lambda: clock.t))
+    ref = SpokenTextReference()
+    ref.add("Item.", reply="first")
+    first = ref.as_of()[0]
+    for i in range(65):
+        clock.t = 1.0 + i / 100
+        ref.add("Early.", reply="other")
+    clock.t = 10.0
+    ref.add("Again.", reply="another")
+    again = ref.as_of()[-1]
+    clock.t = 11.0
+    ref.add("Now.", reply="new")
+    assert ref.reply_of(first) is None
+    assert ref.reply_of(again) is None
+    assert ref.reply_of(ref.as_of()[-1]) == "new"
+
+
+@pytest.mark.parametrize("script", [
+    "Press Shift + F2 now",
+    "Press Shift - F2 now",
+    "Use key + A12-7 today",
+    "Choose slot − A७ today",
+    "Press Shift + F₂ now",
+    "Choose A1+ instead",
+    "Release Shift + Tab now",
+    "Connect +91 987 today",
+    "Dial + 91 987 today",
+    "Set to + 40 mm",
+    "Allow 60 + today",
+    "Use box no. + F2 now",
+    "Apply +40 per cent",
+    "Enter +2 kilowatt hours",
+], ids=[
+    "plus", "minus", "hyphen", "script", "subscript", "suffix", "no-digit",
+    "prefix", "spaced-prefix", "unit", "qualifier", "abbreviation", "percent", "energy",
+])
+def test_same_keys_and_exact_echo_at_every_word_split(script, monkeypatch):
+    """All partitions into credits of the same reply, including one credit."""
+    from voice_runtime import spoken_text
+
+    clock = SimpleNamespace(t=1.0)
+    monkeypatch.setattr(spoken_text, "time", SimpleNamespace(monotonic=lambda: clock.t))
+    tokens = script.split()
+    expected = spoken_text.echo_words(script)
+    for ends in product([False, True], repeat=len(tokens) - 1):
+        ref = SpokenTextReference()
+        start = 0
+        for stop, end in enumerate((*ends, True), 1):
+            if end:
+                clock.t += 1
+                ref.add(" ".join(tokens[start:stop]), reply="same")
+                start = stop
+        assert ref.words == expected, ends
+        assert ref.echo_match(script, whole=True) is not None, ends
+
+
+@pytest.mark.parametrize("label, sign, key", [
+    ("Box no.", "+", "F2"),
+    ("Box no.", "-", "A12"),
+    ("Box no.", "−", "A12"),
+    ("Contact no.", "+", "44 20"),
+    ("Box no.", "", "F2"),
+    ("Use slot", "+", "A12"),
+    ("Use slot", "-", "A12"),
+    ("Use slot", "+", "44 20"),
+], ids=[
+    "plus", "minus", "unicode-minus", "prefix", "no-sign",
+    "no-abbreviation", "negative-code", "ordinary-prefix",
+])
+def test_a_pending_sign_cannot_flip_the_reading_of_an_abbreviation(label, sign, key):
+    """The owner can decide how to handle an omitted word. Moving the
+    flush alone must give the same answer either way.
+    """
+    body = f"{sign} {key} for details".strip()
+    answer = f"{label.split(' no.')[0]} {body}"
+    decisions = []
+    for first, second in ((label, body), (f"{label} {sign}".strip(), key + " for details")):
+        ref = SpokenTextReference()
+        ref.add(first, reply="box")
+        ref.add(second, reply="box")
+        assert ref.echo_match(f"{label} {body}", whole=True) is not None
+        decisions.append(ref.echo_match(answer, whole=True) is not None)
+    assert decisions[0] == decisions[1]

@@ -162,6 +162,10 @@ _WRITTEN = re.compile(r"-?\d+")
 _LEADING = "\"'`([{<,;:!?*_~ \t"
 _TRAILING = "\"'`)]}>.,;:!?*_~ \t"
 _LONE_SIGNS = {"-": "-", "\u2212": "-", "\u2013": "-", "\u2012": "-", "\u2010": "-", "\u2011": "-", "+": "+"}
+# An operator written between two amounts is a word of its own: "5 × 4" is
+# not "5 ÷ 4", and neither is "5 4".
+_OPERATORS = {"\u00d7": "times", "\u00f7": "divided"}
+_BARE_NUMBER = re.compile(r"\.?\d[\d.,]*")
 # What may follow an amount and belong to it ("60+", "10 %", "40mm", "20 V"):
 # a qualifier or a unit, each its own word with one spelling, written joined
 # to the digits or not ("40mm" is "40 mm"). Next to a number it is never the
@@ -311,14 +315,36 @@ def _unit_starts(raws: list[str], n: int) -> bool:
     )
 
 
+def _signed_code(raw: str) -> tuple[str, str] | None:
+    """A sign written onto a code that starts with a letter and has a digit
+    in it ("+F2", "(-A12)", "−F२"): the sign's word, and the code without
+    the sign, as written. None for anything else: an amount ("+91", "-5")
+    is read as one, and a word with no digit keeps its own spelling."""
+    folded = unicodedata.normalize("NFKC", raw).translate(_DASHES)
+    start = 0
+    while start < len(folded) and folded[start] in "([{\"'`<":
+        start += 1
+    if start >= len(folded) or folded[start] not in "+-":
+        return None
+    rest = folded[start + 1:]
+    body = _strip_edges(_ascii_digits(rest.casefold()))
+    if not body or not body[0].isalpha() or not any(ch.isdigit() for ch in body):
+        return None
+    return (_MINUS_WORD if folded[start] == "-" else "plus"), folded[:start] + rest
+
+
 def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str], str]:
     """The words of ``text``, and a sign standing alone at its very end (the
     next text of the same sentence may bring its number).
 
     A sign standing alone before a number is that number's ("- 17", "- .5",
-    "- seventeen" are "minus 17", "minus .5", "minus seventeen"); before an
-    identifier with a digit in it, it is a word of its own ("+ F2" is "plus
-    F2"), as when the text ends in the sign and the next brings it. An amount
+    "- seventeen" are "minus 17", "minus .5", "minus seventeen"); a plus
+    before bare digits is the written prefix it stands for ("+ 91" is
+    "+91"). Before a code with a digit in it, or written onto one, a sign is
+    a word of its own ("+ F2" and "+F2" are "plus F2"), as when the text ends
+    in the sign and the next brings it. An operator between amounts is a
+    word ("5 × 4" is "5 times 4"); signs and operators written in another
+    width are the same. An amount
     is its parts: sign, digits, unit. A unit or qualifier spelled out on its
     own takes its one spelling. A hyphenated number is its words."""
     out: list[str] = []
@@ -328,6 +354,8 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
     while n < len(raws):
         raw = raws[n]
         n += 1
+        if not any(_kept(ch) for ch in raw):
+            raw = unicodedata.normalize("NFKC", raw)   # "＋", "－": the signs they are
         mark = _mark_at_end(raw)
         bare = raw.casefold()[:mark]
         follows_number = (
@@ -344,8 +372,16 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
         if not sign and bare in _UNITS and follows_number:
             out.append(_UNITS[bare] + raw[mark:])   # "60 +", "10 %", "40 mm।", "forty mm"
             continue
+        if not sign and bare in _OPERATORS and follows_number:
+            out.append(_OPERATORS[bare] + raw[mark:])   # "5 × 4"
+            continue
         if raw in _LONE_SIGNS:
             sign = _LONE_SIGNS[raw]
+            continue
+        code = _signed_code(raw)
+        if code is not None:
+            out.extend(code[:1] + tuple(_compound(code[1])))   # "+F2": "plus F2"
+            sign = ""
             continue
         parts = _split_amount(raw)
         plus = _AMOUNT.fullmatch(_ascii_digits(raw)) if parts is None and raw[:1] == "+" and mark == len(raw) else None
@@ -353,6 +389,13 @@ def _raw_words_and_sign(text: str, after_number: bool = False) -> tuple[list[str
             # "+40 mm", "+40 per cent": a signed measure, its unit next.
             parts = ["plus", plus.group(2)]
         if sign:
+            if (
+                sign == "+" and parts is not None and len(parts) == 1 and not _unit_starts(raws, n)
+                and _BARE_NUMBER.fullmatch(parts[0][:_mark_at_end(parts[0])] or "")
+            ):
+                out.append("+" + parts[0])   # "+ 91": the written prefix "+91", kept as it is
+                sign = ""
+                continue
             if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
                 if parts is None or parts[0] not in (_MINUS_WORD, "plus"):
                     out.append(_MINUS_WORD if sign == "-" else "plus")
@@ -746,7 +789,15 @@ class SpokenTextReference:
                     self._words[n] = self._words[n][:7] + (now,)   # valid until now: the earlier view
                 before = kept[0][4]
                 words, sign = joined, joined_sign
-        if continues and self._open_abbreviation and words and _is_number(words[0]) and self._words:
+        # A sign comes first, whether carried from the last text or written
+        # in this one, alone or on the number ("box no. +" then "F2", "box
+        # no." then "+ F2" or "+F2", "mana." then "+40"): what follows is then
+        # a signed amount or code, not the number an abbreviation names.
+        signed = bool(raws) and unicodedata.normalize("NFKC", raws[0]).translate(_DASHES)[:1] in "+-"
+        if (
+            continues and self._open_abbreviation and words and not self._open_sign and not signed
+            and _is_number(words[0]) and self._words
+        ):
             # "box no." at the end of the last text, the number at the start of this one.
             # A new reading of that word, valid from now: audio captured
             # before keeps the earlier one.
@@ -754,9 +805,10 @@ class SpokenTextReference:
             self._words[-1] = (key, at, part, serial, boundary, negation, since, now)
             self._words.append((key, at, part, serial, boundary, False, now, math.inf))
             before = 0
-        if continues and self._open_sign and words and _is_number(words[0]) and not kept:
-            # "set the value at -" at the end of the last text: this number's sign.
-            words = [_MINUS_WORD if self._open_sign == "-" else "plus"] + words
+        if continues and self._open_sign and words and not kept:
+            # "set the value at -" at the end of the last text: read with this
+            # text, as if written together ("+" and "91" are "+91").
+            words, sign = _raw_words_and_sign(self._open_sign + " " + text, after_number)
         entries, tail = _entries(words, now, before)
         same = 0                                     # how many words the join left as they were
         while same < min(len(kept), len(entries)) and kept[same][0] == entries[same][0]:
@@ -873,7 +925,8 @@ class SpokenTextReference:
         the time ``before`` was first recorded. ``after`` itself may have
         been read again ("+40" with the "mm" after it): then it ended by
         then, the first word between still said is its replacement (first
-        recorded when it ended), and that one may keep its sentence start.
+        recorded when it ended), and that one may keep the sentence start of
+        the first of the words read again with it.
         ``after`` (as it was last said), every word read and ``before`` are
         words of one and the same known reply, all recorded from ``start``
         (the later view's floor)."""
@@ -894,11 +947,21 @@ class SpokenTextReference:
         if reply is None:
             return None
         end = said(after)
+        opening = None                       # the sentence start a reading of ``after`` may keep
         if end is None:
             end = max(versions[after], key=lambda entry: entry[7])
             replaced_at = end[7]             # read again then: by the time ``before`` began
             if replaced_at > born:
                 return None
+            # The words read again with it, before it ("+40 per" read again
+            # as "plus 40 percent"): the reading keeps the start of the
+            # first of them, if that started a sentence.
+            opening, serial = end, after - 1
+            while serial in versions and said(serial) is None:
+                earlier = max(versions[serial], key=lambda entry: entry[7])
+                if earlier[7] != replaced_at or self.reply_of(earlier) != reply:
+                    break
+                opening, serial = earlier, serial - 1
         else:
             replaced_at = None
         if self.reply_of(end) != reply:
@@ -917,7 +980,7 @@ class SpokenTextReference:
             replacement = replaced_at is not None and not held
             if replacement and min(version[6] for version in versions[serial]) != replaced_at:
                 return None                  # what "after" was read as is not what follows it
-            if entry[4] == _HARD and not (replacement and end[4] == _HARD):
+            if entry[4] == _HARD and not (replacement and opening is not None and opening[4] == _HARD):
                 return ((held, False) if held else None)   # a sentence starts here: the earlier one ends before it
             held.add(serial)
         if replaced_at is not None and not held:
