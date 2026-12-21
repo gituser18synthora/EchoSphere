@@ -9,6 +9,7 @@ from string import Formatter
 import pytest
 
 from shared.bot_config import ResolvedBotConfig
+from shared.orchestration.lang import lines
 from shared.guardrails.engine import _GUARDRAIL_PHRASES, guardrail_reply
 from shared.orchestration import lang, naturalness
 from shared.orchestration.phrases import _PHRASES, canned
@@ -166,7 +167,12 @@ def test_listening_pools_and_cues_match_the_draft(code):
     assert naturalness._LADDER_CUE_POOLS[code].keys() == {"hmm", "wait"}
     for kind, text in draft["ladder_cues"].items():
         assert naturalness.ladder_cue(f"{code}-IN", kind) == text
-        assert naturalness.ladder_cue_options(code, kind) == [{"id": kind, "text": text}]
+        options = naturalness.ladder_cue_options(code, kind)
+        assert options[0] == {"id": kind, "text": text}
+        # The opt-in native cues are offered after the pack cue, never in the inherited rotation.
+        extras = lines.NATIVE_CUES.get(code, {}) if kind == "hmm" else {}
+        assert options[1:] == [{"id": cue_id, "text": cue} for cue_id, cue in extras.items()]
+    assert naturalness.default_cue_selection(f"{code}-IN") == {"primary": "hmm", "alternates": []}
 
 
 def test_bengali_acknowledgement_comes_from_the_bengali_pool():
