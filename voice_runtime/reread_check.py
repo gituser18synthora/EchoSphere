@@ -34,10 +34,11 @@ from shared.orchestration.spoken_numbers import normalize_script_digits, verbali
 from shared.orchestration.identifier_confirmation import identifier_sequence
 from shared.orchestration.deterministic_answers import yes_no_polarity
 from shared.orchestration.router import classify_user_signal, detect_do_not_call, detect_hangup
-from shared.orchestration.lang.scripts import NAME_ENDINGS, NAME_VARIANTS
-
 from shared.orchestration import lang as _lang
-from shared.orchestration.lang.scripts import devanagari, word_stems
+from shared.orchestration.lang.scripts import (
+    ENGLISH_ANSWER_ALIASES, HINDI_ANSWER_SOUNDS, NAME_ENDINGS, NAME_VARIANTS,
+    PROHIBITIVE_ENDINGS, STOP_WORDS, devanagari, word_stems,
+)
 from voice_runtime.spoken_text import transliterate
 
 _ASPIRATES = (("ph", "f"), ("sh", "s"), ("th", "t"), ("dh", "d"), ("kh", "k"),
@@ -70,13 +71,35 @@ def _words(text):
     return "".join(c if unicodedata.category(c)[0] in "LM" else " " for c in normalized).split()
 
 
+@lru_cache(maxsize=1)
+def _numerals():
+    values = {}
+    for code in ("te", "kn", "ml", "ta", "gu"):
+        calendar = _lang.get(code).calendar
+        for n, word in enumerate(calendar.numbers.split(), 1):
+            values[unicodedata.normalize("NFC", word)] = n
+        for word, n in calendar.number_variants:
+            values[unicodedata.normalize("NFC", word)] = n
+    return values
+
+
 def _facts(text, today):
+    words = _words(text)
+    # Keep the relative order of spoken and written quantities too.
+    spoken = tuple((i, _numerals()[w]) for i, part in enumerate(re.split(r"\d+", text))
+                   for w in _words(part) if w in _numerals())
+    stops = tuple(i for i, w in enumerate(words)
+                  if w in STOP_WORDS or w.endswith(PROHIBITIVE_ENDINGS))
+    # Attach spaced signs and units without joining adjacent dictated digits.
+    text = re.sub(r"([+−-])\s+(?=\d)", r"\1", text.replace("−", "-"))
+    text = re.sub(r"(?<=\d)\s+(?=[%‰])", "", text)
+    text = re.sub(r"(?<=\d)\s*([.,:/])\s*(?=\d)", r"\1", text)
     # Preserve order, signs, separators, leading zeros and alphanumeric codes.
-    numbers = re.findall(r"[+−-]?\d+(?:[.,:/-]\d+)*", text)
+    numbers = re.findall(r"[+−-]?\d+(?:[.,:/-]\d+)*[%‰]?", text)
     codes = re.findall(r"[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*", text)
     day = visit_datetime.extract_day(text, today)
     clock = visit_datetime.extract_time(text)
-    return (numbers, codes, re.findall(r"\d+", verbalized_digits(text)), identifier_sequence(text),
+    return (spoken, stops, numbers, codes, re.findall(r"\d+", verbalized_digits(text)), identifier_sequence(text),
             visit_datetime.parse_day(text, today),
             visit_datetime.parse_time(text),
             visit_datetime.parse_day(day, today) if day else None,
@@ -99,13 +122,25 @@ def same_sounds(heard: str, reread: str, *, english=False, capture=None) -> bool
     def negations(text):
         return [i for i, word in enumerate(_words(text)) if word in negatives]
 
+    other = yes_no_polarity(reread, with_thanks=True)
+    other_signal = classify_user_signal(reread)
+    if english and polarity and polarity == other:
+        expected = "affirm" if polarity == "yes" else "refusal"
+        def pronunciation(value):
+            return [HINDI_ANSWER_SOUNDS.get(w, w) for w in _words(value)]
+
+        if (signal in (None, expected) and other_signal in (None, expected)
+                and pronunciation(heard) == pronunciation(reread)):
+            return True
     # English lookalikes can be unclassified fragments of a local answer.
     if english and not polarity and not signal and not negations(heard):
-        if negations(reread) and not yes_no_polarity(reread, with_thanks=True):
+        if other or other_signal in ("affirm", "refusal"):
+            return (" ".join(_words(heard)), " ".join(_words(reread))) in ENGLISH_ANSWER_ALIASES
+        if negations(reread):
             return False
-        return classify_user_signal(reread) in (None, "affirm", "refusal")
-    if (polarity != yes_no_polarity(reread, with_thanks=True)
-            or signal != classify_user_signal(reread)
+        return other_signal is None
+    if (polarity != other
+            or signal != other_signal
             or negations(heard) != negations(reread)):
         return False
     first, second = skeleton(heard), skeleton(reread)

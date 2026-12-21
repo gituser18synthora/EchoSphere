@@ -4468,14 +4468,12 @@ class ConversationBrain(FrameProcessor):
         if engine_on:
             prefetch = self._decision_prefetch
             if prefetch is not None:
-                if prefetch[0] == text and self._prefetch_reusable(prefetch[1]):
+                if hub_context.matches(self, prefetch, text) and self._prefetch_reusable(prefetch[1]):
                     return  # running, or already answered, for exactly this text
                 prefetch[1].cancel()
             # A queued prefetch may first run after dispatch took the farewell.
             with closing_lifecycle.farewell_context(self, closing_lifecycle.at_farewell(self)):
-                self._decision_prefetch = (
-                    text, self.create_task(self._decide_turn(text, mark=False)),
-                )
+                self._decision_prefetch = hub_context.speculative(self, text)
             return
         if self._policy is not None and self._policy.preempts_turn(text):
             # Dispatch answers this turn from the policy's own deterministic
@@ -4554,7 +4552,7 @@ class ConversationBrain(FrameProcessor):
         ):
             return
         prefetch = self._decision_prefetch
-        if prefetch is not None and prefetch[0] == text and prefetch[1].done():
+        if prefetch is not None and hub_context.matches(self, prefetch, text) and prefetch[1].done():
             return
         self._discard_speculation("superseded")
         system, turn_instruction, _opening, _question = self._reply_prompt(route)
@@ -4625,7 +4623,7 @@ class ConversationBrain(FrameProcessor):
         turn.
         """
         prefetch, self._decision_prefetch = self._decision_prefetch, None
-        if prefetch is not None and prefetch[0] == text:
+        if prefetch is not None and hub_context.matches(self, prefetch, text):
             if prefetch[1].done():
                 # The speculative decision finished BEFORE dispatch: the turn
                 # pays ~0 classify time. Recorded explicitly so the near-zero
@@ -6677,7 +6675,7 @@ class ConversationBrain(FrameProcessor):
         prefetch = self._decision_prefetch
         return bool(
             prefetch is not None
-            and prefetch[0] == text
+            and hub_context.matches(self, prefetch, text)
             and prefetch[1].done()
             and not prefetch[1].cancelled()
             and prefetch[1].exception() is None
@@ -6983,7 +6981,7 @@ class ConversationBrain(FrameProcessor):
         prefetch = self._decision_prefetch
         if (
             prefetch is not None
-            and prefetch[0] == text
+            and hub_context.matches(self, prefetch, text)
             and prefetch[1].done()
             and not prefetch[1].cancelled()
             and prefetch[1].exception() is None

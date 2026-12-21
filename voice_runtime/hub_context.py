@@ -52,6 +52,23 @@ def workflow_signal(edges, signal, decision):
     # is still unsafe evidence for leaving an inferred menu.
     context = getattr(edges, "context", None)
     raw = getattr(decision, "signal", None)
-    if context and context["inferred"] and raw in ("hold", "question"):
+    if context and context["inferred"] and raw in ("hold", "question", "clarify"):
         return raw
     return signal
+
+
+def _offer(brain):
+    context = getattr(getattr(brain, "_pending_hub_edges", None), "context", None)
+    return (context and context["key"], tuple(
+        (o["id"], o["meaning"]) for o in getattr(brain, "_pending_hub_options", None) or ()
+    ))
+
+
+def speculative(brain, text):
+    task = brain.create_task(brain._decide_turn(text, mark=False))
+    task.hub_offer = _offer(brain)
+    return text, task
+
+
+def matches(brain, prefetch, text):
+    return prefetch[0] == text and getattr(prefetch[1], "hub_offer", (None, ())) == _offer(brain)

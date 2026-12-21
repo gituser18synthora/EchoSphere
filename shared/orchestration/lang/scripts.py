@@ -74,3 +74,30 @@ def devanagari(text: str) -> str:
 NAME_VARIANTS = "ஆங்கிலம் तेलुगू ఆంగ్లం ಇಂಗ್ಲೀಷ್ ತೆಲುಗಿನಲ್ಲಿ മലയാളത്തിൽ மலையாளத்தில் கன்னடம்".split()
 NAME_ENDINGS = ("లో", "లోనే", "ನಲ್ಲಿ", "ದಲ್ಲಿ", "ಯಲ್ಲಿ", "ಲ್ಲಿ", "இல்", "ில்",
                 "യിൽ", "ിൽ", "ത്തിൽ", "માં", "થી", "માંજ", "ல", "லே")
+
+# Case-bearing stems and emphatic forms used in language requests.
+NAME_VARIANTS += "కన్నడం ಇಂಗ್ಲಿಷು ತಮಿಳ ಮಲಯಾಳ தெலுங்க ஆங்கில மலையாள கன்னட".split()
+NAME_ENDINGS += (
+    "కు", "కి", "ులో", "ులోనే", "నుంచి", "లోనూ", "లోనేనా",
+    "ದಲ್ಲೇ", "ದಲ್ಲಿಯೇ", "ಿನಲ್ಲಿ", "ಿನಲ್ಲೇ", "ದಿಂದ",
+    "ത്തിലേക്ക്", "ത്തിൽത്തന്നെ", "ത്തിൽനിന്ന്", "ിലേക്ക്", "യിൽത്തന്നെ",
+    "ிலே", "ிலேயே", "த்தில்", "த்திலேயே", "ிலிருந்து",
+    "ને", "માંથી", "મા", "માંય", "માંજ", "માંયે",
+)
+STOP_WORDS = frozenset("""
+stop cancel halt रोक रोकें रोको रोकिए रुकिए बंद रद्द मत
+రద్దు రద్దుచేయండి ఆపు ఆపండి వద్దు వద్దండి
+ರದ್ದು ನಿಲ್ಲಿಸಿ ಬೇಡ ಬೇಡಿ
+വേണ്ട വേണ്ടാ വേണ്ടെന്ന് നിർത്തുക നിർത്തൂ റദ്ദാക്കുക
+வேணாம் வேண்டாம் நிறுத்து நிறுத்துங்கள் ரத்து
+રદ બંધ રોકો અટકાવો નહીં
+""".split())
+PROHIBITIVE_ENDINGS = ("ಬೇಡಿ", "ಬಾರದು", "వద్దు", "కండి", "രുത്", "രുതേ", "ாதீர்கள்", "ாதே")
+ENGLISH_ANSWER_ALIASES = {("in law", "ഇല്ല")}
+
+# Equivalent pronunciations on the English-labelled Hindi rescue path.
+HINDI_ANSWER_SOUNDS = {
+    **dict.fromkeys("ha haa han haan हां हाँ हा".split(), "haan"),
+    **dict.fromkeys("nahi nahin nahee naheen नहीं नही".split(), "nahi"),
+    **dict.fromkeys("ji jee जी".split(), "ji"),
+}
