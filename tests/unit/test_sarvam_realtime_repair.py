@@ -6067,3 +6067,57 @@ class TestRound27:
         spoken.add("cent now", reply="r")                           # read on its own, nothing changed
         assert spoken.words == ["set", "+40", "per", "x", "cent", "now"]
         assert all(entry[7] == float("inf") for entry in spoken._words)
+
+
+class TestRound28:
+    """Review round 28: one tokenizer step reads an operator, a comparison or
+    a sign written onto an amount, a unit, a bracket or another symbol as
+    when written apart; marks are judged in their folded form but kept as
+    written; the lookahead reads through a sign word or currency mark to a
+    spelled number; and the open end never cuts inside a written word, after
+    a sign word, or at a letter with no key."""
+
+    @pytest.mark.parametrize("given, same", [
+        ("Use (4×5) now", "Use 4 × 5 now"),
+        ("Use 4 mm× 5 mm", "Use 4 mm × 5 mm"),
+        ("Use ≤- 5 now", "Use ≤ -5 now"),
+        ("Use ≤−5 now", "Use ≤ - 5 now"),
+        ("Use (≤ 5) now", "Use ≤ 5 now"),
+        ("Use ≤５％ now", "Use ≤ 5% now"),
+        ("Use ＜＋４０％ now", "Use < +40% now"),
+        ("Dial +(91) 000 now", "Dial + (91) 000 now"),
+        ("Dial + 01‑000‑002 now", "Dial +01-000-002 now"),
+        ("Dial + 01–000–002 now", "Dial +01-000-002 now"),
+        ("Try ❝+ F2❞ now", "Try + F2 now"),
+    ])
+    def test_the_same_expression_reads_the_same(self, given, same):
+        assert rt_spoken.echo_words(given) == rt_spoken.echo_words(same)
+
+    @pytest.mark.parametrize("given, other", [
+        ("Use (4×5) now", "Use (4÷5) now"),
+        ("Use 4 mm× 5 mm", "Use 4 mm÷ 5 mm"),
+        ("Use ≤- 5 now", "Use ≤ 5 now"),
+        ("Dial +(91) 000 now", "Dial -(91) 000 now"),
+        ("Use ≤ twenty-six", "Use ≥ twenty-six"),
+        ("Use ≤ minus five", "Use ≥ minus five"),
+        ("Use ≤ ₹ 300", "Use ≥ ₹ 300"),
+        ("Try ❝+ F2❞ now", "Try ❝- F2❞ now"),
+    ])
+    def test_a_different_operation_or_sign_reads_differently(self, given, other):
+        assert rt_spoken.echo_words(given) != rt_spoken.echo_words(other)
+
+    def test_letters_and_identifiers_stay_as_written(self):
+        assert rt_spoken._raw_words("Try M×L a=b https://a.invalid/?id=5 A+12") == [
+            "Try", "M×L", "a=b", "https://a.invalid/?id=5", "A+12"]
+        assert rt_spoken._raw_words("Use 5％ now")[2] == "percent"        # the mark is no pause
+        assert rt_spoken._entries(rt_spoken._raw_words("Use 5％ now"), 1.0, 2)[0][2][3] == 0
+
+    @pytest.mark.parametrize("script", [
+        "Mark the plus ≤ minus 91 kg now",
+        "Set ÷ negative 5 here",
+        "Mark not ॐ remove the cap",
+        "Use 5․×4 mm now",
+        "Use (4×5) mm now",
+    ])
+    def test_every_flush_reads_as_the_whole(self, clock, script):
+        TestRound27.test_every_flush_reads_as_the_whole(TestRound27(), clock, script)

@@ -171,8 +171,15 @@ _COMPARISONS = {
     "=": "equals", "\u2260": "notequal",
 }
 _SYMBOLS = {**_OPERATORS, **_COMPARISONS}
-# An amount with an operator or a comparison written onto it ("4×5", "<5").
-_ATTACHED = re.compile(r"((?:[+-]?\.?\d[\d.,]*[a-z%]*)?)([\u00d7\u00f7<>\u2264\u2265=\u2260])([+-]?\.?\d[\d.,]*[a-z%]*)")
+_SYMBOL_CHARS = "".join(_SYMBOLS)
+_SYMBOL_SPLIT = re.compile("([" + re.escape(_SYMBOL_CHARS) + "])")
+# What may stand next to an operator or a comparison written onto it: an
+# amount, signed or not, with its unit written on ("4", "-5", "40mm", "5%"),
+# or a unit spelled on its own ("mm"). Letters are not ("M×L", "a=b").
+_OPERAND = re.compile(r"[+-]?\.?\d[\d.,]*[a-z%]*")
+# Ornamental quotation marks: symbols, not punctuation, used as quotes are
+# ("❝+ F2❞"). They open or close a word like the punctuation of any script.
+_ORNAMENT_QUOTES = frozenset("\u275b\u275c\u275d\u275e\u275f\u2760\u276e\u276f")
 # A dial string of three groups or more ("1-800-555-0100"); not a range ("4-7").
 _DIAL = re.compile(r"\d+(?:-\d+){2,}")
 _BARE_NUMBER = re.compile(r"\.?\d[\d.,]*")
@@ -223,7 +230,7 @@ def _strip_edges(text: str) -> str:
     """Without the punctuation around a word with a digit in it: the listed
     ASCII marks, and every other script's punctuation (quotes, the danda)."""
     def edge(ch: str, marks: str) -> bool:
-        return ch in marks or (not ch.isascii() and unicodedata.category(ch)[0] in "PZ")
+        return ch in marks or ch in _ORNAMENT_QUOTES or (not ch.isascii() and unicodedata.category(ch)[0] in "PZ")
 
     start, end = 0, len(text)
     while start < end and edge(text[start], _LEADING):
@@ -296,10 +303,7 @@ def _split_amount(raw: str) -> list[str] | None:
         out.append(_UNITS[unit])
     # The punctuation after it stays with its last part: "2." still ends the
     # sentence, "40mm," still pauses.
-    end = len(raw)
-    while end and unicodedata.category(raw[end - 1])[0] in "PZ" and raw[end - 1] not in "%+":
-        end -= 1
-    out[-1] += raw[end:]
+    out[-1] += raw[_marks_start(raw):]
     return out
 
 
@@ -308,6 +312,19 @@ def _mark_at_end(raw: str) -> int:
     "mm।", "cent."), "%" and "+" being part of the word."""
     end = len(raw)
     while end and unicodedata.category(raw[end - 1])[0] == "P" and raw[end - 1] not in "%+":
+        end -= 1
+    return end
+
+
+def _marks_start(raw: str) -> int:
+    """``_mark_at_end`` of a word as written, each character judged in its
+    compatibility form: "％" is a percent sign and part of the word, "．"
+    punctuation. The marks themselves stay as written."""
+    end = len(raw)
+    while end:
+        folded = unicodedata.normalize("NFKC", raw[end - 1])
+        if not folded or not all(unicodedata.category(ch)[0] == "P" and ch not in "%+" for ch in folded):
+            break
         end -= 1
     return end
 
@@ -332,8 +349,8 @@ def _opening(folded: str) -> int:
     may start with in ASCII, and every other script's punctuation (quotes
     and brackets: "“", "‘", "«", "「", "【")."""
     start = 0
-    while start < len(folded) and (
-        folded[start] in _LEADING
+    while start < len(folded) and folded[start] not in _SYMBOL_CHARS and (
+        folded[start] in _LEADING or folded[start] in _ORNAMENT_QUOTES
         or (not folded[start].isascii() and unicodedata.category(folded[start])[0] in "PZ")
     ):
         start += 1
@@ -363,26 +380,63 @@ def _signed_code(raw: str) -> tuple[str, str] | None:
     if not body or not body[0].isalpha() or not any(ch.isdigit() for ch in body):
         return None
     word = _MINUS_WORD if folded[start] == "-" else "plus"
-    return word, folded[:start] + rest[:_mark_at_end(rest)] + raw[_mark_at_end(raw):]
+    return word, folded[:start] + rest[:_mark_at_end(rest)] + raw[_marks_start(raw):]
 
 
-def _attached(raw: str) -> list[str]:
-    """``raw`` as the words written together in it: an operator or a
-    comparison written onto an amount is a word of its own, as when written
-    apart ("4×5" is "4 × 5", "<5" is "< 5")."""
+def _pieces(raw: str) -> list[str]:
+    """``raw`` as the words written together in it. An operator or a
+    comparison written onto an amount, a unit or a sign is a word of its
+    own, as when written apart ("4×5", "(4×5)", "<5", "mm×", "≤-" are
+    "4 × 5", "4 × 5", "< 5", "mm ×", "≤ -"), and so is a sign written onto a
+    bracketed number ("+(91)" is "+ (91)"). The marks that open such a word
+    mean nothing to it and go; those that close it stay on its last word.
+    Anything else is one word, as written ("M×L", "a=b", "A+12", "(+91)")."""
     folded = _ascii_digits(unicodedata.normalize("NFKC", raw).casefold()).translate(_DASHES)
-    match = _ATTACHED.fullmatch(folded[:_mark_at_end(folded)])
-    if match is None:
+    end = _mark_at_end(folded)
+    tail = raw[_marks_start(raw):]
+    if 0 < end < len(folded) and folded[end] == "-" and folded[end - 1] in _SYMBOL_CHARS:
+        # "≤-": the sign of the amount to come, not a mark of the symbol.
+        end, tail = end + 1, tail[1:]
+    core = folded[_opening(folded):end]
+    if len(core) > 2 and core[0] in "+-":
+        inner = core[1:]
+        opened = _opening(inner)
+        if opened and inner[opened:opened + 1].isdigit():
+            return [core[0], inner + tail]                    # "+(91)": the sign, then the number
+    parts = _SYMBOL_SPLIT.split(core)
+    if len(parts) == 1:
         return [raw]
-    first, symbol, second = match.groups()
-    return ([first] if first else []) + [symbol, second + raw[_mark_at_end(raw):]]
+    operands = parts[0::2]
+    for k, operand in enumerate(operands):
+        if operand and not (_OPERAND.fullmatch(operand) or operand in _UNITS
+                            or (k == len(operands) - 1 and operand in ("+", "-"))):
+            return [raw]                                       # letters: "a=b", a URL
+    written = [operand for operand in operands if operand]
+    if len(written) > 1 and not any(ch.isdigit() for operand in written for ch in operand):
+        return [raw]                                           # "M×L": letters on both sides
+    out = [part for part in parts if part]
+    out[-1] += tail
+    return out
 
 
 def _number_starts(raws: list[str], n: int) -> bool:
-    """Whether an amount, signed or not, begins at ``raws[n]``."""
-    if n < len(raws) and _lone_sign(raws[n]):
+    """Whether an amount begins at ``raws[n]``: after one sign (written, or
+    a word: "-", "minus", "negative") or currency mark ("₹"), a number,
+    written or spelled ("5", "twenty-six"). Two words alone are not one."""
+    if n < len(raws) and (
+        _lone_sign(raws[n]) or echo_word(raws[n]) in _SIGN_KEYS or echo_word(raws[n]) == _PLUS_KEY
+        or _currency(raws[n])
+    ):
         n += 1
-    return n < len(raws) and _is_number(raws[n])
+    if n >= len(raws):
+        return False
+    return _is_number(raws[n]) or all(_number_word(piece) is not None for piece in _compound(raws[n]))
+
+
+def _currency(raw: str) -> bool:
+    """A currency mark standing alone ("₹", "$")."""
+    folded = unicodedata.normalize("NFKC", raw)
+    return bool(folded) and all(unicodedata.category(ch) == "Sc" for ch in folded)
 
 
 def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
@@ -409,7 +463,7 @@ def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
     pieces: list[str] = []
     sources: list[int] = []
     for index, raw in enumerate(raws):
-        for piece in _attached(raw):
+        for piece in _pieces(raw):
             pieces.append(piece)
             sources.append(index)
     out: list[str] = []
@@ -433,7 +487,7 @@ def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
         low = unicodedata.normalize("NFKC", raw).casefold()
         mark = _mark_at_end(low)
         bare = low[:mark]
-        marks = raw[_mark_at_end(raw):]
+        marks = raw[_marks_start(raw):]
         prev = out[-1] if out else ""
         number = bool(prev) and (any(ch.isdigit() for ch in prev) or _number_word(prev) is not None)
         going_on = bool(prev) and _trailing_mark(prev) != _HARD    # "tray 2. M is ...": a new sentence
@@ -444,7 +498,7 @@ def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
             if pair in _UNITS:
                 # "per cent", "kilowatt hours।": read from the second word,
                 # which ends it (a sentence ending there starts after it).
-                put([_UNITS[pair] + pieces[n][_mark_at_end(pieces[n]):]], sources[n], True)
+                put([_UNITS[pair] + pieces[n][_marks_start(pieces[n]):]], sources[n], True)
                 n += 1
                 continue
         if not sign and adjacent and bare in _UNITS:
@@ -477,7 +531,7 @@ def _read(raws: list[str]) -> tuple[list[str], str, list[int]]:
             ):
                 put(["+" + parts[0]], source)    # "+ 91": the written prefix "+91", kept as it is
                 continue
-            if given == "+" and parts is None and _DIAL.fullmatch(_ascii_digits(low)[:mark]):
+            if given == "+" and parts is None and _DIAL.fullmatch(_ascii_digits(low)[:mark].translate(_DASHES)):
                 put(["+" + raw], source)         # "+ 1-800-555-0100": as written onto it
                 continue
             if parts is not None or (echo_word(raw)[:1] == "." and echo_word(raw)[1:2].isdigit()):
@@ -559,7 +613,8 @@ def _trailing_mark(raw: str) -> int:
     a pause (``_SOFT``: a comma, or another script's mark of that kind), or
     nothing (0)."""
     end = len(raw)
-    while end and (raw[end - 1] in _CLOSERS or unicodedata.category(raw[end - 1]) in ("Pe", "Pf", "Pi")):
+    while end and (raw[end - 1] in _CLOSERS or raw[end - 1] in _ORNAMENT_QUOTES
+                   or unicodedata.category(raw[end - 1]) in ("Pe", "Pf", "Pi")):
         end -= 1
     last = raw[end - 1:end]
     if not last:
@@ -635,10 +690,12 @@ def _plain(raw: str) -> bool:
     a unit or the first word of one, a sign, an operator or an abbreviation."""
     low = unicodedata.normalize("NFKC", raw).casefold()
     bare = low[:_mark_at_end(low)]
-    if not any(ch.isalpha() for ch in bare) or any(ch.isdigit() for ch in low):
-        return False
+    if not any(ch.isalpha() for ch in bare) or any(ch.isdigit() for ch in low) or not echo_word(raw):
+        return False                 # a letter with no key is a pause, as a mark is
     if bare in _UNITS or bare in _PAIR_FIRSTS or bare in _SYMBOLS or _lone_sign(raw):
         return False
+    if echo_word(raw) in _SIGN_KEYS:
+        return False                 # "minus": an operator before it reads on through it
     if any(_number_word(piece) is not None for piece in _compound(raw)):
         return False
     return not _maybe_abbreviation(raw, echo_word(raw), _trailing_mark(raw))
@@ -658,9 +715,10 @@ def _open_start(raws: list[str], words: list[str], origins: list[int], before: i
     for word, source in zip(words, origins):
         read_from.setdefault(source, []).append(word)
     start, edge = 0, before
-    for word, source in zip(words, origins):
+    for k, (word, source) in enumerate(zip(words, origins)):
         mark = _trailing_mark(word)
-        if mark == _HARD and not _maybe_abbreviation(word, echo_word(word), mark):
+        last = k + 1 == len(words) or origins[k + 1] != source    # a stop inside a written word is no edge
+        if mark == _HARD and last and not _maybe_abbreviation(word, echo_word(word), mark):
             start, edge = source + 1, _HARD
         elif read_from[source] == [raws[source]] and _plain(raws[source]):
             start, edge = source + 1, mark
