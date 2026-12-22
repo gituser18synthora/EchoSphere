@@ -755,11 +755,11 @@ class TenantSettingsRequest(BaseModel):
 
     @field_validator("human_speech")
     @classmethod
-    def strip_bot_permission(cls, value: dict | None) -> dict | None:
+    def strip_retired_speech_option(cls, value: dict | None) -> dict | None:
         # A form opened before upgrade can still echo the legacy tenant key.
-        if value is None:
-            return None
-        return {k: v for k, v in value.items() if k != "native_acknowledgements"}
+        from shared.orchestration.naturalness import clean_human_speech
+
+        return clean_human_speech(value) if value is not None else None
 
     model_config = {"populate_by_name": True}
 

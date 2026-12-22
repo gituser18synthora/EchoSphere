@@ -66,7 +66,6 @@ HUMAN_SPEECH_DEFAULTS: dict = {
     "enabled": True,
     "thinking_fillers": True,
     "acknowledgements": True,
-    "native_acknowledgements": False,
     "backchannels": True,
     "prosody_variation": True,
     "gender_agreement": True,
@@ -142,8 +141,8 @@ HUMAN_SPEECH_DEFAULTS: dict = {
     "filler_audio_selection": {},
     # Which voiced cue texts the ladder's "hmm" rung may use, per language:
     # {lang: {"primary": cue_id, "alternates": [cue_id…]}} (see
-    # ladder_cue_options). Empty → the language's default cue and its first
-    # alternate rotate.
+    # ladder_cue_options). Empty allows the entire language pool,
+    # with the neutral default first.
     "latency_filler_cue_selection": {},
     # Chance that a LONG wait gets a voiced cue at all (per opportunity) once
     # the breath has played; below it the wait stays a breath — a person does
@@ -164,7 +163,7 @@ HUMAN_SPEECH_DEFAULTS: dict = {
 _BOOL_KEYS = (
     "enabled", "thinking_fillers", "acknowledgements", "backchannels",
     "prosody_variation", "gender_agreement", "micro_pauses", "self_correction",
-    "breathing", "filler_words", "native_acknowledgements",
+    "breathing", "filler_words",
     "latency_fillers", "sentence_breaths", "latency_filler_ladder", "adaptive_latency_cues",
     "background_ambience",
 )
@@ -300,6 +299,11 @@ _FIRST_REPLY_PREFACE_BOOST = 1.5
 _LONG_SENTENCE_WORDS = 10
 
 
+def clean_human_speech(value: dict) -> dict:
+    """Discard the retired option without mutating stored overrides."""
+    return {k: v for k, v in value.items() if k != "native_acknowledgements"}
+
+
 def validate_human_speech(value: object, *, existing: dict | None = None, tenant: bool = False) -> list[str]:
     """Strict validation for API-saved overrides (runtime merging is lenient).
 
@@ -312,9 +316,7 @@ def validate_human_speech(value: object, *, existing: dict | None = None, tenant
     problems: list[str] = []
     if not isinstance(value, dict):
         return ["human_speech must be an object"]
-    if tenant and "native_acknowledgements" in value:
-        problems.append("'native_acknowledgements' can only be set on a bot")
-    for key, item in value.items():
+    for key, item in clean_human_speech(value).items():
         if key in _BOOL_KEYS:
             if not isinstance(item, bool):
                 problems.append(f"'{key}' must be a boolean")
@@ -346,6 +348,14 @@ def validate_human_speech(value: object, *, existing: dict | None = None, tenant
             ):
                 problems.append(f"'{key}': '{item}' is not available for selection")
         elif key in _SELECTION_KEYS:
+            if key == "latency_filler_cue_selection" and existing and key in existing:
+                # Validate edits independently of any unchanged legacy language rows.
+                previous = existing[key]
+                if item == previous:
+                    continue
+                if isinstance(item, dict) and isinstance(previous, dict):
+                    item = {lang: row for lang, row in item.items()
+                            if lang not in previous or row != previous[lang]}
             cleaned = normalize_selection(item, depth=_SELECTION_KEYS[key])
             if cleaned is None:
                 problems.append(
@@ -354,9 +364,6 @@ def validate_human_speech(value: object, *, existing: dict | None = None, tenant
             elif key == "latency_filler_cue_selection":
                 for lang, choice in cleaned.items():
                     valid = {o["id"] for o in ladder_cue_options(lang, "hmm")}
-                    saved = ((existing or {}).get(key) or {}).get(lang)
-                    if saved is not None and item.get(lang) == saved:
-                        continue  # a saved choice keeps saving, as for ambience presets
                     if lang != base_language(lang) or not set(selection_ids(item[lang])) <= valid:
                         problems.append(f"'{key}': unknown language or cue for '{lang}'")
             elif key == "filler_audio_selection":
@@ -378,6 +385,7 @@ def resolve_human_speech(*layers: dict | None) -> dict:
     Later layers win per key.  Unknown keys are dropped and every value is
     clamped/coerced so a junk override can never break a live call.
     """
+    # Legacy bot-only permission is absent from every layer of the resolved settings.
     merged = dict(HUMAN_SPEECH_DEFAULTS)
     for layer in layers:
         if not isinstance(layer, dict):
@@ -413,9 +421,6 @@ def resolve_human_speech(*layers: dict | None) -> dict:
                 cleaned = normalize_selection(value, depth=_SELECTION_KEYS[key])
                 if cleaned is not None:
                     merged[key] = cleaned
-    # Only the final (bot) layer can grant permission, including on legacy reads.
-    bot = layers[-1] if layers else None
-    merged["native_acknowledgements"] = isinstance(bot, dict) and bot.get("native_acknowledgements") is True
     return merged
 
 
@@ -469,9 +474,6 @@ def resolve_human_speech_with_sources(
                 )
                 if valid:
                     sources[key] = level
-    key = "native_acknowledgements"
-    if sources[key] != "bot":
-        effective[key], sources[key] = False, "platform"
     return effective, sources
 
 
@@ -833,12 +835,11 @@ def ladder_cue_text(language: str | None, kind: str, cue_id: str | None) -> str:
     return ""
 
 
-def default_cue_selection(language: str | None, *, native: bool = False) -> dict | None:
+def default_cue_selection(language: str | None) -> dict | None:
     """The cues a bot MAY use when it selects nothing: the whole pool of the
     language (neutral default first). Which one plays is a per-turn,
     context-driven decision (``plan_latency_cue``). None without a pool."""
-    options = (tuple(_cue_entries(language, "hmm")) if native else
-               _LADDER_CUE_POOLS.get(base_language(language), {}).get("hmm", ()))
+    options = tuple(_cue_entries(language, "hmm"))
     if not options:
         return None
     return {"primary": options[0][0], "alternates": [o[0] for o in options[1:]]}
@@ -1132,13 +1133,9 @@ class SpeechNaturalnessPlanner:
         or None when every clip of that gender may rotate."""
         return selection_choice(self._config.get("filler_audio_selection"), kind, gender)
 
-    @property
-    def native_acknowledgements(self) -> bool:
-        return self._config["native_acknowledgements"]
-
     def native_filler_context(self, language: str, text: str) -> str:
         lang = base_language(language)
-        if not self.native_acknowledgements or lang not in lines.NATIVE_ACKS:
+        if lang not in lines.NATIVE_ACKS:
             return ""
         from . import visit_calendar as calendar, visit_datetime as dates
 
@@ -1169,11 +1166,7 @@ class SpeechNaturalnessPlanner:
         chosen = selection_choice(
             self._config.get("latency_filler_cue_selection"), base_language(language)
         )
-        native_ids = lines.NATIVE_CUES.get(base_language(language))
-        if chosen and native_ids and not self.native_acknowledgements:
-            remaining = [cue for cue in selection_ids(chosen) if cue not in native_ids]
-            chosen = {"primary": remaining[0], "alternates": remaining[1:]} if remaining else None
-        return chosen if chosen else default_cue_selection(language, native=self.native_acknowledgements)
+        return chosen if chosen else default_cue_selection(language)
 
     @property
     def latency_cue_probability(self) -> float:
@@ -1383,7 +1376,7 @@ class SpeechNaturalnessPlanner:
         """Choose a variant without touching history: (normalized entry,
         spoken text) — ("", "") when the pool has nothing usable."""
         pools = _POOLS.get(language, {})
-        native = lines.NATIVE_ACKS.get(language, {}) if self.native_acknowledgements else {}
+        native = lines.NATIVE_ACKS.get(language, {})
         pool = native.get(pool_key) or pools.get(pool_key) or pools.get(_EARLY_ACK_FALLBACK.get(pool_key, "")) or ()
         if not pool:
             return "", ""
@@ -1484,7 +1477,7 @@ class SpeechNaturalnessPlanner:
             return plan  # never decorate the greeting
 
         words = self.filler_words_enabled
-        native = self.native_acknowledgements and lang in lines.NATIVE_ACKS
+        native = lang in lines.NATIVE_ACKS
         if native_filler_check(self, "withhold", lang, caller_text, exact_pending=exact_pending):
             plan.telemetry["suppression_reason"] = "critical_content"
             return plan
@@ -1619,7 +1612,7 @@ class SpeechNaturalnessPlanner:
             return _withhold("anti_repetition")
         if context not in _EARLY_ACK_POOLS:
             context = "answer"
-        if critical and self.native_acknowledgements and lang in lines.NATIVE_ACKS:
+        if critical and lang in lines.NATIVE_ACKS:
             return _withhold("critical_content")
         if serious or critical:
             context = "neutral"
@@ -1867,16 +1860,14 @@ class SpeechNaturalnessPlanner:
 
 def native_filler_check(planner, check: str, language: str | None, text: str | None, *,
                         exact_pending: bool = False) -> bool:
-    """The brain's three checks for the opt-in native filler pack
-    (``native_acknowledgements``); always False for a bot that did not opt in,
-    so every other bot keeps its behaviour.
+    """Checks for the active language and stale plans across a switch.
 
     ``"question"``: the caller asked a question in a pack language.
     ``"withhold"``: no latency filler on a critical turn, or on any native turn
     while an exact value is pending.
     ``"stale"``: a planned preface belongs to another language than the active
     one (``text`` carries the plan's language)."""
-    if getattr(planner, "native_acknowledgements", False) is not True:
+    if not callable(getattr(planner, "native_filler_context", None)):
         return False
     if check == "stale":
         return (text or "") != base_language(language)

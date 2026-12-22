@@ -376,12 +376,12 @@ def filler_planner(active, choice=None):
 
 @pytest.mark.parametrize("code", CALENDARS)
 @pytest.mark.parametrize("enabled", [None, False, True])
-def test_a_saved_new_selection_must_not_bypass_the_opt_in(code, enabled):
+def test_saved_selection_ignores_retired_option(code, enabled):
     selection = {code: {"primary": "positive_ack", "alternates": []}}
     planner = filler_planner(enabled, selection)
     plan = planner.plan_latency_cue(language=code, context="affirm", turn_index=3)
     assert plan.verbal
-    assert plan.cue_ids == (["positive_ack"] if enabled else ["hmm"])
+    assert plan.cue_ids == ["positive_ack"]
 
 
 @pytest.mark.parametrize("code", LANGUAGES)
@@ -400,10 +400,9 @@ def test_legacy_rotation_and_unaffected_languages(code):
         return items
 
     assert plans(False) == plans(None)
-    if code in ("hi", "en"):
-        assert plans(True) == plans(False)
-    else:
-        assert filler_planner(None).cue_selection_for(code) == {"primary": "hmm", "alternates": []}
+    assert plans(True) == plans(False)
+    if code in CALENDARS:
+        assert len(filler_planner(None).cue_selection_for(code)["alternates"]) == 5
 
 
 ADDRESS = native("చిరునామా", "ವಿಳಾಸ", "വിലാസം", "முகவரி", "સરનામું")
@@ -416,8 +415,8 @@ async def test_native_critical_turns_hold_both_early_and_tool_words(code, kind):
     from tests.unit.test_latency_filler import make_brain, _FillerStub
 
     stub = _FillerStub()
-    b = make_brain(stub, human_speech={
-        "native_acknowledgements": True, "latency_cue_probability": 1.,
+    b = make_brain(stub, languages=[code], human_speech={
+        "latency_cue_probability": 1.,
         "tool_ack_probability": 1., "filler_words": True, "latency_filler_ladder": True,
     })
     b._conversation_language = code + "-IN"
@@ -458,8 +457,7 @@ async def test_switch_retires_unheard_queued_packets_not_just_the_producer(old, 
 
     library = _AcknowledgementCueStub(clip_ms=120)
     filler = make_filler(delay_ms=1, cue_library=library)
-    b = make_brain(filler, human_speech={"native_acknowledgements": True})
-    b._config.languages = [old + "-IN", new + "-IN"]
+    b = make_brain(filler, languages=[old + "-IN", new + "-IN", "te-IN"])
     b._conversation_language = old + "-IN"
     _, sender = make_sender(20)
     pending = []
@@ -606,15 +604,13 @@ async def test_mixed_period_answers_complete_the_native_clock(monkeypatch, booki
 
 
 @pytest.mark.parametrize("bot_value", [True, False, None])
-def test_native_filler_permission_belongs_to_each_bot(bot_value):
+def test_retired_option_has_no_source(bot_value):
     from shared.orchestration.naturalness import resolve_human_speech_with_sources
 
     key = "native_acknowledgements"
     bot = {key: bot_value} if bot_value is not None else {}
     effective, sources = resolve_human_speech_with_sources(tenant={key: True}, bot=bot)
-    assert effective[key] is (bot_value is True)
-    if bot_value is not None:
-        assert sources[key] == "bot"
+    assert key not in effective and key not in sources
 
 
 @pytest.mark.parametrize("code", CALENDARS)

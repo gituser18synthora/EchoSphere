@@ -833,12 +833,12 @@ def pending_hub(workflow_name, result):
 
 
 async def check_native_field(brain) -> bool:
-    # Resolve only on opted-in native calls. Keep the result with the question
+    # Resolve only for an active pack language. Keep the result with the question
     # so a rewind restores its guard without changing the routing ask shape.
     from shared.orchestration.lang import lines
 
     pending = getattr(brain, "_pending_workflow_question", None)
-    if (getattr(pending, "hub", None) and getattr(brain._naturalness, "native_acknowledgements", False) is True
+    if (getattr(pending, "hub", None)
             and _base(brain._conversation_language) in lines.NATIVE_ACKS):
         from shared.orchestration import extensions, workflow_engine
 
@@ -881,11 +881,25 @@ def native_field_pending(brain) -> bool:
     )
 
 
+def has_filler_pack(config) -> bool:
+    from shared.orchestration.lang import lines
+
+    return any(_base(code) in lines.NATIVE_ACKS for code in (
+        getattr(config, "language", ""), *(getattr(config, "languages", None) or ()),
+    ))
+
+
+def stale_filler_plan(brain, plan) -> bool:
+    from shared.orchestration.naturalness import native_filler_check
+
+    return has_filler_pack(brain._config) and native_filler_check(
+        brain._naturalness, "stale", brain._conversation_language, plan.telemetry.get("language"),
+    )
+
+
 async def _speak_in(brain, target: str) -> None:
     """The voice, the policy, the session and the client follow the call."""
-    planner = getattr(brain, "_naturalness", None)
-    if (getattr(planner, "native_acknowledgements", False) is True
-            and brain._conversation_language != target):
+    if brain._conversation_language != target and has_filler_pack(brain._config):
         await brain._cancel_latency_filler("language_change")
         brain._latency_cue_plan = None
     brain._conversation_language = target

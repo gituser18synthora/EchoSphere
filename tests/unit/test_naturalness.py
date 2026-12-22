@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+from shared.orchestration.lang import lines
 from shared.orchestration.naturalness import (
     EARLY_ACK_CONTEXTS,
     ladder_cue,
@@ -264,7 +265,7 @@ class TestPlanTurn:
         )
         expected = {
             normalize_spoken_variant(p._adapted(item, MALE))
-            for item in _POOLS[base]["checking"]
+            for item in lines.NATIVE_ACKS.get(base, _POOLS[base])["checking"]
         }
         assert normalize_spoken_variant(plan.preface) in expected
 
@@ -632,20 +633,20 @@ class TestEarlyAck:
         assert "देख रही हूँ" in joined
         assert "देख रहा हूँ" not in joined
 
-    def test_english_and_fallback_languages(self):
+    def test_english_and_gujarati_acknowledgements(self):
         p = planner({"acknowledgement_probability": 1.0}, seed=1)
         en = p.plan_early_ack(language="en-IN", identity=NEUTRAL, context="answer", turn_index=1)
         assert normalize_spoken_variant(en) in {
             normalize_spoken_variant(e) for e in _POOLS["en"]["ack_answer"]
         }
-        # Gujarati has no dedicated ack_* pools: its short pools stand in.
+        # Gujarati now uses its dedicated ack_* pools.
         gu = p.plan_early_ack(language="gu-IN", identity=NEUTRAL, context="answer", turn_index=3)
         assert normalize_spoken_variant(gu) in {
-            normalize_spoken_variant(e) for e in _POOLS["gu"]["acknowledgement"]
+            normalize_spoken_variant(e) for e in lines.NATIVE_ACKS["gu"]["ack_answer"]
         }
         gu_q = p.plan_early_ack(language="gu-IN", identity=NEUTRAL, context="question", turn_index=5)
         assert normalize_spoken_variant(gu_q) in {
-            normalize_spoken_variant(e) for e in _POOLS["gu"]["thinking"]
+            normalize_spoken_variant(e) for e in lines.NATIVE_ACKS["gu"]["ack_question"]
         }
 
     def test_withheld_cases_report_why(self):
@@ -727,7 +728,8 @@ class TestFillerAudioSelectionConfig:
             "primary": "hmm", "alternates": ["hoon", "achha", "ji", "theek_hai", "un_hoon", "oh"],
         }
         assert planner.cue_selection_for("en-IN")["primary"] == "hmm"
-        assert planner.cue_selection_for("ta-IN") == {"primary": "hmm", "alternates": []}
+        assert planner.cue_selection_for("ta-IN")["primary"] == "hmm"
+        assert len(planner.cue_selection_for("ta-IN")["alternates"]) == 5
         assert planner.cue_selection_for("fr-FR") is None
         assert HUMAN_SPEECH_DEFAULTS["latency_cue_probability"] == 0.7
 
@@ -1027,13 +1029,13 @@ class TestEarlyAckContexts:
 
 
 @pytest.mark.parametrize("lang", ["te", "kn", "ml", "ta", "gu"])
-def test_native_context_rotation_and_legacy_isolation(lang):
+def test_native_context_rotation_by_language(lang):
     from shared.orchestration.lang.lines import NATIVE_ACKS
-    from shared.orchestration.naturalness import _CUE_ROLES, _EARLY_ACK_FALLBACK
+    from shared.orchestration.naturalness import _CUE_ROLES
 
     old = planner()
-    new = planner({"native_acknowledgements": True, "latency_cue_probability": 1})
-    assert old.cue_selection_for(lang) == {"primary": "hmm", "alternates": []}
+    new = planner({"latency_cue_probability": 1})
+    assert old.cue_selection_for(lang) == new.cue_selection_for(lang)
     assert len(new.cue_selection_for(lang)["alternates"]) == 5
     assert ladder_cue(lang, "wait")
     assert set(_CUE_ROLES[lang].values()) == {
@@ -1042,26 +1044,26 @@ def test_native_context_rotation_and_legacy_isolation(lang):
     for context, role in [("affirm", "positive_ack"), ("confirm", "confirm"),
                           ("information", "information"), ("lookup", "thinking"), ("polite", "polite")]:
         assert new.plan_latency_cue(language=lang, context=context).role == role
-        assert old.plan_latency_cue(language=lang, context=context).cue_ids == ["hmm"]
+        assert old.plan_latency_cue(language=lang, context=context).role == role
     assert new.plan_latency_cue(language=lang, context="confirm", last_cue="confirm").role != "confirm"
     for key, options in NATIVE_ACKS[lang].items():
         assert len(set(options)) >= 2
         words = [new._pick(lang, key, FEMALE) for _ in range(8)]
         assert set(words) <= set(options)
         assert all(a != b for a, b in zip(words, words[1:]))
-        assert old._pick(lang, key, FEMALE) in _POOLS[lang][_EARLY_ACK_FALLBACK.get(key, key)]
+        assert old._pick(lang, key, FEMALE) in options
     assert not new.plan_early_ack(language=lang, turn_index=3, critical=True, force=True)
     assert not new.plan_latency_cue(language=lang, critical=True).verbal
     assert not new.plan_turn(language=lang, turn_index=4, route_kind="tool", critical=True,
                              allow_safe_tool_preface=True).preface
 
 
-def test_native_switch_and_settings():
+def test_retired_setting_and_language_defaults():
     from shared.orchestration.lang.lines import NATIVE_ACKS
 
     flag = {"native_acknowledgements": True}
     assert not validate_human_speech(flag)
-    assert validate_human_speech({"native_acknowledgements": "yes"})
+    assert not validate_human_speech({"native_acknowledgements": "yes"})
     for cue, valid in [("confirm", True), ("bogus", False)]:
         assert bool(validate_human_speech({"latency_filler_cue_selection": {
             "te": {"primary": cue}}})) != valid

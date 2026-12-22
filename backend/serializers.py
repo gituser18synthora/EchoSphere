@@ -1073,7 +1073,7 @@ def serialize_sip_trunk(t: SipTrunk) -> dict:
 
 def serialize_tenant_settings(s: TenantSetting) -> dict:
     from shared.audio.ambience_presets import ambience_preset_catalog
-    from shared.orchestration.naturalness import resolve_human_speech_with_sources
+    from shared.orchestration.naturalness import clean_human_speech, resolve_human_speech_with_sources
 
     effective, sources = resolve_human_speech_with_sources(s.human_speech)
     inherited, inherited_sources = resolve_human_speech_with_sources()
@@ -1088,8 +1088,7 @@ def serialize_tenant_settings(s: TenantSetting) -> dict:
         "notifications": s.notifications or [],
         "security": s.security or {},
         "retentionDays": s.retention_days,
-        "humanSpeech": {k: v for k, v in (s.human_speech or {}).items()
-                        if k != "native_acknowledgements"},
+        "humanSpeech": clean_human_speech(s.human_speech or {}),
         "humanSpeechEffective": effective,
         "humanSpeechSources": sources,
         "humanSpeechInherited": inherited,

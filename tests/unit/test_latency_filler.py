@@ -998,10 +998,10 @@ class _FillerStub:
 GRACE = 0.02
 
 
-def make_brain(filler, tts=None, human_speech=None) -> ConversationBrain:
+def make_brain(filler, tts=None, human_speech=None, languages=None, language="hi-IN") -> ConversationBrain:
     config = ResolvedBotConfig(
         tenant_id="tn-x", bot_id="bot-x", bot_name="Test", version="v1",
-        published=True, language="hi-IN", languages=["hi-IN"], human_speech=human_speech or {},
+        published=True, language=language, languages=languages or [language], human_speech=human_speech or {},
         stt={"provider": "sarvam"}, system_prompt="You are Test.",
         tts=tts if tts is not None else {
             "provider": "sarvam", "voice": "anushka", "voice_gender": "female",
@@ -1058,7 +1058,7 @@ class TestBrainWiring:
         from shared.orchestration.lang.lines import FILLER_CRITICAL_TERMS, FILLER_QUESTIONS
 
         filler = _FillerStub()
-        brain = make_brain(filler, human_speech={"native_acknowledgements": True})
+        brain = make_brain(filler, languages=list(FILLER_CRITICAL_TERMS))
         for lang, terms in FILLER_CRITICAL_TERMS.items():
             brain._conversation_language = lang + "-IN"
             assert filler.active_language() == brain._conversation_language
@@ -1071,7 +1071,7 @@ class TestBrainWiring:
             assert filler.arms.pop()["language"] == brain._conversation_language
 
     async def test_switch_discards_pending_native_tool_preface(self):
-        brain = make_brain(_FillerStub(), human_speech={"native_acknowledgements": True, "tool_ack_probability": 1})
+        brain = make_brain(_FillerStub(), languages=["te", "ml"], human_speech={"tool_ack_probability": 1})
         brain._turn_speech_plan = brain._naturalness.plan_turn(
             language="te-IN", turn_index=1, route_kind="tool", critical=True,
             critical_reason="tool_result", allow_safe_tool_preface=True,

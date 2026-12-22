@@ -917,7 +917,6 @@ _BOT_HUMAN_SPEECH = {
     "enabled": True,
     "thinking_fillers": False,
     "acknowledgements": True,
-    "native_acknowledgements": True,
     "backchannels": True,
     "prosody_variation": False,
     "gender_agreement": True,

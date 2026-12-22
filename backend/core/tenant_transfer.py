@@ -156,6 +156,14 @@ def _json_safe(value):
     return value
 
 
+def _clean_speech(values: dict) -> dict:
+    from shared.orchestration.naturalness import clean_human_speech
+
+    if isinstance(values.get("human_speech"), dict):
+        values["human_speech"] = clean_human_speech(values["human_speech"])
+    return values
+
+
 def dump_row(row, *, exclude: set[str] | None = None) -> dict:
     """Every mapped column as JSON-safe values, minus environment-local ones."""
     skip = _NEVER_EXPORTED | _LOCAL_STATE.get(type(row), set()) | (exclude or set())
@@ -164,7 +172,7 @@ def dump_row(row, *, exclude: set[str] | None = None) -> dict:
         if attr.key in skip:
             continue
         values[attr.key] = _json_safe(copy.deepcopy(getattr(row, attr.key)))
-    return values
+    return _clean_speech(values)
 
 
 def _coerce_values(model, raw: dict) -> dict:
@@ -186,7 +194,7 @@ def _coerce_values(model, raw: dict) -> dict:
             elif python_type is date:
                 value = date.fromisoformat(value)
         values[key] = value
-    return values
+    return _clean_speech(values)
 
 
 # ── Export ────────────────────────────────────────────────────────────────────

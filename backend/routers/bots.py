@@ -22,7 +22,7 @@ from shared.ids import new_id
 from shared.providers.tts.delivery import strip_speed_params
 from shared.providers.stt.sarvam_keyterms import KEYTERMS_SETTING, normalize_keyterms
 from shared.audio.ambience_presets import ambience_preset_catalog
-from shared.orchestration.naturalness import resolve_human_speech_with_sources
+from shared.orchestration.naturalness import clean_human_speech, resolve_human_speech_with_sources
 from shared.providers.stt_language_policy import resolve_auto_detect_language
 from backend.core.pagination import PageParams, page_params
 from backend.core.responses import ok, paginated
@@ -631,6 +631,11 @@ class VoiceSettingsRequest(BaseModel):
     # Human speech naturalness overrides ({} clears back to tenant/platform).
     human_speech: dict | None = Field(default=None, alias="humanSpeech")
 
+    @field_validator("human_speech")
+    @classmethod
+    def strip_retired_speech_option(cls, value: dict | None) -> dict | None:
+        return clean_human_speech(value) if value is not None else None
+
     model_config = {"populate_by_name": True}
 
     @field_validator("llm_settings")
@@ -724,7 +729,7 @@ def _serialize_voice_settings(
         "fallbackVoice": s.fallback_voice,
         "audioSettings": s.audio_settings or {},
         "goalPolicy": s.goal_policy or {},
-        "humanSpeech": s.human_speech or {},
+        "humanSpeech": clean_human_speech(s.human_speech or {}),
         "humanSpeechEffective": effective,
         "humanSpeechSources": sources,
         "humanSpeechInherited": inherited,

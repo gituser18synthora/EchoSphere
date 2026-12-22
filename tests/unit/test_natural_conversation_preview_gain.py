@@ -30,7 +30,7 @@ def test_clip_preview_applies_effective_bot_gain_without_changing_shared_pcm(mon
     assert response.headers["cache-control"] == "private, no-cache"
 
 
-def test_catalog_separates_native_choices_from_default_rotation(monkeypatch):
+def test_catalog_adds_full_language_pools(monkeypatch):
     languages = ["te", "kn", "ml", "ta", "gu"]
     config = SimpleNamespace(language="hi-IN", languages=["en", *languages], human_speech={},
                              tts={"provider": "sarvam", "model": "bulbul:v3", "voice": "tanya"})
@@ -38,9 +38,20 @@ def test_catalog_separates_native_choices_from_default_rotation(monkeypatch):
     monkeypatch.setattr(router, "_load_config_sync", lambda *args: config)
     monkeypatch.setattr(router, "get_filler_library", lambda: FillerClipLibrary(None))
     monkeypatch.setattr(router, "get_voiced_cue_library", lambda: SimpleNamespace(ready=lambda *args: False))
-    cues = router.natural_conversation_audio("bot-test", user=None, db=None)["data"]["cues"]
+    config.languages = ["en"]
+
+    def catalog():
+        return router.natural_conversation_audio("bot-test", user=None, db=None)["data"]["cues"]
+
+    cues = catalog()
+    assert set(cues) == {"hi", "en"}
     for lang in languages:
-        assert cues[lang]["defaultSelection"] == {"primary": "hmm", "alternates": []}
+        previous = cues
+        config.languages.append(lang)
+        cues = catalog()
+        assert set(cues) == set(previous) | {lang}
+        assert all(cues[key] == value for key, value in previous.items())
+        assert cues[lang]["defaultSelection"]["primary"] == "hmm"
         ids = [o["id"] for o in cues[lang]["options"]["hmm"]]
-        assert len(ids) == 6 and ids[1:] == cues[lang]["nativeSelection"]["alternates"]
+        assert len(ids) == 6 and ids[1:] == cues[lang]["defaultSelection"]["alternates"]
     assert all("nativeSelection" not in cues[lang] for lang in ("hi", "en"))

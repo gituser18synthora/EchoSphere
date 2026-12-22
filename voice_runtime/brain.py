@@ -1731,7 +1731,7 @@ class ConversationBrain(FrameProcessor):
         # actual playback consumes the per-turn allowance or suppresses a subsequent tool preface.
         self._early_ack_spoken_turn: int | None = None
         if latency_filler is not None:
-            if getattr(self._naturalness, "native_acknowledgements", False) is True:
+            if language_follow.has_filler_pack(config):
                 latency_filler.active_language = lambda: self._conversation_language
             latency_filler.acknowledgement_hook = self._on_latency_ack_played
             # A voiced ladder cue was heard: neither the next acknowledgement
@@ -7205,7 +7205,7 @@ class ConversationBrain(FrameProcessor):
         if plan is None or not plan.has_preface:
             return ""
         preface, plan.preface = plan.preface, ""
-        if native_filler_check(self._naturalness, "stale", self._conversation_language, plan.telemetry.get("language")):
+        if language_follow.stale_filler_plan(self, plan):
             return ""
         return preface
 

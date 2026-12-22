@@ -130,7 +130,6 @@ export interface HumanSpeechSettings {
   latency_filler_delay_ms?: number;
   /** Long-wait escalation: voiced "hmm" then a spoken "one second" cue in the bot's voice (under filler_words). */
   latency_filler_ladder?: boolean;
-  native_acknowledgements?: boolean;
   adaptive_latency_cues?: boolean;
   /** Chance (0..1) that a long wait gets a voiced cue at all; below it the wait stays silent or a breath. */
   latency_cue_probability?: number;
@@ -196,7 +195,7 @@ export interface NaturalConversationAudio {
   /** The voice the runtime speaks each bot language with — its gender decides which clips are eligible. */
   voices: { language: string; voiceName: string; gender: FillerGender; provider: string; model: string; voice: string }[];
   clips: Record<FillerSoundKind, Record<FillerGender, FillerAudioClip[]>>;
-  cues: Record<string, { language: string; options: Record<"hmm" | "wait", FillerCueOption[]>; defaultSelection: AudioChoice | null; nativeSelection?: AudioChoice }>;
+  cues: Record<string, { language: string; options: Record<"hmm" | "wait", FillerCueOption[]>; defaultSelection: AudioChoice | null }>;
   effective: { latencyFillerKind: FillerSoundKind; fillerAudioSelection: FillerAudioSelection; latencyFillerCueSelection: CueSelection };
 }
 export type HumanSpeechSettingKey = keyof HumanSpeechSettings;

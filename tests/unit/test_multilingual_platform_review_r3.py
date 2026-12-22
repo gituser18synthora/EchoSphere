@@ -374,7 +374,7 @@ SAVED = "latency_filler_cue_selection"
 
 
 @pytest.mark.parametrize("enabled", [None, False, True])
-def test_the_tenant_form_can_save_other_changes_without_a_bot_permission(enabled):
+def test_tenant_form_drops_retired_option(enabled):
     from types import SimpleNamespace
 
     from backend.serializers import serialize_tenant_settings
@@ -391,16 +391,16 @@ def test_the_tenant_form_can_save_other_changes_without_a_bot_permission(enabled
         human_speech=stored, branding={}, holidays=[], business_hours={}, notifications={},
         security={}, retention_days=10,
     ))
-    assert form["humanSpeechEffective"][NATIVE_ACKS] is False
-    assert form["humanSpeechSources"][NATIVE_ACKS] == "platform"
-    assert validate_human_speech({NATIVE_ACKS: True}, tenant=True)
+    for field in ("humanSpeech", "humanSpeechEffective", "humanSpeechSources"):
+        assert NATIVE_ACKS not in form[field]
+    assert not validate_human_speech({NATIVE_ACKS: True}, tenant=True)
     assert untouched == stored and form["humanSpeech"][SAVED] == stored[SAVED]
     assert not validate_human_speech(form["humanSpeech"], existing=stored, tenant=True)
 
 
 @pytest.mark.parametrize("code", CALENDARS)
 @pytest.mark.parametrize("source", ["bot", "tenant"])
-def test_resolved_cache_cannot_upgrade_a_tenant_to_a_bot_permission(code, source):
+def test_cached_selection_ignores_legacy_source(code, source):
     from shared.bot_config import ResolvedBotConfig
     from shared.orchestration.naturalness import SpeechNaturalnessPlanner
 
@@ -416,12 +416,12 @@ def test_resolved_cache_cannot_upgrade_a_tenant_to_a_bot_permission(code, source
     result = ResolvedBotConfig.from_json(original.to_json())
     planner = SpeechNaturalnessPlanner(result.human_speech, config_sources=result.human_speech_sources)
     cue = planner.plan_latency_cue(language=code, context="confirm", turn_index=2)
-    assert cue.cue_ids[0] == ("confirm" if source == "bot" else "hmm")
+    assert cue.cue_ids[0] == "confirm"
 
 
 @pytest.mark.parametrize("code", CALENDARS)
 @pytest.mark.parametrize("override", [None, False, True])
-def test_saved_native_cues_do_not_escape_their_bot_even_if_reordered(code, override):
+def test_saved_native_cues_survive_reordering(code, override):
     from shared.orchestration.naturalness import (
         LATENCY_CUE_CONTEXTS, SpeechNaturalnessPlanner, resolve_human_speech_with_sources,
     )
@@ -437,13 +437,11 @@ def test_saved_native_cues_do_not_escape_their_bot_even_if_reordered(code, overr
         effective, sources = resolve_human_speech_with_sources(tenant, bot)
         planner = SpeechNaturalnessPlanner(effective, config_sources=sources)
         assert tenant == untouched
-        assert planner.native_acknowledgements is (override is True)
-        if override:
-            assert planner.cue_selection_for(code) == tenant[SAVED][code]
-        else:
-            for context in LATENCY_CUE_CONTEXTS:
-                cue = planner.plan_latency_cue(language=code, context=context, turn_index=2)
-                assert cue.cue_ids == ["hmm"]
+        assert NATIVE_ACKS not in effective and NATIVE_ACKS not in sources
+        assert planner.cue_selection_for(code) == tenant[SAVED][code]
+        for context in LATENCY_CUE_CONTEXTS:
+            cue = planner.plan_latency_cue(language=code, context=context, turn_index=2)
+            assert cue.cue_ids and set(cue.cue_ids) <= set(options)
 
 
 def tool_preface(brain, text):
@@ -461,11 +459,10 @@ def native_delay():
     from tests.unit.test_latency_filler import make_brain, _FillerStub
 
     stub = _FillerStub()
-    b = make_brain(stub, human_speech={
-        NATIVE_ACKS: True, "latency_filler_ladder": True, "latency_fillers": True,
+    b = make_brain(stub, languages=list(LANGUAGES), human_speech={
+        "latency_filler_ladder": True, "latency_fillers": True,
         "latency_cue_probability": 1., "tool_ack_probability": 1., "filler_words": True,
     })
-    b._config.languages = [code + "-IN" for code in LANGUAGES]
     b._caller_language_confirmed = True
     return b, stub
 
@@ -535,7 +532,7 @@ async def test_the_actual_waiting_field_suppresses_voiced_fillers(monkeypatch, c
     try:
         assert (await session.turn("Start a printing project"))["awaiting"] == "slot"
         b = session.brain
-        b._naturalness = filler_planner(True)
+        b._naturalness = filler_planner(None)
         stub = b._latency_filler = _FillerStub()
         await b._arm_latency_filler(text)
         expected = field == "paper"
@@ -551,11 +548,9 @@ async def test_preserved_owner_and_dispatched_tool_are_retired_on_a_locale_chang
     from voice_runtime.frames import FillerAudioOwner, FillerClearFrame
 
     filler = make_filler(delay_ms=3000)
-    b = make_brain(filler, human_speech={
-        NATIVE_ACKS: True, "tool_ack_probability": 1., "filler_words": True,
-    })
+    b = make_brain(filler, languages=[old + "-IN", new + "-IN", "te-IN"],
+                   human_speech={"tool_ack_probability": 1., "filler_words": True})
     b._conversation_language = old + "-IN"
-    b._config.languages = [old + "-IN", new + "-IN"]
     retired = FillerAudioOwner(10)
     second = FillerAudioOwner(11)
     planner = b._naturalness
@@ -590,7 +585,7 @@ async def test_switch_while_an_old_arm_waits_for_its_clear(code):
     from voice_runtime.frames import FillerAudioOwner, FillerClearFrame
 
     filler = make_filler(delay_ms=3000)
-    brain = make_brain(filler, human_speech={NATIVE_ACKS: True})
+    brain = make_brain(filler, languages=[code, "en"])
     brain._conversation_language = code + "-IN"
     held, release = asyncio.Event(), asyncio.Event()
 

@@ -165,22 +165,21 @@ describe("FillerAudioLibrary", () => {
     expect(onChange).toHaveBeenLastCalledWith({});
   });
 
-  it("ignores inherited permission and retains a dormant native choice", async () => {
+  it("shows the saved native subset without a switch", async () => {
     const catalog = structuredClone(CATALOG);
     catalog.cues.te = { language: "te-IN", options: {
       hmm: [{ id: "hmm", text: "Hmm", ready: true }, { id: "confirm", text: "Sare", ready: false }],
       wait: [],
-    }, defaultSelection: { primary: "hmm", alternates: [] }, nativeSelection: { primary: "hmm", alternates: ["confirm"] } };
+    }, defaultSelection: { primary: "hmm", alternates: ["confirm"] } };
     vi.mocked(api.getNaturalConversationAudio).mockResolvedValue(catalog);
     const override = { latency_filler_cue_selection: { te: { primary: "confirm", alternates: [] } } };
     const onChange = vi.fn();
     render(<FillerAudioLibrary botId="bot_1" override={override} disabled={false} onChange={onChange}
-      inherited={{ ...inherited, native_acknowledgements: true }} />);
-    const toggle = await screen.findByRole("checkbox", { name: /Conversational acknowledgements/ });
-    expect(toggle).not.toBeChecked();
-    expect(screen.queryByTestId("cue-row-te-hmm-confirm")).toBeNull();
-    await userEvent.setup().click(toggle);
-    expect(onChange).toHaveBeenCalledWith({ ...override, native_acknowledgements: true });
+      inherited={inherited} />);
+    expect(await screen.findByRole("radio", { name: /Neutral default: .*te-IN.*Sare/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Allowed: .*te-IN.*Hmm/ })).not.toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: /Conversational acknowledgements/ })).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("shows native alternates and allows narrowing the rotation", async () => {
@@ -188,24 +187,25 @@ describe("FillerAudioLibrary", () => {
     catalog.cues.te = { language: "te-IN", options: {
       hmm: [{ id: "hmm", text: "Hmm", ready: true }, { id: "confirm", text: "Sare", ready: false }],
       wait: [],
-    }, defaultSelection: { primary: "hmm", alternates: [] }, nativeSelection: { primary: "hmm", alternates: ["confirm"] } };
+    }, defaultSelection: { primary: "hmm", alternates: ["confirm"] } };
     vi.mocked(api.getNaturalConversationAudio).mockResolvedValue(catalog);
-    const onChange = renderLibrary({ native_acknowledgements: true });
+    const onChange = renderLibrary();
     const alternate = await screen.findByRole("checkbox", { name: /Allowed: .*te-IN.*Sare/ });
     expect(alternate).toBeChecked();
     await userEvent.setup().click(alternate);
     expect(onChange).toHaveBeenCalledWith({
-      native_acknowledgements: true, latency_filler_cue_selection: { te: { primary: "hmm", alternates: [] } },
+      latency_filler_cue_selection: { te: { primary: "hmm", alternates: [] } },
     });
   });
 
-  it("opts into conversational pools without replacing inherited cue choices", async () => {
+  it("adds a language without changing other settings", async () => {
     const catalog = structuredClone(CATALOG);
-    catalog.cues.te = { ...catalog.cues.hi, language: "te-IN", nativeSelection: { primary: "hmm" } };
+    catalog.cues.te = { ...catalog.cues.hi, language: "te-IN" };
     vi.mocked(api.getNaturalConversationAudio).mockResolvedValue(catalog);
     const onChange = renderLibrary({ breathing: false });
-    await userEvent.setup().click(await screen.findByRole("checkbox", { name: /Conversational acknowledgements/ }));
-    expect(onChange).toHaveBeenCalledWith({ breathing: false, native_acknowledgements: true });
+    expect(await screen.findByText("te-IN")).toBeInTheDocument();
+    expect(screen.getByText("hi-IN")).toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("shows the language default cue rotation and lets the bot pick its own cues", async () => {

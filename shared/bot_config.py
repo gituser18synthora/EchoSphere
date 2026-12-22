@@ -593,13 +593,11 @@ class ResolvedBotConfig:
     @staticmethod
     def _checked_snapshot(data: dict) -> dict:
         # Old cache writers resolved this bot-only permission from tenant settings.
-        key = "native_acknowledgements"
-        speech = data.get("human_speech") or {}
-        sources = data.get("human_speech_sources") or {}
-        if key in speech and sources.get(key) != "bot":
-            speech[key] = False
-            sources[key] = "platform"
-            data["human_speech_sources"] = sources
+        from shared.orchestration.naturalness import clean_human_speech
+
+        for field in ("human_speech", "human_speech_sources"):
+            if isinstance(data.get(field), dict):
+                data[field] = clean_human_speech(data[field])
         return data
 
     def to_json(self) -> str:

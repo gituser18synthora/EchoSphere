@@ -1,4 +1,4 @@
-"""Synthetic native opt-in, critical-field and locale boundary checks."""
+"""Synthetic legacy settings, critical-field and locale boundary checks."""
 import pytest
 
 from shared.orchestration import lang
@@ -19,17 +19,17 @@ def filler_planner(enabled, choice=None):
     })
 
 
-def test_permission_cannot_be_granted_by_an_earlier_layer():
-    assert validate_human_speech({KEY: True}, tenant=True)
+def test_retired_option_is_discarded():
+    assert not validate_human_speech({KEY: True}, tenant=True)
     assert not validate_human_speech({KEY: True})
-    assert not resolve_human_speech({KEY: True}, {}, None)[KEY]
-    assert not resolve_human_speech({KEY: True}, {KEY: 1})[KEY]
+    assert KEY not in resolve_human_speech({KEY: True}, {}, None)
+    assert KEY not in resolve_human_speech({KEY: True}, {KEY: 1})
 
 
 @pytest.mark.parametrize("code", PACKS)
-def test_native_alternates_remain_saved_but_inactive(code):
+def test_native_alternates_remain_active(code):
     choice = {code: {"primary": "confirm", "alternates": ["oh", "hmm", "positive_ack"]}}
-    assert filler_planner(False, choice).cue_selection_for(code) == {"primary": "hmm", "alternates": []}
+    assert filler_planner(False, choice).cue_selection_for(code) == choice[code]
     assert filler_planner(True, choice).cue_selection_for(code) == choice[code]
 
 
@@ -52,7 +52,7 @@ async def test_pending_field_suppresses_cues_and_lookup(code, kind):
     from tests.unit.test_latency_filler import make_brain, _FillerStub
 
     stub = _FillerStub()
-    brain = make_brain(stub, human_speech={KEY: True, "filler_words": True})
+    brain = make_brain(stub, languages=[code], human_speech={"filler_words": True})
     brain._conversation_language = code
     brain._pending_ask_shape = {"kind": kind}
     try:
@@ -73,8 +73,9 @@ async def test_move_and_unheard_rollback_clear_before_publication():
     from voice_runtime.frames import FillerAudioOwner, FillerClearFrame
 
     brain = make_brain(language="hi-IN", languages=LANGUAGES)
-    brain._naturalness = SpeechNaturalnessPlanner({KEY: True})
+    brain._naturalness = SpeechNaturalnessPlanner()
     filler = brain._latency_filler = make_filler()
+    assert language_follow.has_filler_pack(brain._config)
     filler.active_language = lambda: brain._conversation_language
     cleared = []
 
