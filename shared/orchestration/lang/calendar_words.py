@@ -34,6 +34,9 @@ class CalendarWords:
     day_cases: str = ""
     declines: str = ""
     bound_endings: str = ""
+    exclusion: str = ""
+    bound_unit: str = ""
+    month_variants: tuple[tuple[str, int], ...] = ()
 
 
 def modern_chillu(text: str) -> str:
@@ -43,5 +46,8 @@ def modern_chillu(text: str) -> str:
     return text
 
 
-MIXED_REFUSALS = "नहीं नही मत ना nahi nahin nahee nhi mat not no nope never cannot cancel refuse don't can't"
-MIXED_BOUNDS = "पहले बाद तक से या pehle baad tak se ya before after by until till between from through within around deadline earlier later past"
+MIXED_REFUSALS = ("नहीं नही मत ना nahi nahin nahee nhi mat not no nope never cannot cancel refuse "
+                  "don't can't won't doesn't wouldn't except excluding")
+MIXED_BOUNDS = "पहले बाद तक से pehle baad tak se"
+MIXED_CONNECTORS = "या ya or to"
+YEAR_NOUN_WORDS = ("year", "साल", "वर्ष", "saal")

@@ -62,6 +62,7 @@ from datetime import date, datetime, timedelta
 from shared.orchestration import lang as _lang
 from shared.orchestration import visit_calendar as _local
 from shared.orchestration.lang import scripts as _scripts
+from shared.orchestration.lang.calendar_words import YEAR_NOUN_WORDS
 from shared.orchestration.time_context import resolve_zone
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -95,10 +96,7 @@ def _ascii_digits(text: str) -> str:
 
 
 def _norm(text) -> str:
-    return " ".join(_ascii_digits(fold_text(text).translate(_DEV_DIGITS)).lower().split())
-
-
-_INDIC = _scripts.INDIC_LETTERS
+    return " ".join(fold_text(text).translate(_DEV_DIGITS).lower().split())
 
 
 def _boundary(word: str) -> str:
@@ -112,6 +110,7 @@ def _boundary(word: str) -> str:
 
 
 # What follows a day number: "22nd", or a pack's ordinal ending.
+_EN_ORD_SUFFIX = "(?:st|nd|rd|th)"
 _ORD_SUFFIX = "(?:" + "|".join(
     ["st", "nd", "rd", "th"] + sorted({re.escape(s) for s in _lang.union("ordinal_suffixes")}, key=len, reverse=True)
 ) + ")"
@@ -171,10 +170,10 @@ _MONTH_ALT = "|".join(
     for w in sorted(_MONTH_WORDS, key=len, reverse=True)
 )
 _DAY_MONTH_RE = re.compile(
-    rf"(?<![\d])(\d{{1,2}}){_ORD_SUFFIX}?\s*(?:of\s+)?({_MONTH_ALT})(?![a-z{_DEV}])"
+    rf"(?<![\d])(\d{{1,2}}){_EN_ORD_SUFFIX}?\s*(?:of\s+)?({_MONTH_ALT})(?![a-z{_DEV}])"
     rf"(?:,?\s*(\d{{4}}))?", re.I)
 _MONTH_DAY_RE = re.compile(
-    rf"(?<![a-z{_INDIC}])({_MONTH_ALT})\s+(\d{{1,2}}){_ORD_SUFFIX}?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
+    rf"(?<![a-z{_DEV}])({_MONTH_ALT})\s+(\d{{1,2}}){_EN_ORD_SUFFIX}?(?!\d)(?:,?\s*(\d{{4}}))?", re.I)
 DAY_WORDS_ROMAN = {
     "ek": 1, "do": 2, "teen": 3, "tin": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5,
     "chhe": 6, "che": 6, "saat": 7, "sat": 7, "aath": 8, "ath": 8, "nau": 9, "das": 10, "dus": 10,
@@ -208,7 +207,8 @@ ORDINAL_WORDS_EN = {
 }
 DAY_WORDS = {**DAY_WORDS_ROMAN, **DAY_WORDS_HI, **ORDINAL_WORDS_EN}
 # "तारीख" as STT writes it: long/short i, ख/क, a transliterated Odia "तारिख".
-_TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख" + "".join(
+_LEGACY_TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख)"
+_TARIKH = _LEGACY_TARIKH[:-1] + "".join(
     "|" + _boundary(word) for word in sorted(_lang.union("date_words"), key=len, reverse=True)
 ) + ")"
 _MONTH_NEXT_WORDS = ("अगले", "अगला", "आने वाले", "next", "agle", "agla", "aane wale", "coming")
@@ -235,14 +235,16 @@ _THIS_MONTH_RE = re.compile(
     rf"{_guarded(_MONTH_THIS_WORDS)}\s+{_guarded(_MONTH_NOUN_WORDS)}|\bthis\s+month\b", re.I)
 _MONTH_MOD_RE = re.compile(
     rf"(?:{_guarded(_MONTH_NEXT_WORDS + _MONTH_THIS_WORDS)}\s+{_guarded(_MONTH_NOUN_WORDS)}{_OF_WORDS})", re.I)
+_YEAR_MOD_RE = re.compile(
+    rf"{_guarded(_MONTH_NEXT_WORDS + _MONTH_THIS_WORDS)}\s+{_guarded(YEAR_NOUN_WORDS)}", re.I)
 # Day of month without a month name: "24 तारीख", "chaubis tarikh", "24 को",
 # "24th" / "the twenty fourth", or a bare number next to a month modifier.
 _TARIKH_RE = re.compile(
-    rf"(?<![\d])(?P<day>{_DAY_NUM}){_ORD_SUFFIX}?\s*(?:{_TARIKH}|(?=\s*(?:को|ko)(?![a-z{_DEV}])))", re.I)
+    rf"(?<![\d])(?P<day>{_DAY_NUM}){_EN_ORD_SUFFIX}?\s*(?:{_LEGACY_TARIKH}|(?=\s*(?:को|ko)(?![a-z{_DEV}])))", re.I)
 _ORDINAL_RE = re.compile(
     rf"(?:the\s+(?P<day>\d{{1,2}}(?=st|nd|rd|th)|{_guarded(ORDINAL_WORDS_EN)})"
     rf"|(?<![\d])(?P<day2>\d{{1,2}})(?=st|nd|rd|th)|(?P<day3>{_guarded(_ORD_DOUBLE)}))(?:st|nd|rd|th)?(?![\d])", re.I)
-_DAY_RANGE_RE = re.compile(rf"(?<![\d]){_DAY_NUM}{_RANGE_JOIN}{_DAY_NUM}{_ORD_SUFFIX}?\s*{_TARIKH}", re.I)
+_DAY_RANGE_RE = re.compile(rf"(?<![\d]){_DAY_NUM}{_RANGE_JOIN}{_DAY_NUM}{_EN_ORD_SUFFIX}?\s*{_LEGACY_TARIKH}", re.I)
 _MOD_DAY_RE = re.compile(
     rf"{_MONTH_MOD_RE.pattern}\s*(?P<day>{_DAY_NUM})(?![\d])|(?P<day2>{_DAY_NUM})(?![\d])\s+(?:of\s+)?(?:next|this)\s+month", re.I)
 
@@ -297,7 +299,11 @@ def _pack_day(text, today):
 
 
 def _resolve_pack_day(text, today, hits):
-    mentions = _local.day_expression(text, _LEGACY_MONTH, _DAY_CAPTURE_RE, hits)
+    # Relative years have no legacy resolution. Never reduce one to a
+    # yearless month/day and silently let the anchor choose its year.
+    if _YEAR_MOD_RE.search(text):
+        return None
+    mentions = _local.day_expression(text, _LEGACY_MONTH, _DAY_CAPTURE_RE, hits, _MONTH_MOD_RE)
     if not mentions:
         return None
     # A weekday constrains a stated date even beyond the coming week.
@@ -327,8 +333,8 @@ def parse_day(text, today: date) -> DayResult:
     t = _norm(text)
     if not t:
         return DayResult("unknown")
-    if _local.LOCAL.search(t):
-        result = _pack_day(_local.modern_chillu(t), today)
+    if _local.has_evidence(t):
+        result = _pack_day(_local.modern_chillu(_ascii_digits(t)), today)
         return result[1] if result else DayResult("unknown")
     return _parse_legacy_day(t, today)
 
@@ -540,6 +546,7 @@ _LEGACY_CLOCK_WORD = re.compile(
 
 _LEGACY_SCRIPT = re.compile(rf"[a-zA-Z{_DEV}]")
 _CLOCK_OPERAND = re.compile(rf"\d|{_guarded(HOUR_WORDS)}|{_guarded(SPECIAL_TIMES)}", re.I)
+_NOON = re.compile(_local.LEFT + "noon" + _local.RIGHT, re.I)
 
 
 def _clock_parts(text):
@@ -555,14 +562,16 @@ def _clock_parts(text):
     if day_pattern is _local.DATE:
         rest = _local.mask(rest, [m.span() for m in _local.NUMERIC.finditer(rest)], "#")
     if _LEGACY_SCRIPT.search(rest):
-        for pattern in (_TIME_CAPTURE_RE, _LEGACY_CLOCK_WORD):
+        for pattern in (_NOON, _TIME_CAPTURE_RE, _LEGACY_CLOCK_WORD):
             extra = [(*m.span(), m[0]) for m in pattern.finditer(rest)]
             hits.extend(extra)
             rest = _local.mask(rest, extra, "#")
     # Separate anchored hours cannot be re-tokenized as adjacent HH MM.
+    if len(hits) > 1 and any(_NOON.fullmatch(value) for _, _, value in hits):
+        return hits, True
     if sum(bool(_CLOCK_OPERAND.search(value)) for _, _, value in hits) > 1:
         return hits, True
-    invalid = (_local.blocked(rest) or _local.UNBOUND.search(rest)
+    invalid = (_local.blocked(rest, text) or _local.UNBOUND.search(rest)
                or (_LEGACY_SCRIPT.search(rest) and _WORD_MINUTES.search(rest))
                or re.search(r"\d|#:", rest) or _local.EXTRA_NUMBER.search(rest))
     return sorted(hits), bool(invalid)
@@ -581,10 +590,11 @@ def parse_time(text) -> TimeResult:
     t = _norm(text)
     if not t:
         return TimeResult("unknown")
-    local = _local.LOCAL.search(t)
+    local = _local.has_evidence(t)
     if local:
+        t = _local.modern_chillu(_ascii_digits(t))
         hits, invalid = _clock_parts(t)
-        if invalid and (hits or _local.UNBOUND.search(t) or _local.blocked(t)):
+        if invalid and (hits or _local.UNBOUND.search(t) or _local.blocked(t, t)):
             return TimeResult("unknown")
         if hits:
             t = " ".join(h[2] for h in hits)
@@ -643,28 +653,19 @@ def _read_clock(t, local):
         return TimeResult("invalid")
     if local and ampm and not 1 <= hour <= 12:
         return TimeResult("unknown")
-    if local and period and (ampm or hour >= 13 or hour == 0):
-        actual = hour if not ampm else hour % 12 + (12 if ampm == "p" else 0)
-        if _period_of(actual) != period:
-            return TimeResult("unknown")
     if ampm:
         hour = hour % 12 + (12 if ampm == "p" else 0)
-        return TimeResult("exact", (hour * 60 + minute,), period)
-    if hour >= 13 or hour == 0:
-        return TimeResult("exact", (hour * 60 + minute,), period)
-    if period == "morning":
-        return TimeResult("exact", (hour * 60 + minute,), period)
-    if period == "afternoon":
-        return TimeResult("exact", ((hour if hour == 12 else hour + 12) * 60 + minute,), period)
-    if period == "evening":
-        return TimeResult("exact", ((hour + 12 if hour < 12 else hour) * 60 + minute,), period)
-    if period == "night":
-        if hour == 12:
+    elif 1 <= hour <= 12:
+        if period == "night" and hour == 12:
             return TimeResult("unknown")   # midnight: which night? ask
-        return TimeResult("exact", ((hour + 12 if 6 <= hour < 12 else hour) * 60 + minute,), period)
-    if hour == 12:
-        return TimeResult("exact", (12 * 60 + minute,))
-    return TimeResult("ambiguous", (hour * 60 + minute, (hour + 12) * 60 + minute))
+        if hour < 12:
+            if not period:
+                return TimeResult("ambiguous", (hour * 60 + minute, (hour + 12) * 60 + minute))
+            if period in ("afternoon", "evening") or (period == "night" and hour >= 6):
+                hour += 12
+    if local and period and _period_of(hour) != period:
+        return TimeResult("unknown")
+    return TimeResult("exact", (hour * 60 + minute,), period)
 
 
 def compose_time(answer_text, pending_text) -> str | None:
@@ -681,7 +682,7 @@ def compose_time(answer_text, pending_text) -> str | None:
     parsed = parse_time(answer)
     if parsed.kind != "period":
         return None
-    if _local.LOCAL.search(pending + answer):
+    if _local.has_evidence(f"{pending} {answer}"):
         # Keep the parked hour (including its minutes) and only use the
         # answer to select one of its two candidates.
         prior = parse_time(pending)
@@ -752,7 +753,7 @@ _WEEK_WORDS = ("week", "hafte", "hafta", "हफ्ते", "हफ़्ते"
 _NEXT_WORDS = ("this", "next", "coming", "agle", "agla", "aane wale", "is", "अगले", "आने वाले", "इस")
 
 
-def day_capture_regex() -> str:
+def day_capture_regex(*, local=True) -> str:
     """Regex matching one spoken day expression: today/kal/परसों, weekdays
     (with next/agle/अगले), "next week"/"agle hafte" (captured so validation
     can ask for a specific day), DD Month / Month DD (en/hi months, optional
@@ -760,29 +761,33 @@ def day_capture_regex() -> str:
     "24 तारीख" / "chaubis tarikh" / "चौबीस तारीख", "24th" / "the twenty
     fourth", "24 को" — with an optional this-/next-month modifier before or
     after ("अगले महीने की 24 तारीख", "24th of next month")."""
+    ordinal = _ORD_SUFFIX if local else _EN_ORD_SUFFIX
+    noun = _TARIKH if local else _LEGACY_TARIKH
     months = _guarded(list(_MONTH_WORDS))
     weekdays = _guarded([w for ws in _WEEKDAYS.values() for w in ws])
     relative = _guarded([w for ws in _RELATIVE.values() for w in ws])
     mod = rf"(?:{_MONTH_MOD_RE.pattern}\s*)?"
     mod_after = r"(?:\s+(?:of\s+)?(?:next|this)\s+month)?"
     alternatives = [
-        rf"(?<!\d)\d{{1,2}}{_ORD_SUFFIX}?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
-        rf"{months}\s+\d{{1,2}}{_ORD_SUFFIX}?(?!\d)(?:,?\s*\d{{4}})?",
+        rf"(?<!\d)\d{{1,2}}{ordinal}?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
+        rf"{months}\s+\d{{1,2}}{ordinal}?(?!\d)(?:,?\s*\d{{4}})?",
         r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)",
         r"(?<!\d)\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?(?!\d)",
-        rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?{_ORD_SUFFIX}?\s*{_TARIKH}{mod_after}",
+        rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?{ordinal}?\s*{noun}{mod_after}",
         rf"{mod}{_ORDINAL}{mod_after}",
         rf"{mod}(?<!\d){_DAY_NUM}\s*(?:को|ko)(?![a-z{_DEV}])",
         rf"{_MONTH_MOD_RE.pattern}\s*{_DAY_NUM}(?![\d])",
         rf"(?:{_guarded(_NEXT_WORDS)}\s+)?(?:{weekdays}|{_guarded(_WEEK_WORDS)})",
         relative,
     ]
-    alternatives.append(re.sub(r"\(\?P<\w+>", "(?:", _local.DATE.pattern))
+    if local:
+        alternatives.append(re.sub(r"\(\?P<\w+>", "(?:", _local.DATE.pattern))
     return "(?i)(" + "|".join(alternatives) + ")"
 
 
 _TIME_CAPTURE_RE = re.compile(time_capture_regex())
 _DAY_CAPTURE_RE = re.compile(day_capture_regex())
+_LEGACY_DAY_CAPTURE_RE = re.compile(day_capture_regex(local=False))
 _TIME_MARKER_RE = re.compile(r"बजे|बजकर|बजके|\bbaje\b|\bbje\b|\bbajka?r\b|\bbajke\b|o'?\s?clock|\bhrs\b|(?<![a-z])[ap]\.?\s?m\.?(?![a-z])", re.I)
 # "X नहीं" / "X nahi" / "X not" right after a span (an optional तो/ही/भी/to/hi
 # between) negates it; English "not X" / "no X" before it does too. A Hindi
@@ -860,7 +865,7 @@ def extract_time(text) -> str | None:
     validation asks for the time again instead of either reading being kept.
     """
     raw = fold_text(text)
-    if _local.LOCAL.search(raw):
+    if _local.has_evidence(raw):
         raw = _local.modern_chillu(raw)
         folded = _ascii_digits(raw)
         hits, invalid = _clock_parts(folded)
@@ -970,7 +975,7 @@ def extract_day(text, today: date | None = None) -> str | None:
     None, so the flow asks instead of picking one.
     """
     raw = fold_text(text)
-    if _local.LOCAL.search(raw):
+    if _local.has_evidence(raw):
         raw = _local.modern_chillu(raw)
         result = _pack_day(_ascii_digits(raw), today or now_in(DEFAULT_TIMEZONE).date())
         if not result:
@@ -982,7 +987,7 @@ def extract_day(text, today: date | None = None) -> str | None:
     clock_spans = [(a, b) for a, b, span in _candidate_spans(raw, _TIME_CAPTURE_RE)
                    if parse_time(span).kind in ("exact", "ambiguous")]
     spans: list[_Span] = []
-    candidates = _candidate_spans(raw, _DAY_CAPTURE_RE)
+    candidates = _candidate_spans(raw, _LEGACY_DAY_CAPTURE_RE)
     negated = _negated_ranges(raw, candidates)
     for start, end, span in candidates:
         if _inside(start, end, negated):
@@ -1219,11 +1224,34 @@ def pending_time_variable(config: dict) -> str:
     return str(config.get("pendingTimeVariable") or (f"{time_vars[0]}_pending" if time_vars else ""))
 
 
-def unsafe_visit(text, locale):
+def unsafe_visit(text, locale, *, pending=""):
     """Veto the entire turn before either the primary or companion slot changes."""
-    t = _local.modern_chillu(_norm(text))
-    if not (_local.LOCAL.search(t) or _local.vocabulary(locale)):
-        return False
+    with _local.workflow_languages(locale):
+        t = _norm(text)
+        if not _local.has_evidence(t):
+            # Keep the legacy reader for a legacy answer. A pending native
+            # hour still needs protection from a bounded clarification, and
+            # an explicit AM/PM cannot contradict its own stated window.
+            native_pending = _local.has_evidence(pending)
+            if not (_local.enabled(locale) or native_pending):
+                return False
+            clocks = list(_TIME_CAPTURE_RE.finditer(t))
+            if not clocks:
+                return False
+            if native_pending and _local.blocked(
+                    _local.mask(t, [m.span() for m in clocks], "#")):
+                return True
+            for m in clocks:
+                if _AMPM_RE.search(m[0]):
+                    clock = _read_clock(m[0], False)
+                    if (clock.kind == "exact" and clock.period
+                            and _period_of(clock.candidates[0] // 60) != clock.period):
+                        return True
+            return False
+        return _unsafe_pack_visit(_local.modern_chillu(_ascii_digits(t)))
+
+
+def _unsafe_pack_visit(t):
     hits, invalid = _clock_parts(t)
     if invalid or _bad_clock(hits):
         return True
@@ -1267,7 +1295,7 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     time_text = _first_filled(slots, time_vars)
     if pending and time_text:
         composed = compose_time(time_text, pending)
-        if not composed and _local.LOCAL.search(pending + time_text) and parse_time(time_text).kind == "period":
+        if not composed and _local.has_evidence(f"{pending} {time_text}") and parse_time(time_text).kind == "period":
             return Verdict(False, "time_unclear", tuple(time_vars) + companions)
         if composed:
             for name in time_vars:
@@ -1297,7 +1325,7 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     if reason == "time_ambiguous" and pending_var and time_text:
         slots[pending_var] = time_text
         # Keep a confirmed local day while the caller clarifies AM or PM.
-        if normalized[0] and resolved.iso_date and _local.LOCAL.search(_first_filled(slots, day_vars)):
+        if normalized[0] and resolved.iso_date and _local.has_evidence(_first_filled(slots, day_vars)):
             slots[normalized[0]] = resolved.iso_date
             companions = tuple(n for n in companions if n != normalized[0])
     clear = tuple(day_vars if reason.startswith("day_") else time_vars) + companions

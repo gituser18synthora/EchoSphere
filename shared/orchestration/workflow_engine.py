@@ -50,6 +50,7 @@ from shared.orchestration import signals as _signals
 from shared.orchestration import extensions as _extensions
 from shared.orchestration.workflow_state import WorkflowState
 from shared.orchestration import ask_resolution as _ask
+from shared.orchestration import visit_calendar as _visit_calendar
 from shared.orchestration.ask_resolution import (  # noqa: F401 — shared ask helpers
     ask_answer_shape,
     _BARE_NO,
@@ -1641,6 +1642,10 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         return (variable, value, target) if value is not None else None
 
     async def _step(state: WorkflowState) -> WorkflowState:
+        with _visit_calendar.workflow_languages(state.get("language")):
+            return await _advance(state)
+
+    async def _advance(state: WorkflowState) -> WorkflowState:
         # Generic engine strings follow the caller's conversation language —
         # workflow-authored node text is spoken as authored.
         lang = state.get("language") or ""
@@ -2389,7 +2394,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     and config.get("consumePrecedingUtterance") is True
                 )
                 offered = hub_text if offered_from_hub else entry_text
-                if offered and _ask.answer_is_rejected(node, offered):
+                if offered and (_ask.answer_is_rejected(node, offered)
+                                or _ask.unsafe_visit_answer(config, offered, lang, slots)):
                     # Entry/hub consumption must obey the same exclusion as
                     # answers to an already waiting ask (including partials).
                     audit.append({"action": "answer_rejected", "node": current})

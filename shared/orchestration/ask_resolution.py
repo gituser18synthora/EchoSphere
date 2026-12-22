@@ -1320,6 +1320,15 @@ def resolvers_for(node: dict) -> tuple[Stage, ...]:
     return tuple(_RESOLVERS[n] for n in DEFAULT_RESOLVERS)
 
 
+def unsafe_visit_answer(config: dict, text: str, lang: str, slots: dict) -> bool:
+    """Check the raw offer before any matcher can split or store its fields."""
+    validation = config.get("validation")
+    if not isinstance(validation, dict) or validation.get("type") != _validation.VALIDATION_TYPE:
+        return False
+    pending = slots.get(_validation.pending_time_variable(validation)) or ""
+    return _validation.unsafe_visit(text, lang, pending=pending)
+
+
 def resolve_ask(ctx: AskContext) -> AskContext:
     """Run the pipeline for one ask-node turn; the decision is on the context."""
     from shared.orchestration.identifier_confirmation import resolve_confirmation
@@ -1330,9 +1339,7 @@ def resolve_ask(ctx: AskContext) -> AskContext:
         return ctx
     if resolve_explicit_identifier_confirmation(ctx):
         return ctx
-    validation = ctx.config.get("validation")
-    if (isinstance(validation, dict) and validation.get("type") == _validation.VALIDATION_TYPE
-            and _validation.unsafe_visit(ctx.text, ctx.lang)):
+    if unsafe_visit_answer(ctx.config, ctx.text, ctx.lang, ctx.slots):
         outcome_retry(ctx)
         return ctx
     reconcile_question_label(ctx)

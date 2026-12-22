@@ -1,12 +1,16 @@
 """Complete local calendar expressions, with offsets into the digit-folded input."""
 import re
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 
 from . import lang
-from .lang.calendar_words import MIXED_BOUNDS, MIXED_REFUSALS, modern_chillu
+from .lang.calendar_words import MIXED_BOUNDS, MIXED_CONNECTORS, MIXED_REFUSALS, modern_chillu
 from .lang.scripts import CHILLU_LETTERS, INDIC_LETTERS, VIRAMAS, word_stems
 
 PACKS = [p for p in lang.packs() if p.calendar]
 LOCAL = re.compile("[" + "".join(p.letters for p in PACKS) + "]")
+_SCRIPTS = {p.code: re.compile(f"[{p.letters}]") for p in PACKS}
+_LANGUAGES = ContextVar("visit_languages", default=None)
 LEFT = rf"(?<![a-zA-Z{INDIC_LETTERS}])"
 RIGHT = rf"(?![a-zA-Z{INDIC_LETTERS}])"
 PERIODS = ("morning", "afternoon", "evening", "night")
@@ -17,6 +21,28 @@ REASONS = ("day_unclear", "day_missing", "day_past", "day_invalid",
 def vocabulary(locale):
     pack = lang.get(locale)
     return pack.calendar if pack else None
+
+
+@contextmanager
+def configured_languages(locales):
+    """Limit every nested capture and validation to this call, including async graph steps."""
+    codes = frozenset(p.code for code in locales if (p := lang.get(code)) and p.calendar)
+    token = _LANGUAGES.set(codes)
+    try:
+        yield
+    finally:
+        _LANGUAGES.reset(token)
+
+
+def workflow_languages(locale):
+    """Graph-only callers supply a single locale. A voice call already supplied its list."""
+    return configured_languages([locale]) if _LANGUAGES.get() is None else nullcontext()
+
+
+def enabled(locale):
+    pack = lang.get(locale)
+    codes = _LANGUAGES.get()
+    return bool(pack and pack.calendar and (codes is None or pack.code in codes))
 
 
 def alt(words):
@@ -65,6 +91,7 @@ for pack in PACKS:
 DAY_NUMBERS = NUMBERS.copy()
 for pack in PACKS:
     cal = pack.calendar
+    MONTHS.update(cal.month_variants)
     if cal.spoken_months:
         MONTHS.update({w: i for i, w in enumerate(cal.spoken_months.split(), 1)})
     endings, replacement = cal.ordinal_change
@@ -99,19 +126,30 @@ DATE = re.compile(
     rf"){YEAR}|(?P<relative>{alt(RELATIVE)}){RIGHT}|(?P<weekday>{alt(WEEKDAYS)}){RIGHT})"
 )
 EXPLICIT = re.compile(LEFT + MONTH + rf"|{LEFT}{LINK}{RIGHT}|(?<!\d)\d{{4}}(?!\d)")
-NEG = alt({w for p in PACKS for w in p.negation_words | p.bare_no} | set(words("declines")) | set(MIXED_REFUSALS.split()))
+NEG = alt({w for p in PACKS for w in p.negation_words | p.bare_no}
+          | set(words("declines") + words("exclusion") + MIXED_REFUSALS.split()))
 REFUSAL = re.compile(LEFT + NEG + RIGHT, re.I)
 BOUND = re.compile(alt(words("bound_endings")) + RIGHT)
-STOP = re.compile(LEFT + alt(words("past") + words("ranges") +
-                  [w for p in PACKS for w in p.alternative_words] +
-                  MIXED_BOUNDS.split() + ["last", "previous", "or", "yesterday", "to"]) + RIGHT, re.I)
+BOUND_UNIT = re.compile(LEFT + alt(words("bound_unit")) + RIGHT)
+FUSED_EXCLUSION = re.compile(LEFT + alt(
+    day + p.calendar.exclusion for p in PACKS for group in p.day_words.values() for day in group
+) + RIGHT)
+PAST = re.compile(LEFT + alt(words("past") + ["last", "previous", "yesterday"]) + RIGHT, re.I)
+_CONNECTOR = alt([w for p in PACKS for w in p.alternative_words] + MIXED_CONNECTORS.split())
+_LIMIT = alt(words("ranges") + MIXED_BOUNDS.split())
+_PREFIX = alt("before after by until till between from through within around deadline earlier later past".split())
+_GAP = r"[\s,]*"
+INTERVAL = re.compile(rf"#{_GAP}{_CONNECTOR}{_GAP}#", re.I)
+LIMIT = re.compile(rf"{LEFT}(?:{_PREFIX}|{_LIMIT}){_GAP}#"
+                   rf"|#{_GAP}(?:{_LIMIT}|(?:at\s+the\s+)?latest|onwards?|earlier|later){RIGHT}", re.I)
 
 
-def blocked(text):
-    if REFUSAL.search(text) or BOUND.search(text):
-        return True
+def blocked(rest, original=""):
+    """Each # run in the residue represents a reserved day or clock."""
     # An infinitive in a booking request is not an interval.
-    return bool(STOP.search(re.sub(r"\bto\s+(?=book\b)", "", text, flags=re.I)))
+    return bool(REFUSAL.search(rest.replace("’", "'")) or PAST.search(rest)
+                or BOUND.search(rest) or FUSED_EXCLUSION.search(original)
+                or BOUND_UNIT.search(original) or INTERVAL.search(rest) or LIMIT.search(rest))
 
 
 MONTH_STEM = re.compile(LEFT + alt(stem for p in PACKS for group in p.month_words.values()
@@ -122,7 +160,7 @@ _LONG_MONTHS = {w for p in PACKS for group in p.month_words.values() for w in gr
 _MONTH_PREFIXES = {w[:4] for w in _LONG_MONTHS}
 _MONTH_TAILS = {w[-5:] for w in _LONG_MONTHS if len(w) >= 6}
 _MONTH_TOKENS = re.compile(rf"[{INDIC_LETTERS}a-z]{{4,}}", re.I)
-_EN_MONTH = re.compile(r"^(?:janu|febr|marc|apri|june|july|augu|sept|octo|nove|dece)", re.I)
+_EN_MONTH = re.compile(r"^(?:janu|febr|febuary$|marc|apri|june|july|augu|sept|octo|nove|dece)", re.I)
 _UNUSED_NOUN = re.compile(LEFT + NOUN + RIGHT)
 
 
@@ -150,6 +188,35 @@ TRAILING = re.compile(LEFT + rf"(?<![\d:.])(?P<hour>{HOUR})\s+(?P<part>{PART})")
 BARE = re.compile(LEFT + PART)
 UNBOUND = re.compile(LEFT + rf"(?:{UNIT}|{MINUTE})|\d:\d")
 NUMERIC = re.compile(r"(?<!\d)(?:\d{4}-\d\d-\d\d|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)(?!\d)")
+_NUMBERED_ORDINAL = re.compile(rf"(?<!\d)\d{{1,2}}[ –-]*{ORD}{RIGHT}")
+_NAMED_MONTH = re.compile(LEFT + MONTH)
+_LOCAL_SUFFIX = re.compile(rf"(?<=\d)[ –-]*{ORD}{RIGHT}")
+_ADJACENT_WORD = re.compile(rf"[a-z{INDIC_LETTERS}]+\s*$", re.I)
+
+
+def has_evidence(text):
+    """Require the configured script *inside* a date or clock, not elsewhere in the turn."""
+    if not LOCAL.search(text):
+        return False
+    codes = _LANGUAGES.get()
+    if codes is not None and not any(_SCRIPTS[code].search(text) for code in codes):
+        return False
+    folded = modern_chillu(text)
+    if folded.strip() in NUMBERS:
+        return NUMBERS[folded.strip()] <= 12
+    # Digit folding preserves offsets. Check the original spelling of each
+    # operand so a native numeric date still belongs to the right calendar.
+    digits = "".join(str(int(c)) if c.isdecimal() else c for c in folded)
+    spans = [m.span() for pattern in (DATE, BARE, NUMERIC, _NUMBERED_ORDINAL, _NAMED_MONTH,
+                                     FUSED_EXCLUSION, BOUND_UNIT)
+             for m in pattern.finditer(digits)]
+    spans.extend(m.span() for m in CLOCK.finditer(digits)
+                 if m["unit"] or m["ampm"] or m["half"] or m["prefix"] or ":" in m[0] or "." in m[0])
+    evidence = " ".join(folded[a:b] for a, b in spans)
+    if not LOCAL.search(evidence):
+        return False
+    return codes is None or all(code in codes for code, script in _SCRIPTS.items()
+                                if script.search(evidence))
 
 
 def mask(text, matches, fill=" "):
@@ -209,7 +276,7 @@ def key(token):
     return " ".join(token.split())
 
 
-def day_expression(text, other_months, legacy, reserved):
+def day_expression(text, other_months, legacy, reserved, month_modifier):
     """Collect disjoint native and legacy mentions before choosing a date."""
     rest = mask(text, reserved, "#")
     if UNBOUND.search(rest):
@@ -218,15 +285,23 @@ def day_expression(text, other_months, legacy, reserved):
     residue = mask(rest, [m.span() for m in dates], "#")
     # The legacy pattern is large. No need to scan a fully allocated turn.
     others = list(legacy.finditer(residue)) if residue.strip("# ,.!?") else []
-    residue = mask(residue, [m.span() for m in others]).strip("# ,.!?")
+    residue = mask(residue, [m.span() for m in others], "#")
+    modifiers = list(month_modifier.finditer(residue))
+    if modifiers and (len(modifiers) != 1 or sum(bool(m["single"]) for m in dates) != 1):
+        return None
+    unallocated = mask(residue, [m.span() for m in modifiers], "#")
+    residue = unallocated.strip("# ,.!?")
     if residue and (EXPLICIT.search(residue) or other_months.search(residue) or unknown_month(residue)):
         return None
     if not dates and not others:
         return None
     if re.search(r"\d", residue) or EXTRA_NUMBER.search(residue):
         return None
-    mentions = [(m.span(), m[0]) for m in others]
+    # The legacy parser receives the number without its already vetted
+    # local ordinal. Keep the complete caller spelling in the capture span.
+    mentions = [(m.span(), _LOCAL_SUFFIX.sub("", m[0])) for m in others]
     for m in dates:
+        start, end = m.span()
         year = m["prefix_year"] or m["year"]
         if year and (int(year) < 1000 or m["single"] or (m["prefix_year"] and m["year"])):
             return None
@@ -239,9 +314,22 @@ def day_expression(text, other_months, legacy, reserved):
             number = DAY_NUMBERS.get(token, token)
             if m["single"]:
                 value = f"{number} tarikh"
+                if modifiers:
+                    modifier = modifiers[0]
+                    if modifier.end() <= start and not rest[modifier.end():start].strip():
+                        start = modifier.start()
+                    elif modifier.start() >= end and rest[end:modifier.start()].strip().lower() in ("", "of"):
+                        end = modifier.end()
+                    else:
+                        return None
+                    value = f"{modifier[0]} {value}"
+                # A word still occupying the month position cannot be
+                # discarded to make a bare day in the anchor month.
+                elif _ADJACENT_WORD.search(unallocated[:start]):
+                    return None
             else:
                 month = MONTHS[(m["month"] or m["leading"]).split()[0]]
                 value = f"{number}/{month}" + (f"/{year}" if year else "")
-        mentions.append((m.span(), value))
+        mentions.append(((start, end), value))
     mentions.sort()
     return mentions

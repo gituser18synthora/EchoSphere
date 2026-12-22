@@ -98,6 +98,7 @@ from shared.guardrails import (
 )
 from shared.knowledge.schemas import RetrievalRequest
 from shared.knowledge.security import sanitize_for_context
+from shared.orchestration import visit_calendar
 from shared.orchestration.ask_resolution import identifier_readback_request
 from shared.orchestration.delivery import delivery_instructions
 from shared.orchestration.deterministic_answers import (
@@ -8395,10 +8396,11 @@ class ConversationBrain(FrameProcessor):
                 # "ठीक है, थैंक यू" is a yes where the hub declares answer options.
                 with_thanks=bool(self._pending_hub_options),
             )
-        return resolve_short_answer(
-            text, pending.kind, options=pending.options, question=pending.question,
-            synonyms=(self._pending_ask_shape or {}).get("synonyms"),
-        )
+        with visit_calendar.configured_languages(self._supported_languages()):
+            return resolve_short_answer(
+                text, pending.kind, options=pending.options, question=pending.question,
+                synonyms=(self._pending_ask_shape or {}).get("synonyms"),
+            )
 
     def _offered_answer_option(
         self, orchestrated: ConversationDecision | None
@@ -9427,35 +9429,33 @@ class ConversationBrain(FrameProcessor):
         self._open_turn.pending_hub_plain_yes = self._pending_hub_plain_yes
         self._open_turn.pending_exact_ahead = self._pending_exact_ahead
         workflow_started = time.perf_counter()
-        result = await self._workflows.handle_turn_detailed(
-            signal=signal if signal_authoritative else signal or decision.signal,
-            signal_authoritative=signal_authoritative,
-            **hub_context.inputs(self._pending_hub_edges),
-            **({"answer_option": answer_option} if answer_option else {}),
-            **({"answer_option_judged": True} if answer_option_judged else {}),
-            **({"call_control": call_control} if call_control else {}),
-            **({"identity_resolution": identity_resolution} if identity_resolution is not None else {}),
-            session_id=self._recorder.session_id,
-            tenant_id=self._config.tenant_id,
-            bot_id=self._config.bot_id,
-            workflow_name=workflow_name,
-            user_text=text,
-            language=self._conversation_language,
-            initial_slots=initial_slots,
-            pinned_versions=getattr(self._config, "workflow_pins", None) or None,
-            context_values=(
-                self._runtime_context.prompt_values()
-                if self._runtime_context is not None else self._call_context
-            ),
-            reset_state=reset_state,
-            heard_nodes=list(self._heard_nodes),
-            llm=self._llm,
-            history=self._history,
-            **({"pause_for_context": True} if (
-                classification is not None and classification.context_question
-            ) or language_follow.pauses_workflow(self, answer_option or call_control or signal) else {}),
-            **({"extraction_ahead": extraction_ahead} if extraction_ahead is not None else {}),
-        )
+        with visit_calendar.configured_languages(self._supported_languages()):
+            result = await self._workflows.handle_turn_detailed(
+                signal=signal if signal_authoritative else signal or decision.signal,
+                signal_authoritative=signal_authoritative,
+                **hub_context.inputs(self._pending_hub_edges),
+                **({"answer_option": answer_option} if answer_option else {}),
+                **({"answer_option_judged": True} if answer_option_judged else {}),
+                **({"call_control": call_control} if call_control else {}),
+                **({"identity_resolution": identity_resolution} if identity_resolution is not None else {}),
+                session_id=self._recorder.session_id,
+                tenant_id=self._config.tenant_id, bot_id=self._config.bot_id,
+                workflow_name=workflow_name, user_text=text,
+                language=self._conversation_language,
+                initial_slots=initial_slots,
+                pinned_versions=getattr(self._config, "workflow_pins", None) or None,
+                context_values=(
+                    self._runtime_context.prompt_values()
+                    if self._runtime_context is not None else self._call_context
+                ),
+                reset_state=reset_state,
+                heard_nodes=list(self._heard_nodes),
+                llm=self._llm, history=self._history,
+                **({"pause_for_context": True} if (
+                    classification is not None and classification.context_question
+                ) or language_follow.pauses_workflow(self, answer_option or call_control or signal) else {}),
+                **({"extraction_ahead": extraction_ahead} if extraction_ahead is not None else {}),
+            )
         self._open_turn.workflow_committed = True
         self._open_turn.workflow_side_effects = bool(result.get("turnSideEffects"))
         if result.get("closingFollowups") is not None or result.get("awaitingOptions"):
