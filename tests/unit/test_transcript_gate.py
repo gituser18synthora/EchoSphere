@@ -886,3 +886,42 @@ class TestBrainAcceptsConfiguredLanguages:
         assert handled == []
         rejected = brain._recorder.events_of("stt_segment_rejected")
         assert rejected and rejected[0]["reason"] == "unsupported_script"
+
+
+class TestALoneHaanWrittenAsVahan:
+    """Sarvam on a phone line writes a caller's bare "हाँ" as "वहां"
+    (production calls, 2026-12-22: every lone "वहां" followed a yes/no
+    question and the bot asked again). Only a turn that is nothing but that
+    word is read as the yes; inside a sentence it stays as heard."""
+
+    @pytest.mark.parametrize("heard, meant", [
+        ("वहां।", "हाँ"), ("वहाँ", "हाँ"), ("वहां। वहां। वहां। वहां।", "हाँ"),
+        ("वहां, वहां?", "हाँ"), ("वहां जी।", "हाँ जी"), ("वहाँ जी", "हाँ जी"),
+    ])
+    def test_a_lone_vahan_is_the_yes_it_was(self, heard, meant):
+        verdict = assess_transcript(heard, SegmentQuality(language="hi-IN"))
+        assert (verdict.accepted, verdict.reason, verdict.normalized_text) == (True, "misheard_haan", meant)
+
+    @pytest.mark.parametrize("heard", [
+        "वहां गया था", "वहां रहते हैं।", "वहां बताऊं ना।", "मैं वहाँ नहीं हूँ", "जी वहां",
+        "वहां वहां गया", "हाँ", "हाँ जी", "वहीं",
+    ])
+    def test_vahan_inside_a_sentence_stays_as_heard(self, heard):
+        verdict = assess_transcript(heard, SegmentQuality(language="hi-IN"))
+        assert verdict.reason != "misheard_haan" and verdict.normalized_text is None
+
+    def test_only_when_hindi_is_allowed(self):
+        verdict = assess_transcript("वहां।", SegmentQuality(language="hi-IN"), frozenset({"en"}))
+        assert verdict.reason != "misheard_haan"
+
+    def test_noise_rules_still_come_first(self):
+        verdict = assess_transcript("वहां।", SegmentQuality(language="hi-IN", confidence=0.01))
+        assert (verdict.accepted, verdict.reason) == (False, "low_confidence")
+
+    async def test_the_brain_takes_the_yes_as_the_turn(self):
+        brain = make_brain(language="hi-IN", languages=("hi-IN", "en-IN"))
+        handled = stub_turn_handler(brain)
+        await brain.process_frame(transcript("वहां।", language="hi-IN"), FrameDirection.DOWNSTREAM)
+        await settle_turn()
+        assert handled == ["हाँ"]
+        assert brain._recorder.events_of("stt_segment_transliterated")[0]["normalized"] == "हाँ"

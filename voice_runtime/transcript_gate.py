@@ -42,6 +42,7 @@ import re
 from dataclasses import dataclass
 
 from shared.orchestration.router import classify_user_signal, detect_hangup
+from shared.orchestration.lang.scripts import HAAN, HONORIFIC_JI, MISHEARD_HAAN
 from voice_runtime.announcements import strip_recording_announcement
 from shared.orchestration.spoken_numbers import pure_digit_payload
 from voice_runtime.endpointing import is_short_complete_reply
@@ -150,6 +151,19 @@ _SCRIPT_PATTERNS = {
 _TRANSLITERATABLE_BLOCKS = (0x0980, 0x0A00, 0x0A80, 0x0B00)  # bn, pa, gu, or
 _DEVANAGARI_BASE = 0x0900
 _TRANSLITERATE_MAX_WORDS = 6
+
+# ── a lone "हाँ" written as "वहां" ─────────────────────────────────────────
+# On a phone line Sarvam often writes a caller's bare "हाँ" (yes) as "वहां"
+# ("there"): the breath before the vowel becomes a "व". Alone, "वहां" answers
+# nothing a caller is asked (production calls, 2026-12-19..22: every lone
+# "वहां" followed a yes/no question, and the bot asked again). A turn that is
+# ONLY that word, once or repeated, with an optional "जी", is read as the yes
+# it was. Inside a sentence ("वहां गया था") it stays exactly as heard.
+_ANSWER_MARKS = r"[\s\u0964.,!?]*"
+_ONLY_MISHEARD_HAAN = re.compile(
+    "^(?:(?:" + "|".join(MISHEARD_HAAN) + ")" + _ANSWER_MARKS + ")+(?:" + HONORIFIC_JI + _ANSWER_MARKS + ")?$"
+)
+
 
 # Identifier-context digit rescue (see assess_transcript): a misdetected
 # digit word is admitted only when the audio gate heard it clearly — a weak
@@ -582,6 +596,13 @@ def assess_transcript(
         and quality.confidence < MIN_TRANSCRIPT_CONFIDENCE
     ):
         return GateVerdict(False, "low_confidence", language)
+
+    # A lone "वहां" is the caller's "हाँ" as the STT wrote it (see above).
+    if "hi" in allowed_languages and _ONLY_MISHEARD_HAAN.match(stripped):
+        return GateVerdict(
+            True, "misheard_haan", "hi",
+            normalized_text=f"{HAAN} {HONORIFIC_JI}" if HONORIFIC_JI in stripped else HAAN,
+        )
 
     def _digit_rescue() -> GateVerdict | None:
         """Identifier dictation rescue for segments the gate would REJECT.

@@ -141,3 +141,10 @@ def call_script(text: str, current: str, detected: str) -> str | None:
             value = _TAMIL_READINGS.get(value, value)
         return _HINDI_READINGS.get(value, value)
     return value
+
+
+# A caller's lone "हाँ" (yes) as Sarvam writes it on a phone line, and the yes
+# it was (voice_runtime/transcript_gate.py, "a lone haan written as vahan").
+MISHEARD_HAAN = ("वहां", "वहाँ")
+HAAN = "हाँ"
+HONORIFIC_JI = "जी"
