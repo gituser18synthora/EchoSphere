@@ -169,10 +169,13 @@ def test_listening_pools_and_cues_match_the_draft(code):
         assert naturalness.ladder_cue(f"{code}-IN", kind) == text
         options = naturalness.ladder_cue_options(code, kind)
         assert options[0] == {"id": kind, "text": text}
-        # The opt-in native cues are offered after the pack cue, never in the inherited rotation.
+        # A pack language's native cues are offered after the pack cue.
         extras = lines.NATIVE_CUES.get(code, {}) if kind == "hmm" else {}
         assert options[1:] == [{"id": cue_id, "text": cue} for cue_id, cue in extras.items()]
-    assert naturalness.default_cue_selection(f"{code}-IN") == {"primary": "hmm", "alternates": []}
+    # Owner decision 2026-12-22: with no saved choice the language's whole pool
+    # rotates, neutral cue first; a pack language adds its native cues.
+    native = list(lines.NATIVE_CUES.get(code, {}))
+    assert naturalness.default_cue_selection(f"{code}-IN") == {"primary": "hmm", "alternates": native}
 
 
 def test_bengali_acknowledgement_comes_from_the_bengali_pool():
