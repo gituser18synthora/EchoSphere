@@ -425,3 +425,43 @@ class TestGenericRepairObservation:
         assert route and route[-1]["route"] == "clarify"
         assert repairs == [{"repair": "clarify", "reason": repairs[0]["reason"]}]
         assert repairs[0]["reason"] in ("too_short", "empty_input")
+
+    async def test_a_clarify_reason_is_a_bounded_code_without_the_intent_name(self):
+        from shared.orchestration.phrases import canned
+        from voice_runtime import language_follow
+
+        brain = make_brain(llm=_LLMStub())
+        said = language_follow.generic_clarify(brain, "low_confidence_intent:pay_now")
+        assert said == canned("clarify", brain._conversation_language)
+        assert [d for k, d in brain._recorder.events if k == "repair_selected"] == [
+            {"repair": "clarify", "reason": "low_confidence_intent"}]
+
+    async def test_the_opening_reprompt_is_a_generic_repair_only_without_a_question(self):
+        from voice_runtime import language_follow
+
+        plain = make_brain(llm=_LLMStub())
+        plain._config.greeting = "Namaste, main Fern bol rahi hoon."
+        plain._placeholder_values = lambda: {}
+        await language_follow.opening_again(plain)
+        assert [d for k, d in plain._recorder.events if k == "repair_selected"] == [
+            {"repair": "clarify", "reason": "entry_reprompt"}]
+
+        asked = make_brain(llm=_LLMStub())
+        asked._config.greeting = "Namaste. Kya aap abhi baat kar sakte hain?"
+        asked._placeholder_values = lambda: {}
+        await language_follow.opening_again(asked)
+        assert "repair_selected" not in asked._recorder.event_kinds()
+
+    def test_every_generic_clarify_in_the_runtime_is_recorded(self):
+        # The generic line is spoken only through language_follow.generic_clarify,
+        # which records it: the route's CLARIFY, the opening re-prompt and an
+        # ambiguous workflow answer without a pending question.
+        import pathlib
+        import re
+
+        root = pathlib.Path(__file__).resolve().parents[2] / "voice_runtime"
+        sites = [(path.name, line) for path in sorted(root.glob("*.py"))
+                 for line in path.read_text(encoding="utf-8").splitlines()
+                 if re.search(r"canned\(\s*[\"']clarify[\"']", line)]
+        assert sites == [("language_follow.py",
+                          '    return canned("clarify", brain._conversation_language)')]

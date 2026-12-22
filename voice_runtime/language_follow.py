@@ -1122,6 +1122,18 @@ def reclaimed(brain, entry: dict) -> None:
         brain._pending_language = heard(brain._pending_language, *entry["heard"])
 
 
+def generic_clarify(brain, reason) -> str:
+    """The generic "tell me a bit more" clarification, recorded as the repair
+    it is (plan Step 7) wherever it is chosen: the route's CLARIFY, the
+    opening re-prompt without a question and an ambiguous workflow answer
+    without one. The reason is a bounded code: never an intent name
+    ("low_confidence_intent:pay_now" is recorded as "low_confidence_intent")
+    and never the caller's words."""
+    code = str(reason or "").split(":", 1)[0]
+    brain._recorder.add_event("repair_selected", repair="clarify", reason=code or None)
+    return canned("clarify", brain._conversation_language)
+
+
 async def opening_again(brain) -> str:
     """The greeting's question after a turn that did not answer it. In the
     bot's own language it is the authored question, with the apology for
@@ -1138,7 +1150,7 @@ async def opening_again(brain) -> str:
             brain._config.greeting, brain._placeholder_values(),
         ))
     if not question:
-        return canned("clarify", language)
+        return generic_clarify(brain, "entry_reprompt")
     if language != brain._config.language:
         # The question is taken from the authored greeting first: a value
         # filled into it ("2.5", "Dr. Rao") must not end a sentence.

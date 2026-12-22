@@ -7875,7 +7875,7 @@ class ConversationBrain(FrameProcessor):
                 await self._say(await language_follow.in_call_language(self, (
                     self._pending_workflow_question
                     or self._pending_ask().question
-                    or canned("clarify", self._conversation_language)
+                    or language_follow.generic_clarify(self, decision.reason)
                 )))
             elif plan is not None and plan.scripted_reply and (
                 plan.scripted_final or not tool_instruction
@@ -7999,8 +7999,7 @@ class ConversationBrain(FrameProcessor):
                     extra_system=(plan.instruction if plan else "") + tool_instruction,
                 )
             elif decision.kind == RouteKind.CLARIFY:
-                self._recorder.add_event("repair_selected", repair="clarify", reason=decision.reason)
-                bot_record = await self._say(canned("clarify", self._conversation_language))
+                bot_record = await self._say(language_follow.generic_clarify(self, decision.reason))
                 if bot_record is not None:
                     # Too-short fragment: if the rest of the utterance lands
                     # shortly, this exchange is rewound and merged.
