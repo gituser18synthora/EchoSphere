@@ -84,3 +84,33 @@ async def test_new_version_reasks_without_spending_a_miss(monkeypatch, code):
         assert (await session.turn("charcoal", option="b1"))["trace"][-1] == "p1"
     finally:
         await session.finish()
+
+
+@pytest.mark.parametrize("field", ["_active_workflow", "node", "_conversation_language"])
+def test_identical_authored_menu_does_not_reuse_another_context(field):
+    from types import SimpleNamespace
+    from voice_runtime import hub_context
+
+    edges = hub_context.PendingEdges([], None, "shade")
+    brain = SimpleNamespace(_pending_hub_edges=edges, _conversation_language="en-IN",
+                            _active_workflow="paper", _pending_hub_options=[dict(id="x", meaning="blue")])
+    prefetch = ("blue", SimpleNamespace(hub_offer=hub_context._offer(brain)))
+    assert hub_context.matches(brain, prefetch, "blue")
+    setattr(edges if field == "node" else brain, field, "other")
+    assert not hub_context.matches(brain, prefetch, "blue")
+
+
+@pytest.mark.parametrize("meaning,expected", [("plum", "dark"), ("opaque", None)])
+async def test_shared_authored_landing_requires_proven_identity(meaning, expected):
+    flow = paper("lime", "plum", "else", config={"answerOptions": [
+        dict(id="light", meaning="lime", to="p0"), dict(id="dark", meaning=meaning, to="p0"),
+    ]})
+    flow["edges"][2]["to"] = "p0"
+    state = await answer(flow, "en-IN", "plum")
+    assert state["trace"][-1] == "p0" and state.get("answered_option") == expected
+
+
+@pytest.mark.parametrize("text", ["sheet", "sheet!", "blue sheet"])
+async def test_shared_noun_cannot_confirm_an_unsupported_or_opposed_guess(text):
+    state = await answer(paper("red/sheet", "blue/sheet", "else"), "kn-IN", text, option="b0")
+    assert state["awaiting"] == "slot"

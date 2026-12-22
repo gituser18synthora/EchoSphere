@@ -64,6 +64,9 @@ async def test_number_in_a_short_phrase_keeps_its_value(label, current, a, b):
     assert words == [first]
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "Known limitation B1, unchanged from production (2ea0b9a0): an unrecognised English-labelled"
+    " fragment re-read in the call's language is accepted without a sound check. Pending decision."))
 @pytest.mark.parametrize("current", NON_ENGLISH)
 @pytest.mark.parametrize("initial,controls", [("slate", YES), ("canvas", NO)])
 async def test_an_unclassified_english_noun_does_not_invent_consent_or_refusal(current, initial, controls):

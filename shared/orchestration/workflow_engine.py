@@ -451,15 +451,22 @@ def _infer_options(node, meta, ids, code, blocked=None):
     # Fall back to the complete literal matcher, never a partial menu.
     if not rows or len(rows) > _MAX_INFERRED_OPTIONS:
         return {}
-    local = re.compile(f"[{_caller_letters(code)}]")
+    local = re.compile(f"[{_caller_letters(code)}]+")
+    local_words = [
+        (edge["to"], {word for token in tokens for word in local.findall(token)
+                      if any(c.isalpha() for c in word)})
+        for edge, tokens, _ in rows
+    ]
+    word_owners = {}
+    for target, words in local_words:
+        for word in words:
+            word_owners.setdefault(word, set()).add(target)
+    if all(any(len(word_owners[word]) == 1 for word in words) for _, words in local_words):
+        return {}
     owners = {}
     for edge, tokens, _ in rows:
         for token in tokens:
             owners.setdefault(token.casefold(), set()).add(edge["to"])
-    if all(any(len(owners[t.casefold()]) == 1 and any(
-            c.isalpha() and local.fullmatch(c) for c in t) for t in tokens)
-            for _, tokens, _ in rows):
-        return {}
     keys = [str(edge.get("id") or "").strip() for edge, _, _ in rows]
     counts = Counter(k.casefold() for k in keys)
     options = {}
@@ -908,6 +915,24 @@ def _best_token(tokens: list[str], lowered: str) -> str:
     """Longest edge token present in the utterance ("" = none). Longer tokens
     are more specific: "पैसे नहीं" (hardship) must beat "नहीं"."""
     return max((t for t in tokens if _token_in(t, lowered)), key=len, default="")
+
+
+def _distinct_literal(meta, lowered):
+    """Rank destination-specific hits first. A shared term alone cannot confirm a guess."""
+    hits = [(edge, token) for edge, tokens, _ in meta for token in tokens
+            if _token_in(token, lowered)]
+    owners = {}
+    for edge, token in hits:
+        owners.setdefault(token, set()).add(edge["to"])
+    distinct = [(edge, token) for edge, token in hits if len(owners[token]) == 1]
+    if distinct:
+        chosen, matched = max(distinct, key=lambda hit: len(hit[1]))
+        tied = len({edge["to"] for edge, t in distinct if len(t) == len(matched)}) > 1
+        return chosen, matched, tied
+    # Additional words may support an explicit choice or count as an unanswered statement.
+    for token in sorted(owners, key=len, reverse=True):
+        lowered = lowered.replace(token, " ")
+    return None, "", not any(c.isalnum() for c in lowered)
 
 
 def _token_score(tokens: list[str], lowered: str) -> int:
@@ -1444,6 +1469,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
             "awaitingOptions": [dict(id=o["id"], meaning=o["meaning"])
                                 for o in options.values()] or None,
             "awaitingPlainYes": plain,
+            "hubNode": hub if hub in options_from else None,
             "hubContext": None if hub in options_from else {
                 "key": (graph_key, hub, code), "blocked": sorted(blocked), "inferred": bool(options),
             },
@@ -1899,8 +1925,12 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # matching edges lead there. Preserve authored precedence.
                 tie = False
                 if code in _OFFER_LANGS and awaiting not in options_from and why == "token" and matched:
-                    tie = len({e["to"] for e, tokens, _ in edge_meta_from[awaiting]
-                               if _token_score(tokens, text.lower()) == len(matched)}) > 1
+                    chosen, matched, tie = _distinct_literal(edge_meta_from[awaiting], text.lower())
+                    if chosen is None:
+                        why = "no_option"
+                    elif (inferred and requested in options and _specific_answer_token(matched)
+                          and options[requested]["to"] != chosen["to"]):
+                        tie = True
                 literal = inferred and why == "token" and not tie and _specific_answer_token(matched)
                 named = (literal and _node_config(node).get("optionHub") is True
                          and (not requested or options.get(requested, {}).get("edge") is chosen))
@@ -1987,7 +2017,11 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                             chosen, why = None, "no_match"
                 # Apply captures only after validating the reply, before
                 # checking whether a declared correction supersedes it.
+                # A judged non-answer may mention an unwanted attribute. Only an
+                # explicit change request can supply a replacement in that case.
                 capture_blocked = parked or bool(inferred and reaction)
+                if inferred and why == "no_option" and not capture_blocked:
+                    capture_blocked = signal == "complaint" or not _lang.requests_replacement(text, code)
                 captured_here = False
                 if not capture_blocked and _node_config(node).get("alsoCapture"):
                     _apply_also_capture(node, text, slots, audit, awaiting)
@@ -2014,7 +2048,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # request) wins over incidental digits in the same sentence.
                 # Treat digits as a correction only when no normal intent
                 # branch consumed the utterance.
-                correction = _intent_correction(node, text) if chosen is None and not parked else None
+                correction = _intent_correction(node, text) if chosen is None and not capture_blocked else None
                 if correction is not None:
                     variable, value, target = correction
                     node_retries.pop(awaiting, None)
@@ -2276,6 +2310,16 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     if inferred and answered_option is None:
                         answered_option = next((o["id"] for o in options.values()
                                                 if o["edge"] is chosen), None)
+                    elif options and answered_option is None and why == "token":
+                        declared = options.get(str(chosen.get("id") or ""))
+                        if declared and declared["to"] == chosen.get("to"):
+                            answered_option = declared["id"]
+                        elif not declared:
+                            aliases = [o["id"] for o in options.values()
+                                       if o["to"] == chosen.get("to")
+                                       and o["meaning"].casefold() == matched.casefold()]
+                            if len(aliases) == 1:
+                                answered_option = aliases[0]
                     audit.append({"action": "intent_branch", "node": awaiting,
                                   "edge": chosen.get("label") or chosen.get("id"),
                                   "matched": why, "signal": signal})

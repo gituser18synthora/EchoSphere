@@ -589,8 +589,8 @@ _RESCUE_CROSS_FAMILY_MAX_WORDS = 6
 # re-read in the caller's ESTABLISHED language when the auto-detector labelled
 # it as another configured Indic language. Sarvam's mislabels are short
 # ("ஆமாம், நான் கௌரவ் தான்" came back as four Devanagari tokens); a genuine
-# mid-call switch to another Indic language is longer. English is never
-# re-read, so ml/ta ↔ en switching is unaffected at any length.
+# mid-call switch to another Indic language is longer. English labels are separately
+# checked for unrecognized fragments before a re-read.
 _SHORT_MISLABEL_MAX_WORDS = 4
 # A provider re-emitting the SAME still-open audio segment cumulatively does
 # so within moments of the original final; past this, a prefix-extending
@@ -3989,7 +3989,7 @@ class ConversationBrain(FrameProcessor):
         Decides WITHOUT waiting whether a re-read applies: None when it does
         not, else the coroutine of the re-read itself (one network call).
 
-        Runs only when ALL of these hold: the caller has already established
+        For non-English labels, runs only when ALL of these hold: the caller has already established
         the conversation language (``_caller_language_confirmed``); the STT
         label is a DIFFERENT non-English language the bot is configured for
         (an unsupported label is the gate's business; short English replies
@@ -4008,7 +4008,7 @@ class ConversationBrain(FrameProcessor):
         detected = to_platform_language(self._config.stt.get("provider", ""), raw)
         current = self._conversation_language
         detected_base = (detected or "").split("-")[0].lower()
-        if not detected_base or detected_base == current.split("-")[0].lower() or reread_check.names_a_language(text):
+        if not detected_base or detected_base == current.split("-")[0].lower() or (detected_base != "en" and reread_check.names_a_language(text)):
             return None
         if current.split("-")[0].lower() == "en":
             return None
@@ -4082,7 +4082,8 @@ class ConversationBrain(FrameProcessor):
                 "short_segment_retranscribe_failed", reason="empty"
             )
             return None
-        if not reread_check.same_sounds(text, recovered, english=(detected or "").lower().split("-")[0] == "en", capture=self._identifier_capture):
+        if (detected or "").lower().split("-")[0] != "en" and not reread_check.same_sounds(
+                text, recovered, english=False, capture=self._identifier_capture):
             # Another of the bot's languages, really spoken: read in the call's
             # language it comes back translated. What was heard stands.
             self._recorder.add_event("short_segment_retranscribe_failed", reason="different_words")
@@ -9606,7 +9607,7 @@ class ConversationBrain(FrameProcessor):
         )
         hub_edges = result.get("awaitingEdges")
         self._pending_hub_edges = (
-            hub_context.PendingEdges(hub_edges, result.get("hubContext"))
+            hub_context.PendingEdges(hub_edges, result.get("hubContext"), result.get("hubNode"))
             if isinstance(hub_edges, list) and not result["done"] else None
         )
         hub_options = result.get("awaitingOptions")

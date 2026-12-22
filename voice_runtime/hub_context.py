@@ -6,9 +6,10 @@ from shared.orchestration.deterministic_answers import yes_no_polarity
 
 
 class PendingEdges(list):
-    def __init__(self, edges, context):
+    def __init__(self, edges, context, node=None):
         super().__init__(dict(e) for e in edges if isinstance(e, dict))
         self.context = context
+        self.node = node
 
 
 def refresh(brain, text):
@@ -58,10 +59,18 @@ def workflow_signal(edges, signal, decision):
 
 
 def _offer(brain):
-    context = getattr(getattr(brain, "_pending_hub_edges", None), "context", None)
-    return (context and context["key"], tuple(
-        (o["id"], o["meaning"]) for o in getattr(brain, "_pending_hub_options", None) or ()
-    ))
+    edges = getattr(brain, "_pending_hub_edges", None)
+    context = getattr(edges, "context", None)
+    options = getattr(brain, "_pending_hub_options", None) or ()
+    if not context and not options:
+        return None  # No waiting menu to invalidate on a language switch.
+    return (
+        getattr(brain, "_conversation_language", None),
+        getattr(brain, "_active_workflow", None),
+        getattr(edges, "node", None),
+        context and context["key"],
+        tuple((o["id"], o["meaning"]) for o in options),
+    )
 
 
 def speculative(brain, text):
@@ -71,4 +80,4 @@ def speculative(brain, text):
 
 
 def matches(brain, prefetch, text):
-    return prefetch[0] == text and getattr(prefetch[1], "hub_offer", (None, ())) == _offer(brain)
+    return prefetch[0] == text and getattr(prefetch[1], "hub_offer", None) == _offer(brain)

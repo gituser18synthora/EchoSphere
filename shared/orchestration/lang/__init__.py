@@ -13,6 +13,7 @@ import string
 from typing import Iterable
 
 from shared.orchestration.lang.base import LanguagePack
+from shared.orchestration.lang.hub_answers import requests_replacement as requests_replacement
 
 _REGISTRY: dict[str, LanguagePack] = {}
 _ORDER: list[str] = []
