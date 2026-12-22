@@ -133,7 +133,6 @@ class PendingQuestion(str):
     value is a plain question to everything else, and what belongs to the
     step is restored with it when a turn is taken back."""
 
-    hub: tuple | None = None
     sensitive: bool = False
     exact: bool = False
     short: dict = {}
@@ -143,7 +142,7 @@ class PendingQuestion(str):
 def asked(question: str, *, exact: bool = False, prompts: object = None, hub=None) -> PendingQuestion:
     """``question`` as the workflow gave it, with its step's own rules."""
     pending = PendingQuestion(question or "")
-    pending.hub = hub
+    pending.sensitive = bool(hub)
     pending.exact = bool(exact)
     for form in ("short", "text"):
         given = prompts.get(form) if isinstance(prompts, dict) else None
@@ -823,50 +822,50 @@ async def _move(brain, target: str, *, by: str, turns: int) -> None:
     await _speak_in(brain, target)
 
 
-def pending_hub(workflow_name, result):
-    """Both paused and regular results identify the waiting hub in the trace."""
-    if result.get("done") or result.get("awaitingKind") != "intent" or result.get("source") != "definition":
-        return None
-    key = (result.get("hubContext") or {}).get("key")
-    node = key[1] if key else (result.get("trace") or [None])[-1]
-    return workflow_name, result.get("workflowId"), result.get("definitionVersion"), node
+def pending_hub(result) -> bool:
+    """Both paused and regular results carry the waiting hub's guard."""
+    # Keep the result with the question so a rewind restores its guard
+    # without changing the routing ask shape.
+    # A missing definition must not interrupt dispatch or invite speech.
+    return bool(not result.get("done") and result.get("awaitingKind") == "intent"
+                and result.get("hubSensitive") is not False)
 
 
-async def check_native_field(brain) -> bool:
-    # Resolve only for an active pack language. Keep the result with the question
-    # so a rewind restores its guard without changing the routing ask shape.
+async def arm_for_dispatch(brain, text, start, owner, label):
+    """Return the claimed fragment once if speech resumed during dispatch."""
     from shared.orchestration.lang import lines
 
-    pending = getattr(brain, "_pending_workflow_question", None)
-    if (getattr(pending, "hub", None)
-            and _base(brain._conversation_language) in lines.NATIVE_ACKS):
-        from shared.orchestration import extensions, workflow_engine
+    if owner is None or _base(brain._conversation_language) not in lines.NATIVE_ACKS:
+        await brain._arm_latency_filler(text)
+        return True
 
-        name, workflow_id, version, node = pending.hub
-        config = brain._config
-        pins = getattr(config, "workflow_pins", None)
-        sensitive = True
-        try:
-            definition = await asyncio.to_thread(
-                workflow_engine.load_workflow_definition, config.tenant_id, config.bot_id, name,
-                *((pins,) if pins else ()),
-            )
-            if (definition and definition.get("id") == workflow_id
-                    and (version is None or definition.get("version") == version)):
-                waiting = next(n for n in definition["nodes"] if n["id"] == node)
-                field = waiting.get("config") or {}
-                provider = extensions.semantic_provider_for(definition)
-                # Any semantic capture (a free answer such as an address) is treated as sensitive;
-                # the platform never names a tenant's extension here.
-                sensitive = bool(field.get("semanticCapture") and provider is not None)
-        except Exception:
-            # A missing definition must not interrupt dispatch or invite speech.
-            sensitive = True
-        if pending is not brain._pending_workflow_question:
+    def resumed():
+        return (brain._physical_speech_active
+                or owner != (brain._vad_episode, brain._speech_start_serial))
+
+    if not resumed():
+        await brain._arm_latency_filler(text)
+        if not resumed():
             return True
-        pending.sensitive = sensitive
-        pending.hub = None
-    return native_field_pending(brain)
+        await brain._cancel_latency_filler("caller_speech")
+    brain._pending_segments.insert(0, text)
+    brain._transcript_timing.include(start)
+    brain._pending_turn_audio[:0] = brain._open_turn.audio
+    brain._pending_level_samples[:0] = brain._open_turn.level_samples
+    brain._open_turn.audio = []
+    brain._open_turn.level_samples = []
+    await rewound(brain, text, heard=False)
+    # A plain provider label has no segment history. Preserve the original
+    # label when no continuation supplied a newer one.
+    if label and not brain._pending_language:
+        brain._pending_language = label
+    return False
+
+
+def dispatch_owner(brain):
+    if has_filler_pack(brain._config):
+        return brain._vad_episode, brain._speech_start_serial
+    return None
 
 
 def native_field_pending(brain) -> bool:
@@ -887,6 +886,52 @@ def has_filler_pack(config) -> bool:
     return any(_base(code) in lines.NATIVE_ACKS for code in (
         getattr(config, "language", ""), *(getattr(config, "languages", None) or ()),
     ))
+
+
+def filler_route(brain, text):
+    return brain._router.decide(
+        text, active_workflow=brain._active_workflow,
+        allow_affirm_entry=not brain._workflow_ever_routed,
+        pending_kind=brain._pending_ask().kind,
+    ) if text else None
+
+
+def shared_filler_route(brain, text):
+    """The ladder and acknowledgement see the same routing inputs in one arm."""
+    from shared.orchestration.lang import lines
+
+    if not text or _base(brain._conversation_language) not in lines.NATIVE_ACKS:
+        return None
+    decision = None
+
+    def decide():
+        nonlocal decision
+        if decision is None:
+            decision = filler_route(brain, text)
+        return decision
+
+    return decide
+
+
+def withhold_filler(brain, text, resume):
+    from shared.orchestration.naturalness import native_filler_check
+
+    return native_filler_check(
+        brain._naturalness, "withhold", brain._conversation_language, text,
+        exact_pending=native_field_pending(brain), new_turn=not resume,
+    )
+
+
+def configure_fillers(brain, filler):
+    from shared.orchestration.naturalness import SpeechNaturalnessPlanner
+
+    if has_filler_pack(brain._config):
+        if filler is not None:
+            filler.active_language = lambda: brain._conversation_language
+        if isinstance(brain._naturalness, SpeechNaturalnessPlanner):
+            brain._naturalness.filler_languages = frozenset(
+                _base(code) for code in [brain._config.language, *(brain._config.languages or [])]
+            )
 
 
 def stale_filler_plan(brain, plan) -> bool:

@@ -95,3 +95,39 @@ async def test_move_and_unheard_rollback_clear_before_publication():
     await language_follow.rewound(brain, ENGLISH[0], heard=False)
     assert cleared == [(1, "hi-IN"), (2, "en-IN")]
     assert brain._conversation_language == "hi-IN"
+
+
+@pytest.mark.parametrize("stage", ["language", "arm"])
+async def test_resuming_during_dispatch_restores_once(monkeypatch, stage):
+    from tests.unit.test_latency_filler import make_brain, _FillerStub
+
+    stub = _FillerStub()
+    brain = make_brain(stub, languages=["te-IN", "kn-IN"], language="te-IN")
+    brain._pending_segments.append("blue")
+    brain._pending_language = language_follow.heard(None, "te-IN", "blue")
+    brain._transcript_timing.include(10.0)
+    target, name = (brain, "_maybe_switch_language") if stage == "language" else (stub, "arm")
+    original = getattr(target, name)
+
+    async def resume(*args, **kwargs):
+        await original(*args, **kwargs)
+        brain._speech_start_serial += 1
+        brain._turn_active = True
+        brain._pending_segments.append("paper")
+        brain._pending_language = language_follow.heard(None, "kn-IN", "paper")
+        brain._transcript_timing.include(12.0)
+
+    monkeypatch.setattr(target, name, resume)
+    try:
+        await brain._consume_pending_turn()
+        assert brain._generation is None and not brain.handled
+        assert brain._pending_segments == ["blue", "paper"]
+        assert brain._pending_language.segments == (("te-IN", "blue", None), ("kn-IN", "paper", None))
+        assert brain._transcript_timing.take_start() == 10.0
+        assert brain._transcript_timing.take_start() is None
+        if stage == "arm":
+            assert stub.cancels[-1] == "caller_speech"
+        else:
+            assert not stub.arms
+    finally:
+        await brain.cleanup()

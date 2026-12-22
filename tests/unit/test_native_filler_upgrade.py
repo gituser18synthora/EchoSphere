@@ -36,14 +36,16 @@ def test_critical_across_packs(text):
 
 
 @pytest.mark.parametrize("semantic", [True, False])
-async def test_paused_hub_guard_travels_with_question(monkeypatch, semantic):
+def test_paused_hub_guard_travels_with_question(monkeypatch, semantic):
     definition = {"id": "paper", "nodes": [
-        {"id": "start", "config": {"semanticSlots": "jeeves_address_v1"}},
-        {"id": "slot", "config": {"semanticCapture": semantic, "elseIsAnswer": True,
+        {"id": "start", "kind": "start", "config": {"semanticSlots": "jeeves_address_v1"}},
+        {"id": "slot", "kind": "intent", "config": {"semanticCapture": semantic, "elseIsAnswer": True,
                                    "captureVariable": "new_address"}},
     ]}
-    monkeypatch.setattr(workflow_engine, "load_workflow_definition", lambda *args: definition)
-    hub = language_follow.pending_hub("paper", {
+    graph = workflow_engine.build_definition_graph(definition, None)
+    monkeypatch.setattr(workflow_engine, "load_workflow_definition", lambda *args: pytest.fail("late lookup"))
+    hub = language_follow.pending_hub({
+        **graph.hub_fields("slot", "te"),
         "source": "definition", "workflowId": "paper", "awaitingKind": "intent",
         "trace": ["slot"], "contextQuestion": True, "offScript": True,
     })
@@ -51,7 +53,8 @@ async def test_paused_hub_guard_travels_with_question(monkeypatch, semantic):
     brain = SimpleNamespace(_pending_workflow_question=question, _conversation_language="te-IN",
                             _config=SimpleNamespace(tenant_id="paper", bot_id="ink"),
                             _naturalness=SpeechNaturalnessPlanner())
-    assert await language_follow.check_native_field(brain) is semantic
+    assert language_follow.native_field_pending(brain) is semantic
+    assert language_follow.pending_hub({"source": "definition", "awaitingKind": "intent"})
     brain._pending_workflow_question = language_follow.asked("Paper?")
     assert not language_follow.native_field_pending(brain)
     brain._pending_workflow_question = question

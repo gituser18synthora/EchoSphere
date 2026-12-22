@@ -33,6 +33,7 @@ import time
 import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from shared.audio.ambience_presets import (
     AMBIENCE_PRESET_IDS,
@@ -42,6 +43,7 @@ from shared.audio.ambience_presets import (
     DEFAULT_AMBIENCE_VOLUME,
 )
 from shared.orchestration.lang import lines
+from shared.orchestration.lang.scripts import INDIC_LETTERS, SUFFIXING_LETTERS
 
 from .voice_identity import VoiceIdentity, adapt_authored_speaker_grammar
 
@@ -983,6 +985,54 @@ class SegmentDelivery:
 # --------------------------------------------------------------------------
 
 
+# Pure pack-script words cannot match the generic Latin/Devanagari rules.
+# Digits are checked separately and any other symbol takes the full path.
+_PACK_ONLY = re.compile(rf"[{SUFFIXING_LETTERS}\s.,?!\u200c\u200d-]+")
+_SCALE_WORD = re.compile(r"\b(?:hundreds?|thousands?|lakhs?|lacs?|crores?|millions?|billions?)\b", re.I)
+_PACK_WORD = re.compile(rf"[{INDIC_LETTERS}]+")
+_SCALE_TERMS = re.compile("|".join(map(re.escape, lines.FILLER_SCALES)))
+_CRITICAL_TERMS = {
+    code: re.compile("|".join(map(re.escape, words)))
+    for code, words in lines.FILLER_CRITICAL_TERMS.items()
+}
+_INITIAL_GAP = r"[\s.,·–—-]*"
+_INITIAL_WORD = rf"[\w{INDIC_LETTERS}\u200c\u200d]"
+_SECURITY_INITIALS = re.compile(
+    rf"(?<!{_INITIAL_WORD})(?:"
+    + r"o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|c[\s.-]*v[\s.-]*v|"
+    + "|".join(_INITIAL_GAP.join(map(re.escape, word))
+               for group in lines.FILLER_INITIALS.values() for word in group)
+    + rf")(?!{_INITIAL_WORD})", re.I,
+)
+
+
+@lru_cache(maxsize=1)
+def _calendar_prefixes():
+    """Necessary beginnings only. The calendar reader still decides every match."""
+    from . import visit_calendar as cal
+
+    return frozenset(_PACK_WORD.search(word)[0][:3] for table in (
+        cal.RELATIVE, cal.WEEKDAYS, cal.MONTHS, cal.DAY_NUMBERS, cal.HALVES,
+        cal.FRACTIONS, cal.PERIOD,
+    ) for word in table if _PACK_WORD.search(word))
+
+
+def _calendar_content(text):
+    from . import visit_calendar as cal, visit_datetime as dates
+
+    # A digit was already caught. A pack date or clock must now contain one
+    # of the vocabulary stems. Include short words and joined suffixes.
+    if cal.LOCAL.search(text):
+        starts = _calendar_prefixes()
+        if any(word[:3] in starts or word[:2] in starts or word[:1] in starts
+               for word in _PACK_WORD.findall(text)):
+            if cal.DATE.search(text) or cal.clocks(text) or cal.NUMBERS.get(text.strip(), 13) <= 12:
+                return True
+        if not dates._LEGACY_SCRIPT.search(text):
+            return False
+    return bool(dates.extract_time(text) or dates.extract_day(text))
+
+
 class SpeechNaturalnessPlanner:
     """Config-driven, per-call naturalness planner.
 
@@ -996,6 +1046,8 @@ class SpeechNaturalnessPlanner:
                  rng: random.Random | None = None,
                  config_sources: dict[str, str] | None = None) -> None:
         self._config = resolve_human_speech(config)
+        self.filler_languages: frozenset[str] = frozenset()
+        self._filler_context = None
         self._rng = rng or random.Random()
         # Per-pool recent picks: never repeat the last three variants.
         self._recent: dict[str, deque[str]] = {}
@@ -1137,19 +1189,17 @@ class SpeechNaturalnessPlanner:
         lang = base_language(language)
         if lang not in lines.NATIVE_ACKS:
             return ""
-        from . import visit_calendar as calendar, visit_datetime as dates
+        from . import visit_calendar as calendar
 
         text = calendar.modern_chillu(unicodedata.normalize("NFC", text))
-        compact = re.sub(r"[\s.,·–—-]+", "", text)
         # A short answer can be in another supported script without moving the call.
-        if (contains_critical_content(text) or any(c.isdigit() for c in text)
-                or any(term in compact for terms in lines.FILLER_INITIALS.values() for term in terms)
-                or re.search(r"(?i)\b(?:o[\s.-]*t[\s.-]*p|p[\s.-]*i[\s.-]*n|c[\s.-]*v[\s.-]*v)\b", text)
-                or re.search(r"(?i)\b(?:hundreds?|thousands?|lakhs?|lacs?|crores?|millions?|billions?)\b", text)
-                or any(term in text for term in lines.FILLER_SCALES)
-                or any(term in text for term in lines.FILLER_CRITICAL_TERMS[lang])
-                or calendar.DATE.search(text) or calendar.clocks(text)
-                or dates.extract_time(text) or dates.extract_day(text)):
+        if (any(c.isdigit() for c in text)
+                or (not _PACK_ONLY.fullmatch(text) and contains_critical_content(text))
+                or _SECURITY_INITIALS.search(text)
+                or _SCALE_WORD.search(text) or _SCALE_TERMS.search(text)
+                or any(_CRITICAL_TERMS[code].search(text) for code in self.filler_languages | {lang}
+                       if code in _CRITICAL_TERMS)
+                or _calendar_content(text)):
             return "critical"
         probe = f" {text} "  # a term written with a trailing space also matches at the end
         for word in lines.FILLER_QUESTION_EXCLUDES.get(lang, ()):
@@ -1858,8 +1908,15 @@ class SpeechNaturalnessPlanner:
         return self._last_backchannel_suppression_reason
 
 
+def filler_critical_content(planner, language, text):
+    """Reuse dispatch classification for the ladder, acknowledgement and spoken wait."""
+    if isinstance(planner, SpeechNaturalnessPlanner) and base_language(language) in lines.NATIVE_ACKS:
+        return native_filler_check(planner, "withhold", language, text)
+    return contains_critical_content(text)
+
+
 def native_filler_check(planner, check: str, language: str | None, text: str | None, *,
-                        exact_pending: bool = False) -> bool:
+                        exact_pending: bool = False, new_turn: bool = False) -> bool:
     """Checks for the active language and stale plans across a switch.
 
     ``"question"``: the caller asked a question in a pack language.
@@ -1867,11 +1924,20 @@ def native_filler_check(planner, check: str, language: str | None, text: str | N
     while an exact value is pending.
     ``"stale"``: a planned preface belongs to another language than the active
     one (``text`` carries the plan's language)."""
-    if not callable(getattr(planner, "native_filler_context", None)):
+    if not isinstance(planner, SpeechNaturalnessPlanner):
         return False
     if check == "stale":
         return (text or "") != base_language(language)
-    context = planner.native_filler_context(language or "", text or "")
+    lang = base_language(language)
+    if lang not in lines.NATIVE_ACKS:
+        return False
+    # One result per call planner. A fresh arm starts a new turn even if the
+    # caller repeats the same words. Pending field state is evaluated live.
+    key = (lang, text or "", planner.filler_languages)
+    cached = planner._filler_context
+    if new_turn or cached is None or cached[0] != key:
+        cached = planner._filler_context = (key, planner.native_filler_context(lang, text or ""))
+    context = cached[1]
     if check == "question":
         return context == "question"
     return bool(context) and (context == "critical" or exact_pending)

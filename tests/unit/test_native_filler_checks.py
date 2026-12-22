@@ -78,3 +78,56 @@ def test_old_selection_does_not_block_edits_to_another_language():
     updated = {key: {**saved[key], "ml": {"primary": "confirm"}}}
     assert not validate_human_speech(updated, existing=saved)
     assert validate_human_speech(updated, existing={})
+
+
+@pytest.mark.parametrize("code", lines.NATIVE_ACKS)
+def test_native_letter_names_need_word_boundaries(code):
+    planner = SpeechNaturalnessPlanner()
+    for word in lines.FILLER_INITIALS[code][-2:]:
+        assert planner.native_filler_context(code, ". - ".join(word)) == "critical"
+        assert planner.native_filler_context(code, "x" + word) == "ordinary"
+        assert planner.native_filler_context(code, word + "x") == "ordinary"
+
+
+async def test_classification_shared_with_rearm_and_preface_but_not_next_turn(monkeypatch):
+    from tests.unit.test_multilingual_platform_review_r3 import native_delay, tool_preface
+    from tests.unit.test_multilingual_platform_review_r2 import BLUE
+
+    brain, stub = native_delay()
+    brain._conversation_language = "te-IN"
+    text = BLUE["te"]
+    calls = []
+    original = brain._naturalness.native_filler_context
+
+    def classify(language, utterance):
+        calls.append((language, utterance))
+        return original(language, utterance)
+
+    monkeypatch.setattr(brain._naturalness, "native_filler_context", classify)
+    try:
+        for turn in (1, 2):
+            brain._turn_counter = turn
+            await brain._arm_latency_filler(text)
+            await brain._arm_latency_filler(text, resume=True)
+            tool_preface(brain, text)
+            assert len(stub.arms) == 2 * turn
+            assert calls == [("te", text)] * turn
+        brain._pending_ask_shape = {"kind": "address"}
+        await brain._arm_latency_filler(text, resume=True)
+        assert len(stub.arms) == 4
+        assert not tool_preface(brain, text)
+    finally:
+        await brain.cleanup()
+
+
+async def test_pending_script_guard_only_reads_configured_terms():
+    from tests.unit.test_latency_filler import make_brain, _FillerStub
+    from tests.unit.test_multilingual_platform_review_r2 import ADDRESS
+
+    for languages, critical in [(["te"], False), (["te", "kn"], True)]:
+        brain = make_brain(_FillerStub(), languages=languages, language="te-IN")
+        try:
+            result = brain._naturalness.native_filler_context("te", ADDRESS["kn"])
+            assert (result == "critical") is critical
+        finally:
+            await brain.cleanup()

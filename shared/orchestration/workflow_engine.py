@@ -1485,6 +1485,10 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
             "awaitingOptions": [dict(id=o["id"], meaning=o["meaning"])
                                 for o in options.values()] or None,
             "awaitingPlainYes": plain,
+            # Shared by ordinary and paused returns from this compiled graph.
+            # Any semantic capture (a free answer such as an address) is treated as sensitive;
+            # the platform never names a tenant's extension here.
+            "hubSensitive": semantic_enabled and bool(_node_config(nodes_by_id[hub]).get("semanticCapture")),
             "hubNode": hub if hub in options_from else None,
             "hubContext": None if hub in options_from else {
                 "key": (graph_key, hub, code), "blocked": sorted(blocked), "inferred": bool(options),

@@ -150,7 +150,7 @@ from shared.orchestration.intent_classifier import (
 from shared.orchestration.naturalness import (
     SpeechNaturalnessPlanner,
     TurnSpeechPlan,
-    contains_critical_content,
+    filler_critical_content,
     is_serious_caller_state,
     native_filler_check,
 )
@@ -1731,9 +1731,8 @@ class ConversationBrain(FrameProcessor):
         # Acknowledgements play as cached latency-filler PCM, never through the reply's TTS queue. Only
         # actual playback consumes the per-turn allowance or suppresses a subsequent tool preface.
         self._early_ack_spoken_turn: int | None = None
+        language_follow.configure_fillers(self, latency_filler)
         if latency_filler is not None:
-            if language_follow.has_filler_pack(config):
-                latency_filler.active_language = lambda: self._conversation_language
             latency_filler.acknowledgement_hook = self._on_latency_ack_played
             # A voiced ladder cue was heard: neither the next acknowledgement
             # nor the next cue repeats that word.
@@ -5028,6 +5027,7 @@ class ConversationBrain(FrameProcessor):
         return text
 
     async def _consume_pending_turn(self) -> None:
+        owner = language_follow.dispatch_owner(self)
         await self._cancel_finalize()
         # The caller's turn is closing — no backchannel may start now.
         await self._stop_backchannel_monitor()
@@ -5126,7 +5126,8 @@ class ConversationBrain(FrameProcessor):
         self._begin_reply_tracking()
         # From here the caller is waiting on us: if no reply audio starts within the configured delay, a
         # gender-matched breath fills the gap (then, on a long wait, a voiced cue in the bot's own voice).
-        await self._arm_latency_filler(text)
+        if not await language_follow.arm_for_dispatch(self, text, audio_started_at, owner, pending_language):
+            return
         # No transient TTS response may precede this generation. The latency
         # processor owns any delayed acknowledgement and never waits for it
         # to synthesize or finish before forwarding playable reply audio.
@@ -6723,7 +6724,7 @@ class ConversationBrain(FrameProcessor):
             return "information"
         return "neutral"
 
-    def _plan_latency_cue(self, text: str):
+    def _plan_latency_cue(self, text: str, *, route=None):
         """The planner's voiced-cue decision for the turn being dispatched
         (None when the planner has no such method — stubs in tests)."""
         planner = self._naturalness
@@ -6731,11 +6732,7 @@ class ConversationBrain(FrameProcessor):
         if not callable(plan_cue):
             return None
         try:
-            decision = self._router.decide(
-                text, active_workflow=self._active_workflow,
-                allow_affirm_entry=not self._workflow_ever_routed,
-                pending_kind=self._pending_ask().kind,
-            ) if text else None
+            decision = route() if route is not None else language_follow.filler_route(self, text)
         except Exception:  # noqa: BLE001 — decoration must never break a turn
             decision = None
         context = self._latency_cue_context(text, decision) if text else "neutral"
@@ -6743,7 +6740,7 @@ class ConversationBrain(FrameProcessor):
             language=self._conversation_language,
             context=context,
             serious=is_serious_caller_state(self._latest_caller_signal),
-            critical=contains_critical_content(text),
+            critical=filler_critical_content(self._naturalness, self._conversation_language, text),
             turn_index=self._latency_filler_turn_id,
             early_ack_spoken=False,
             expected_fast=self._prefetch_decision_ready(text),
@@ -6779,8 +6776,7 @@ class ConversationBrain(FrameProcessor):
             self._latency_filler_turn_id = self._turn_counter + 1
         gender = self._active_identity().gender
         planner = self._naturalness
-        exact = await language_follow.check_native_field(self)
-        if native_filler_check(planner, "withhold", self._conversation_language, text, exact_pending=exact):
+        if language_follow.withhold_filler(self, text, resume):
             await self._cancel_latency_filler("critical_content")
             return
         filler_kind = getattr(planner, "latency_filler_kind", "breath")
@@ -6789,7 +6785,8 @@ class ConversationBrain(FrameProcessor):
             # Context-aware voiced-cue plan for this turn: whether a long wait
             # may get a word at all, and which of the bot's allowed cues fit
             # what the caller just said (best first).
-            self._latency_cue_plan = self._plan_latency_cue(text)
+            route = language_follow.shared_filler_route(self, text)
+            self._latency_cue_plan = self._plan_latency_cue(text, route=route)
         plan = self._latency_cue_plan
         cue_selection = plan.as_selection() if plan is not None else None
         # After a spoken acknowledgement the wait gets no second word: the
@@ -6812,7 +6809,7 @@ class ConversationBrain(FrameProcessor):
                 language=self._conversation_language,
                 engine=self._latency_cue_engine(),
                 allow_spoken=not (
-                    contains_critical_content(text)
+                    filler_critical_content(self._naturalness, self._conversation_language, text)
                     or is_serious_caller_state(self._latest_caller_signal)
                     or self._identifier_capture is not None
                 ),
@@ -6828,7 +6825,7 @@ class ConversationBrain(FrameProcessor):
                 allow_voiced=allow_voiced,
                 cue_after_ms=getattr(plan, "delay_ms", None),
                 acknowledgement=(
-                    self._plan_early_ack(text, force=early_ack_ms is not None)
+                    self._plan_early_ack(text, force=early_ack_ms is not None, route=route)
                     if not resume else None
                 ),
                 **({"ack_after_ms": early_ack_ms} if early_ack_ms is not None else {}),
@@ -6951,7 +6948,7 @@ class ConversationBrain(FrameProcessor):
             return False
         return self._deterministic_answer(text) is None
 
-    def _plan_early_ack(self, text: str, *, force: bool = False) -> dict | None:
+    def _plan_early_ack(self, text: str, *, force: bool = False, route=None) -> dict | None:
         """Plan an optional cached acknowledgement for the latency deadline.
 
         Withheld when the reply cannot be far (the speculative decision is
@@ -6996,7 +6993,7 @@ class ConversationBrain(FrameProcessor):
             return
         if self._identifier_capture is not None or digits_dominant(text):
             return
-        decision = self._router.decide(
+        decision = route() if route is not None else self._router.decide(
             text,
             active_workflow=self._active_workflow,
             allow_affirm_entry=not self._workflow_ever_routed,
@@ -7017,7 +7014,7 @@ class ConversationBrain(FrameProcessor):
             context=context,
             turn_index=turn_id,
             serious=is_serious_caller_state(self._latest_caller_signal),
-            critical=contains_critical_content(text),
+            critical=filler_critical_content(self._naturalness, self._conversation_language, text),
             commit=False,
             # early_ack_ms: every slow turn may get its word (no roll).
             **({"force": True} if force else {}),
@@ -7716,7 +7713,7 @@ class ConversationBrain(FrameProcessor):
             critical=bool(critical_reason),
             critical_reason=critical_reason,
             # Only a non-financial generic lookup gets an unambiguous "one moment, let me verify" preface.
-            caller_text=text, exact_pending=await language_follow.check_native_field(self),
+            caller_text=text, exact_pending=language_follow.native_field_pending(self),
             allow_safe_tool_preface=critical_reason == "tool_result",
             early_ack_spoken=self._early_ack_spoken_turn == self._turn_counter,
         )
@@ -9590,7 +9587,7 @@ class ConversationBrain(FrameProcessor):
             if not result["done"] else "",
             exact=result.get("nodePromptExact"),
             prompts=result.get("nodePromptByLanguage"),
-            hub=language_follow.pending_hub(workflow_name, result),
+            hub=language_follow.pending_hub(result),
         )
         shape = result.get("awaitingAsk")
         self._pending_ask_shape = (
