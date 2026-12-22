@@ -4084,7 +4084,7 @@ class ConversationBrain(FrameProcessor):
             )
             return None
         if (detected or "").lower().split("-")[0] != "en" and not reread_check.same_sounds(
-                text, recovered, english=False, capture=self._identifier_capture):
+                text, recovered, current=current, detected=detected, ask=self._pending_ask_shape):
             # Another of the bot's languages, really spoken: read in the call's
             # language it comes back translated. What was heard stands.
             self._recorder.add_event("short_segment_retranscribe_failed", reason="different_words")

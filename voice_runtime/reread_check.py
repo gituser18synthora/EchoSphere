@@ -37,7 +37,7 @@ from shared.orchestration.router import classify_user_signal, detect_do_not_call
 from shared.orchestration import lang as _lang
 from shared.orchestration.lang.scripts import (
     ENGLISH_ANSWER_ALIASES, HINDI_ANSWER_SOUNDS, NAME_ENDINGS, NAME_VARIANTS,
-    PROHIBITIVE_ENDINGS, STOP_WORDS, devanagari, word_stems,
+    PROHIBITIVE_ENDINGS, STOP_WORDS, call_script, devanagari, word_stems,
 )
 from voice_runtime.spoken_text import transliterate
 
@@ -107,10 +107,41 @@ def _facts(text, today):
             detect_hangup(text), detect_do_not_call(text))
 
 
-def same_sounds(heard: str, reread: str, *, english=False, capture=None) -> bool:
+def _answer_kinds(text, today):
+    """Only independently readable values qualify for cross-script recovery."""
+    if yes_no_polarity(text, with_thanks=True):
+        return ("yes_no",)
+    if visit_datetime.parse_day(text, today).value:
+        return ("date",)
+    if re.fullmatch(r"\d+", verbalized_digits(text)) or text in _numerals():
+        return ("number", "time")
+    if visit_datetime.parse_time(text).candidates:
+        # A visit date ask can also capture its accompanying hour.
+        return ("date", "time")
+    return ()
+
+
+def same_sounds(heard: str, reread: str, *, english=False, capture=None,
+                current="", detected="", ask=None) -> bool:
     """Veto conflicting evidence before considering acoustic similarity."""
     heard, reread = normalize_script_digits(heard), normalize_script_digits(reread)
     today = visit_datetime.now_in(visit_datetime.DEFAULT_TIMEZONE).date()
+    if current and not english and not capture:
+        projected = call_script(heard, current.lower().split("-")[0], detected.lower().split("-")[0])
+        if projected:
+            kinds = _answer_kinds(projected, today)
+            if kinds:
+                # The workflow still owns resolution when no ask is attached.
+                if projected != reread or (ask is not None and ask.get("kind") not in kinds):
+                    return False
+                original = yes_no_polarity(heard, with_thanks=True)
+                if original and original != yes_no_polarity(projected, with_thanks=True):
+                    return False
+                numbers = re.findall(r"\d+", verbalized_digits(heard))
+                if numbers and numbers != re.findall(r"\d+", verbalized_digits(projected)):
+                    return False
+                return (detect_hangup(heard) == detect_hangup(projected)
+                        and detect_do_not_call(heard) == detect_do_not_call(projected))
     if _facts(heard, today) != _facts(reread, today):
         return False
     if capture and capture.candidate(heard) != capture.candidate(reread):

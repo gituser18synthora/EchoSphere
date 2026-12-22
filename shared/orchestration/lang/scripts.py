@@ -101,3 +101,43 @@ HINDI_ANSWER_SOUNDS = {
     **dict.fromkeys("nahi nahin nahee naheen नहीं नही".split(), "nahi"),
     **dict.fromkeys("ji jee जी".split(), "ji"),
 }
+
+# Whole utterances only. In particular Tamil lacks separate voiced stops.
+# Never apply those substitutions to arbitrary words.
+_HINDI_READINGS = {
+    **dict.fromkeys(("हा जी", "हां जी", "हा जि"), "हाँ जी"),
+    "नही": "नहीं",
+    "ठीक् है": "ठीक है",
+    "पांच् बजे": "पाँच बजे", "पांच् बजॆ": "पाँच बजे",
+    "पाञ्च् बजे": "पाँच बजे", "पांच बजे": "पाँच बजे",
+    "सोमवार्": "सोमवार",
+}
+_TAMIL_READINGS = {"तीक् है": "ठीक है", "पाञ्च् पजे": "पाँच बजे", "चोम्वार्": "सोमवार"}
+_CALL_BLOCKS = {"hi": 0x900, "gu": 0xA80, "ta": 0xB80, "te": 0xC00,
+                "kn": 0xC80, "ml": 0xD00}
+
+
+def call_script(text: str, current: str, detected: str) -> str | None:
+    """Project a single foreign script, declining unassigned target letters."""
+    source = _CALL_BLOCKS.get(detected)
+    target = _CALL_BLOCKS.get(current)
+    if not source or not target or source == target or not any(ch.isalpha() for ch in text):
+        return None
+    out = []
+    for ch in unicodedata.normalize("NFC", text):
+        if ch.isspace() or ch.isdecimal():
+            out.append(ch)
+            continue
+        if ord(ch) & ~127 != source or unicodedata.category(ch)[0] not in "LM":
+            return None
+        for letter in _TWINS[ch] if ch in CHILLU_LETTERS else ch:
+            twin = chr(target + ord(letter) % 128)
+            if unicodedata.category(twin)[0] not in "LM":
+                return None
+            out.append(twin)
+    value = "".join(out)
+    if current == "hi":
+        if detected == "ta":
+            value = _TAMIL_READINGS.get(value, value)
+        return _HINDI_READINGS.get(value, value)
+    return value
