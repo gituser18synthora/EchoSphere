@@ -13560,3 +13560,35 @@ PYTHONPATH="$PWD" "$P" -B "$D/probe.py"
 PYTHONPATH="$PWD" "$P" -B "$D/cut.py"
 git diff --check
 ```
+
+### Round 29 fix and closing of the Sarvam realtime repair and Steps 7 to 9 (Claude, 2026-12-22)
+
+**Owner instruction (2026-12-22).** Finish the pending work. Round 29 was the final review. Only an A1 caused by the reviewed changes is fixed; everything else is closed as a known limitation.
+
+**R29A1 fixed** (`voice_runtime/spoken_text.py`).
+- `_pieces` now splits an operator or comparison written onto a currency mark or a sign word (`_opens_amount`). As a result, "≤₹ 300" reads like "≤ ₹ 300" ("atmost 300"), and "≤negative five" reads like "≤ negative five".
+- A sign after a unit is no longer counted as a letter, so "mm×-" reads as "mm × -". This also clears two cases that round 29 marked as inherited: the combined layout of R28B2 ("4 mm×- 5 mm" → "4 mm÷- 5 mm") and the joined reversal of R28S1 ("≤minus five" → "≥minus five").
+- Letters on both sides stay one word ("M×L"), and so do URLs and lettering.
+
+**Evidence.**
+- All 22 round-29 rows pass; 14 of 22 passed before the fix.
+- Five equivalence files: 5654 passed and 46 failed. The 46 failures are exactly the deferred 46.
+- Nineteen related files: 1367 passed.
+- Property check over 9,216 renderings: 8 left sides, 8 operators, 12 right sides, a space before and after each present or absent, and 3 wrappers.
+  - Joined against spaced equality: 1,392 gained, 0 lost.
+  - Reversal distinction over 4 operator pairs (4,608 renderings): 552 gained, 0 lost.
+
+**Closed with known limitations** (not fixed under the final-round rule).
+- Realtime: the deferred 46 rows. They are R7N2 (A2); R6B7, R7S2 and R8S2 (shared); R9S2 (pause 0); R11S2 to R11S5 (transport); R12S2; R13S3; R14S2; and R14N1. The A2 ambiguities of round 29 PART 3 also remain: exact repetition, clipping against correction, negation scope, and a spoken plus against a written prefix.
+- Steps 7 to 9 shadow precision:
+  - (a) success can be recorded before the turn's disposition;
+  - (b) the next generation stands in for the reply's own handoff;
+  - (c) the cooldown clock starts at the time the selection was read;
+  - every wf_repeat counts as a failure.
+  
+  None of these changes a decision Step 9 can make today. There is also (d): no hardware or concurrency evidence, so no channel can be promoted.
+
+**State.**
+- `SARVAM_REALTIME_STT=false` on DEMO and production.
+- Every channel is shadow-only, and no caller hears guidance.
+- A supervised manual diagnostic needs the owner's explicit choice of isolation (round-21 PART 5, option 2) and its limits from round 29 PART 3. Native stays held.

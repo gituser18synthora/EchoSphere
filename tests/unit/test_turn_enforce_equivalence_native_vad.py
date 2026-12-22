@@ -16463,3 +16463,24 @@ def test_spoken_operation_needs_no_symbols_from_the_recognizer(
         channel_call, channel, confirmation, 0, "Size the board", rest,
         49 + len(rest.split()), same, same, echo,
     )
+
+
+@pytest.mark.parametrize("channel, confirmation", [("browser", None)])
+@pytest.mark.parametrize("given, heard, echo", [
+    ("≤ ₹ 300", "≤₹ 300", True),
+    ("≤₹ 300", "≤ ₹ 300", True),
+    ("≤ $ 300", "≤$ 300", True),
+    ("≤ minus five", "≤minus five", True),
+    ("≤negative five", "≤ negative five", True),
+    ("≤ ₹ 300", "≥ ₹ 300", False),
+    ("≤ ₹ 300", "≤ ₹ 301", False),
+    ("≤ minus five", "≥ minus five", False),
+    ("≤minus five", "≥minus five", False),
+    ("4 mm×- 5 mm", "4 mm÷- 5 mm", False),
+    ("4 mm×-5 mm", "4 mm÷-5 mm", False),
+], ids=["rupee", "rupee-back", "dollar", "minus", "negative", "reverse",
+        "value", "word-reverse", "joined-reverse", "unit-sign", "unit-tight"])
+def test_round29_operator_spacing(channel_call, channel, confirmation, given, heard, echo):
+    test_the_threshold_and_the_sign_of_its_value_survive_grouping(
+        channel_call, channel, confirmation, given, heard, echo,
+    )

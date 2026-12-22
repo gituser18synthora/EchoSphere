@@ -387,8 +387,9 @@ def _pieces(raw: str) -> list[str]:
     """``raw`` as the words written together in it. An operator or a
     comparison written onto an amount, a unit or a sign is a word of its
     own, as when written apart ("4×5", "(4×5)", "<5", "mm×", "≤-" are
-    "4 × 5", "4 × 5", "< 5", "mm ×", "≤ -"), and so is a sign written onto a
-    bracketed number ("+(91)" is "+ (91)"). The marks that open such a word
+    "4 × 5", "4 × 5", "< 5", "mm ×", "≤ -"), and so is one written onto a
+    currency mark or a sign word ("≤₹", "≤negative" are "≤ ₹", "≤ negative")
+    and a sign written onto a bracketed number ("+(91)" is "+ (91)"). The marks that open such a word
     mean nothing to it and go; those that close it stay on its last word.
     Anything else is one word, as written ("M×L", "a=b", "A+12", "(+91)")."""
     folded = _ascii_digits(unicodedata.normalize("NFKC", raw).casefold()).translate(_DASHES)
@@ -409,14 +410,25 @@ def _pieces(raw: str) -> list[str]:
     operands = parts[0::2]
     for k, operand in enumerate(operands):
         if operand and not (_OPERAND.fullmatch(operand) or operand in _UNITS
-                            or (k == len(operands) - 1 and operand in ("+", "-"))):
+                            or (k == len(operands) - 1 and (operand in ("+", "-") or _opens_amount(operand)))):
             return [raw]                                       # letters: "a=b", a URL
     written = [operand for operand in operands if operand]
-    if len(written) > 1 and not any(ch.isdigit() for operand in written for ch in operand):
+    # A sign, a sign word or a currency mark is no letter ("mm×-" is "mm × -").
+    lettered = [operand for operand in written if not (operand in ("+", "-") or _opens_amount(operand))]
+    if len(lettered) > 1 and not any(ch.isdigit() for operand in written for ch in operand):
         return [raw]                                           # "M×L": letters on both sides
     out = [part for part in parts if part]
     out[-1] += tail
     return out
+
+
+def _opens_amount(operand: str) -> bool:
+    """A currency mark or a sign word written onto an operator or a
+    comparison ("≤₹", "≤negative", "≥plus"): it opens the amount that
+    follows, so the symbol is a word of its own, as when written apart
+    ("≤ ₹ 300" and "≤₹ 300" both read "atmost 300"; round 29, R29A1)."""
+    key = echo_word(operand)
+    return _currency(operand) or key in _SIGN_KEYS or key == _PLUS_KEY
 
 
 def _number_starts(raws: list[str], n: int) -> bool:
