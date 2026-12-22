@@ -6,13 +6,14 @@ before fetching rows and has a stable ordering, so pagination in the UI cannot
 truncate or reorder the downloaded dataset.
 """
 
-from datetime import date, datetime
+from datetime import datetime
 
 from sqlalchemy import String, cast, extract, func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.reports.registry import ReportColumn, ReportData, ReportDefinition
 from shared.post_call.dispositions import effective_disposition, structured_dispositions
+from shared.reporting_day import reporting_today
 from shared.models import (
     ConversationSession,
     Invoice,
@@ -173,7 +174,7 @@ def build_subscriptions_export(
     tenant_ids = tuple({subscription.tenant_id for subscription, *_ in records})
     minutes_by_tenant: dict[str, float] = {}
     if tenant_ids:
-        today = date.today()
+        today = reporting_today()
         minutes_by_tenant = {
             tenant_id: float(minutes or 0)
             for tenant_id, minutes in db.execute(

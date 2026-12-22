@@ -9,6 +9,7 @@ from sqlalchemy import delete, select
 
 from backend.core.security import create_access_token
 from backend.main import app
+from shared.reporting_day import reporting_today
 from shared.db.mysql import get_sessionmaker
 from shared.ids import new_id
 from shared.models import Tenant, UsageRecord, User
@@ -46,7 +47,7 @@ def busy_tenant():
         session.add(tenant)
         session.flush()
         session.add(UsageRecord(
-            id=new_id("ur"), tenant_id=tenant.id, date=date.today(),
+            id=new_id("ur"), tenant_id=tenant.id, date=reporting_today(),
             calls=100_000, minutes=115_000.0,
         ))
         session.commit()

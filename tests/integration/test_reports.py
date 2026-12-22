@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, select
 from backend.core.security import create_access_token
 from backend.main import app
 from backend.reports.registry import REPORT_REGISTRY
+from shared.reporting_day import reporting_today
 from shared.db.mysql import get_sessionmaker
 from shared.models import AuditLog, UsageRecord, User, VoiceBot
 
@@ -163,11 +164,11 @@ def test_tenant_scope_is_server_enforced(client, tenant_admin):
     assert own.status_code == 200
     exported_calls = sum(int(row[1]) for row in _csv_rows(own)[1:])
 
-    # Same window the export uses (``date.today()`` in the router). Do NOT
+    # Same window the export uses (``reporting_today()`` in the router). Do NOT
     # write ``func.current_date() - 6``: MySQL evaluates that as integer
     # arithmetic (20261006 - 6 = 20261000), which silently drops the days
     # before the 1st of the month.
-    today = date.today()
+    today = reporting_today()
     db = get_sessionmaker()()
     try:
         expected_calls = int(

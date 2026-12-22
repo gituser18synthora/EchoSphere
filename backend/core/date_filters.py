@@ -13,6 +13,7 @@ every call that happened on the 10th.
 from datetime import date, datetime, time, timedelta, timezone
 
 from shared.errors import ApiError
+from shared.reporting_day import reporting_today
 
 _HINT = "Use YYYY-MM-DD or an ISO-8601 timestamp."
 
@@ -27,10 +28,10 @@ def resolve_day_window(
 
     ``dateFrom``/``dateTo`` select exact days (the same day twice is that one
     day) and win over ``days``, which means "the last N days including today".
-    Days are the ones the daily usage rollups are keyed by (UTC).
+    Days are reporting days (India time, see ``shared.reporting_day``).
     """
     if date_from is None and date_to is None:
-        end = date.today()
+        end = reporting_today()
         return end - timedelta(days=days - 1), end
     if date_from is None or date_to is None:
         missing = "dateFrom" if date_from is None else "dateTo"

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from backend.core.security import create_access_token
 from backend.main import app
+from shared.reporting_day import reporting_today
 
 pytestmark = pytest.mark.integration
 
@@ -301,7 +302,7 @@ def test_rollup_updates_tenant_daily_record(tenants):
             select(UsageRecord).where(
                 UsageRecord.tenant_id == tenants["b"]["id"],
                 UsageRecord.bot_id.is_(None),
-                UsageRecord.date == datetime.utcnow().date(),
+                UsageRecord.date == reporting_today(),
             )
         ).scalar_one_or_none()
         assert before is None
@@ -316,7 +317,7 @@ def test_rollup_updates_tenant_daily_record(tenants):
             select(UsageRecord).where(
                 UsageRecord.tenant_id == tenants["b"]["id"],
                 UsageRecord.bot_id.is_(None),
-                UsageRecord.date == datetime.utcnow().date(),
+                UsageRecord.date == reporting_today(),
             )
         ).scalar_one()
         # 10,000 input tokens at the seeded gpt-4o-mini rate of $0.15 / 1M.

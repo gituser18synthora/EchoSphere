@@ -21,6 +21,7 @@ from shared.billing.pricing import compute_cost, quantities_for
 from shared.ids import new_id
 from shared.models.billing_models import UsageEvent
 from shared.models.ops_models import UsageRecord
+from shared.reporting_day import reporting_day
 
 logger = logging.getLogger("echosphere.billing")
 
@@ -148,7 +149,7 @@ def record_usage_event(
     db.add(event)
 
     if cost_usd:
-        _rollup_cost(db, tenant_id, bot_id, occurred_at.date(), capability, cost_usd)
+        _rollup_cost(db, tenant_id, bot_id, reporting_day(occurred_at), capability, cost_usd)
 
     try:
         if commit:

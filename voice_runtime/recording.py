@@ -448,6 +448,7 @@ class SessionRecorder:
         from shared.billing.metering import record_usage_event, rollup_call
         from shared.db.mysql import get_sessionmaker
         from shared.models import ConversationSession
+        from shared.reporting_day import reporting_day
 
         session = get_sessionmaker()()
         try:
@@ -489,7 +490,7 @@ class SessionRecorder:
                 session,
                 tenant_id=self.config.tenant_id,
                 bot_id=self.config.bot_id,
-                day=occurred.date(),
+                day=reporting_day(occurred),
                 contained=not escalated,
                 escalated=escalated,
                 minutes=Decimal(duration) / 60,

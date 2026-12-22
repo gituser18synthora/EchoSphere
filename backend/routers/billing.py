@@ -1,6 +1,5 @@
 """Plans, subscriptions, invoices (Super Admin)."""
 
-from datetime import date
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import extract, func, select
@@ -11,6 +10,7 @@ from backend.core.pagination import PageParams, page_params
 from backend.core.responses import ok, paginated
 from shared.db.mysql import get_db
 from shared.models import Invoice, Plan, Subscription, Tenant, UsageRecord, User
+from shared.reporting_day import reporting_today
 from backend.serializers import serialize_invoice, serialize_plan, serialize_subscription
 
 router = APIRouter(tags=["Billing"])
@@ -28,7 +28,7 @@ def list_subscriptions(
     user: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    today = date.today()
+    today = reporting_today()
     stmt = (
         select(Subscription, Tenant.name, Plan.code)
         .join(Tenant, Tenant.id == Subscription.tenant_id)

@@ -1,6 +1,5 @@
 """Tenant management (Super Admin) + tenant settings."""
 
-from datetime import date
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -51,6 +50,7 @@ from shared.models import (
 )
 from backend.serializers import serialize_tenant, serialize_tenant_settings
 from shared.guardrails import load_effective_guardrails_sync
+from shared.reporting_day import reporting_today
 from shared.tenant_languages import validate_language_assignment
 from shared.turn_detection import (
     normalize_tenant_turn_detection,
@@ -125,7 +125,7 @@ def _month_usage(db: Session, tenant_ids: list[str]) -> dict[str, dict]:
     """Current-month rollups per tenant (calls, minutes, ai cost)."""
     if not tenant_ids:
         return {}
-    today = date.today()
+    today = reporting_today()
     rows = db.execute(
         select(
             UsageRecord.tenant_id,

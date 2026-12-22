@@ -1,6 +1,6 @@
 """VoiceBots: CRUD, readiness, voice settings."""
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, StrictBool, field_validator
@@ -50,6 +50,7 @@ from shared.models import (
 )
 from backend.serializers import serialize_bot
 from shared.readiness import refresh_readiness
+from shared.reporting_day import reporting_today
 
 router = APIRouter(tags=["VoiceBots"])
 
@@ -68,7 +69,7 @@ def _bot_extras(db: Session, bots: list[VoiceBot]) -> dict[str, dict]:
     ids = [b.id for b in bots]
     if not ids:
         return {}
-    today = date.today()
+    today = reporting_today()
     channels = {}
     for bot_id, ctype in db.execute(
         select(ChannelConfig.bot_id, ChannelConfig.type).where(

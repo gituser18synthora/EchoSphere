@@ -1,6 +1,7 @@
 """Tenant analytics calculations backed by isolated control-plane rows."""
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 import uuid
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import delete, select
 
 from backend.core.security import create_access_token
 from backend.main import app
+from shared.reporting_day import reporting_today
 from shared.db.mysql import get_sessionmaker
 from shared.ids import new_id
 from shared.models import ConversationSession, Role, Tenant, UsageRecord, User, VoiceBot
@@ -47,7 +49,7 @@ def analytics_tenant():
         session.add_all([user, bot, unrated_bot])
         session.flush()
 
-        today = date.today()
+        today = reporting_today()
         yesterday = today - timedelta(days=1)
         session.add_all([
             UsageRecord(
@@ -172,7 +174,7 @@ def test_character_rates_use_ratio_of_sums_over_call_minutes(analytics_tenant):
     tenant_id = analytics_tenant["tenant_id"]
     bot_id = analytics_tenant["bot_id"]
     suffix = uuid.uuid4().hex[:8]
-    now = datetime.combine(date.today(), time(hour=12))
+    now = datetime.combine(reporting_today(), time(hour=12))
     try:
         def voice_session(*, vs: str, duration: int, channel: str = "voice",
                           deleted: bool = False) -> ConversationSession:
@@ -238,7 +240,7 @@ def _get(path: str, tenant: dict):
 
 
 def test_date_range_selects_exactly_those_days(analytics_tenant):
-    today = date.today()
+    today = reporting_today()
     yesterday = today - timedelta(days=1)
 
     one_day = _get(f"/analytics/tenant?dateFrom={today}&dateTo={today}", analytics_tenant)
@@ -267,7 +269,7 @@ def test_date_range_selects_exactly_those_days(analytics_tenant):
     "/analytics/tenant?", "/usage/summary?", "/reports/usage/export?format=csv&",
 ])
 def test_invalid_date_ranges_are_rejected(analytics_tenant, path):
-    today = date.today()
+    today = reporting_today()
     for query in (
         f"dateFrom={today}",
         f"dateTo={today}",
@@ -284,7 +286,7 @@ def test_invalid_date_ranges_are_rejected(analytics_tenant, path):
 def test_usage_summary_and_export_cover_the_same_days(analytics_tenant):
     from shared.models import UsageEvent
 
-    today = date.today()
+    today = reporting_today()
     yesterday = today - timedelta(days=1)
     tenant_id = analytics_tenant["tenant_id"]
     session = get_sessionmaker()()
@@ -295,9 +297,11 @@ def test_usage_summary_and_export_cover_the_same_days(analytics_tenant):
                 capability="tts", provider_code="sarvam", occurred_at=at, characters=chars,
             )
             for at, chars in (
-                (datetime.combine(yesterday, time(23, 59, 59)), 100),
-                (datetime.combine(today, time(0, 0, 0)), 20),
-                (datetime.combine(today, time(23, 59, 59)), 3),
+                # Stored UTC; India's midnight is 18:30 UTC of the day before.
+                (datetime.combine(yesterday, time(18, 29, 59)), 100),
+                (datetime.combine(yesterday, time(18, 30, 0)), 20),
+                (datetime.combine(today, time(18, 29, 59)), 3),
+                (datetime.combine(today, time(18, 30, 0)), 4000),
             )
         ])
         session.commit()
@@ -313,6 +317,53 @@ def test_usage_summary_and_export_cover_the_same_days(analytics_tenant):
         assert f"{yesterday}-to-{yesterday}" in export.headers["content-disposition"]
         rows = export.text.strip().splitlines()
         assert len(rows) == 2 and str(yesterday) in rows[1]
+    finally:
+        session.rollback()
+        session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))
+        session.commit()
+        session.close()
+
+
+def test_a_night_call_counts_on_its_day_in_india(analytics_tenant):
+    """00:30 in India is 19:00 UTC of the day before. The rollup writer, the
+    per-conversation figures and the bot list must all put it on the Indian day."""
+    from shared.billing.metering import record_usage_event
+    from shared.models import UsageEvent
+    from voice_runtime.recording import SessionRecorder
+
+    day = reporting_today() - timedelta(days=5)
+    night_utc = datetime.combine(day - timedelta(days=1), time(19, 0))
+    tenant_id, bot_id = analytics_tenant["tenant_id"], analytics_tenant["bot_id"]
+    session = get_sessionmaker()()
+    try:
+        # A seeded price, so the cost rollup is written too.
+        record_usage_event(
+            session, tenant_id=tenant_id, bot_id=bot_id, capability="llm",
+            provider_code="openai", model_code="gpt-4o-mini", input_tokens=10_000, occurred_at=night_utc,
+        )
+        session.commit()
+        # The row the voice runtime writes when a call ends.
+        call = SimpleNamespace(
+            control_plane_id=new_id("cv"), session_id=f"vs_{uuid.uuid4().hex}", call_id=None,
+            config=SimpleNamespace(tenant_id=tenant_id, bot_id=bot_id, prompt_id=None, prompt_version=None),
+            channel="telephony", caller=None, language="hi-IN", disposition=None, events=[],
+            started_at=night_utc.replace(tzinfo=timezone.utc).timestamp(),
+            _record_usage_events=lambda *_: 0,
+        )
+        SessionRecorder._write_control_plane_row(call, 90, "caller_hangup")
+
+        rollups = session.execute(select(UsageRecord.date, UsageRecord.calls, UsageRecord.cost_llm).where(
+            UsageRecord.tenant_id == tenant_id, UsageRecord.bot_id == bot_id)).all()
+        assert [(d, calls, float(cost)) for d, calls, cost in rollups] == [(day, 1, 0.0015)]
+
+        on_day = _get(f"/analytics/tenant?dateFrom={day}&dateTo={day}&botId={bot_id}", analytics_tenant)
+        assert on_day.json()["data"]["languageMix"] == [{"label": "Hindi", "value": 100}]
+        assert _kpi(on_day.json(), "Total calls")["value"] == "1"
+        assert _kpi(on_day.json(), "Avg call duration")["value"] == "01:30"
+        before = day - timedelta(days=1)
+        previous = _get(f"/analytics/tenant?dateFrom={before}&dateTo={before}&botId={bot_id}", analytics_tenant)
+        assert _kpi(previous.json(), "Total calls")["value"] == "0"
+        assert previous.json()["data"]["languageMix"] == []
     finally:
         session.rollback()
         session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))

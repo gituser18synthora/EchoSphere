@@ -9,7 +9,7 @@
   server-side; the stored base cost never changes with display currency.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
@@ -29,6 +29,7 @@ from shared.billing.currency import active_display_currencies
 from shared.db.mysql import get_db
 from shared.models import Tenant, UsageEvent, User
 from shared.models.billing_models import BASE_CURRENCY, USAGE_CAPABILITIES
+from shared.reporting_day import reporting_day_bounds
 
 router = APIRouter(tags=["Usage"])
 
@@ -95,7 +96,9 @@ def usage_summary(
     else:
         # Whole days, the same ones the analytics KPIs and exports cover.
         first, last = resolve_day_window(days, date_from, date_to)
-        start, end = datetime.combine(first, time.min), datetime.combine(last, time.max)
+        start, before = reporting_day_bounds(first, last)
+        # Events are stored in whole seconds, so this is the last one of the day.
+        end = before - timedelta(seconds=1)
         days = (last - first).days + 1
 
     filters = [

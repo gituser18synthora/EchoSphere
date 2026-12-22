@@ -222,6 +222,7 @@ class UsageRecord(Base, TimestampMixin):
     bot_id: Mapped[str | None] = mapped_column(
         String(ID_LEN), ForeignKey("voice_bots.id"), nullable=True
     )
+    # Reporting day (India time), see shared.reporting_day.
     date: Mapped[date] = mapped_column(Date, nullable=False)
     calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     contained_calls: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

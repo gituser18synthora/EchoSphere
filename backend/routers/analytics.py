@@ -30,6 +30,7 @@ from shared.models import (
     User,
     VoiceBot,
 )
+from shared.reporting_day import reporting_day, reporting_day_bounds, reporting_today
 
 router = APIRouter(tags=["Analytics"])
 
@@ -39,7 +40,7 @@ def _label(d: date) -> str:
 
 
 def _window(days: int) -> tuple[date, date]:
-    end = date.today()
+    end = reporting_today()
     start = end - timedelta(days=days - 1)
     return start, end
 
@@ -138,6 +139,7 @@ def tenant_analytics(
 ):
     tid = resolve_tenant_id(user, tenant_id)
     start, end = resolve_day_window(days, date_from, date_to)
+    started_from, started_before = reporting_day_bounds(start, end)
     days = (end - start).days + 1
     prev_start, prev_end = start - timedelta(days=days), start - timedelta(days=1)
     daily = _daily_usage(db, tid, start, end, bot_id)
@@ -175,8 +177,8 @@ def tenant_analytics(
         # therefore belong in the character-rate denominator.
         ConversationSession.channel.in_(("voice", "web")),
         ConversationSession.is_deleted.is_(False),
-        func.date(ConversationSession.started_at) >= start,
-        func.date(ConversationSession.started_at) <= end,
+        ConversationSession.started_at >= started_from,
+        ConversationSession.started_at < started_before,
     )
     # The character totals join back to the sessions with the SAME filters as
     # the minute denominator (channel, deletion, session start date) so both
@@ -193,8 +195,8 @@ def tenant_analytics(
         UsageEvent.capability.in_(("stt", "tts")),
         ConversationSession.channel.in_(("voice", "web")),
         ConversationSession.is_deleted.is_(False),
-        func.date(ConversationSession.started_at) >= start,
-        func.date(ConversationSession.started_at) <= end,
+        ConversationSession.started_at >= started_from,
+        ConversationSession.started_at < started_before,
     ).group_by(UsageEvent.capability)
     if bot_id:
         duration_stmt = duration_stmt.where(ConversationSession.bot_id == bot_id)
@@ -219,8 +221,8 @@ def tenant_analytics(
     ).where(
         ConversationSession.tenant_id == tid,
         ConversationSession.is_deleted.is_(False),
-        func.date(ConversationSession.started_at) >= start,
-        func.date(ConversationSession.started_at) <= end,
+        ConversationSession.started_at >= started_from,
+        ConversationSession.started_at < started_before,
     )
     if bot_id:
         conv_stmt = conv_stmt.where(ConversationSession.bot_id == bot_id)
@@ -240,7 +242,7 @@ def tenant_analytics(
         if csat is not None:
             csat_sum += csat
             csat_count += 1
-            csat_day = started_at.date()
+            csat_day = reporting_day(started_at)
             csat_sum_by_day[csat_day] = csat_sum_by_day.get(csat_day, 0) + csat
             csat_count_by_day[csat_day] = csat_count_by_day.get(csat_day, 0) + 1
     total_conv = sum(sentiments.values())
