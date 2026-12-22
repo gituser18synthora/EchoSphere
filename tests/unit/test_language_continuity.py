@@ -1600,6 +1600,23 @@ class TestTheGreetingQuestionAskedAgain:
         assert await language_follow.opening_again(brain) == entry_question_retry(greeting, "en-IN")
         assert calls == []
 
+    async def test_a_question_filled_in_from_a_dialer_value_is_asked_again(self):
+        from shared.orchestration.phrases import canned
+
+        brain, calls = self.brain("en-IN", contextLine="You asked about a planter, can we talk now?")
+        brain._config.greeting = "Hello, this is Fern from the nursery. {contextLine}"
+        assert await language_follow.opening_again(brain) == (
+            canned("entry_retry_prefix", "en-IN") + "You asked about a planter, can we talk now?"
+        )
+        assert calls == []
+
+    async def test_a_dialer_value_without_a_question_keeps_the_clarification(self):
+        from shared.orchestration.phrases import canned
+
+        brain, calls = self.brain("en-IN", contextLine="You were looking at planters")
+        brain._config.greeting = "Hello, this is Fern from the nursery. {contextLine}"
+        assert await language_follow.opening_again(brain) == canned("clarify", "en-IN")
+
     async def test_a_greeting_without_a_question(self):
         from shared.orchestration.phrases import entry_question_retry
 

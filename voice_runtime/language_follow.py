@@ -1131,6 +1131,13 @@ async def opening_again(brain) -> str:
     language = brain._conversation_language
     question = entry_question(brain._config.greeting)
     if not question:
+        # An outbound greeting can take its whole question from a value the
+        # dialer fills in ("... {contextLine}"): read it from the greeting as
+        # the caller heard it, or the reprompt is a generic "tell me more".
+        question = entry_question(resolve_placeholders(
+            brain._config.greeting, brain._placeholder_values(),
+        ))
+    if not question:
         return canned("clarify", language)
     if language != brain._config.language:
         # The question is taken from the authored greeting first: a value
