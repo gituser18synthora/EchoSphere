@@ -1064,6 +1064,21 @@ _GENERIC_ANSWER_SIGNALS = _signals.names_where("generic_answer")
 _GENERIC_ANSWER_TOKENS = _lang.union("generic_answer_tokens")
 
 
+def _waiting_answer(token, text):
+    if len(token) >= 3:
+        return _specific_answer_token(token)
+    if not token or token in _GENERIC_ANSWER_TOKENS or _bare_yes_no_token(token, allow_short=True):
+        return False
+    if classify_user_signal(token) in _GENERIC_ANSWER_SIGNALS:
+        return False
+    for hit in re.finditer(re.escape(token), text):
+        start, end = hit.span()
+        if ((not start or not _is_word_char(text[start - 1]))
+                and (end == len(text) or not _is_word_char(text[end]))):
+            return True
+    return False
+
+
 def _specific_answer_token(token: str) -> bool:
     """A lookahead match must be a CONTENT answer, never a generic yes/no/ok."""
     if not token or len(token) < 3 or token in _GENERIC_ANSWER_TOKENS:
@@ -1465,8 +1480,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         meta = edge_meta_from.get(hub, [])
         return {
             "awaitingSignals": sorted({s for _, _, signals in meta for s in signals}),
-            "awaitingEdges": [dict(tokens=list(t), signals=sorted(signals))
-                              for _, t, signals in meta if t],
+            "awaitingEdges": [dict(tokens=list(t), signals=sorted(signals), to=edge.get("to"))
+                              for edge, t, signals in meta if t],
             "awaitingOptions": [dict(id=o["id"], meaning=o["meaning"])
                                 for o in options.values()] or None,
             "awaitingPlainYes": plain,
@@ -1726,6 +1741,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         # The option hub this turn answered and the option it resolved to.
         answer_hub: str | None = None
         effective_options = {}
+        answered_literal = None
         answered_option: str | None = None
         text = (state.get("user_text") or "").strip()
         key = state.get("offer_key")
@@ -1915,6 +1931,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 code = lang.split("-")[0].lower()
                 if key:
                     code = key[2]
+                if state.get("disable_inference"):
+                    code = ""
                 options, blocked, _ = hub_offer(awaiting, code)
                 effective_options = options
                 inferred = bool(options and awaiting not in options_from)
@@ -1933,10 +1951,10 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     chosen, matched, tie = _distinct_literal(edge_meta_from[awaiting], text.lower())
                     if chosen is None:
                         why = "no_option"
-                    elif (inferred and requested in options and _specific_answer_token(matched)
+                    elif (inferred and requested in options and _waiting_answer(matched, text.lower())
                           and options[requested]["to"] != chosen["to"]):
                         tie = True
-                literal = inferred and why == "token" and not tie and _specific_answer_token(matched)
+                literal = inferred and why == "token" and not tie and _waiting_answer(matched, text.lower())
                 named = (literal and _node_config(node).get("optionHub") is True
                          and (not requested or options.get(requested, {}).get("edge") is chosen))
                 question = inferred and (signal == "question" or "?" in text or looks_like_question(text))
@@ -2015,7 +2033,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         }
                     elif (not reaction and why != "no_option" and chosen is not None
                           and why == "token" and polarity is None):
-                        if _bare_yes_no_token(matched):
+                        if _bare_yes_no_token(matched, allow_short=literal):
                             # The token itself is only a yes/no/courtesy word.
                             audit.append({"action": "generic_token_ignored",
                                           "node": awaiting, "token": matched})
@@ -2024,12 +2042,15 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # checking whether a declared correction supersedes it.
                 # A judged non-answer may mention an unwanted attribute. Only an
                 # explicit change request can supply a replacement in that case.
-                capture_blocked = parked or bool(inferred and reaction)
+                capture_text = text
+                capture_blocked = parked or bool(inferred and (
+                    reaction or _lang.hub_answers.rejected_attribute(text, _node_config(node))))
                 if inferred and why == "no_option" and not capture_blocked:
-                    capture_blocked = signal == "complaint" or not _lang.requests_replacement(text, code)
+                    capture_text = _lang.hub_answers.replacement_value(text, code)
+                    capture_blocked = signal == "complaint" or not capture_text
                 captured_here = False
                 if not capture_blocked and _node_config(node).get("alsoCapture"):
-                    _apply_also_capture(node, text, slots, audit, awaiting)
+                    _apply_also_capture(node, capture_text, slots, audit, awaiting)
                     captured_here = True
                 correction_variable = str(
                     _node_config(node).get("correctionCaptureVariable") or ""
@@ -2053,7 +2074,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 # request) wins over incidental digits in the same sentence.
                 # Treat digits as a correction only when no normal intent
                 # branch consumed the utterance.
-                correction = _intent_correction(node, text) if chosen is None and not capture_blocked else None
+                correction = _intent_correction(node, capture_text) if chosen is None and not capture_blocked else None
                 if correction is not None:
                     variable, value, target = correction
                     node_retries.pop(awaiting, None)
@@ -2076,7 +2097,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     # ("नहीं" → the correction branch) instead of parking the
                     # turn behind a fixed re-ask that loses the correction.
                     if not captured_here and not capture_blocked:
-                        _apply_also_capture(node, text, slots, audit, awaiting)
+                        _apply_also_capture(node, capture_text, slots, audit, awaiting)
                         captured_here = True
                     if captured_correction():
                         # An edge labelled "correction" is the author's
@@ -2114,7 +2135,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     )
                     if declared is not None:
                         if not captured_here and not capture_blocked:
-                            _apply_also_capture(node, text, slots, audit, awaiting)
+                            _apply_also_capture(node, capture_text, slots, audit, awaiting)
                             captured_here = True
                         if captured_correction():
                             chosen, why, answered_option = declared, "correction_edge", None
@@ -2311,20 +2332,18 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                     # deduction bhi sahi tha"). Capture it before walking to
                     # the next node so that completed ask is skipped.
                     if not captured_here and not capture_blocked:
-                        _apply_also_capture(node, text, slots, audit, awaiting)
+                        _apply_also_capture(node, capture_text, slots, audit, awaiting)
                     if inferred and answered_option is None:
                         answered_option = next((o["id"] for o in options.values()
                                                 if o["edge"] is chosen), None)
                     elif options and answered_option is None and why == "token":
-                        declared = options.get(str(chosen.get("id") or ""))
-                        if declared and declared["to"] == chosen.get("to"):
-                            answered_option = declared["id"]
-                        elif not declared:
-                            aliases = [o["id"] for o in options.values()
-                                       if o["to"] == chosen.get("to")
-                                       and o["meaning"].casefold() == matched.casefold()]
-                            if len(aliases) == 1:
-                                answered_option = aliases[0]
+                        answered_literal = (matched, chosen["to"])
+                        aliases = [o["id"] for o in options.values()
+                                   if o["to"] == chosen["to"] and (
+                                       o["id"] == str(chosen.get("id") or "")
+                                       or o["meaning"].casefold() == matched.casefold())]
+                        if len(aliases) == 1:
+                            answered_option = aliases[0]
                     audit.append({"action": "intent_branch", "node": awaiting,
                                   "edge": chosen.get("label") or chosen.get("id"),
                                   "matched": why, "signal": signal})
@@ -2843,6 +2862,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
             "option_judged": False,
             "call_control": None,
             "call_control_handled": control if control_target is not None else None,
+            "answered_literal": answered_literal,
             "answered_option": _resolved_option(
                 answer_hub, answered_option, trace, awaiting, effective_options),
             "turn_side_effects": any(
@@ -3234,6 +3254,7 @@ class WorkflowEngine:
         answer_option: str | None = None,
         answer_option_judged: bool = False,
         offer_key: tuple | None = None,
+        disable_inference: bool = False,
         call_control: str | None = None,
         identity_resolution: str | None = None,
         initial_slots: dict | None = None,
@@ -3368,7 +3389,7 @@ class WorkflowEngine:
                 "awaitingAsk": ({"kind": "yes_no", "options": ["yes", "no"]}
                                 if identifier_confirmation else _awaiting_ask_shape(pending)),
                 "awaitingIdentifierConfirmation": identifier_confirmation,
-                **_hub_fields(graph, pending, language),
+                **_hub_fields(graph, pending, "" if disable_inference else language),
                 "awaitingExactAhead": _exact_wording_ahead(definition, pending),
                 "spokenNodes": [],
                 "identityGateEncountered": _node_config(pending).get("confirmationRole") == "identity",
@@ -3384,7 +3405,7 @@ class WorkflowEngine:
             "mock_tool_results": mock_tool_results,
             "signal_override": signal,
             "signal_authoritative": bool(signal_authoritative),
-            "offer_key": offer_key,
+            "offer_key": offer_key, "disable_inference": disable_inference,
             "option_override": str(answer_option).strip() if answer_option else None,
             # True when a model decision judged this reply against the hub's
             # options (whatever it chose); False for a deterministic or
@@ -3561,6 +3582,7 @@ class WorkflowEngine:
             "signal": state.get("signal"),
             # The answer option the paused hub's reply resolved to this turn
             # and whether the turn ran an api / handover node.
+            "answeredLiteral": state.get("answered_literal"),
             "answeredOption": state.get("answered_option"),
             "turnSideEffects": bool(state.get("turn_side_effects")),
             # The call-control request this turn answered with the flow's own
@@ -3594,7 +3616,7 @@ class WorkflowEngine:
                             else _awaiting_ask_shape(awaiting_node)),
             "awaitingIdentifierConfirmation": identifier_confirmation,
             # Signals the paused intent hub's edges carry (None elsewhere).
-            **_hub_fields(graph, awaiting_node, language),
+            **_hub_fields(graph, awaiting_node, "" if disable_inference else language),
             # An exact-wording / compliance line can follow the paused step.
             "awaitingExactAhead": _exact_wording_ahead(definition, awaiting_node),
             # A node spoken this turn that declares ``coversKnowledgeQuestion``

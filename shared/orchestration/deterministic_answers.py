@@ -186,13 +186,13 @@ def yes_no_polarity(
     return "yes" if polite and not thanks else None
 
 
-def bare_yes_no_token(token: str) -> bool:
+def bare_yes_no_token(token: str, *, allow_short: bool = False) -> bool:
     """An authored edge token that is nothing but yes/no words ("नहीं", "ठीक
     है", "जी हाँ"). A phrase that merely contains one ("अब ठीक है", "कोई विजिट
     नहीं", "पैसे नहीं") is a content token: it keeps deciding where a bare
     yes/no word inside a longer reply does not."""
     words = _tokens(token)
-    if not words or len(token or "") < 3:
+    if not words or (not allow_short and len(token or "") < 3):
         return True
     plain = _YES_WORDS | _NO_WORDS | _POLITE_WORDS | _COURTESY_WORDS | _COPULA_WORDS
     return all(word in plain for word in words)

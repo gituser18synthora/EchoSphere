@@ -7497,7 +7497,7 @@ class ConversationBrain(FrameProcessor):
         reanswer = self._closing_reanswer_option(orchestrated) if completed_followup else None
         if farewell and await closing_lifecycle.keep_farewell(self, understanding_input, understanding_result, reanswer):
             return
-        if reanswer is not None and reanswer != (self._terminal_turn or {}).get("option"):
+        if reanswer is not None and hub_context.changed(self._terminal_turn, reanswer, text):
             # The caller answered the last question again, differently
             # ("नहीं नहीं, cancel मत करो", "अरे कर दो ना"): the flow goes back
             # to that question and routes the new answer.
@@ -9433,7 +9433,7 @@ class ConversationBrain(FrameProcessor):
             result = await self._workflows.handle_turn_detailed(
                 signal=signal if signal_authoritative else signal or decision.signal,
                 signal_authoritative=signal_authoritative,
-                **hub_context.inputs(self._pending_hub_edges),
+                **hub_context.inputs(self),
                 **({"answer_option": answer_option} if answer_option else {}),
                 **({"answer_option_judged": True} if answer_option_judged else {}),
                 **({"call_control": call_control} if call_control else {}),
@@ -9575,7 +9575,7 @@ class ConversationBrain(FrameProcessor):
                 "signals": self._open_turn.pending_hub_signals,
                 "edges": self._open_turn.pending_hub_edges,
                 "exact_ahead": self._open_turn.pending_exact_ahead,
-                "option": result.get("answeredOption"),
+                **hub_context.terminal_answer(result),
                 "side_effects": bool(result.get("turnSideEffects")),
                 # One reopening per call: a second change of mind is answered
                 # and reviewed, the flow is not walked a third time.

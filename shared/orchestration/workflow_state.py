@@ -80,6 +80,8 @@ class WorkflowState(TypedDict, total=False):
     # authored labels reached), None when the hub declares no options or the
     # turn left it waiting. ``turn_side_effects`` is True when the turn ran an
     # api or handover node. Both are per-turn and overwritten every turn.
+    answered_literal: tuple[str, str] | None
+    disable_inference: bool
     answered_option: str | None
     turn_side_effects: bool
     # Input-only: a call-control request ("do_not_call") the delivery layer

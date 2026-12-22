@@ -5,6 +5,9 @@ from shared.orchestration import lang
 from shared.orchestration.deterministic_answers import yes_no_polarity
 
 
+_INFERRED_LANGUAGES = ("te", "ta", "kn", "ml", "gu")
+
+
 class PendingEdges(list):
     def __init__(self, edges, context, node=None):
         super().__init__(dict(e) for e in edges if isinstance(e, dict))
@@ -18,8 +21,14 @@ def refresh(brain, text):
         return
     graph_key, hub, previous = context["key"]
     code = brain._conversation_language.split("-")[0].lower()
-    for candidate in ("te", "ta", "kn", "ml", "gu"):
-        if any(c.isalpha() for c in re.findall(f"[{lang.get(candidate).letters}]", text)):
+    supported = {locale.split("-")[0].lower() for locale in brain._supported_languages()}
+    if code not in supported:
+        code = ""
+    # A single borrowed word cannot establish a switch. Preserve the
+    # configured conversation locale for mixed-script replies.
+    letters = "".join(c for c in text if c.isalpha())
+    for candidate in _INFERRED_LANGUAGES:
+        if candidate in supported and re.fullmatch(f"[{lang.get(candidate).letters}]+", letters):
             code = candidate
             break
     if code == previous:
@@ -28,7 +37,7 @@ def refresh(brain, text):
     if fields is None:
         return
     # Keep a previously presented menu for the turn that switches back.
-    if brain._pending_hub_options and not fields["awaitingOptions"]:
+    if previous in supported and brain._pending_hub_options and not fields["awaitingOptions"]:
         return
     brain._pending_hub_edges = PendingEdges(fields["awaitingEdges"], fields["hubContext"])
     brain._pending_hub_options = fields["awaitingOptions"]
@@ -43,9 +52,34 @@ def ambiguous(edges, text):
     return False
 
 
-def inputs(edges):
+def terminal_answer(result):
+    answer = {"option": result.get("answeredOption")}
+    if result.get("answeredLiteral"):
+        answer["literal"] = result["answeredLiteral"]
+    return answer
+
+
+def changed(terminal, option, text):
+    if option == terminal.get("option"):
+        return False
+    literal = terminal.get("literal")
+    if literal:
+        from shared.orchestration.workflow_engine import _distinct_literal
+        meta = [(edge, edge["tokens"], ()) for edge in terminal["edges"]]
+        edge, token, tie = _distinct_literal(meta, text.lower())
+        if edge and not tie and (token, edge["to"]) == tuple(literal):
+            return False
+    return True
+
+
+def inputs(brain):
+    edges = brain._pending_hub_edges
     context = getattr(edges, "context", None)
-    return {"offer_key": context["key"]} if context else {}
+    args = {"offer_key": context["key"]} if context else {}
+    code = (brain._conversation_language or "").split("-")[0].lower()
+    if code in _INFERRED_LANGUAGES and not brain._match_supported(code):
+        args["disable_inference"] = True
+    return args
 
 
 def workflow_signal(edges, signal, decision):
