@@ -13464,3 +13464,99 @@ env/bin/python -B -m tests.golden.dialog.record --check
 ```
 
 No full, integration, timing or live-socket run. Part 5 was static review only.
+
+### Sarvam realtime repair and Steps 7 to 9: implementation review (Codex), round 29 (final)
+
+**Verdict — hold the supervised manual trial at this revision. One new A1 family, R29A1, affects both manual and native at 350 ms.** A space inserted after a comparison can make an unchanged return cut the reply. This is the only fix requested under the owner's final-round rule. Steps 7–9 introduce no A1 under the stated decision test. Keep realtime off on ordinary DEMO and production and every channel shadow-only. No caller guidance.
+
+#### Part 1 — 2ea0b9a0 against 7bd6e4dd
+
+Reviewed at detached `d862b583`. The only runtime change in the repair is T, `voice_runtime/spoken_text.py`. N denotes `tests/unit/test_turn_enforce_equivalence_native_vad.py`. The statuses distinguish the original examples from combinations of the same rules.
+
+| Round 28 | Status | Evidence |
+|---|---|---|
+| R28B1 | Repaired | Outer parentheses around the operation and around a separate threshold now preserve the operator. Spoken multiplication matches and a reversal survives. |
+| R28B2 | Partly repaired | Separate `mm×` and `≤-` work. Combine the two layouts in `4 mm×- 5 mm` and change × to ÷. Both versions still discard the operation and sign. Moving the space to give `4 mm×-5 mm` preserves the change. |
+| R28S1 | Partly repaired | The four spaced operands now work. Change `≤minus five` to `≥minus five` and both versions still suppress the reversal. A space before the word keeps the reversal on HEAD. The new difference between layouts is R29A1. |
+| R28S2 | Repaired | Folded percent occurs once in both signed and unsigned wide thresholds. The original terminal marks survive. |
+| R28S3 | Repaired | Grouped dial numbers agree across supported dashes. The bracketed prefix agrees across spacing and keeps the sign and leading zeros. |
+| R28N1 | Repaired | The internal U+2024 stop in `5․×4` no longer commits the entire token before the unit arrives. |
+| R28N2 | Repaired | The empty-key letters after negation retain the boundary across the flush. |
+| R28N3 | Repaired | Removing the ornamental quotes around `+ F2` filters the return and reversing the sign passes. |
+
+**New A1 caused by 2ea0b9a0 — R29A1.** N:16468–16486, T:386–439. In a single browser reply credit `Set the limit` at 650 ms and the expression followed by `today` and the helper's continuation at 1740. Return the short sentence through `today` on one index and range. P3100 uses the script spelling. F3510 inserts one space. The browser start setting is 0.3 s and the paced reply pause is 350 ms.
+
+| Expression in script and partial | Final expression | Parent, both modes | HEAD, both modes |
+|---|---|---|---|
+| `≤₹ 300` | `≤ ₹ 300` | No final or cut | One final and cut at 3510 ms |
+| `≤negative five` | `≤ negative five` | No final or cut | One final and cut at 3510 ms |
+| `≤ ₹ 300` | `≤₹ 300` | Filtered | Filtered |
+| `≤ ₹ 300` | `≥ ₹ 300` | Correction lost | Correction admitted |
+| `≤ minus five` | `≥ minus five` | Correction lost | Correction admitted |
+
+The parent dropped the comparison in both spellings. Now `_number_starts` sees through a separate currency mark or sign word, while `_pieces` leaves the joined form opaque. For the first row the expression keys go from `300` to `atmost 300` on the final. The extra key matters in this direction. The opposite direction can skip a key. A temporary observer checked final count and cut even after the first failed assertion. Fix the joined comparison when its following sign word or currency introduces a real number. Preserve the comparison on both sides and retain the reversal, value, lettering and URL controls. No wire change is implicated.
+
+A separate key comparison used 4,608 combinations with repetitions (eight left sides, four operators, twelve right sides, two spaces independently present or absent, three wrappers). Against a fully spaced rendering, 1,980 improved, 48 lost equality, 2,028 stayed equal and 552 stayed unequal. All 48 involved a joined currency mark or sign word. For operator reversals 453 gained distinction, 3,771 retained it, 384 still collided and zero lost it. These are key comparisons, not call counts. The two lost corrections in the status table are inherited limitations. Neither qualifies for another fix.
+
+#### Part 2 — Steps 7 to 9
+
+| Change or limitation | Effect today |
+|---|---|
+| (a) Success before disposition | Shadow precision only. With the synthetic decision Script, append at turn stop and pass selection plus orchestration on the next generation open. The saved outcome stays understood with both repairs none. In one batch, too_short and wf_repeat show failure and entry_reprompt shows excluded, each selected. A real failure can be missed. |
+| (b) Next generation as handoff | Shadow precision only. An unrelated start can stand in for a cancelled reply and start cooldown. A record already emitted as selected need never show delivered. No reply ID proves delivery. |
+| (c) Selection read time | Shadow precision only. A delayed start consumes part of cooldown before audio. The clock can permit a later simulated opportunity too early. |
+| (d) Hardware and concurrency | Missing qualification evidence. No capacity conclusion is possible. This independently bars promotion and leaves today's decision unchanged. |
+| Workflow failure attribution | Shadow precision only. The map in the review request understates this. At turn_shadow.py:480–490 **every** wf_repeat counts as failure even with reason None. Only clarify is restricted to empty_input and too_short. A missing flow reply proves fallback selection but cannot establish unintelligibility. |
+| Repair coverage and reason | No caller change found. The route, questionless opening and questionless ambiguous answer keep the canned wording. Specific questions short-circuit the helper. Splitting at the first colon removes the intent suffix for the current producers. It is no general allowlist. The new none/none pin means no observed selection by decision time. |
+| Step 8 scope | No caller change. The effective transport profile supplies the toggle. A custom choice on one transport alone cannot prove an all-transport veto. The schema has 36 turn and 11 gate keys. The absent value defaults off. |
+
+Against its parent, `09d80142` adds the field and ledger construction. `09b3f032` adds the selection and shadow handling. The workflow flag reflects the same fallback condition as the reply at workflow_engine.py:3495–3500. The event uses repair, avoiding a collision with kind. `4045f777` adds only a non-generic cooldown test. `d862b583` centralizes the three clarify paths and adds exactly one dialog event, workflow_answer_ambiguous. None of these changes routes the shadow decision to speech.
+
+`7bd6e4dd` is a stored report, reviewed without accessing any calls. All 25 summaries are present (17 tuning, 8 holdout), all local_legacy_sarvam. There are 106 same endpoints, 42 interrupt comparisons with no candidate veto, 45 suppressed guidance opportunities and no recovery decisions. Both splits have zero selected rows. Guidance and recovery have no paired class. Zero selected differences give no estimate of accuracy or realtime equivalence. The precision issues above cannot change an actionable paired label or authorize a channel today. Retain them as limitations before any future use of these records for qualification.
+
+#### Part 3 — release gate at 350 ms
+
+| Mode | A1 apart from inherited shared items | A2 | Decision |
+|---|---|---|---|
+| Manual | R29A1, two new false cuts. The two inherited notation collisions above can lose corrections. | Exact repetition, clipping versus correction, negation scope and spoken plus versus a written prefix remain ambiguous. | Hold option 2 on this revision. |
+| Native | Same two new cuts and inherited collisions. | Same ambiguity. | Hold independently. Manual clearance would not qualify native. |
+
+After the new regression passes in both directions with the correction controls intact, restrict any separately authorized manual diagnostic to round-21 option 2. Use one operator, one synthetic browser bot, one isolated checkout, API and worker, private authenticated routing and separate state and credentials. Verify isolation in both directions. Exclude the known ambiguous scripts from normal trial prompts. Use them only as deliberate stop checks. Disable recording, background jobs, external actions, phone and customer traffic. Compare flag-off with manual at 350 ms. Stop and withdraw the isolated route on wrong content or action, false or missed cut, duplicate or lost input, wrong repeat, truncation or material delay. Keep both ordinary environments off. No release or native trial follows from this diagnostic.
+
+#### Test changes and commands
+
+Appended only the 22 synthetic browser rows in N, eleven per mode. No runtime or existing row changed. The two five-file runs collected before the append and the new rows ran separately. Both five-file runs had identical failing IDs across the same thirteen inherited tests (six shared/zero-pause, eight A2, sixteen B and sixteen C rows as grouped in round 28). All 284 round-28 rows passed. The 40 private replay cases skipped and provide no evidence here.
+
+| Local check | Result |
+|---|---|
+| Five equivalence files before append | 5,592 passed, 46 inherited failures, 40 skipped |
+| New rows with 7bd6e4dd spoken_text loaded in memory | 14 passed, 8 failed |
+| New rows at HEAD | 14 passed, 8 failed. Four improved, four regressed, four failed on both |
+| Combined HEAD equivalence results | 5,606 passed, 54 failed, 40 skipped |
+| Nineteen related files, including all five requested additions or repeats | 1,367 passed |
+| Queued cut with warnings promoted | 1 passed |
+| Four record checks with policy unset and again in shadow | 8/8 exit 0 |
+| git diff --check | Clean |
+
+The sandbox blocked socket-pair sends. The original related run stalled and was interrupted after the successful rerun. The temporary runner under `/tmp/r29.sGVr` capped selector sleeps at 5 ms through sitecustomize for the rerun. Both the ordinary and polling runs agreed on equivalence and goldens. The comparison runner substitutes just the parent reader before importing the test module. The probe and cut observer are temporary. No server, database, real call, hardware or capacity run. Nothing staged or committed.
+
+```bash
+nice -n 10 /var/www/html/python/EchoSphere/env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_turn_enforce_equivalence*.py
+nice -n 10 /var/www/html/python/EchoSphere/env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --disable-warnings --tb=no tests/unit/test_sarvam_realtime_repair.py tests/unit/test_sarvam_realtime_stt.py tests/unit/test_sarvam_realtime_echo_guard.py tests/unit/test_sarvam_native_vad_admission.py tests/unit/test_stt_audio_before_connect.py tests/unit/test_transcript_text.py tests/unit/test_turn_shadow.py tests/unit/test_turn_decisions.py tests/unit/test_turn_admission_settings.py tests/unit/test_core_ratchet.py tests/unit/test_demo_call_runtime_regressions.py tests/unit/test_turn_recovery_delegation.py tests/unit/test_tts_router_flush_finals.py tests/unit/test_number_language_separation.py tests/unit/test_spoken_identifier_capture.py tests/unit/test_filler_buffer_cleanup.py tests/unit/test_caller_audio_gate.py tests/unit/test_brain_workflow_routing.py tests/unit/test_quality_guidance_opt_out.py
+nice -n 10 /var/www/html/python/EchoSphere/env/bin/python -B -m pytest -q -p no:cacheprovider --show-capture=no --tb=no -W error::RuntimeWarning -W error::pytest.PytestUnraisableExceptionWarning tests/unit/test_filler_buffer_cleanup.py -k a_cut_queued_before_a_cue
+P=/var/www/html/python/EchoSphere/env/bin/python
+D=/tmp/r29.sGVr
+N=tests/unit/test_turn_enforce_equivalence_native_vad.py
+for g in brain assembly reply dialog; do
+  env -u TURN_POLICY "$P" -B -m tests.golden.$g.record --check
+  TURN_POLICY=shadow "$P" -B -m tests.golden.$g.record --check
+done
+PYTHONPATH="$D:$PWD" bash "$D/run"
+git show 2ea0b9a0^:voice_runtime/spoken_text.py > "$D/parent.py"
+for m in parent head; do
+  PYTHONPATH="$PWD" "$P" -B "$D/compare.py" "$m" -p no:cacheprovider -q --show-capture=no --tb=short "$N" -k round29
+done
+PYTHONPATH="$PWD" "$P" -B "$D/probe.py"
+PYTHONPATH="$PWD" "$P" -B "$D/cut.py"
+git diff --check
+```
