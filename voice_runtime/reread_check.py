@@ -107,6 +107,9 @@ def _facts(text, today):
             detect_hangup(text), detect_do_not_call(text))
 
 
+_ANSWER_END = re.compile(r"[\s.!\u0964\u0965]+$")
+
+
 def _answer_kinds(text, today):
     """Only independently readable values qualify for cross-script recovery."""
     if yes_no_polarity(text, with_thanks=True):
@@ -127,12 +130,16 @@ def same_sounds(heard: str, reread: str, *, english=False, capture=None,
     heard, reread = normalize_script_digits(heard), normalize_script_digits(reread)
     today = visit_datetime.now_in(visit_datetime.DEFAULT_TIMEZONE).date()
     if current and not english and not capture:
-        projected = call_script(heard, current.lower().split("-")[0], detected.lower().split("-")[0])
+        # A declarative ending ("నహీ.", "హా జీ!", "नहीं।") is no part of the
+        # answer: both readings are projected and compared without it. A
+        # question mark is not removed.
+        bare_heard, bare_reread = _ANSWER_END.sub("", heard), _ANSWER_END.sub("", reread)
+        projected = call_script(bare_heard, current.lower().split("-")[0], detected.lower().split("-")[0])
         if projected:
             kinds = _answer_kinds(projected, today)
             if kinds:
                 # The workflow still owns resolution when no ask is attached.
-                if projected != reread or (ask is not None and ask.get("kind") not in kinds):
+                if projected != bare_reread or (ask is not None and ask.get("kind") not in kinds):
                     return False
                 original = yes_no_polarity(heard, with_thanks=True)
                 if original and original != yes_no_polarity(projected, with_thanks=True):
