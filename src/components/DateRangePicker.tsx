@@ -11,17 +11,18 @@ import { Icon } from "./Icon";
    days as instants for the API stays with the caller. */
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
-const keyOf = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+/** A day as the local `YYYY-MM-DD` key this picker reads and emits. */
+export const keyOf = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 const dateOf = (key: string): Date | null => {
   const [y, m, d] = key.split("-").map(Number);
   return y && m && d ? new Date(y, m - 1, d) : null;
 };
 const DOW = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
-function triggerLabel(from: string, to: string): string {
+export function rangeLabel(from: string, to: string, emptyLabel = "All dates"): string {
   const a = dateOf(from);
   const b = dateOf(to);
-  if (!a && !b) return "All dates";
+  if (!a && !b) return emptyLabel;
   const day = (d: Date, withYear: boolean) =>
     d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
   if (a && b) {
@@ -47,13 +48,15 @@ function presets(today: Date): { label: string; from: string; to: string }[] {
   ];
 }
 
-export function DateRangePicker({ from, to, max, onChange, label = "Filter by date range" }: {
+export function DateRangePicker({ from, to, max, onChange, label = "Filter by date range", emptyLabel }: {
   from: string;
   to: string;
   /** Latest selectable day (local `YYYY-MM-DD`), typically today. */
   max?: string;
   onChange: (from: string, to: string) => void;
   label?: string;
+  /** Trigger text while no dates are chosen. */
+  emptyLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -182,7 +185,7 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
         onClick={() => (open ? close() : openAtCurrent())}
       >
         <Icon name="calendar" size={14} />
-        <span className="drp-trigger-value">{triggerLabel(from, to)}</span>
+        <span className="drp-trigger-value">{rangeLabel(from, to, emptyLabel)}</span>
         <Icon name="chevron-down" size={13} />
       </button>
       {open && createPortal(

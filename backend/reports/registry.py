@@ -1,6 +1,6 @@
 """Report registry and database-side report builders.
 
-Reports are deliberately aggregate and date-bounded (7–90 days at the API
+Reports are deliberately aggregate and date-bounded (at most 90 days at the API
 boundary).  The database performs filtering and grouping, so exports never
 depend on frontend pagination and cannot be silently truncated.
 """

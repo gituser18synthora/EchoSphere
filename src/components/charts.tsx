@@ -176,6 +176,8 @@ export function LineChart({ data, x, series, height = 220, yFmt = fmtNum, maxTic
                 />
               )}
               <path d={line} fill="none" stroke={colors[si]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+              {/* A single day has no line to draw — show its value as a point. */}
+              {pts.length === 1 && <circle cx={pts[0][0]} cy={pts[0][1]} r={4} fill={colors[si]} />}
             </g>
           );
         })}
@@ -323,11 +325,12 @@ export function Donut({ data, size = 168, centerValue, centerLabel, thickness = 
 
   return (
     <div className="row gap-20 wrap" style={{ alignItems: "center" }}>
-      <svg width={size} height={size} role="img" aria-label={centerLabel}>
+      <svg width={size} height={size} role="img" aria-label={centerLabel} style={{ overflow: "visible" }}>
         {data.map((d, i) => {
           const start = (acc / total) * Math.PI * 2 - Math.PI / 2;
           acc += d.value;
-          const end = (acc / total) * Math.PI * 2 - Math.PI / 2;
+          // An arc whose ends coincide is not drawn, so a 100% slice stops just short.
+          const end = Math.min((acc / total) * Math.PI * 2 - Math.PI / 2, start + Math.PI * 2 - 0.001);
           const large = end - start > Math.PI ? 1 : 0;
           const p1 = [c + r * Math.cos(start), c + r * Math.sin(start)];
           const p2 = [c + r * Math.cos(end), c + r * Math.sin(end)];

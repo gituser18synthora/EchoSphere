@@ -767,8 +767,13 @@ export const saveTurnDetectionSettings = (
   http.put("/tenant/turn-detection", { mode, overrides });
 
 /* ---------- Analytics ---------- */
-export const getTenantAnalytics = (days = 30, botId?: string, tenantId?: string): Promise<AnalyticsBundle> =>
-  http.get(`/analytics/tenant?days=${days}${botId ? `&botId=${botId}` : ""}${tenantId ? `&tenantId=${tenantId}` : ""}`);
+/** The last N days including today, or exact days (`YYYY-MM-DD`, both inclusive). */
+export type DayRange = number | { dateFrom: string; dateTo: string };
+const dayRangeQuery = (range: DayRange) =>
+  typeof range === "number" ? `days=${range}` : `dateFrom=${range.dateFrom}&dateTo=${range.dateTo}`;
+
+export const getTenantAnalytics = (range: DayRange = 30, botId?: string, tenantId?: string): Promise<AnalyticsBundle> =>
+  http.get(`/analytics/tenant?${dayRangeQuery(range)}${botId ? `&botId=${botId}` : ""}${tenantId ? `&tenantId=${tenantId}` : ""}`);
 export const getPlatformAnalytics = (days = 30) => http.get<PlatformAnalytics>(`/analytics/platform?days=${days}`);
 export const getAdminDashboard = () =>
   http.get<{ kpis: AnalyticsBundle["kpis"]; activeTenants: number; liveBots: number }>("/dashboard/admin");
@@ -834,8 +839,8 @@ export interface PlatformUsage {
   byProviderModel: UsageProviderRow[];
 }
 
-export const getUsageSummary = (days = 30, tenantId?: string, botId?: string): Promise<UsageSummary> =>
-  http.get(`/usage/summary?days=${days}${tenantId ? `&tenantId=${tenantId}` : ""}${botId ? `&botId=${botId}` : ""}`);
+export const getUsageSummary = (range: DayRange = 30, tenantId?: string, botId?: string): Promise<UsageSummary> =>
+  http.get(`/usage/summary?${dayRangeQuery(range)}${tenantId ? `&tenantId=${tenantId}` : ""}${botId ? `&botId=${botId}` : ""}`);
 export const getPlatformUsage = (days = 30): Promise<PlatformUsage> =>
   http.get(`/usage/platform?days=${days}`);
 export const getCurrencyRates = (): Promise<import("./money").CurrencyRates> =>

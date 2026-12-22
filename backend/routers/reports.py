@@ -1,7 +1,7 @@
 """Authorized platform and tenant report downloads."""
 
 import io
-from datetime import date, timedelta
+from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.core.audit import record_audit
+from backend.core.date_filters import resolve_day_window
 from backend.core.deps import can_view_costs, is_super_admin, require_permission
 from backend.reports.exporter import (
     CSV_CONTENT_TYPE,
@@ -72,6 +73,8 @@ def export_report(
     request: Request,
     export_format: str = Query("csv", alias="format"),
     days: int = Query(30, ge=7, le=90),
+    date_from: date | None = Query(None, alias="dateFrom"),
+    date_to: date | None = Query(None, alias="dateTo"),
     tenant_id: str | None = Query(None, alias="tenantId", max_length=40),
     bot_id: str | None = Query(None, alias="botId", max_length=40),
     user: User = Depends(require_permission("analytics.view")),
@@ -104,8 +107,7 @@ def export_report(
     effective_tenant_id, effective_bot_id = _effective_scope(
         db, user, tenant_id, bot_id
     )
-    end = date.today()
-    start = end - timedelta(days=days - 1)
+    start, end = resolve_day_window(days, date_from, date_to)
     report = build_report(
         db,
         report_type,

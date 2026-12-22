@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAsync } from "@/hooks/useAsync";
-import { getTenantAnalytics, getUsageSummary, type UsageSummary } from "@/services/api";
+import { getTenantAnalytics, getUsageSummary, type DayRange, type UsageSummary } from "@/services/api";
 import { CardSkeleton, ErrorState, KpiCard } from "@/components/ui";
 import { ChartCard, Donut, HBarList, Legend, LineChart, fmtNum } from "@/components/charts";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { DateRangePicker, keyOf, rangeLabel } from "@/components/DateRangePicker";
 import { ReportExportControls } from "@/components/ReportExportControls";
 import { CurrencySelect, useDisplayCurrency } from "@/components/CurrencyDisplay";
 import { isCostLabel } from "@/services/money";
@@ -15,6 +16,12 @@ const CAPABILITY_LABELS: [key: string, label: string][] = [
   ["llm", "LLM"], ["embedding", "Embeddings"], ["stt", "Speech to text"],
   ["tts", "Text to speech"], ["telephony", "Telephony"],
 ];
+
+/* Mirrors MAX_WINDOW_DAYS in backend/core/date_filters.py. */
+const MAX_RANGE_DAYS = 90;
+
+/** Inclusive number of days between two `YYYY-MM-DD` keys. */
+const daySpan = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
 
 function usageQuantity(summary: UsageSummary, key: string): string {
   const u = summary.capabilities[key];
@@ -27,10 +34,10 @@ function usageQuantity(summary: UsageSummary, key: string): string {
 }
 
 export default function Analytics() {
-  const [range, setRange] = useState(30);
+  const [range, setRange] = useState<DayRange>(30);
   const [reportType, setReportType] = useState<ReportType>("usage");
   const navigate = useNavigate();
-  const { user, hasPermission } = useApp();
+  const { user, hasPermission, toast } = useApp();
   // Server-enforced: without costs.view the analytics response carries no
   // cost KPIs/series and /usage/summary is 403 — so it is never requested.
   const showCosts = hasPermission("costs.view");
@@ -41,7 +48,16 @@ export default function Analytics() {
   );
   const money = useDisplayCurrency(showCosts);
 
-  if (a.error) return <ErrorState message={a.error} onRetry={a.reload} />;
+  const today = keyOf(new Date());
+  const { dateFrom, dateTo } = typeof range === "number" ? { dateFrom: "", dateTo: "" } : range;
+  const isToday = dateFrom === today && dateTo === today;
+  const periodLabel = typeof range === "number" ? `last ${range} days` : rangeLabel(dateFrom, dateTo);
+
+  const pickDates = (from: string, to: string) => {
+    if (!from || !to) setRange(30); // "Clear dates" returns to the default window
+    else if (daySpan(from, to) > MAX_RANGE_DAYS) toast(`Choose a date range of up to ${MAX_RANGE_DAYS} days.`, "error");
+    else setRange({ dateFrom: from, dateTo: to });
+  };
 
   return (
     <>
@@ -52,8 +68,10 @@ export default function Analytics() {
         </div>
         <div className="page-actions">
           <div className="segmented" role="group" aria-label="Date range">
+            <button aria-pressed={isToday} onClick={() => pickDates(today, today)}>Today</button>
             {[7, 30, 90].map((d) => <button key={d} aria-pressed={range === d} onClick={() => setRange(d)}>{d}d</button>)}
           </div>
+          <DateRangePicker from={dateFrom} to={dateTo} max={today} onChange={pickDates} emptyLabel="Custom dates" />
           <label className="row gap-6">
             <span className="t-micro">Report</span>
             <select
@@ -67,11 +85,14 @@ export default function Analytics() {
               {showCosts && <option value="ai_cost">AI Cost</option>}
             </select>
           </label>
-          <ReportExportControls reportType={reportType} filters={{ days: range }} />
+          <ReportExportControls reportType={reportType} filters={typeof range === "number" ? { days: range } : range} />
         </div>
       </div>
 
-      <div className="grid grid-6">
+      {/* Below the header, so another range can still be picked after an error. */}
+      {a.error && <ErrorState message={a.error} onRetry={a.reload} />}
+
+      {!a.error && <div className="grid grid-6">
         {a.loading || !a.data
           ? Array.from({ length: showCosts ? 6 : 4 }).map((_, i) => <CardSkeleton key={i} rows={1} />)
           : a.data.kpis
@@ -79,7 +100,7 @@ export default function Analytics() {
               // a financial card even from a stale payload.
               .filter((k) => showCosts || !isCostLabel(k.label))
               .map((k) => <KpiCard key={k.label} {...k} />)}
-      </div>
+      </div>}
 
       {showCosts && usage.data && (
         <div className="card mt-16">
@@ -87,7 +108,7 @@ export default function Analytics() {
             <div className="col gap-2">
               <span className="card-title">AI &amp; API usage</span>
               <span className="t-micro">
-                Current period · last {usage.data.period.days} days · costs stored in {usage.data.baseCurrency}
+                Current period · {periodLabel} · costs stored in {usage.data.baseCurrency}
               </span>
             </div>
             <label className="row gap-6">
@@ -152,25 +173,29 @@ export default function Analytics() {
         </div>
       )}
 
-      {a.data && (
+      {a.data && !a.error && (
         <>
           <div className="grid grid-2 mt-16" style={{ gridTemplateColumns: "1.6fr 1fr" }}>
             <ChartCard
               title="Calls & containment"
-              sub={`Daily · last ${range} days`}
+              sub={`Daily · ${periodLabel}`}
               legend={<Legend shape="line" items={[{ label: "Total calls", color: "var(--series-1)" }, { label: "Contained", color: "var(--series-2)" }]} />}
             >
               <LineChart data={a.data.callsSeries} x="t" height={240}
                 series={[{ key: "calls", label: "Total calls", area: true }, { key: "contained", label: "Contained", color: "var(--series-2)" }]} />
             </ChartCard>
             <ChartCard title="Language mix" sub="Share of calls">
-              <Donut data={a.data.languageMix} centerValue={`${a.data.languageMix[0].value}%`} centerLabel={a.data.languageMix[0].label} />
+              {a.data.languageMix.length > 0
+                ? <Donut data={a.data.languageMix} centerValue={`${a.data.languageMix[0].value}%`} centerLabel={a.data.languageMix[0].label} />
+                : <p className="t-sub">No calls in this period.</p>}
             </ChartCard>
           </div>
 
           <div className={showCosts ? "grid grid-2 mt-16" : "grid mt-16"}>
             <ChartCard title="Top intents" sub="With period-over-period trend">
-              <HBarList data={a.data.topIntents.map((t) => ({ label: t.label, value: t.value }))} trend={a.data.topIntents.map((t) => t.trend)} />
+              {a.data.topIntents.length > 0
+                ? <HBarList data={a.data.topIntents.map((t) => ({ label: t.label, value: t.value }))} trend={a.data.topIntents.map((t) => t.trend)} />
+                : <p className="t-sub">No intents in this period.</p>}
             </ChartCard>
             {showCosts && (
               <ChartCard

@@ -9,13 +9,14 @@
   server-side; the stored base cost never changes with display currency.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from backend.core.date_filters import resolve_day_window
 from backend.core.deps import (
     assert_tenant_access,
     require_permission,
@@ -79,6 +80,8 @@ def _converted(db: Session, amount_usd: Decimal | float) -> dict:
 @router.get("/usage/summary")
 def usage_summary(
     days: int = Query(30, ge=1, le=365),
+    date_from: date | None = Query(None, alias="dateFrom"),
+    date_to: date | None = Query(None, alias="dateTo"),
     tenant_id: str | None = Query(None, alias="tenantId"),
     bot_id: str | None = Query(None, alias="botId"),
     # Every field here is financial (costUsd/chargeUsd per capability and
@@ -87,7 +90,13 @@ def usage_summary(
     db: Session = Depends(get_db),
 ):
     tid = resolve_tenant_id(user, tenant_id)
-    start, end = _window(days)
+    if date_from is None and date_to is None:
+        start, end = _window(days)
+    else:
+        # Whole days, the same ones the analytics KPIs and exports cover.
+        first, last = resolve_day_window(days, date_from, date_to)
+        start, end = datetime.combine(first, time.min), datetime.combine(last, time.max)
+        days = (last - first).days + 1
 
     filters = [
         UsageEvent.tenant_id == tid,

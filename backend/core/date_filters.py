@@ -10,11 +10,48 @@ Both bounds are inclusive: ``dateFrom=2026-08-10&dateTo=2026-08-10`` returns
 every call that happened on the 10th.
 """
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from shared.errors import ApiError
 
 _HINT = "Use YYYY-MM-DD or an ISO-8601 timestamp."
+
+# Longest day window the analytics and report endpoints aggregate at once.
+MAX_WINDOW_DAYS = 90
+
+
+def resolve_day_window(
+    days: int, date_from: date | None, date_to: date | None
+) -> tuple[date, date]:
+    """Inclusive ``(start, end)`` calendar days for analytics and reports.
+
+    ``dateFrom``/``dateTo`` select exact days (the same day twice is that one
+    day) and win over ``days``, which means "the last N days including today".
+    Days are the ones the daily usage rollups are keyed by (UTC).
+    """
+    if date_from is None and date_to is None:
+        end = date.today()
+        return end - timedelta(days=days - 1), end
+    if date_from is None or date_to is None:
+        missing = "dateFrom" if date_from is None else "dateTo"
+        raise ApiError(
+            "A date range needs both a start and an end.",
+            422,
+            errors=[{"field": missing, "message": "Send dateFrom and dateTo together."}],
+        )
+    if date_from > date_to:
+        raise ApiError(
+            "The start of the date range is after its end.",
+            422,
+            errors=[{"field": "dateFrom", "message": "Must be on or before dateTo."}],
+        )
+    if (date_to - date_from).days + 1 > MAX_WINDOW_DAYS:
+        raise ApiError(
+            f"Choose a date range of up to {MAX_WINDOW_DAYS} days.",
+            422,
+            errors=[{"field": "dateTo", "message": f"At most {MAX_WINDOW_DAYS} days."}],
+        )
+    return date_from, date_to
 
 
 def parse_range_bound(

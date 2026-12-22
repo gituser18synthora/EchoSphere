@@ -230,3 +230,91 @@ def test_character_rates_use_ratio_of_sums_over_call_minutes(analytics_tenant):
         session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))
         session.commit()
         session.close()
+
+
+def _get(path: str, tenant: dict):
+    with TestClient(app) as client:
+        return client.get(f"{API}{path}", headers=tenant["headers"])
+
+
+def test_date_range_selects_exactly_those_days(analytics_tenant):
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    one_day = _get(f"/analytics/tenant?dateFrom={today}&dateTo={today}", analytics_tenant)
+    assert one_day.status_code == 200, one_day.text
+    payload = one_day.json()
+    calls = _kpi(payload, "Total calls")
+    assert calls["value"] == "10"
+    assert calls["delta"] == 0.0  # compared with the day before (also 10 calls)
+    assert _kpi(payload, "Avg call duration")["value"] == "01:30"
+    assert [p["calls"] for p in payload["data"]["callsSeries"]] == [10]
+
+    both = _get(f"/analytics/tenant?dateFrom={yesterday}&dateTo={today}", analytics_tenant)
+    assert _kpi(both.json(), "Total calls")["value"] == "20"
+    assert len(both.json()["data"]["callsSeries"]) == 2
+
+    # A past day must not leak today's calls, and a day without calls is empty.
+    past = _get(f"/analytics/tenant?dateFrom={yesterday}&dateTo={yesterday}", analytics_tenant)
+    assert _kpi(past.json(), "Avg call duration")["value"] == "00:30"
+    empty_day = today - timedelta(days=20)
+    empty = _get(f"/analytics/tenant?dateFrom={empty_day}&dateTo={empty_day}", analytics_tenant)
+    assert _kpi(empty.json(), "Total calls")["value"] == "0"
+    assert empty.json()["data"]["languageMix"] == []
+
+
+@pytest.mark.parametrize("path", [
+    "/analytics/tenant?", "/usage/summary?", "/reports/usage/export?format=csv&",
+])
+def test_invalid_date_ranges_are_rejected(analytics_tenant, path):
+    today = date.today()
+    for query in (
+        f"dateFrom={today}",
+        f"dateTo={today}",
+        f"dateFrom={today}&dateTo={today - timedelta(days=1)}",
+        f"dateFrom={today - timedelta(days=90)}&dateTo={today}",
+        "dateFrom=nonsense&dateTo=nonsense",
+    ):
+        response = _get(path + query, analytics_tenant)
+        assert response.status_code == 422, (query, response.text)
+    longest = _get(f"{path}dateFrom={today - timedelta(days=89)}&dateTo={today}", analytics_tenant)
+    assert longest.status_code == 200, longest.text
+
+
+def test_usage_summary_and_export_cover_the_same_days(analytics_tenant):
+    from shared.models import UsageEvent
+
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+    tenant_id = analytics_tenant["tenant_id"]
+    session = get_sessionmaker()()
+    try:
+        session.add_all([
+            UsageEvent(
+                id=new_id("ue"), tenant_id=tenant_id, bot_id=analytics_tenant["bot_id"],
+                capability="tts", provider_code="sarvam", occurred_at=at, characters=chars,
+            )
+            for at, chars in (
+                (datetime.combine(yesterday, time(23, 59, 59)), 100),
+                (datetime.combine(today, time(0, 0, 0)), 20),
+                (datetime.combine(today, time(23, 59, 59)), 3),
+            )
+        ])
+        session.commit()
+
+        summary = _get(f"/usage/summary?dateFrom={today}&dateTo={today}", analytics_tenant).json()["data"]
+        assert summary["capabilities"]["tts"]["characters"] == 23
+        assert summary["period"]["days"] == 1
+
+        export = _get(
+            f"/reports/usage/export?format=csv&dateFrom={yesterday}&dateTo={yesterday}", analytics_tenant,
+        )
+        assert export.status_code == 200, export.text
+        assert f"{yesterday}-to-{yesterday}" in export.headers["content-disposition"]
+        rows = export.text.strip().splitlines()
+        assert len(rows) == 2 and str(yesterday) in rows[1]
+    finally:
+        session.rollback()
+        session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))
+        session.commit()
+        session.close()

@@ -13,6 +13,7 @@ from backend.core.deps import (
     require_super_admin,
     resolve_tenant_id,
 )
+from backend.core.date_filters import resolve_day_window
 from backend.core.responses import ok
 from shared.db.mysql import get_db
 from shared.models import (
@@ -128,13 +129,16 @@ def _mmss(seconds: int | float | None) -> str:
 @router.get("/analytics/tenant")
 def tenant_analytics(
     days: int = Query(30, ge=7, le=90),
+    date_from: date | None = Query(None, alias="dateFrom"),
+    date_to: date | None = Query(None, alias="dateTo"),
     tenant_id: str | None = Query(None, alias="tenantId"),
     bot_id: str | None = Query(None, alias="botId"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     tid = resolve_tenant_id(user, tenant_id)
-    start, end = _window(days)
+    start, end = resolve_day_window(days, date_from, date_to)
+    days = (end - start).days + 1
     prev_start, prev_end = start - timedelta(days=days), start - timedelta(days=1)
     daily = _daily_usage(db, tid, start, end, bot_id)
     prev = _daily_usage(db, tid, prev_start, prev_end, bot_id)

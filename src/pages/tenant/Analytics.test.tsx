@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,10 +15,11 @@ vi.mock("@/services/reportDownload", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/reportDownload")>();
   return { ...actual, downloadReport: vi.fn() };
 });
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("@/state/AppContext", () => ({
   useApp: () => ({
     user: { tenantName: "Meridian Health", tenantId: "tn-001" },
-    toast: vi.fn(),
+    toast,
     hasPermission: () => true, // tenant admin view — costs visible
   }),
 }));
@@ -134,5 +135,83 @@ describe("Tenant Analytics usage & cost", () => {
     await screen.findByText("AI & API usage");
     const gbp = screen.getByRole("option", { name: /GBP.*no rate/ }) as HTMLOptionElement;
     expect(gbp.disabled).toBe(true);
+  });
+});
+
+describe("Tenant Analytics date filter", () => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const key = (daysAgo: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - daysAgo);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.getTenantAnalytics).mockResolvedValue(TENANT_ANALYTICS as never);
+    vi.mocked(api.getUsageSummary).mockResolvedValue(USAGE_SUMMARY as never);
+    vi.mocked(api.getCurrencyRates).mockResolvedValue(CURRENCY_RATES as never);
+    vi.mocked(reportApi.downloadReport).mockResolvedValue("tenant-report.csv");
+  });
+
+  it("Today limits the KPIs, the cost card and the download to today", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    await screen.findByText("Calls & containment");
+    expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30);
+
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    const today = { dateFrom: key(0), dateTo: key(0) };
+    await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(today));
+    expect(api.getUsageSummary).toHaveBeenLastCalledWith(today);
+    expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    expect(reportApi.downloadReport).toHaveBeenCalledWith("usage", "csv", today);
+  });
+
+  it("picks a date range from the calendar and clears back to 30 days", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    await screen.findByText("Calls & containment");
+
+    await user.click(screen.getByRole("button", { name: "Filter by date range" }));
+    await user.click(screen.getByRole("button", { name: "Yesterday" }));
+    await waitFor(() => expect(api.getTenantAnalytics)
+      .toHaveBeenLastCalledWith({ dateFrom: key(1), dateTo: key(1) }));
+
+    await user.click(screen.getByRole("button", { name: "Filter by date range" }));
+    await user.click(screen.getByRole("button", { name: "Clear dates" }));
+    await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30));
+  });
+
+  it("refuses a range over 90 days and keeps the current one", async () => {
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    await screen.findByText("Calls & containment");
+    fireEvent.click(screen.getByRole("button", { name: "Filter by date range" }));
+    const firstOfMonth = () => document.querySelector<HTMLButtonElement>(".drp-day:not(.outside)")!;
+    for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    fireEvent.click(firstOfMonth());
+    for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    fireEvent.click(firstOfMonth());
+
+    expect(toast).toHaveBeenCalledWith("Choose a date range of up to 90 days.", "error");
+    expect(api.getTenantAnalytics).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a day without calls instead of crashing", async () => {
+    vi.mocked(api.getTenantAnalytics).mockResolvedValue({ ...TENANT_ANALYTICS, languageMix: [] } as never);
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    expect(await screen.findByText("No calls in this period.")).toBeInTheDocument();
+  });
+
+  it("keeps the date filter usable after a failed request", async () => {
+    vi.mocked(api.getTenantAnalytics).mockRejectedValueOnce(new Error("Boom"));
+    const user = userEvent.setup();
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    expect(await screen.findByText("Boom")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    expect(await screen.findByText("Calls & containment")).toBeInTheDocument();
   });
 });
