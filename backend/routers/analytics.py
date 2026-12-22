@@ -1,9 +1,11 @@
 """Analytics & dashboards — computed from usage_records + conversation_sessions."""
 
+import logging
 from collections import Counter
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, Query
+from pymongo.errors import PyMongoError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -15,6 +17,7 @@ from backend.core.deps import (
 )
 from backend.core.date_filters import resolve_day_window
 from backend.core.responses import ok
+from shared.db.mongo import Mongo
 from shared.db.mysql import get_db
 from shared.models import (
     ApiConnection,
@@ -30,7 +33,14 @@ from shared.models import (
     User,
     VoiceBot,
 )
-from shared.reporting_day import reporting_day, reporting_day_bounds, reporting_today
+from shared.reporting_day import (
+    REPORTING_ZONE,
+    reporting_day,
+    reporting_day_bounds,
+    reporting_today,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["Analytics"])
 
@@ -108,6 +118,16 @@ def _kpi(label: str, value: str, delta: float | None, spark: list, intent: str) 
     return out
 
 
+def _transfer_kpi(transfers: dict[date, int] | None, dates: list[date]) -> dict:
+    if transfers is None:
+        return _kpi("Transferred calls", "—", None, [], "neutral")
+    series = [transfers.get(d, 0) for d in dates]
+    total = sum(series)
+    previous = sum(transfers.values()) - total
+    return _kpi("Transferred calls", f"{total:,}", _delta(total, previous),
+                series[-14:], "neutral")
+
+
 def _avg_call_sec(minutes: float, calls: int) -> int | None:
     """Average call length in whole seconds, or None when nothing was answered."""
     if calls <= 0:
@@ -127,6 +147,50 @@ def _mmss(seconds: int | float | None) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}"
 
 
+async def _transfers_by_day(
+    days: int = Query(30, ge=7, le=90),
+    date_from: date | None = Query(None, alias="dateFrom"),
+    date_to: date | None = Query(None, alias="dateTo"),
+    tenant_id: str | None = Query(None, alias="tenantId"),
+    bot_id: str | None = Query(None, alias="botId"),
+    user: User = Depends(get_current_user),
+) -> dict[date, int] | None:
+    """Calls sent on to a person, per day, for the window and the one before it.
+
+    An escalation is any handover the bot decided on, including browser and
+    WhatsApp chats that have no call to move. A transferred call is one whose
+    transfer request went out to the telephony side: FreeSWITCH calls end as
+    ``transferred`` (a transfer the switch did not take up is withdrawn and does
+    not), Vaani calls carry the handoff event. Whether the agent then answered
+    is not known here. None when the transcripts cannot be read.
+    """
+    tid = resolve_tenant_id(user, tenant_id)
+    start, end = resolve_day_window(days, date_from, date_to)
+    since, before = reporting_day_bounds(start - (end - start) - timedelta(days=1), end)
+    match = {
+        "tenant_id": tid,
+        "started_at": {"$gte": since, "$lt": before},
+        "$or": [
+            {"end_reason": "transferred"},
+            {"channel": "vaani", "events.kind": "handoff"},
+        ],
+    }
+    if bot_id:
+        match["bot_id"] = bot_id
+    day = {"$dateToString": {
+        "date": "$started_at", "format": "%Y-%m-%d", "timezone": REPORTING_ZONE.key,
+    }}
+    try:
+        rows = await Mongo.transcripts().aggregate(
+            [{"$match": match}, {"$group": {"_id": day, "calls": {"$sum": 1}}}],
+            maxTimeMS=5000,
+        ).to_list(None)
+    except (PyMongoError, RuntimeError):
+        logger.exception("transferred-call count unavailable for tenant %s", tid)
+        return None
+    return {date.fromisoformat(row["_id"]): row["calls"] for row in rows}
+
+
 @router.get("/analytics/tenant")
 def tenant_analytics(
     days: int = Query(30, ge=7, le=90),
@@ -134,6 +198,7 @@ def tenant_analytics(
     date_to: date | None = Query(None, alias="dateTo"),
     tenant_id: str | None = Query(None, alias="tenantId"),
     bot_id: str | None = Query(None, alias="botId"),
+    transfers: dict[date, int] | None = Depends(_transfers_by_day),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -282,6 +347,7 @@ def tenant_analytics(
         _kpi("Escalations", f"{total_escalations:,}",
              _delta(total_escalations, prev_escalations),
              [daily.get(d, {}).get("escalations", 0) for d in dates][-14:], "down-good"),
+        _transfer_kpi(transfers, dates),
         _kpi("Avg call duration", _mmss(avg_call_sec),
              _delta(avg_call_sec or 0, prev_avg_call_sec or 0),
              avg_call_series[-14:], "neutral"),

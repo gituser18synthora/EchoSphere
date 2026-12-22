@@ -94,7 +94,7 @@ export default function Analytics() {
 
       {!a.error && <div className="grid grid-6">
         {a.loading || !a.data
-          ? Array.from({ length: showCosts ? 6 : 4 }).map((_, i) => <CardSkeleton key={i} rows={1} />)
+          ? Array.from({ length: showCosts ? 10 : 8 }).map((_, i) => <CardSkeleton key={i} rows={1} />)
           : a.data.kpis
               // Backend already omits these without costs.view — never render
               // a financial card even from a stale payload.

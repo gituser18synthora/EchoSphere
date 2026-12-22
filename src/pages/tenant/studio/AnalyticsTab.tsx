@@ -27,15 +27,15 @@ export default function AnalyticsTab({ bot }: { bot: VoiceBot }) {
 
   return (
     <div className="col gap-16">
-      <div className="grid grid-4">
-        {a.data.kpis.filter((k) => showCosts || !isCostLabel(k.label)).slice(0, 4).map((k, i) => (
+      <div className="grid grid-5">
+        {a.data.kpis.filter((k) => showCosts || !isCostLabel(k.label)).slice(0, 5).map((k, i) => (
           <KpiCard
             key={k.label}
             label={k.label}
             value={k.value}
             delta={k.delta}
             intent={k.intent}
-            icon={["phone", "check-circle", "alert", "star"][i] ?? "activity"}
+            icon={["phone", "check-circle", "alert", "headphones", "star"][i] ?? "activity"}
           />
         ))}
       </div>

@@ -369,3 +369,71 @@ def test_a_night_call_counts_on_its_day_in_india(analytics_tenant):
         session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))
         session.commit()
         session.close()
+
+
+@pytest.fixture()
+def transcripts():
+    from pymongo import MongoClient
+
+    from shared.config import get_settings
+
+    settings = get_settings()
+    client = MongoClient(settings.mongodb_uri, serverSelectionTimeoutMS=4000)
+    collection = client[settings.mongodb_database]["conversation_transcripts"]
+    tenants: set[str] = set()
+
+    def add(tenant_id: str, bot_id: str, started_at: datetime, **fields) -> None:
+        tenants.add(tenant_id)
+        collection.insert_one({
+            "session_id": f"vs_{uuid.uuid4().hex}", "tenant_id": tenant_id, "bot_id": bot_id,
+            "started_at": started_at, "channel": "freeswitch", "end_reason": "caller_hangup",
+            "events": [], **fields,
+        })
+
+    yield add
+    collection.delete_many({"tenant_id": {"$in": list(tenants)}})
+    client.close()
+
+
+def test_transferred_calls_count_only_calls_sent_to_the_telephony_side(analytics_tenant, transcripts):
+    tid, bot = analytics_tenant["tenant_id"], analytics_tenant["bot_id"]
+    day = reporting_today() - timedelta(days=3)
+    noon = datetime.combine(day, time(6, 30))  # stored UTC, 12:00 in India
+    handoff = [{"kind": "handoff"}]
+    transcripts(tid, bot, noon, end_reason="transferred", events=handoff)
+    transcripts(tid, analytics_tenant["unrated_bot_id"], noon, end_reason="transferred", events=handoff)
+    transcripts(tid, bot, noon, channel="vaani", end_reason="completed", events=handoff)
+    # 00:30 in India on ``day`` is still the evening before in UTC.
+    transcripts(tid, bot, datetime.combine(day - timedelta(days=1), time(19, 0)), end_reason="transferred")
+    transcripts(tid, bot, noon - timedelta(days=1), end_reason="transferred")
+    # Not transferred: a browser handoff, a withdrawn transfer, a plain call, another tenant.
+    transcripts(tid, bot, noon, channel="browser", events=handoff)
+    transcripts(tid, bot, noon, events=[*handoff, {"kind": "transfer_not_taken_up"}])
+    transcripts(tid, bot, noon)
+    transcripts(f"tn_other_{uuid.uuid4().hex[:8]}", bot, noon, end_reason="transferred")
+
+    query = f"/analytics/tenant?dateFrom={day}&dateTo={day}"
+    kpi = _kpi(_get(query, analytics_tenant).json(), "Transferred calls")
+    assert (kpi["value"], kpi["spark"], kpi["delta"]) == ("4", [4], 300.0)  # one the day before
+    assert _kpi(_get(f"{query}&botId={bot}", analytics_tenant).json(), "Transferred calls")["value"] == "3"
+
+    week = _get("/analytics/tenant?days=7", analytics_tenant).json()
+    assert _kpi(week, "Transferred calls")["value"] == "5"
+    assert _kpi(week, "Transferred calls")["spark"] == [0, 0, 1, 4, 0, 0, 0]
+    labels = [k["label"] for k in week["data"]["kpis"]]
+    assert labels.index("Transferred calls") == labels.index("Escalations") + 1
+
+
+def test_analytics_still_load_when_transcripts_are_unavailable(analytics_tenant, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from shared.db.mongo import Mongo
+
+    def unavailable():
+        raise ServerSelectionTimeoutError("down")
+
+    monkeypatch.setattr(Mongo, "transcripts", unavailable)
+    response = _get("/analytics/tenant?days=7", analytics_tenant)
+    assert response.status_code == 200, response.text
+    assert _kpi(response.json(), "Transferred calls")["value"] == "—"
+    assert _kpi(response.json(), "Total calls")["value"] == "20"
