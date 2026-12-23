@@ -8,12 +8,17 @@ export interface Column<T> {
   header: string;
   render?: (row: T) => ReactNode;
   sortValue?: (row: T) => string | number;
+  /** Sortable by the server (see `onSort`): the header toggles the order but
+      the rows are shown as given. */
+  sortable?: boolean;
   align?: "left" | "right";
   width?: number | string;
 }
 
+export interface TableSort { key: string; dir: 1 | -1 }
+
 export function DataTable<T extends object>({
-  columns, rows, loading, error, onRetry, onRowClick, empty, rowKey, footer,
+  columns, rows, loading, error, onRetry, onRowClick, empty, rowKey, footer, sort: givenSort, onSort,
 }: {
   columns: Column<T>[];
   rows: T[] | null;
@@ -24,12 +29,22 @@ export function DataTable<T extends object>({
   empty?: { icon?: IconName; title: string; body?: string; action?: ReactNode };
   rowKey?: (row: T, i: number) => string;
   footer?: ReactNode;
+  /** With `onSort` the table is one page of a larger, server-sorted list:
+      sorting the visible rows here would only reorder that page, so the order
+      is requested from the owner instead. */
+  sort?: TableSort | null;
+  onSort?: (sort: TableSort) => void;
 }) {
-  const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
+  const [ownSort, setOwnSort] = useState<TableSort | null>(null);
+  const sort = onSort ? givenSort ?? null : ownSort;
+  const toggle = (key: string) => {
+    const next: TableSort = sort?.key === key ? { key, dir: sort.dir === 1 ? -1 : 1 } : { key, dir: 1 };
+    if (onSort) onSort(next); else setOwnSort(next);
+  };
 
   const sorted = useMemo(() => {
     if (!rows) return [];
-    if (!sort) return rows;
+    if (!sort || onSort) return rows;
     const col = columns.find((c) => c.key === sort.key);
     if (!col?.sortValue) return rows;
     return [...rows].sort((a, b) => {
@@ -39,7 +54,7 @@ export function DataTable<T extends object>({
       if (va > vb) return sort.dir;
       return 0;
     });
-  }, [rows, sort, columns]);
+  }, [rows, sort, columns, onSort]);
 
   if (error) return <ErrorState message={error} onRetry={onRetry} />;
 
@@ -48,24 +63,20 @@ export function DataTable<T extends object>({
       <table className="table">
         <thead>
           <tr>
-            {columns.map((c) => (
+            {columns.map((c) => ({ ...c, canSort: onSort ? Boolean(c.sortable) : Boolean(c.sortValue) })).map((c) => (
               <th
                 key={c.key}
-                className={`${c.sortValue ? "sortable" : ""} ${c.align === "right" ? "num" : ""}`}
+                className={`${c.canSort ? "sortable" : ""} ${c.align === "right" ? "num" : ""}`}
                 style={{ width: c.width }}
                 aria-sort={sort?.key === c.key ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
-                onClick={
-                  c.sortValue
-                    ? () => setSort((s) => (s?.key === c.key ? { key: c.key, dir: s.dir === 1 ? -1 : 1 } : { key: c.key, dir: 1 }))
-                    : undefined
-                }
+                onClick={c.canSort ? () => toggle(c.key) : undefined}
               >
                 <span className="row gap-4" style={{ display: "inline-flex", justifyContent: c.align === "right" ? "flex-end" : undefined }}>
                   {c.header}
                   {/* Sortable headers always reserve the chevron's slot: an icon
                       that appears on first click widens the column and makes the
                       whole table shift under the cursor. */}
-                  {c.sortValue && (
+                  {c.canSort && (
                     <Icon
                       name={sort?.key === c.key && sort.dir === -1 ? "chevron-down" : "chevron-up"}
                       size={12}

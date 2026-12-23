@@ -13,10 +13,11 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from backend.core.audit import record_audit
+from backend.core.conversation_search import conversation_search_clause
 from backend.core.date_filters import parse_date_range
 from backend.core.deps import (
     assert_tenant_access,
@@ -93,12 +94,6 @@ def list_conversations(
         stmt = stmt.where(ConversationSession.bot_id == bot_id)
     if channel:
         stmt = stmt.where(ConversationSession.channel == channel)
-    if sentiment:
-        stmt = stmt.where(ConversationSession.sentiment == sentiment)
-    if contained is not None:
-        stmt = stmt.where(ConversationSession.contained.is_(contained))
-    if flagged is not None:
-        stmt = stmt.where(ConversationSession.flagged.is_(flagged))
     # Filtering on started_at (not created_at): the review page is about when
     # the call happened. Rows with no start time cannot be placed on a day and
     # are therefore outside any range.
@@ -106,16 +101,19 @@ def list_conversations(
         stmt = stmt.where(ConversationSession.started_at >= started_from)
     if started_to is not None:
         stmt = stmt.where(ConversationSession.started_at <= started_to)
-    if params.search:
-        like = f"%{params.search}%"
-        stmt = stmt.where(
-            or_(
-                ConversationSession.caller_masked.like(like),
-                ConversationSession.escalation_reason.like(like),
-                ConversationSession.id.like(like),
-                ConversationSession.call_id.like(like),
-            )
-        )
+    if params.search and params.search.strip():
+        stmt = stmt.where(conversation_search_clause(tid, params.search))
+    # Tab counts for the review page: how many calls in this scope (bot, dates,
+    # search) are escalated / flagged / negative. Taken before the outcome
+    # filters below, so the tabs keep their numbers while one of them is open
+    # and never depend on which page has been fetched.
+    counts = _scope_counts(db, stmt)
+    if sentiment:
+        stmt = stmt.where(ConversationSession.sentiment == sentiment)
+    if contained is not None:
+        stmt = stmt.where(ConversationSession.contained.is_(contained))
+    if flagged is not None:
+        stmt = stmt.where(ConversationSession.flagged.is_(flagged))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     # Sort keys are the serialized field names; unknown keys fall back to the
     # historical order (startedAt desc). The id tie-break keeps pages stable
@@ -130,17 +128,43 @@ def list_conversations(
     # disposition in the list column.
     dispositions = structured_dispositions(db, [c.id for c in rows])
     include_costs = can_view_costs(user)
-    return paginated(
+    body = paginated(
         [serialize_conversation(c, bot_name=names.get(c.bot_id, "—"),
                                 include_costs=include_costs,
                                 structured_disposition=dispositions.get(c.id))
          for c in rows],
         page=params.page, page_size=params.page_size, total=total,
     )
+    body["meta"]["counts"] = counts
+    return body
+
+
+def _scope_counts(db: Session, scope) -> dict[str, int]:
+    """Totals for the review page's tabs over ``scope`` in one query."""
+
+    def tally(condition):
+        return func.coalesce(func.sum(case((condition, 1), else_=0)), 0)
+
+    total, escalated, flagged, negative = db.execute(
+        scope.with_only_columns(
+            func.count(),
+            tally(ConversationSession.contained.is_(False)),
+            tally(ConversationSession.flagged.is_(True)),
+            tally(ConversationSession.sentiment == "negative"),
+        )
+    ).one()
+    return {
+        "all": int(total), "escalated": int(escalated),
+        "flagged": int(flagged), "negative": int(negative),
+    }
 
 
 _SORT_COLUMNS = {
     "startedAt": ConversationSession.started_at,
+    "caller": ConversationSession.caller_masked,
+    "contained": ConversationSession.contained,
+    # The list shows the bot's name, so that is what its column sorts by.
+    "bot": select(VoiceBot.name).where(VoiceBot.id == ConversationSession.bot_id).scalar_subquery(),
     "durationSec": ConversationSession.duration_sec,
     "costUsd": ConversationSession.cost_usd,
     "sentiment": ConversationSession.sentiment,

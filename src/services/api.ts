@@ -642,16 +642,45 @@ export const updateReleaseStage = (releaseId: string, stage: string, extra?: { n
     rather than bare days: the server stores UTC, so the caller decides which
     timezone's day boundaries it means — the Conversations page sends the
     viewer's local day so the filter agrees with the dates it renders. */
-export const listConversations = async (filters?: { botId?: string; channel?: string; sentiment?: string; flagged?: boolean; search?: string; dateFrom?: string; dateTo?: string }): Promise<Conversation[]> => {
-  const params = new URLSearchParams({ pageSize: "100" });
+export interface ConversationFilters {
+  botId?: string; channel?: string; sentiment?: string; contained?: boolean; flagged?: boolean;
+  search?: string; dateFrom?: string; dateTo?: string;
+}
+const conversationQuery = (filters: ConversationFilters | undefined, paging: Record<string, string>): string => {
+  const params = new URLSearchParams(paging);
   if (filters?.botId) params.set("botId", filters.botId);
   if (filters?.channel) params.set("channel", filters.channel);
   if (filters?.sentiment) params.set("sentiment", filters.sentiment);
+  if (filters?.contained !== undefined) params.set("contained", String(filters.contained));
   if (filters?.flagged !== undefined) params.set("flagged", String(filters.flagged));
   if (filters?.search) params.set("search", filters.search);
   if (filters?.dateFrom) params.set("dateFrom", filters.dateFrom);
   if (filters?.dateTo) params.set("dateTo", filters.dateTo);
-  return (await http.getPaged<Conversation>(`/conversations?${params}`)).items;
+  return params.toString();
+};
+/** The most recent conversations (one page of 100) — for "recent" widgets.
+    A screen that lists or filters every call uses `listConversationsPage`. */
+export const listConversations = async (filters?: ConversationFilters): Promise<Conversation[]> =>
+  (await http.getPaged<Conversation>(`/conversations?${conversationQuery(filters, { pageSize: "100" })}`)).items;
+
+/** How many calls in the same bot/date/search scope fall under each review tab,
+    whichever tab and page is being shown. */
+export interface ConversationCounts { all: number; escalated: number; flagged: number; negative: number }
+export type ConversationPage = Paged<Conversation> & {
+  meta: Paged<Conversation>["meta"] & { counts?: ConversationCounts };
+};
+/** One page of conversations with every filter and the sort applied by the
+    server, so a call is never hidden for being past the first page. */
+export const listConversationsPage = async (opts: ConversationFilters & {
+  page?: number; pageSize?: number; sortBy?: string; sortDir?: "asc" | "desc";
+} = {}): Promise<ConversationPage> => {
+  const { page, pageSize, sortBy, sortDir, ...filters } = opts;
+  const paging: Record<string, string> = { page: String(page ?? 1), pageSize: String(pageSize ?? 50) };
+  if (sortBy) { paging.sortBy = sortBy; paging.sortDir = sortDir ?? "desc"; }
+  const { data, meta } = await requestWithMeta<Conversation[]>("GET", `/conversations?${conversationQuery(filters, paging)}`);
+  const counts = (meta as ConversationPage["meta"] | undefined)?.counts;
+  return { items: data, meta: { page: meta?.page ?? 1, pageSize: meta?.pageSize ?? data.length,
+    total: meta?.total ?? data.length, totalPages: meta?.totalPages ?? 1, counts } };
 };
 /** `currency` selects the display currency for the cost breakdown only; the
     authoritative `costUsd` total is always returned in the base currency. */

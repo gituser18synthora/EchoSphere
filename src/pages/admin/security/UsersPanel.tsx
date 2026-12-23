@@ -6,7 +6,7 @@ import { useApp } from "@/state/AppContext";
 import * as api from "@/services/api";
 import { passwordPolicyError, PASSWORD_POLICY_HINT } from "@/services/password";
 import type { RoleInfo, SecurityUserFilters, TeamMember, Tenant } from "@/types/domain";
-import { Paging } from "./Paging";
+import { Paging } from "@/components/Paging";
 const message = (e: unknown) => e instanceof Error ? e.message : "Could not complete the action.";
 
 function UserEditor({ member, roles, tenants, onClose, onSaved, onSecret }: {

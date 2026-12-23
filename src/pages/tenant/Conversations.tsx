@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAsync } from "@/hooks/useAsync";
-import { flagConversation, getConversation, listConversations, simulateAction } from "@/services/api";
+import { flagConversation, getConversation, listBots, listConversationsPage, simulateAction } from "@/services/api";
 import { getToken } from "@/services/http";
 import { downloadFile } from "@/services/fileDownload";
 import type {
@@ -10,7 +10,8 @@ import type {
   ConversationRecording,
 } from "@/types/domain";
 import { Button, Drawer, EmptyState, ErrorState, MenuButton, StatusChip, Tabs } from "@/components/ui";
-import { DataTable } from "@/components/DataTable";
+import { DataTable, type TableSort } from "@/components/DataTable";
+import { Paging } from "@/components/Paging";
 import { DateRangePicker } from "@/components/DateRangePicker";
 import { ExportControls } from "@/components/ExportControls";
 import { Icon, type IconName } from "@/components/Icon";
@@ -67,6 +68,20 @@ function todayLocal() {
   return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
 
+/* The list is one page of a server-side query: tabs, bot, search, dates and the
+   sorted column all travel to the API. Filtering or sorting the fetched rows in
+   the browser would only ever see that one page and hide every call beyond it. */
+const TAB_FILTERS: Record<string, { contained?: boolean; flagged?: boolean; sentiment?: string }> = {
+  escalated: { contained: false },
+  flagged: { flagged: true },
+  negative: { sentiment: "negative" },
+};
+/* Column key -> the API's sort key. */
+const SORT_KEYS: Record<string, string> = {
+  id: "caller", bot: "bot", sentiment: "sentiment", outcome: "contained", startedAt: "startedAt", cost: "costUsd",
+};
+const SEARCH_DELAY_MS = 300;
+
 /* Mirrors shared.billing.conversation_cost.HIGH_COST_USD — a call above this
    is flagged for review rather than silently rendered as normal. */
 const HIGH_COST_USD = 0.5;
@@ -114,37 +129,42 @@ export default function Conversations() {
   const [filter, setFilter] = useState("all");
   const [botFilter, setBotFilter] = useState("all");
   const [query, setQuery] = useState("");
-  // Date pickers hold local `YYYY-MM-DD`; the range is applied by the API, not
-  // by trimming an already-fetched page — otherwise a busy day beyond the first
-  // 100 rows would silently disappear from an older date's results.
+  // What the API is asked for: the box's text once typing pauses.
+  const [search, setSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setSearch(query.trim()), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+  // Date pickers hold local `YYYY-MM-DD`; the range is applied by the API.
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const dateFrom = fromDate ? localDayBound(fromDate, "start") : undefined;
   const dateTo = toDate ? localDayBound(toDate, "end") : undefined;
-  const q = useAsync(() => listConversations({ dateFrom, dateTo }), [dateFrom, dateTo]);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [sort, setSort] = useState<TableSort | null>(null);
+  const q = useAsync(() => listConversationsPage({
+    ...TAB_FILTERS[filter],
+    botId: botFilter === "all" ? undefined : botFilter,
+    search: search || undefined,
+    dateFrom, dateTo, page, pageSize,
+    sortBy: sort ? SORT_KEYS[sort.key] : undefined,
+    sortDir: sort ? (sort.dir === 1 ? "asc" : "desc") : undefined,
+  }), [filter, botFilter, search, dateFrom, dateTo, page, pageSize, sort?.key, sort?.dir]);
+  const rows = q.data?.items ?? [];
+  const meta = q.data?.meta;
+  const counts = meta?.counts;
+  // A narrower result starts again from its first page.
+  const narrowed = <T,>(apply: (value: T) => void) => (value: T) => { apply(value); setPage(1); };
+  // Calls can leave the result (a flag removed on the Flagged tab): never sit
+  // on a page past the last one.
+  useEffect(() => {
+    if (!q.loading && meta && page > meta.totalPages) setPage(meta.totalPages);
+  }, [q.loading, meta, page]);
 
-  const rows = useMemo(() => {
-    let r = q.data ?? [];
-    if (filter === "escalated") r = r.filter((c) => !c.contained);
-    if (filter === "flagged") r = r.filter((c) => c.flagged);
-    if (filter === "negative") r = r.filter((c) => c.sentiment === "negative");
-    if (botFilter !== "all") r = r.filter((c) => c.botId === botFilter);
-    if (query) {
-      const s = query.toLowerCase();
-      r = r.filter((c) =>
-        c.intents.some((intent) => intent.toLowerCase().includes(s))
-        || c.bot.toLowerCase().includes(s)
-        || c.id.toLowerCase().includes(s));
-    }
-    return r;
-  }, [q.data, filter, botFilter, query]);
-
-  const bots = [...new Map(
-    (q.data ?? []).map((conversation) => [
-      conversation.botId,
-      conversation.bot,
-    ]),
-  ).entries()];
+  // Every bot of the tenant, not only those among the calls on this page.
+  const botsQ = useAsync(() => listBots(), []);
+  const bots = (botsQ.data ?? []).map((bot) => [bot.id, bot.name] as const);
 
   return (
     <>
@@ -186,21 +206,21 @@ export default function Conversations() {
 
       <Tabs
         tabs={[
-          { id: "all", label: "All", count: q.data?.length },
-          { id: "escalated", label: "Escalated", count: q.data?.filter((c) => !c.contained).length },
-          { id: "flagged", label: "Flagged", count: q.data?.filter((c) => c.flagged).length },
-          { id: "negative", label: "Negative sentiment", count: q.data?.filter((c) => c.sentiment === "negative").length },
+          { id: "all", label: "All", count: counts?.all },
+          { id: "escalated", label: "Escalated", count: counts?.escalated },
+          { id: "flagged", label: "Flagged", count: counts?.flagged },
+          { id: "negative", label: "Negative sentiment", count: counts?.negative },
         ]}
         active={filter}
-        onChange={setFilter}
+        onChange={narrowed(setFilter)}
       />
 
       <div className="filter-bar conversation-toolbar mt-16">
         <div className="search-box">
           <Icon name="search" size={14} />
-          <input className="input" placeholder="Search by bot or call ID…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search conversations" />
+          <input className="input" placeholder="Search by bot or call ID…" value={query} onChange={(e) => narrowed(setQuery)(e.target.value)} aria-label="Search conversations" />
         </div>
-        <select className="select" value={botFilter} onChange={(e) => setBotFilter(e.target.value)} aria-label="Filter by bot">
+        <select className="select" value={botFilter} onChange={(e) => narrowed(setBotFilter)(e.target.value)} aria-label="Filter by bot">
           <option value="all">All bots</option>
           {bots.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
@@ -208,21 +228,22 @@ export default function Conversations() {
           from={fromDate}
           to={toDate}
           max={todayLocal()}
-          onChange={(f, t) => { setFromDate(f); setToDate(t); }}
+          onChange={(f, t) => { setFromDate(f); setToDate(t); setPage(1); }}
         />
         <span className="conversation-result-count">
-          <strong>{rows.length}</strong> of {q.data?.length ?? 0} conversations
+          <strong>{meta?.total ?? 0}</strong> conversations
         </span>
       </div>
 
       <div className="card conversation-list-card">
         <DataTable
           loading={q.loading} error={q.error} onRetry={q.reload} rows={rows}
+          sort={sort} onSort={narrowed(setSort)}
           onRowClick={(c) => { clearConversationLink(); setOpen(c); }}
           empty={{ icon: "headphones", title: "No conversations match", body: "Try widening the filters or the date range — new calls appear here within seconds of ending." }}
           columns={[
             {
-              key: "id", header: "Call", width: 216, sortValue: (c) => c.caller,
+              key: "id", header: "Call", width: 216, sortable: true,
               render: (c) => (
                 <div className="row gap-10">
                   <span className="icon-tile neutral" style={{ width: 30, height: 30 }}><Icon name={channelIcon[c.channel]} size={14} /></span>
@@ -238,20 +259,21 @@ export default function Conversations() {
                 </div>
               ),
             },
-            { key: "bot", header: "Bot", sortValue: (c) => c.bot, render: (c) => <span className="t-sub">{c.bot}</span> },
+            { key: "bot", header: "Bot", sortable: true, render: (c) => <span className="t-sub">{c.bot}</span> },
             /* No conversation-level Intents column: the runtime does not tag
                calls with a rolled-up intent list, so it rendered empty for
                every row. Per-turn intents live in the drawer's trace. */
-            { key: "sentiment", header: "Sentiment", sortValue: (c) => c.sentiment, render: (c) => <StatusChip status={c.sentiment} /> },
+            { key: "sentiment", header: "Sentiment", sortable: true, render: (c) => <StatusChip status={c.sentiment} /> },
             {
-              key: "outcome", header: "Outcome", sortValue: (c) => String(c.contained),
+              key: "outcome", header: "Outcome", sortable: true,
               render: (c) => c.contained
                 ? <StatusChip status="good" label="Contained" />
                 : <StatusChip status="serious" label="Escalated" />,
             },
             {
+              // Not sortable: the value shown can come from the bot's
+              // structured summary, which the list query cannot order by.
               key: "disposition", header: "Disposition",
-              sortValue: (c) => c.disposition ?? "",
               render: (c) => c.disposition
                 ? <code style={{ fontSize: 11.5, background: "var(--surface-3)", padding: "1px 6px", borderRadius: 4 }}>{c.disposition.replaceAll("_", " ")}</code>
                 : <span className="t-micro">—</span>,
@@ -269,7 +291,7 @@ export default function Conversations() {
             // record (startedAt, durationSec), never reconstructed from
             // message timestamps.
             {
-              key: "startedAt", header: "Date / Time & Duration", width: 176, sortValue: (c) => c.startedAt,
+              key: "startedAt", header: "Date / Time & Duration", width: 176, sortable: true,
               render: (c) => (
                 <div className="col gap-2">
                   <time className="t-num nowrap" dateTime={c.startedAt} title={new Date(c.startedAt).toLocaleString()}>
@@ -284,7 +306,7 @@ export default function Conversations() {
             // rule above) — one column keeps the table compact.
             ...(showCosts ? [{
               key: "cost", header: `Cost (${money.currency})`, align: "right" as const,
-              sortValue: (c: Conversation) => c.costUsd ?? 0,
+              sortable: true,
               render: (c: Conversation) => (
                 <div className="col gap-2" style={{ alignItems: "flex-end" }}>
                   <span className={`t-num nowrap ${(c.costUsd ?? 0) > HIGH_COST_USD ? "t-bad t-strong" : ""}`}
@@ -302,6 +324,12 @@ export default function Conversations() {
           ]}
         />
       </div>
+      {!q.error && (
+        <Paging
+          page={page} size={pageSize} total={meta?.total ?? 0} pages={meta?.totalPages ?? 1} loading={q.loading}
+          onPage={setPage} onSize={narrowed(setPageSize)}
+        />
+      )}
 
       {/* The page owns the currency selection and passes it down: a second
           useDisplayCurrency() instance in the drawer would hold its own state

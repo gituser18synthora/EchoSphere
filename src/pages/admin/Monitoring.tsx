@@ -4,7 +4,7 @@ import { Button, CardSkeleton, Health, StatusChip, Tabs, EmptyState, ErrorState,
 import { Sparkline } from "@/components/charts";
 import { useApp } from "@/state/AppContext";
 import type { HealthMetric, PlatformAlert } from "@/types/domain";
-import { Paging } from "./security/Paging";
+import { Paging } from "@/components/Paging";
 
 const POLL_MS = 30_000;
 const STALE_MS = 90_000;

@@ -5,7 +5,7 @@ import { useAsync } from "@/hooks/useAsync";
 import { useApp } from "@/state/AppContext";
 import * as api from "@/services/api";
 import type { AuditEvent, AuditFilters } from "@/types/domain";
-import { Paging } from "./Paging";
+import { Paging } from "@/components/Paging";
 const initial: AuditFilters = { page: 1, pageSize: 25 };
 const time = (value: string) => `${new Date(value).toLocaleString(undefined, { timeZone: "UTC" })} UTC`;
 

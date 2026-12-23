@@ -8,9 +8,11 @@ truncate or reorder the downloaded dataset.
 
 from datetime import datetime
 
-from sqlalchemy import String, cast, extract, func, or_, select
+from sqlalchemy import extract, func, or_, select
 from sqlalchemy.orm import Session
 
+from backend.core.conversation_search import conversation_search_clause
+from backend.core.conversation_search import search_pattern as _search_pattern
 from backend.reports.registry import ReportColumn, ReportData, ReportDefinition
 from shared.post_call.dispositions import effective_disposition, structured_dispositions
 from shared.reporting_day import reporting_today
@@ -123,11 +125,6 @@ OPERATIONAL_EXPORT_REGISTRY: dict[str, ReportDefinition] = {
 SUBSCRIPTION_STATUSES = frozenset({"active", "past_due", "cancelled", "trial"})
 INVOICE_STATUSES = frozenset({"paid", "open", "past_due", "void"})
 CONVERSATION_SENTIMENTS = frozenset({"positive", "neutral", "negative"})
-
-
-def _search_pattern(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 
 def build_subscriptions_export(
@@ -301,15 +298,9 @@ def build_conversations_export(
         stmt = stmt.where(ConversationSession.started_at >= started_from)
     if started_to is not None:
         stmt = stmt.where(ConversationSession.started_at <= started_to)
-    if search:
-        pattern = _search_pattern(search)
-        stmt = stmt.where(
-            or_(
-                ConversationSession.id.like(pattern, escape="\\"),
-                VoiceBot.name.like(pattern, escape="\\"),
-                cast(ConversationSession.intents, String).like(pattern, escape="\\"),
-            )
-        )
+    if search and search.strip():
+        # The list endpoint's own search, so the export holds the rows on screen.
+        stmt = stmt.where(conversation_search_clause(tenant_id, search))
 
     records = db.execute(
         stmt.order_by(

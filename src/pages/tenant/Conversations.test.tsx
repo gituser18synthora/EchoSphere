@@ -7,7 +7,8 @@ import * as api from "@/services/api";
 import * as exportApi from "@/services/exportDownload";
 
 vi.mock("@/services/api", () => ({
-  listConversations: vi.fn(),
+  listConversationsPage: vi.fn(),
+  listBots: vi.fn(),
   getConversation: vi.fn(),
   flagConversation: vi.fn(),
   simulateAction: vi.fn(),
@@ -132,10 +133,23 @@ const COST = {
   reconciled: true,
 };
 
+/** One server page of the list, as `listConversationsPage` resolves it. */
+function pageOf(items: object[], meta: { total?: number; totalPages?: number; counts?: object } = {}) {
+  return {
+    items,
+    meta: {
+      page: 1, pageSize: 50, total: meta.total ?? items.length, totalPages: meta.totalPages ?? 1,
+      counts: meta.counts ?? { all: items.length, escalated: 0, flagged: 0, negative: 0 },
+    },
+  } as never;
+}
+const BOTS = [{ id: "bot-001", name: "Billing Bot" }, { id: "bot-002", name: "Sales Bot" }] as never;
+
 describe("Tenant conversation review", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listConversations).mockResolvedValue([CONVERSATION] as never);
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([CONVERSATION]));
+    vi.mocked(api.listBots).mockResolvedValue(BOTS);
     vi.mocked(api.getConversation).mockResolvedValue({ ...DETAIL, cost: COST } as never);
     vi.mocked(api.getCurrencyRates).mockResolvedValue(CURRENCY_RATES as never);
     vi.mocked(exportApi.downloadOperationalExport).mockResolvedValue("conversations.xlsx");
@@ -149,7 +163,7 @@ describe("Tenant conversation review", () => {
   });
 
   it("opens a directly linked conversation even when it is outside the listed page", async () => {
-    vi.mocked(api.listConversations).mockResolvedValue([]);
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([]));
     render(<MemoryRouter initialEntries={["/t/conversations?conversationId=cv-001"]}><Conversations /></MemoryRouter>);
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("cv-001")).toBeInTheDocument();
@@ -224,35 +238,99 @@ describe("Tenant conversation review", () => {
     expect(dateTime.closest("time")).toHaveAttribute("datetime", CONVERSATION.startedAt);
   });
 
-  it("sorts by Date / Time & Duration both ways from the header", async () => {
-    const later = {
-      ...CONVERSATION,
-      id: "cv-002",
-      startedAt: "2026-07-25T10:00:00Z",
-      durationSec: 35,
-    };
-    vi.mocked(api.listConversations).mockResolvedValue([CONVERSATION, later] as never);
+  it("sorts by Date / Time & Duration both ways through the API", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Conversations /></MemoryRouter>);
     await screen.findByText("1m 15s");
 
-    const header = screen.getByRole("columnheader", { name: "Date / Time & Duration" });
-    const firstRowId = () => screen.getAllByRole("row")[1].textContent;
+    const header = () => screen.getByRole("columnheader", { name: "Date / Time & Duration" });
 
     // The chevron's slot is reserved (hidden) before any sort, so the column
     // cannot widen and shift the table when sorting starts.
-    const chevron = header.querySelector("svg")!;
-    expect(chevron).not.toBeNull();
-    expect(chevron.style.visibility).toBe("hidden");
+    expect(header().querySelector("svg")!.style.visibility).toBe("hidden");
 
-    await user.click(header);
-    expect(header).toHaveAttribute("aria-sort", "ascending");
-    expect(firstRowId()).toContain("cv-001");
-    expect(chevron.style.visibility).toBe("visible");
+    // The list is one page of many: the order is asked of the server, which
+    // sorts every call, instead of reordering the rows that happen to be shown.
+    await user.click(header());
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: "startedAt", sortDir: "asc", page: 1 }),
+    ));
+    expect(header()).toHaveAttribute("aria-sort", "ascending");
+    expect(header().querySelector("svg")!.style.visibility).toBe("visible");
 
-    await user.click(header);
-    expect(header).toHaveAttribute("aria-sort", "descending");
-    expect(firstRowId()).toContain("cv-002");
+    await user.click(header());
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sortBy: "startedAt", sortDir: "desc" }),
+    ));
+    expect(header()).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("pages through every call instead of stopping at the first page", async () => {
+    vi.mocked(api.listConversationsPage).mockResolvedValue(
+      pageOf([CONVERSATION], { total: 120, totalPages: 3, counts: { all: 120, escalated: 7, flagged: 2, negative: 5 } }),
+    );
+    const user = userEvent.setup();
+    render(<MemoryRouter><Conversations /></MemoryRouter>);
+    await screen.findByText("1m 15s");
+
+    expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, pageSize: 50 }));
+    const paging = screen.getByLabelText("Pagination");
+    expect(within(paging).getByText("Page 1 of 3")).toBeInTheDocument();
+    expect(within(paging).getByText("1–50 of 120")).toBeInTheDocument();
+    expect(within(paging).getByRole("button", { name: "Previous" })).toBeDisabled();
+
+    await user.click(within(paging).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+    expect(await screen.findByText("Page 2 of 3")).toBeInTheDocument();
+
+    // A different page size starts again from the first page.
+    await user.selectOptions(screen.getByLabelText("Rows per page"), "100");
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, pageSize: 100 }),
+    ));
+  });
+
+  it("filters by tab, bot and search on the server, with counts for the whole result", async () => {
+    vi.mocked(api.listConversationsPage).mockResolvedValue(
+      pageOf([CONVERSATION], { total: 120, totalPages: 3, counts: { all: 120, escalated: 7, flagged: 2, negative: 5 } }),
+    );
+    const user = userEvent.setup();
+    render(<MemoryRouter><Conversations /></MemoryRouter>);
+    await screen.findByText("1m 15s");
+
+    // Tab counts are the server's totals, not a tally of the rows on screen.
+    expect(screen.getByRole("tab", { name: /All/ })).toHaveTextContent("120");
+    expect(screen.getByRole("tab", { name: /Escalated/ })).toHaveTextContent("7");
+    expect(screen.getByRole("tab", { name: /Negative sentiment/ })).toHaveTextContent("5");
+
+    await user.click(within(screen.getByLabelText("Pagination")).getByRole("button", { name: "Next" }));
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    // Each filter is sent to the API and goes back to the first page.
+    await user.click(screen.getByRole("tab", { name: /Escalated/ }));
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contained: false, page: 1 }),
+    ));
+    await user.click(screen.getByRole("tab", { name: /Flagged/ }));
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ flagged: true }),
+    ));
+    expect(vi.mocked(api.listConversationsPage).mock.lastCall![0]).not.toHaveProperty("contained");
+    await user.click(screen.getByRole("tab", { name: /Negative sentiment/ }));
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sentiment: "negative" }),
+    ));
+
+    // The bot list is the tenant's bots, not only those on the fetched page.
+    await user.selectOptions(screen.getByLabelText("Filter by bot"), "bot-002");
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ botId: "bot-002", sentiment: "negative", page: 1 }),
+    ));
+
+    await user.type(screen.getByLabelText("Search conversations"), "  cv_abc ");
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ search: "cv_abc", botId: "bot-002", page: 1 }),
+    ));
   });
 
   it.each([
@@ -261,9 +339,7 @@ describe("Tenant conversation review", () => {
     [134, "2m 14s"],
     [3932, "1h 05m 32s"],
   ])("renders a %i second call as %s", async (durationSec, expected) => {
-    vi.mocked(api.listConversations).mockResolvedValue(
-      [{ ...CONVERSATION, durationSec }] as never,
-    );
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([{ ...CONVERSATION, durationSec }]));
     render(<MemoryRouter><Conversations /></MemoryRouter>);
     expect(await screen.findByText(expected)).toBeInTheDocument();
   });
@@ -290,10 +366,10 @@ describe("Tenant conversation review", () => {
 
     // The picked local days are sent as instants, so the range selects exactly
     // the calls the page displays under those dates.
-    await waitFor(() => expect(api.listConversations).toHaveBeenLastCalledWith({
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
       dateFrom: new Date(2026, 6, 20, 0, 0, 0, 0).toISOString(),
       dateTo: new Date(2026, 6, 24, 23, 59, 59, 999).toISOString(),
-    }));
+    })));
     // The trigger echoes the committed range and the popover is gone.
     expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("20 Jul – 24 Jul 2026");
     expect(screen.queryByRole("dialog", { name: "Choose date range" })).not.toBeInTheDocument();
@@ -312,10 +388,10 @@ describe("Tenant conversation review", () => {
     // Clearing goes back to an unbounded window.
     await user.click(screen.getByRole("button", { name: "Filter by date range" }));
     await user.click(await screen.findByRole("button", { name: "Clear dates" }));
-    await waitFor(() => expect(api.listConversations).toHaveBeenLastCalledWith({
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
       dateFrom: undefined,
       dateTo: undefined,
-    }));
+    })));
     expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("All dates");
   });
 
@@ -329,10 +405,10 @@ describe("Tenant conversation review", () => {
     let dialog = await gotoMonth(user, "July 2026");
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
-    await waitFor(() => expect(api.listConversations).toHaveBeenLastCalledWith({
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
       dateFrom: new Date(2026, 6, 24, 0, 0, 0, 0).toISOString(),
       dateTo: new Date(2026, 6, 24, 23, 59, 59, 999).toISOString(),
-    }));
+    })));
 
     // Picking the earlier day second swaps the ends instead of asking the API
     // for a range it would reject with a 422 (blanking the table).
@@ -340,11 +416,11 @@ describe("Tenant conversation review", () => {
     dialog = await screen.findByRole("dialog", { name: "Choose date range" });
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
     await user.click(within(dialog).getByRole("button", { name: "20 July 2026" }));
-    await waitFor(() => expect(api.listConversations).toHaveBeenLastCalledWith(
+    await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
       expect.objectContaining({ dateFrom: new Date(2026, 6, 20, 0, 0, 0, 0).toISOString() }),
     ));
 
-    for (const call of vi.mocked(api.listConversations).mock.calls) {
+    for (const call of vi.mocked(api.listConversationsPage).mock.calls) {
       const { dateFrom: start, dateTo: end } = call[0] ?? {};
       if (start && end) expect(new Date(start).getTime()).toBeLessThan(new Date(end).getTime());
     }
@@ -648,7 +724,8 @@ describe("Tenant conversation review", () => {
 describe("Conversation costing display", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.listConversations).mockResolvedValue([CONVERSATION] as never);
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([CONVERSATION]));
+    vi.mocked(api.listBots).mockResolvedValue(BOTS);
     vi.mocked(api.getConversation).mockResolvedValue({ ...DETAIL, cost: COST } as never);
     vi.mocked(api.getCurrencyRates).mockResolvedValue(CURRENCY_RATES as never);
   });
@@ -671,8 +748,8 @@ describe("Conversation costing display", () => {
   });
 
   it("shows a dash, not a rate, for a call that never connected", async () => {
-    vi.mocked(api.listConversations).mockResolvedValue(
-      [{ ...CONVERSATION, durationSec: 0, costUsd: 0, costPerMinuteUsd: null }] as never,
+    vi.mocked(api.listConversationsPage).mockResolvedValue(
+      pageOf([{ ...CONVERSATION, durationSec: 0, costUsd: 0, costPerMinuteUsd: null }]),
     );
     render(<MemoryRouter><Conversations /></MemoryRouter>);
     await screen.findByText("0 sec");
@@ -727,9 +804,7 @@ describe("Conversation costing display", () => {
   });
 
   it("flags an unusually expensive call instead of rendering it as normal", async () => {
-    vi.mocked(api.listConversations).mockResolvedValue(
-      [{ ...CONVERSATION, costUsd: 0.9 }] as never,
-    );
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([{ ...CONVERSATION, costUsd: 0.9 }]));
     vi.mocked(api.getConversation).mockResolvedValue({
       ...DETAIL, costUsd: 0.9,
       cost: { ...COST, totalUsd: "0.900000", storedTotalUsd: "0.900000", highCost: true },
@@ -785,7 +860,8 @@ describe("AI call summary display", () => {
   };
 
   beforeEach(() => {
-    vi.mocked(api.listConversations).mockResolvedValue([CONVERSATION] as never);
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([CONVERSATION]));
+    vi.mocked(api.listBots).mockResolvedValue(BOTS);
   });
 
   it("renders summary, outcome, next action, commitments and pending items", async () => {
