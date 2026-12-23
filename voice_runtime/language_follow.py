@@ -1011,6 +1011,35 @@ def pauses_workflow(brain, answered: object) -> bool:
     return brain._language_follow.request_alone and not answered
 
 
+def reply_in_call_language(brain, reply: str, result: dict) -> bool:
+    """Whether a workflow reply is in the language of the call as it is.
+
+    What its steps author for that language (``replyAuthoredByLanguage``)
+    is: the author's own words for this caller, whatever loan words and
+    brand names they are written with, and is neither checked nor put into
+    the language again, as the same text is not when it is asked again
+    (:func:`_authored`). Only the rest of the reply (an engine phrase, a
+    step that has nothing for this language, an answer placed before it) is
+    read for its language."""
+    language = brain._conversation_language
+    authored = (result.get("replyAuthoredByLanguage") or {}).get(_base(language)) or ()
+    rest = reply
+    for part in authored:
+        rest = rest.replace(part, " ")
+    if authored and not any(char.isalpha() for char in rest):
+        return True
+    return bool(rest) and (not language or script_supports_language(rest, language))
+
+
+def authored_for_call(brain, question: str) -> bool:
+    """Whether ``question`` is the waiting step's own text for the language
+    of the call: spoken as written, like every asking of it."""
+    pending, language = brain._pending_workflow_question, _base(brain._conversation_language)
+    return bool(question) and isinstance(pending, PendingQuestion) and question in (
+        pending.short.get(language), pending.text.get(language),
+    )
+
+
 def _authored(brain, question: str) -> tuple[str, bool]:
     """``question`` as its workflow step authored it for the language the
     call is in now, and whether it is spoken as written (the step says so,

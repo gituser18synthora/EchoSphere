@@ -753,6 +753,37 @@ def _localized_resume_prompt(node: dict, language: str, fallback: str | None) ->
     return authored.strip() if isinstance(authored, str) and authored.strip() else fallback
 
 
+_AUTHORED_BY_LANGUAGE = ("textByLanguage", "resumePromptByLanguage", "unmatchedReplyByLanguage")
+
+
+def _authored_for_language(definition: dict | None, reply: str, language: str) -> dict[str, list[str]]:
+    """The parts of ``reply`` that are a step's own wording for ``language``,
+    under that language: an entry the step authors for it (its text, the
+    question of that text as it is asked again, its short form, its reply to
+    an answer it could not place). They are the author's words for this
+    caller, with the loan words and brand names the author chose, and are
+    spoken as written. Longest first; empty when the reply holds none."""
+    locale = (language or "").split("-")[0].lower()
+    if not reply or not locale:
+        return {}
+    found: set[str] = set()
+    for node in (definition or {}).get("nodes") or []:
+        config = _node_config(node)
+        for key in _AUTHORED_BY_LANGUAGE:
+            entries = config.get(key)
+            entry = entries.get(locale) if isinstance(entries, dict) else None
+            if not isinstance(entry, str) or not entry.strip():
+                continue
+            found.add(entry.strip())
+            if key == "textByLanguage":
+                # Asked again, a step is its last question sentence.
+                question = _short_question(entry, language)
+                if question in entry:
+                    found.add(question)
+    parts = sorted((part for part in found if part in reply), key=len, reverse=True)
+    return {locale: parts} if parts else {}
+
+
 def _drop_extraction_ahead(ahead: "asyncio.Future | None") -> None:
     """An extraction started ahead for a turn the graph will not read."""
     if ahead is None:
@@ -3600,6 +3631,12 @@ class WorkflowEngine:
             "responseMode": state.get("response_mode") or RESPONSE_MODE_FIXED,
             "responseDirectives": list(state.get("response_directives") or []),
             "responseMustInclude": list(state.get("response_must_include") or []),
+            # What of this reply its steps author for the caller's language:
+            # spoken as written, never checked or rewritten for language.
+            "replyAuthoredByLanguage": (
+                {} if off_script
+                else _authored_for_language(definition, state.get("reply") or "", language)
+            ),
             # Node ids whose authored text is part of THIS turn's reply. The
             # voice brain reports them back as heard (``heard_nodes``) once
             # the reply's audio has played to completion without a barge-in.

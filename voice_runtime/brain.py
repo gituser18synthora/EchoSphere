@@ -9741,7 +9741,7 @@ class ConversationBrain(FrameProcessor):
                 # the conversation never left the default language.
                 or self._conversation_uses_other_indic_script()
             )
-            and not self._decision_text_matches_language(reply)
+            and not language_follow.reply_in_call_language(self, reply, result)
         )
         # The engine reports nodePrompt whenever the flow paused on a node
         # that is WAITING for the caller's answer (ask / choice). That
@@ -10192,7 +10192,8 @@ class ConversationBrain(FrameProcessor):
             elif spoken and pending_question:
                 question = pending_question
                 if (language != self._config.language
-                        or self._conversation_uses_other_indic_script()):
+                        or self._conversation_uses_other_indic_script()
+                        ) and not language_follow.authored_for_call(self, question):
                     question = await self._adapt_scripted_ask(question) or question
                 await _speak(question)
         finally:

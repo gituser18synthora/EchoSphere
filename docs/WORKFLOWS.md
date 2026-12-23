@@ -114,7 +114,7 @@ dedicated Studio form controls.
 | Condition `valueVariable` | Read the comparison value from another slot instead of a constant `value`. |
 | Condition `operator: "numeric_ne"` | True only when both slot values parse as numbers and differ. Missing or nonnumeric values do not establish a mismatch. |
 | Entity `matchCanonicalValues: false` | Match declared synonym phrases and patterns without implicitly treating synonym keys such as `yes` as evidence. A pending yes/no question still accepts a bare affirmation through its signal handler. |
-| `textByLanguage` | Map language prefixes such as `en` to authored node speech. Supported for the node's full question, prompt, text or message. |
+| `textByLanguage` | Map language prefixes such as `en` to authored node speech. Supported for the node's full question, prompt, text or message. The entry for the language of the call is spoken as written: it is not checked for language and not rewritten by a model, whatever loan words or brand names it holds. A language without an entry gets the node's general text, put into that language at call time. |
 | `readback` | Map language prefixes to `intro`, `fields` and `question`; each field names a slot with either a `values` map or a `{value}` template. Absent values and per-field `omitValues` are skipped. Use `responseMode: "exact"` to preserve the assembled facts. Supply every supported call language. |
 | API `omitSlotValues` | Omit configured unknown-value sentinels from outgoing slot arguments while retaining them in conversation state. |
 
