@@ -147,10 +147,17 @@ async def test_question_only_greeting_accepts_yes_after_played_reask(gated, ques
     await greet(gated)
     await cut(gated, played=0.2)
     await hello_turn(gated, "yes")
-    assert_held(gated)
+    # A greeting cut within its first half second was not heard at all: the
+    # "yes" answers nothing and the whole greeting is said again (since
+    # 2026-12-23; before, the entry step re-asked its question, which for a
+    # question-only greeting is the same sentence).
+    gated._handle_workflow.assert_not_awaited()
+    assert not gated._identity.confirmed
+    assert last_event(gated, "opening_greeting_recovered")
     assert spoken(gated) == [question, question]
     await gated.process_frame(BotStartedSpeakingFrame(), DOWN)
     await gated.process_frame(BotStoppedSpeakingFrame(), DOWN)
+    await gated.process_frame(GreetingPlayedFrame(marker=gated._opening_greeting["marker"]), DOWN)
     await gated.process_frame(UserStartedSpeakingFrame(), DOWN)
     await hello_turn(gated, "yes")
     gated._handle_workflow.assert_awaited_once()

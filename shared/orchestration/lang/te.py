@@ -8,6 +8,9 @@ PACK = LanguagePack(
     code="te",
     negative_number_words=frozenset({"మైనస్", "ఋణ"}),
     negation_words=frozenset({"లేదు", "కాదు", "వద్దు", "ledu", "kaadu", "vaddu", "కూడదు", "నిషేధం", "koodadu", "nishedham"}),
+    unsure_phrases=(r"తెలియదు", r"తెలీదు", r"teliyadu", r"telidu"),
+    contrast_words=frozenset({"కానీ", "కాని", "kaani", "kani"}),
+    clause_opening_words=frozenset({"నేను", "నాకు", "నా", "nenu", "naaku", "naa"}),
     list_conjunctions=frozenset({"లేదా", "మరియు", "leda", "mariyu"}),
     alternative_words=frozenset({"లేదా", "leda"}),
     label="Telugu",
@@ -94,5 +97,5 @@ PACK = LanguagePack(
     },
     date_words=("తేదీ", "తేది", "తారీఖు", "డేట్"),
     ordinal_suffixes=("వ", "న"),
-    language_names=frozenset({"telugu", "तेलुगु", "तेलगु", "తెలుగు", "ತೆಲುಗು", "തെലുങ്ക്", "തെലുഗു", "தெலுங்கு", "તેલુગુ"}),
+    language_names=frozenset({"तेलुगू", "तेलगू", "telugu", "तेलुगु", "तेलगु", "తెలుగు", "ತೆಲುಗು", "തെലുങ്ക്", "തെലുഗു", "தெலுங்கு", "તેલુગુ"}),
 )

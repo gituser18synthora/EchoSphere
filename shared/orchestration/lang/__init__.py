@@ -72,6 +72,13 @@ def fill(fragment: str, codes: Iterable[str] | None = None) -> str:
     return fragment.replace("{L}", letters(codes))
 
 
+def spoken_words(text: str) -> list[str]:
+    """The words of ``text``, casefolded, without punctuation (any script)."""
+    from shared.orchestration.lang.scripts import spoken_words as _spoken_words
+
+    return _spoken_words(text)
+
+
 def union(attr: str, codes: Iterable[str] | None = None) -> frozenset[str]:
     """Union of a lexicon attribute across the selected packs."""
     key = ("union", attr, tuple(codes) if codes is not None else None)

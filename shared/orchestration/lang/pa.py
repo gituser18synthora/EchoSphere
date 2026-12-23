@@ -7,6 +7,9 @@ PACK = LanguagePack(
     code="pa",
     negative_number_words=frozenset({"ਮਾਈਨਸ", "ਮਨਫ਼ੀ", "ਰਿਣ"}),
     negation_words=frozenset({"ਨਹੀਂ", "ਨਹੀ", "ਨਾ", "ਮਤ", "nahi", "na", "mat", "ਮਨਾਹੀ", "manahi"}),
+    unsure_phrases=(r"ਪਤਾ\s+ਨਹੀਂ", r"pata\s+nahi"),
+    contrast_words=frozenset({"ਪਰ", "ਲੇਕਿਨ", "par", "lekin"}),
+    clause_opening_words=frozenset({"ਮੈਂ", "ਮੈਨੂੰ", "ਮੇਰਾ", "ਮੇਰੀ", "main", "mainu", "mera", "meri"}),
     list_conjunctions=frozenset({"ਜਾਂ", "ਅਤੇ", "jaan", "ate"}),
     alternative_words=frozenset({"ਜਾਂ", "jaan"}),
     label="Punjabi",
@@ -39,5 +42,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("ਦੁਬਾਰਾ",),
     no_tokens=("ਨਹੀਂ", "ਨਾ"),
-    language_names=frozenset({"punjabi", "ਪੰਜਾਬੀ", "पंजाबी"}),
+    language_names=frozenset({"panjabi", "punjabi", "ਪੰਜਾਬੀ", "पंजाबी"}),
 )

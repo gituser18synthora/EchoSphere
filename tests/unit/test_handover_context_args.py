@@ -253,3 +253,42 @@ class TestForkWireMessage:
         logged = "\n".join(record.getMessage() for record in caplog.records)
         assert "freeswitch outbound transfer" in logged
         assert "bdList" in logged and "7738184155" not in logged
+
+
+class TestHandoverRingTimeout:
+    """``ringTimeoutSeconds`` on a handover node rides with the transfer for
+    the switch dialplan to apply (the bot's media socket is closed by then)."""
+
+    def test_not_sent_unless_the_node_asks(self):
+        assert "ring_timeout_seconds" not in _handover_context({"contextArgs": ["bdList"]}, CONTEXT)
+
+    @pytest.mark.parametrize("raw,sent", [(25, "25"), ("30", "30"), (20.9, "20"), (5, "5"), (180, "180")])
+    def test_a_sensible_value_is_sent_as_whole_seconds(self, raw, sent):
+        out = _handover_context({"ringTimeoutSeconds": raw, "contextArgs": ["bdList"]}, CONTEXT)
+        assert out == {"bdList": "7738184155", "ring_timeout_seconds": sent}
+
+    @pytest.mark.parametrize("raw", [0, 4, 181, -3, "soon", None, True, [], {}])
+    def test_values_out_of_range_or_not_numbers_are_not_sent(self, raw):
+        assert _handover_context({"ringTimeoutSeconds": raw}, CONTEXT) == {}
+
+    def test_context_args_cannot_shadow_the_field(self):
+        context = {**CONTEXT, "evil": "9999"}
+        out = _handover_context(
+            {"ringTimeoutSeconds": 25, "contextArgs": {"ring_timeout_seconds": "evil"}}, context,
+        )
+        assert out == {"ring_timeout_seconds": "25"}
+        assert _handover_context({"contextArgs": {"ring_timeout_seconds": "evil"}}, context) == {}
+
+    async def test_it_reaches_the_wire_beside_the_other_transfer_data(self):
+        serializer = FreeSwitchAudioForkSerializer()
+        wire = await serializer.serialize(OutputTransportMessageUrgentFrame(message={
+            "type": "telephony_control", "event": "transfer", "reason": "workflow_handover",
+            "transfer_queue": "front_desk",
+            "transfer_data": _handover_context(
+                {"ringTimeoutSeconds": 25, "contextArgs": {"transfer_no": "bdList"}}, CONTEXT,
+            ),
+        }))
+        assert json.loads(wire) == {"type": "transfer", "data": {
+            "reason": "workflow_handover", "transfer_queue": "front_desk",
+            "transfer_no": "7738184155", "ring_timeout_seconds": "25",
+        }}

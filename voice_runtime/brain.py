@@ -197,7 +197,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import closing_lifecycle, hub_context, language_follow, overlap_speech, reread_check, turn_recovery
+from voice_runtime import automated_line, closing_lifecycle, hub_context, language_follow, overlap_speech, reread_check, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -1380,6 +1380,7 @@ class ConversationBrain(FrameProcessor):
 
             silence_policy = SilencePolicy.from_settings(get_settings())
         self._silence_policy = silence_policy
+        turn_guards.attach(self)
         self._silence_task: asyncio.Task | None = None
         self._silence_prompts = 0
         # A presence-check answer belongs to that check, never to the
@@ -1943,12 +1944,14 @@ class ConversationBrain(FrameProcessor):
         self._vad_history.append([self._vad_started_at, None])
         del self._vad_history[:-64]
         self._smart_turn_closed = False
+        self._reply_guard.watch_stuck_speech(self)
         await self._on_physical_speech_resumed()
         await self.push_frame(frame, direction)
 
     async def _on_vad_speech_stopped(self, frame: Frame, direction: FrameDirection):
         self._transcript_timing.speech_stopped()
         self._physical_speech_active = False
+        self._reply_guard.cancel_stuck_watch()
         self._last_vad_stopped_at = time.monotonic()
         if self._vad_history and self._vad_history[-1][1] is None:
             self._vad_history[-1][1] = self._last_vad_stopped_at
@@ -2271,6 +2274,7 @@ class ConversationBrain(FrameProcessor):
         # First audio of the reply reached the wire: this is the moment the
         # caller stops waiting, so it closes the turn's latency measurement.
         self._reply_audio_started = True
+        self._reply_guard.reply_audible()
         already_speaking, self._bot_speaking = self._bot_speaking, True
         if self._unsaved_stream is not None and not self._unsaved_stream[0].done():
             self._unsaved_stream_audible = True
@@ -2305,6 +2309,7 @@ class ConversationBrain(FrameProcessor):
         opening = self._opening_greeting
         if opening and opening["marker"] == self._reply_marker and not opening["interrupted"]:
             opening["audio_seen"] = True
+            turn_guards.opening_audio_started(opening)
         self._disarm_silence_timer()
         if not already_speaking:
             # New audio after the line was quiet. A repeated start while the
@@ -2321,6 +2326,7 @@ class ConversationBrain(FrameProcessor):
             self._recorder.add_event("bot_audio_end", audio_end_ts=time.time())
             self._bot_line.quiet()
         self._bot_speaking = False
+        turn_guards.opening_audio_stopped(self._opening_greeting)
         if self._backchannel_active:
             self._end_backchannel_window()
         else:
@@ -3573,6 +3579,8 @@ class ConversationBrain(FrameProcessor):
         text = self._strip_answered_prefix(text)
         if not text:
             return
+        if await automated_line.on_segment(self, text):    # a machine, not the caller
+            return
         # Background-speech guard: is this the CALLER's voice, judged by level
         # against their own established baseline? A background-suspect
         # segment is held here — before hang-up/DNC detection, language
@@ -4772,6 +4780,8 @@ class ConversationBrain(FrameProcessor):
         ):
             # The early endpoint already dispatched, but no audio has reached
             # the caller: rewind so the completed utterance runs once.
+            if self._reply_guard.holds(self._recorder, "speech_resumed"):
+                return
             claimed = self._claim_open_turn()
             await self._cancel_generation("late_transcript_merge")
             await self._rollback_open_turn(claimed)
@@ -4920,6 +4930,7 @@ class ConversationBrain(FrameProcessor):
             self, text, heard=self._reply_audio_started if heard is None else heard,
         )
         self._transcript_timing.include(getattr(record, "audio_started_at", None) or audio_start)
+        self._reply_guard.note_rewind()
         self._recorder.add_event("turn_merged_late_final", text=text)
         await self._notify_client({"type": "turn_rewound", "user_text": text})
 
@@ -5046,10 +5057,15 @@ class ConversationBrain(FrameProcessor):
             # barge-in happened — the caller is silent and the reply is still
             # generating): cancel it, rewind the partial user turn and run the
             # combined utterance as one turn.
+            if not pickup_reply_pending and await turn_guards.straggler_at_bound(self):
+                return
+            self._reply_guard.defer_done()
             claimed = self._claim_open_turn()
             await self._cancel_generation("late_transcript_merge")
             await self._rollback_open_turn(claimed)
         text = " ".join(self._pending_segments).strip()
+        if await turn_guards.wait_for_rest(self, text):
+            return
         audio_started_at = self._transcript_timing.take_start()
         self._pending_segments.clear()
         self._last_buffered_final = None
@@ -5398,6 +5414,8 @@ class ConversationBrain(FrameProcessor):
     async def _on_silence_timeout(self) -> None:
         """No accepted caller input for the configured window."""
         if self._closing or self._pending_workflow_close is not None:
+            return
+        if automated_line.hold_in_progress(self):    # nobody is there to prompt
             return
         if (
             self._bot_speaking
@@ -7074,6 +7092,7 @@ class ConversationBrain(FrameProcessor):
         self._end_backchannel_window()
         for task in list(self._detached_segment_tasks):
             task.cancel()
+        turn_guards.cleanup(self)
         await self._cancel_finalize()
         language_follow.close(self)
         self._discard_speculation("cleanup")
@@ -7096,7 +7115,7 @@ class ConversationBrain(FrameProcessor):
             # recorder (persisted in finalize, after the pipeline is torn
             # down). Never raises: state capture must not block teardown.
             try:
-                if not self._dnc:
+                if not self._dnc and not (self._recorder.call_state or {}).get("automated_line"):
                     self._recorder.disposition = self._policy.disposition()
                 merged = self._policy.call_state_updates()
                 # Keys written by the DNC fast path outrank the policy's.
@@ -7267,7 +7286,10 @@ class ConversationBrain(FrameProcessor):
             and not self._identity.confirmed and not self._closing
         ):
             return False
-        return self._pickup_hello_only(text) or self._pickup_response_before_question(text)
+        return (
+            self._pickup_hello_only(text) or self._pickup_response_before_question(text)
+            or turn_guards.opening_never_played(self, text)
+        )
 
     @staticmethod
     def _greeting_question_heard_after(text: str, audio_s: float | None = None) -> float:
@@ -7320,7 +7342,7 @@ class ConversationBrain(FrameProcessor):
                 or (opening["marker"] is not None and opening["marker"] != self._reply_marker)):
             return
         opening["interrupted"] = True
-        opening["played"] = self._reply_played_seconds()
+        opening["played"] = max(self._reply_played_seconds(), turn_guards.opening_played_seconds(opening))
         self._opening_cut_at = time.time()
         self._recorder.add_event(
             "opening_greeting_interrupted", marker=opening["marker"],
@@ -7437,8 +7459,7 @@ class ConversationBrain(FrameProcessor):
                 "text": text, "hearing_probe": self._hearing_probe_pending,
             }
             self._hearing_probe_pending = None
-        if self._pickup_hello_pending(text):
-            await self._answer_pickup_hello(text, audio_started_at)
+        if await turn_guards.early_turn(self, text, audio_started_at):
             return
         # The first substantive reply belongs to normal routing. A later
         # hello in a workflow can never resurrect the initial introduction.
@@ -7870,11 +7891,13 @@ class ConversationBrain(FrameProcessor):
                 # The graph did not transition. A generated clarification
                 # must not ask another business question: its next "yes"
                 # would still be consumed at the old checkpoint.
-                await self._say(await language_follow.in_call_language(self, (
+                question = (
                     self._pending_workflow_question
                     or self._pending_ask().question
                     or language_follow.generic_clarify(self, decision.reason)
-                )))
+                )
+                if await turn_guards.reask_allowed(self, question, "workflow_answer_ambiguous"):
+                    await self._say(await language_follow.in_call_language(self, question))
             elif plan is not None and plan.scripted_reply and (
                 plan.scripted_final or not tool_instruction
             ):
@@ -7981,7 +8004,10 @@ class ConversationBrain(FrameProcessor):
                     **await self._answer_option_inputs(text, orchestrated),
                 )
             elif decision.reason == "entry_reprompt":
-                await self._say(await language_follow.opening_again(self))
+                if await turn_guards.reask_allowed(
+                    self, "opening:" + str(self._pending_ask().question or ""), "entry_reprompt",
+                ):
+                    await self._say(await language_follow.opening_again(self))
             elif decision.reason == "entry_resume":
                 question = self._pending_opening_question()
                 if self._conversation_language != self._config.language:

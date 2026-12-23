@@ -661,6 +661,80 @@ def _capture_max_retries(config: dict) -> int:
         return 2
 
 
+# ── ``elseAnswerGuard``: which words an else-is-answer hub does NOT take ────
+#
+# An ``elseIsAnswer`` hub reads any unrecognised reply as the free-form value
+# it asked for (a city, a name) and takes its else edge. That is right for
+# "Meerut" and wrong for "hmm, I really don't know", for a sentence about
+# something else, and for words the flow's author knows are not a value at
+# this step: each of those was recorded as the city and, where the else edge
+# leads to a handover, transferred to a person (production 2026-12-23).
+# A hub opts in with ``elseAnswerGuard: true`` or a mapping:
+#   maxWords        longest reply that can be a value (default 6)
+#   notValues       words or phrases that are not a value at this step
+#   rejectReply / rejectReplyByLanguage   the fixed re-ask for such a reply
+#   maxRejects      how many times that re-ask is spoken (default 2)
+#   fallbackTo      the node taken after that (one of the hub's own edges)
+# A hub without the option behaves exactly as before.
+_GUARD_DEFAULT_MAX_WORDS = 6
+
+
+def _else_answer_guard(config: dict) -> dict | None:
+    raw = config.get("elseAnswerGuard")
+    if raw is True:
+        return {}
+    return raw if isinstance(raw, dict) else None
+
+
+def _guard_words(text: str) -> list[str]:
+    return _lang.spoken_words(text)
+
+
+def _else_answer_rejected(config: dict, text: str) -> str | None:
+    """Why ``text`` is not a value for this hub's else edge, or None."""
+    guard = _else_answer_guard(config)
+    if guard is None:
+        return None
+    from shared.orchestration.unfinished import unsure_only
+
+    words = _guard_words(text)
+    if not words:
+        return "empty"
+    if unsure_only(text):
+        return "unsure"
+    try:
+        limit = int(guard.get("maxWords", _GUARD_DEFAULT_MAX_WORDS))
+    except (TypeError, ValueError):
+        limit = _GUARD_DEFAULT_MAX_WORDS
+    if limit > 0 and len(words) > limit:
+        return "too_long"
+    spoken = " " + " ".join(words) + " "
+    for entry in guard.get("notValues") or ():
+        phrase = " ".join(_guard_words(str(entry)))
+        if phrase and f" {phrase} " in spoken:
+            return "not_a_value"
+    return None
+
+
+def _guard_max_rejects(guard: dict) -> int:
+    try:
+        return max(0, min(int(guard.get("maxRejects", 2)), 5))
+    except (TypeError, ValueError):
+        return 2
+
+
+def _guard_reply(guard: dict, lang: str) -> str:
+    by_language = guard.get("rejectReplyByLanguage")
+    base = (lang or "").split("-")[0].lower()
+    if isinstance(by_language, dict):
+        for key in (lang, base):
+            value = by_language.get(key) if key else None
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    value = guard.get("rejectReply")
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
 def _capture_clarification(config: dict, lang: str) -> str:
     """The re-ask spoken when a ``semanticCapture`` hub's answer carried no
     usable value: ``captureClarificationByLanguage[<base language>]`` or the
@@ -1354,7 +1428,7 @@ def _api_context_args(config: dict) -> list[str]:
 # Keys the transfer control message owns on the wire; a handover node's
 # ``contextArgs`` can never shadow them.
 _HANDOVER_RESERVED_KEYS = frozenset(
-    {"type", "event", "reason", "transfer_queue", "agent_id"}
+    {"type", "event", "reason", "transfer_queue", "agent_id", "ring_timeout_seconds"}
 )
 _HANDOVER_WIRE_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 _HANDOVER_VALUE_CHARS = 200
@@ -1391,7 +1465,30 @@ def _handover_context(config: dict, context_values: dict | None) -> dict[str, st
         text = str(value).strip()
         if text:
             out[wire] = text[:_HANDOVER_VALUE_CHARS]
+    ring = _handover_ring_timeout(config)
+    if ring is not None:
+        out[_HANDOVER_RING_KEY] = str(ring)
     return out
+
+
+# How long the telephony side should ring the agent before it gives up, as
+# the handover node asks for it (``ringTimeoutSeconds``). Sent with the
+# transfer for the switch dialplan to apply; the bot's media socket is closed
+# by then, so the bot itself cannot enforce it.
+_HANDOVER_RING_KEY = "ring_timeout_seconds"
+_HANDOVER_RING_RANGE = (5, 180)
+
+
+def _handover_ring_timeout(config: dict) -> int | None:
+    raw = config.get("ringTimeoutSeconds", config.get("ring_timeout_seconds"))
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        seconds = int(float(raw))
+    except (TypeError, ValueError):
+        return None
+    low, high = _HANDOVER_RING_RANGE
+    return seconds if low <= seconds <= high else None
 
 
 def _api_metadata(config: dict, state: dict) -> dict[str, str]:
@@ -2287,11 +2384,42 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                                         # The slot stays empty.
                                         why = "off_script"
                             else:
-                                if capture and not str(slots.get(capture) or "").strip():
-                                    slots[capture] = text
-                                audit.append({"action": "else_answer", "node": awaiting,
-                                              "variable": capture or None})
-                                chosen, why = else_edge, "else_answer"
+                                rejected = _else_answer_rejected(config, text)
+                                if rejected:
+                                    # The hub opted into ``elseAnswerGuard``
+                                    # and these words are not a value for it
+                                    # ("I don't know", a sentence, a word the
+                                    # author listed): nothing is captured and
+                                    # the else edge is not taken. The hub asks
+                                    # again (bounded), then takes its authored
+                                    # fallback; with neither authored, the
+                                    # brain answers the words in context.
+                                    guard = _else_answer_guard(config)
+                                    attempts = node_retries.get(awaiting, 0) + 1
+                                    node_retries[awaiting] = attempts
+                                    audit.append({"action": "else_answer_rejected", "node": awaiting,
+                                                  "reason": rejected, "attempt": attempts})
+                                    reply = _guard_reply(guard, lang)
+                                    fallback_to = str(guard.get("fallbackTo") or "").strip()
+                                    fallback_edge = next(
+                                        (e for e in out_edges if str(e.get("to")) == fallback_to),
+                                        None,
+                                    ) if fallback_to else None
+                                    if attempts <= _guard_max_rejects(guard) and reply:
+                                        fixed_reply = reply
+                                    elif attempts > _guard_max_rejects(guard) and fallback_edge is not None:
+                                        audit.append({"action": "else_answer_fallback", "node": awaiting,
+                                                      "attempt": attempts,
+                                                      "target": str(fallback_edge.get("to"))})
+                                        chosen, why = fallback_edge, "else_answer_fallback"
+                                    else:
+                                        why = "off_script"
+                                else:
+                                    if capture and not str(slots.get(capture) or "").strip():
+                                        slots[capture] = text
+                                    audit.append({"action": "else_answer", "node": awaiting,
+                                                  "variable": capture or None})
+                                    chosen, why = else_edge, "else_answer"
                     if chosen is None and not fixed_reply and why == "no_match":
                         lookahead = _lookahead_answer(awaiting, text, signal)
                         if lookahead is not None:

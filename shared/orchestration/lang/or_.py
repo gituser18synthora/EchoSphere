@@ -7,6 +7,9 @@ PACK = LanguagePack(
     code="or",
     negative_number_words=frozenset({"ମାଇନସ୍", "ମାଇନସ", "ଋଣ"}),
     negation_words=frozenset({"ନାହିଁ", "ନା", "ନ", "ନାହି", "nahin", "na", "ମନା", "mana"}),
+    unsure_phrases=(r"ଜାଣି\s+ନାହିଁ", r"jani\s+nahin"),
+    contrast_words=frozenset({"କିନ୍ତୁ", "kintu"}),
+    clause_opening_words=frozenset({"ମୁଁ", "ମୋର", "ମୋତେ", "mu", "mora", "mote"}),
     list_conjunctions=frozenset({"କିମ୍ବା", "ଏବଂ", "kimba", "ebong"}),
     alternative_words=frozenset({"କିମ୍ବା", "kimba"}),
     label="Odia",
@@ -31,5 +34,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("ପୁଣି",),
     no_tokens=("ନା", "ନାହିଁ"),
-    language_names=frozenset({"odia", "oriya", "ଓଡ଼ିଆ", "ओड़िया", "उड़िया"}),
+    language_names=frozenset({"odiya", "ओडिया", "odia", "oriya", "ଓଡ଼ିଆ", "ओड़िया", "उड़िया"}),
 )

@@ -719,7 +719,10 @@ def _derived_stt_keyterms(
     """
     from shared.providers.stt.sarvam_keyterms import (
         KEYTERMS_AUTO_SETTING,
+        KEYTERMS_AUTO_SCOPE_SETTING,
         KEYTERMS_AUTO_YES_NO_SETTING,
+        KEYTERMS_SCOPE_NAMES,
+        KEYTERMS_SCOPE_VOCABULARY,
         KEYTERMS_SETTING,
         auto_keyterms_fit,
         derive_keyterms,
@@ -754,6 +757,11 @@ def _derived_stt_keyterms(
             workflows=workflows, slot_names=slot_names, intents=intents,
             languages=languages,
             include_yes_no=settings.get(KEYTERMS_AUTO_YES_NO_SETTING) is True,
+            scope=(
+                KEYTERMS_SCOPE_NAMES
+                if str(settings.get(KEYTERMS_AUTO_SCOPE_SETTING) or "").strip().lower()
+                == KEYTERMS_SCOPE_NAMES else KEYTERMS_SCOPE_VOCABULARY
+            ),
         )
     except Exception:  # noqa: BLE001 — a hint must never block config resolution
         logger.exception("automatic STT key terms failed for bot %s", bot.id)

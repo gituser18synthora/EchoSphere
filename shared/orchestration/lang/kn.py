@@ -8,6 +8,9 @@ PACK = LanguagePack(
     code="kn",
     negative_number_words=frozenset({"ಮೈನಸ್", "ಋಣ"}),
     negation_words=frozenset({"ಇಲ್ಲ", "ಬೇಡ", "ಅಲ್ಲ", "illa", "beda", "ಬಾರದು", "ನಿಷೇಧ", "baaradu", "nishedha"}),
+    unsure_phrases=(r"ಗೊತ್ತಿಲ್ಲ", r"gottilla"),
+    contrast_words=frozenset({"ಆದರೆ", "aadare", "adare"}),
+    clause_opening_words=frozenset({"ನಾನು", "ನನಗೆ", "ನನ್ನ", "naanu", "nanage", "nanna"}),
     list_conjunctions=frozenset({"ಅಥವಾ", "ಮತ್ತು", "athava", "mattu"}),
     alternative_words=frozenset({"ಅಥವಾ", "athava"}),
     label="Kannada",
@@ -79,5 +82,5 @@ PACK = LanguagePack(
     },
     date_words=("ದಿನಾಂಕ", "ತಾರೀಖು", "ತಾರೀಕು", "ಡೇಟ್"),
     ordinal_suffixes=("ನೇ",),
-    language_names=frozenset({"kannada", "कन्नड़", "कन्नड", "కన్నడ", "ಕನ್ನಡ", "കന്നഡ", "கன்னட", "કન્નડ"}),
+    language_names=frozenset({"कन्नडा", "कन्नड़ा", "kannad", "kannada", "कन्नड़", "कन्नड", "కన్నడ", "ಕನ್ನಡ", "കന്നഡ", "கன்னட", "કન્નડ"}),
 )

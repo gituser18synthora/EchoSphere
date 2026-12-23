@@ -223,6 +223,16 @@ _SAARAS_V4_SCHEMA = {
         "help": "Off by default: biasing toward 'haan'/'yes' turned hums and noise "
                 "into false yes transcripts on replayed calls.",
     },
+    "keyterms_auto_scope": {
+        "type": "enum", "values": ["vocabulary", "names"], "default": "vocabulary",
+        "advanced": True,
+        "label": "Automatic key terms: what to include",
+        "help": "'vocabulary' uses the words that recur most in the bot's workflow "
+                "options and intent samples. 'names' uses only names and values "
+                "(capitalised options such as New Delhi, entity values and synonyms) "
+                "and never the words of ordinary answers. Choose 'names' when short "
+                "answer words start appearing in transcripts that callers did not say.",
+    },
 }
 
 _SARVAM_TTS_V3_SCHEMA = {

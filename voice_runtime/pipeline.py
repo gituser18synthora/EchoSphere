@@ -78,7 +78,7 @@ from shared.providers.stt_language_policy import (
     resolve_auto_detect_language,
     stt_language_mode,
 )
-from voice_runtime import turn_recovery
+from voice_runtime import reply_guard, turn_recovery
 from voice_runtime.audio_gate import CallerAudioGate
 from voice_runtime.barge_in import WordConfirmedBargeInStrategy
 from voice_runtime.caller_level import CallerLevelBaseline
@@ -1421,6 +1421,7 @@ def build_voice_pipeline(
             WordConfirmedBargeInStrategy(
                 min_words=barge_in_min_words,
                 reply_in_preparation=lambda: turn_recovery.reply_in_preparation(brain),
+                reply_protected=lambda: reply_guard.reply_protected(brain),
                 on_quiet_start=lambda outcome, reason, held: recorder.add_event(
                     "speech_start_" + outcome, reason=reason, held_s=round(held, 2),
                 ),

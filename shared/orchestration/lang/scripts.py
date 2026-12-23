@@ -10,6 +10,7 @@ a Malayalam chillu written as its letter, takes the ending.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 
 DEVANAGARI_BLOCK = 0x0900
@@ -148,3 +149,41 @@ def call_script(text: str, current: str, detected: str) -> str | None:
 MISHEARD_HAAN = ("वहां", "वहाँ")
 HAAN = "हाँ"
 HONORIFIC_JI = "जी"
+
+
+# ── words of an utterance ───────────────────────────────────────────────────
+# ``\w`` does not match the vowel signs of Indic scripts, so a pattern of
+# word characters reads one Hindi word as several: words are what stands
+# between these breaks.
+WORD_BREAKS = re.compile(r"[\s.,;:!?।॥…\"“”()\[\]-]+")
+
+
+def spoken_words(text: str) -> list[str]:
+    """The words of ``text``, casefolded, without punctuation. Spelling is
+    left as written (no Unicode normalisation): callers compare with word
+    lists in the form they were authored."""
+    folded = (text or "").casefold().replace("’", "'")
+    return [word for word in WORD_BREAKS.split(folded) if word]
+
+
+# A plain yes in front of a contrast word ("haan par"); the packs' negation
+# words are the plain no.
+PLAIN_YES_WORDS = frozenset({
+    "yes", "yeah", "haan", "han", "ha", "ji", "हाँ", "हां", "हा", "जी", "हो", "ho",
+})
+# "par" / "पर" is also "on" ("ghar par"): it turns a sentence only when the
+# utterance ends on it right after a yes or a no.
+AMBIGUOUS_CONTRAST_WORDS = frozenset({"par", "पर", "پر", "ਪਰ", "though", "pan", "पण", "પણ"})
+
+# Words that may stand beside a language's name in a request for it without
+# making the turn anything else ("hello, Kannada", "Tamil mein boliye").
+LANGUAGE_REQUEST_COMPANIONS = frozenset({
+    "hello", "helo", "hallo", "halo", "hi", "ji", "please", "plz", "in", "speak", "talk",
+    "only", "language", "can", "you", "no", "not", "i", "want", "know", "dont", "don't",
+    "mein", "me", "main", "bolo", "boliye", "bolie", "baat", "karo", "kariye", "kijiye",
+    "nahi", "nahin", "sirf", "bhasha", "aati", "aata", "mujhe", "hume", "samajh", "hai",
+    "हेलो", "हैलो", "हलो", "जी", "में", "मे", "बोलो", "बोलिए", "बोलिये", "बात", "करो",
+    "करिए", "कीजिए", "नहीं", "नही", "सिर्फ", "भाषा", "आती", "आता", "मुझे", "हमें", "समझ",
+    "है", "प्लीज", "प्लीज़", "ओनली", "स्पीक",
+})
+LANGUAGE_REQUEST_NEGATIONS = frozenset({"no", "not", "nahi", "nahin", "नहीं", "नही", "dont", "don't"})

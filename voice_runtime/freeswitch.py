@@ -289,6 +289,10 @@ async def _write_session_event(session_id: str, recorder, kind: str, data: dict)
             return
         from shared.db.mongo import Mongo
 
+        # Finalize has begun: its transcript write sets the whole events
+        # list. A push that lands before that write is overwritten by it
+        # (or finds no document at all), so wait for the write first.
+        await _after_transcript_write(recorder)
         now = datetime.now(timezone.utc)
         await Mongo.voice_events().insert_one({
             "session_id": session_id,
@@ -306,7 +310,49 @@ async def _write_session_event(session_id: str, recorder, kind: str, data: dict)
         logger.warning("freeswitch lifecycle event write failed (%s)", kind)
 
 
+async def _after_transcript_write(recorder) -> None:
+    wait = getattr(recorder, "wait_persisted", None)
+    if wait is not None:
+        await wait()
+
+
 # ── transfer lifecycle ────────────────────────────────────────────────────
+
+# What became of a transfer, in the words a report needs. The switch tells
+# us only how the CALLER's channel ended (the agent leg is dialled by the
+# switch dialplan and is visible here only once it bridges), so "the agent
+# was busy" is read from the hangup cause the switch put on that channel.
+TRANSFER_CONNECTED = "connected"            # an agent answered and was bridged
+TRANSFER_AGENT_BUSY = "agent_busy"          # the agent number was busy
+TRANSFER_NO_ANSWER = "no_answer"            # the agent number rang out
+TRANSFER_CALLER_HUNG_UP = "caller_hung_up"  # the caller left before an agent answered
+TRANSFER_FAILED = "failed"                  # the switch could not place or complete it
+TRANSFER_UNCONFIRMED = "unconfirmed"        # no bridge and no hangup seen in the ring window
+TRANSFER_PENDING = "pending"                # requested, nothing known yet
+
+_BUSY_CAUSES = {"USER_BUSY", "CALL_REJECTED"}
+_NO_ANSWER_CAUSES = {
+    "NO_ANSWER", "NO_USER_RESPONSE", "ALLOTTED_TIMEOUT", "RECOVERY_ON_TIMER_EXPIRE",
+    "PROGRESS_TIMEOUT", "SUBSCRIBER_ABSENT",
+}
+
+
+def transfer_outcome(state: str, hangup_cause: str | None = None, *, unconfirmed: bool = False) -> str:
+    """One word for how a transfer ended, from the monitor's state and the
+    caller channel's hangup cause."""
+    cause = (hangup_cause or "").upper()
+    if state in ("connected", "completed"):
+        return TRANSFER_CONNECTED
+    if state == "abandoned":
+        return TRANSFER_CALLER_HUNG_UP
+    if state == "failed":
+        if cause in _BUSY_CAUSES:
+            return TRANSFER_AGENT_BUSY
+        if cause in _NO_ANSWER_CAUSES:
+            return TRANSFER_NO_ANSWER
+        return TRANSFER_FAILED
+    return TRANSFER_UNCONFIRMED if unconfirmed else TRANSFER_PENDING
+
 
 # Hangup causes that mean the caller (or the platform) simply ended the call
 # while the agent leg was still being set up — a normal hangup, never a
@@ -471,6 +517,7 @@ class FreeSwitchTransferMonitor:
         self._take_up_seconds = settings.freeswitch_transfer_take_up_seconds
         self._ring_seconds = float(settings.freeswitch_transfer_ring_seconds)
         self._max_seconds = float(settings.freeswitch_transfer_monitor_max_seconds)
+        self._unconfirmed = False
         self.task: asyncio.Task | None = None
 
     async def run(self) -> None:
@@ -496,6 +543,9 @@ class FreeSwitchTransferMonitor:
             await self._record(
                 "transfer_monitor_started", call_uuid=self.machine.call_uuid
             )
+            # The transcript says a transfer is in progress from the start:
+            # a monitor that dies or times out must not leave it blank.
+            await self._store_summary()
             await self._watch(client)
         except Exception:  # noqa: BLE001 — the monitor must never crash the worker
             logger.exception("transfer monitor crashed for %s", self.session_id)
@@ -513,6 +563,7 @@ class FreeSwitchTransferMonitor:
                 await self._record(
                     "transfer_monitor_timeout", state=self.machine.state
                 )
+                await self._store_summary()
                 return
             timeout = min(30.0, self._max_seconds - elapsed)
             recorder = self._recorder
@@ -545,17 +596,23 @@ class FreeSwitchTransferMonitor:
                 # No agent bridge and no hangup yet: flag it (queue hold can
                 # legitimately take longer, so keep watching).
                 ring_expired_noted = True
+                self._unconfirmed = True
                 await self._record(
                     "transfer_unconfirmed",
                     state=self.machine.state,
                     waited_s=round(time.monotonic() - started),
                 )
+                await self._store_summary()
             if event is None:
                 continue
             records = self.machine.handle(event)
             for record in records:
                 data = dict(record)
                 kind = data.pop("kind")
+                if self.machine.terminal and kind in (
+                    "transfer_completed", "transfer_abandoned", "transfer_failed",
+                ):
+                    data["outcome"] = self.outcome
                 await self._record(kind, state=self.machine.state, **data)
             if records:
                 await self._store_summary()
@@ -568,20 +625,37 @@ class FreeSwitchTransferMonitor:
         """One transfer event onto the call's existing event stream."""
         await _write_session_event(self.session_id, self._recorder, kind, data)
 
+    @property
+    def outcome(self) -> str:
+        return transfer_outcome(
+            self.machine.state, self.machine.hangup_cause, unconfirmed=self._unconfirmed,
+        )
+
     async def _store_summary(self) -> None:
         """Current transfer state as a queryable field on the transcript."""
+        summary = {
+            "state": self.machine.state,
+            "outcome": self.outcome,
+            "call_uuid": self.machine.call_uuid,
+            "agent_uuid": self.machine.agent_uuid,
+            "hangup_cause": self.machine.hangup_cause,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        recorder = self._recorder
         try:
+            if recorder is not None:
+                # Kept on the recorder too: finalize writes it with the
+                # transcript, so a summary stored before the transcript
+                # document exists is not lost.
+                recorder.transfer = summary
+                if recorder.end_reason is None:
+                    return
+                await _after_transcript_write(recorder)
             from shared.db.mongo import Mongo
 
             await Mongo.transcripts().update_one(
                 {"session_id": self.session_id},
-                {"$set": {"transfer": {
-                    "state": self.machine.state,
-                    "call_uuid": self.machine.call_uuid,
-                    "agent_uuid": self.machine.agent_uuid,
-                    "hangup_cause": self.machine.hangup_cause,
-                    "updated_at": datetime.now(timezone.utc),
-                }}},
+                {"$set": {"transfer": summary}},
             )
         except Exception:  # noqa: BLE001
             logger.warning("transfer summary write failed for %s", self.session_id)

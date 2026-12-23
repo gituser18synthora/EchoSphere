@@ -72,6 +72,9 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from shared.orchestration.deterministic_answers import acknowledgement_only
+from shared.orchestration.lang.scripts import (
+    LANGUAGE_REQUEST_COMPANIONS, LANGUAGE_REQUEST_NEGATIONS, WORD_BREAKS,
+)
 from shared.orchestration.phrases import canned, entry_question
 from shared.orchestration.placeholders import resolve_placeholders
 from shared.orchestration.response_modes import language_code
@@ -959,6 +962,124 @@ async def _speak_in(brain, target: str) -> None:
     await brain._notify_client({"type": "language", "language": target})
 
 
+# ── a language asked for by name, and nothing else ──────────────────────────
+#
+# "हेलो, कन्नडा", "Kannada please", "हिंदी नहीं, तमिल में बोलो": the caller
+# names the language they want. The turn decision reads such a turn as a
+# language request most of the time; when it does not, the name alone was
+# answered with a generic "please tell me more", turn after turn (production
+# 2026-12-23). The names every language pack lists decide it without a model.
+
+_REQUEST_MAX_WORDS = 8
+_REQUEST_COMPANIONS = LANGUAGE_REQUEST_COMPANIONS
+_REQUEST_NEGATIONS = LANGUAGE_REQUEST_NEGATIONS
+_REQUEST_SPLIT = WORD_BREAKS
+
+
+def _language_name_codes() -> dict[str, str]:
+    from shared.orchestration import lang as _lang
+
+    names: dict[str, str] = {}
+    for pack in _lang.packs():
+        for name in pack.language_names:
+            names.setdefault(unicodedata.normalize("NFC", name).casefold(), pack.code)
+    return names
+
+
+_LANGUAGE_NAMES: dict[str, str] | None = None
+
+
+def named_language_request(text: str) -> str | None:
+    """Base code of the language ``text`` asks for by name, when the turn
+    says nothing else; None for every other turn.
+
+    With two names ("Hindi nahi, Kannada") the one that is not being turned
+    down is the one asked for."""
+    global _LANGUAGE_NAMES
+    if _LANGUAGE_NAMES is None:
+        _LANGUAGE_NAMES = _language_name_codes()
+    words = [
+        word for word in _REQUEST_SPLIT.split(unicodedata.normalize("NFC", text or "").casefold())
+        if word
+    ]
+    if not words or len(words) > _REQUEST_MAX_WORDS:
+        return None
+    named: list[tuple[int, str]] = []
+    for index, word in enumerate(words):
+        code = _LANGUAGE_NAMES.get(word)
+        if code:
+            named.append((index, code))
+        elif word not in _REQUEST_COMPANIONS:
+            return None
+    if not named:
+        return None
+    wanted = [
+        code for index, code in named
+        if not (index + 1 < len(words) and words[index + 1] in _REQUEST_NEGATIONS)
+    ]
+    return (wanted or [named[-1][1]])[-1]
+
+
+def step_offers_language_name(brain, text: str) -> bool:
+    """Whether the step waiting for an answer lists a language name said in
+    ``text`` among its own options ("Which subject?": "Hindi"). There the
+    name is the answer, whatever languages the bot speaks."""
+    global _LANGUAGE_NAMES
+    if _LANGUAGE_NAMES is None:
+        _LANGUAGE_NAMES = _language_name_codes()
+    said = {
+        word for word in _REQUEST_SPLIT.split(unicodedata.normalize("NFC", text or "").casefold())
+        if word in _LANGUAGE_NAMES
+    }
+    if not said:
+        return False
+    offered: list[str] = []
+    for edge in getattr(brain, "_pending_hub_edges", None) or ():
+        if isinstance(edge, dict):
+            offered.append(str(edge.get("label") or ""))
+    for option in getattr(brain, "_pending_hub_options", None) or ():
+        offered.append(str(option.get("label") if isinstance(option, dict) else option))
+    listed = set(_REQUEST_SPLIT.split(unicodedata.normalize("NFC", " ".join(offered)).casefold().replace("/", " ")))
+    return not said.isdisjoint(listed)
+
+
+async def answer_unsupported_request(
+    brain, text: str, language: str, audio_started_at: float | None,
+) -> None:
+    """The caller asked, by name and with nothing else, for a language the
+    bot does not speak.
+
+    The answer is the notice of which languages it does speak, every time it
+    is asked, and nothing after it: the business question asked again in the
+    language the caller just declined is what kept such calls going in
+    circles. A caller who keeps asking cannot be helped on this call; it is
+    closed politely (``voice_unsupported_language_max_requests``).
+    """
+    from voice_runtime import closing_lifecycle, turn_guards
+
+    brain._unsupported_language_requests += 1
+    count = brain._unsupported_language_requests
+    turn_guards.open_fixed_turn(brain, text, audio_started_at, "language_unsupported")
+    await turn_guards.notify_transcript(brain, text)
+    brain._recorder.add_event(
+        "language_request_unavailable", language=language, request=count, source="named",
+    )
+    limit = brain._unsupported_language_max_requests
+    if limit > 0 and count > limit:
+        brain._recorder.flush_event_soon(
+            "language_unsupported_close", language=language, requests=count,
+        )
+        brain._open_turn.text = brain._open_turn.record = None
+        await closing_lifecycle.begin(brain, "no_response", reason="language_unsupported")
+        return
+    brain._begin_reply_tracking()
+    await brain._ensure_session_setup()
+    brain._notified_unsupported_languages.discard(language)
+    brain._unsupported_notice_spoken = False
+    await _notify_unsupported(brain, language)
+    turn_guards.fixed_turn_done(brain)
+
+
 async def follow_request(brain, decision) -> bool:
     """The caller asked to continue in a language (the turn decision read the
     request): do so now when the bot speaks it. True when the call moved.
@@ -995,6 +1116,14 @@ async def follow_request(brain, decision) -> bool:
         # Asked for by name: said at once, without waiting for the label of
         # a second utterance, which languages the call can continue in.
         brain._recorder.add_event("language_request_unavailable", language=code or "other")
+        brain._unsupported_language_requests += 1
+        if 1 < brain._unsupported_language_requests <= brain._unsupported_language_max_requests:
+            # Asked again: said again. The notice is otherwise spoken once
+            # per call, and the second request was met with the business
+            # question alone. Bounded by the same setting that bounds the
+            # requests made by name alone; 0 keeps "once per call".
+            brain._notified_unsupported_languages.discard(code or "other")
+            brain._unsupported_notice_spoken = False
         await _notify_unsupported(brain, code or "other")
         return False
     brain._reset_language_candidate()

@@ -991,15 +991,31 @@ class TestTheCallerAsksForALanguage:
         assert not await language_follow.follow_request(brain, decision(language_request="Hindi"))
         assert not events(brain, "language_detected")
 
-    async def test_a_language_the_bot_does_not_speak_is_said_once(self):
+    async def test_a_language_the_bot_does_not_speak_is_said_when_asked_and_not_endlessly(self):
+        # Until 2026-12-23 the notice was spoken once per call: a caller who
+        # asked again heard only the business question, in the language they
+        # had just declined. It is now said again for a repeated request, up
+        # to voice_unsupported_language_max_requests times (default 2).
         brain = await settled()
         said = []
         brain._speak_unsupported_language_notice = lambda language: _collect(said, language)
-        for _ in range(2):
+        for _ in range(4):
             assert not await language_follow.follow_request(brain, decision(language_request="Bengali"))
         assert brain._conversation_language == "hi-IN"
+        assert said == ["bn", "bn"]
+        assert events(brain, "language_request_unavailable") == [{"language": "bn"}] * 4
+
+    async def test_with_the_bound_off_the_notice_is_said_once_per_call(self):
+        brain = await settled()
+        brain._unsupported_language_max_requests = 0
+        said = []
+        brain._speak_unsupported_language_notice = lambda language: _collect(said, language)
+        for _ in range(3):
+            assert not await language_follow.follow_request(brain, decision(language_request="Bengali"))
         assert said == ["bn"]
-        assert events(brain, "language_request_unavailable") == [{"language": "bn"}] * 2
+
+    async def test_an_unknown_language_name_is_answered_without_a_promise(self):
+        brain = await settled()
         unknown = decision(language_request="Klingon", response_text="Sure, in Klingon.")
         await language_follow.follow_request(brain, unknown)
         assert events(brain, "language_request_unavailable")[-1] == {"language": "other"}

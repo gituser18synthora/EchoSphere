@@ -130,6 +130,15 @@ class LanguagePack:
     negation_words: frozenset[str] = frozenset()
     # Words that join the items of a list ("one, two or three"): digits read
     # with pauses before such a word are separate choices, not one number.
+    # Words that turn a sentence toward what comes next ("but", "lekin"),
+    # and the words a clause opens with before it says anything ("I", "my",
+    # "mujhe"): an utterance that ends on one of the first, or on only the
+    # second after it, was cut short (shared.orchestration.unfinished).
+    # "I don't know", "not sure", "pata nahi": said alone, the caller has
+    # no answer to give (regex fragments; shared.orchestration.unfinished).
+    unsure_phrases: tuple[str, ...] = ()
+    contrast_words: frozenset[str] = frozenset()
+    clause_opening_words: frozenset[str] = frozenset()
     list_conjunctions: frozenset[str] = frozenset()
     # The list words that offer alternatives ("or"), as opposed to those that
     # add an item ("and"): digits before "or" are choices, not one code.

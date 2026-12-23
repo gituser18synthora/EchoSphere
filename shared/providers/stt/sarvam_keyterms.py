@@ -137,6 +137,25 @@ KEYTERMS_AUTO_SETTING = "keyterms_auto"
 #: "हाँ" / "जी हाँ" / "Yes." finals per pass on hums, "तो" and line noise
 #: (3 without it, 1–2 on saaras:v3) — a false yes confirms a yes/no question.
 KEYTERMS_AUTO_YES_NO_SETTING = "keyterms_auto_yes_no"
+#: What an automatic list is made of. ``vocabulary`` (default): the content
+#: words that recur most across what callers are expected to say. ``names``:
+#: only what the bot's content marks as a name or a value (entity values and
+#: synonyms, capitalised alternatives such as "New Delhi"), never the words
+#: of ordinary answers.
+#: Why the second exists: the documented use of key terms is names, places,
+#: brands and technical vocabulary. A flow whose edge labels are full of
+#: everyday answers ("nahi chahiye", "abhi nahi", "call back", "dekh raha
+#: hoon") gets a ``vocabulary`` list of exactly those words: for one such
+#: flow (2026-12-23) 48 of the 50 terms were everyday words and 2 of its 40
+#: place names made the list. The recognizer is then leaned toward the words
+#: that decide the flow's branches and away from nothing it needs help with.
+#: That day's calls had 400 segments of at most four words holding a listed
+#: word (one sentence 35 times word for word). Whether the list produced
+#: them was not measured (no re-transcription with and without it); for
+#: yes/no words the effect was measured on 2026-10-23 (see above).
+KEYTERMS_AUTO_SCOPE_SETTING = "keyterms_auto_scope"
+KEYTERMS_SCOPE_VOCABULARY = "vocabulary"
+KEYTERMS_SCOPE_NAMES = "names"
 
 
 def auto_keyterms_fit(languages: Iterable[str]) -> bool:
@@ -221,6 +240,72 @@ def _phrases_of(
     return phrases
 
 
+_CAPITALISED_WORD = re.compile(r"[A-Z][A-Za-z]+(?:[-'][A-Za-z]+)*")
+_NAME_MAX_WORDS = 3
+
+
+def _named_phrases(
+    workflows: Iterable[Mapping], intents: Iterable[Mapping], noise: set[str],
+) -> list[str]:
+    """What the bot's content marks as a name or a value, in authored order:
+    capitalised alternatives of option labels ("New Delhi"), entity canonical
+    values and synonyms, and capitalised words inside intent samples that do
+    not open the sample."""
+    found: list[str] = []
+
+    def _keep(phrase: str) -> None:
+        words = phrase.split()
+        if not words or len(words) > _NAME_MAX_WORDS or len(phrase) > MAX_KEYTERM_CHARS:
+            return
+        if all(_same_term_key(word).lower() in noise for word in words):
+            return
+        if any(ch.isdigit() for ch in phrase) or re.search(r"[\\^$*+?{}\[\]|()]", phrase):
+            return
+        found.append(phrase)
+
+    def _alternatives(text: object):
+        for part in _LABEL_SPLIT.split(str(text or "")):
+            part = " ".join(_PARENTHETICAL.sub("", part).split())
+            if part and part.lower() not in _ROUTING_LABELS:
+                yield part
+
+    for workflow in workflows or ():
+        for edge in workflow.get("edges") or ():
+            if isinstance(edge, Mapping):
+                for part in _alternatives(edge.get("label")):
+                    if all(_CAPITALISED_WORD.fullmatch(word) for word in part.split()):
+                        _keep(part)
+        for node in workflow.get("nodes") or ():
+            config = node.get("config") if isinstance(node, Mapping) else None
+            if not isinstance(config, Mapping):
+                continue
+            for option in config.get("options") or ():
+                label = option.get("label") if isinstance(option, Mapping) else option
+                for part in _alternatives(label):
+                    if all(_CAPITALISED_WORD.fullmatch(word) for word in part.split()):
+                        _keep(part)
+            entities = [config.get("entity")] + [
+                extra.get("entity") for extra in config.get("alsoCapture") or ()
+                if isinstance(extra, Mapping)
+            ]
+            for entity in entities:
+                if not isinstance(entity, Mapping):
+                    continue
+                for canonical, synonyms in (entity.get("synonyms") or {}).items():
+                    for value in (canonical, *(synonyms or ())):
+                        for part in _alternatives(value):
+                            _keep(part)
+    for intent in intents or ():
+        if not isinstance(intent, Mapping):
+            continue
+        for sample in intent.get("samples") or ():
+            for word in str(sample or "").split()[1:]:
+                word = word.strip(".,;:!?\"'()")
+                if _CAPITALISED_WORD.fullmatch(word):
+                    _keep(word)
+    return found
+
+
 def derive_keyterms(
     *,
     workflows: Iterable[Mapping] = (),
@@ -229,6 +314,7 @@ def derive_keyterms(
     languages: Iterable[str] = (),
     include_yes_no: bool = False,
     limit: int = MAX_KEYTERMS,
+    scope: str = KEYTERMS_SCOPE_VOCABULARY,
 ) -> list[str]:
     """Key terms for a bot that has none configured.
 
@@ -236,7 +322,8 @@ def derive_keyterms(
     to say to the bot (:func:`_phrases_of`), ranked by how many distinct
     phrases use them. Grammatical glue, fillers and generic answer words of
     the bot's languages never qualify; nor do digits or one-/two-letter Latin
-    tokens. ``include_yes_no`` (opt-in, see ``KEYTERMS_AUTO_YES_NO_SETTING``)
+    tokens. With ``scope="names"`` the list holds only what the content marks
+    as a name or a value (see ``KEYTERMS_AUTO_SCOPE_SETTING``). ``include_yes_no`` (opt-in, see ``KEYTERMS_AUTO_YES_NO_SETTING``)
     puts the canonical yes/no forms of the bot's language packs first.
     Deterministic, within Sarvam's limits.
     """
@@ -254,6 +341,15 @@ def derive_keyterms(
         for attr in ("fillers", "strip_fillers", "stop_tokens", "generic_answer_tokens",
                      "bare_yes", "bare_no", "canonical_yes", "canonical_no", "function_words"):
             noise.update(_same_term_key(word).lower() for word in getattr(pack, attr, ()) or ())
+    if scope == KEYTERMS_SCOPE_NAMES:
+        terms = [t for t in lexicon if len(t) <= MAX_KEYTERM_CHARS]
+        seen = {_same_term_key(t).lower() for t in terms}
+        for phrase in _named_phrases(workflows, intents, noise):
+            key = _same_term_key(phrase).lower()
+            if key not in seen and len(terms) < limit:
+                seen.add(key)
+                terms.append(phrase)
+        return normalize_keyterms(terms[:limit])
     token = re.compile(r"[\w" + language_packs.letters() + r"]+")
     document_frequency: dict[str, int] = {}
     first_seen: dict[str, int] = {}

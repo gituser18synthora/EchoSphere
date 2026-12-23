@@ -7,6 +7,9 @@ PACK = LanguagePack(
     code="bn",
     negative_number_words=frozenset({"মাইনাস", "ঋণ", "ঋণাত্মক"}),
     negation_words=frozenset({"না", "নয়", "নেই", "নি", "na", "noy", "nei", "নিষেধ", "nishedh"}),
+    unsure_phrases=(r"জানি\s+না", r"jani\s+na"),
+    contrast_words=frozenset({"কিন্তু", "তবে", "kintu", "tobe"}),
+    clause_opening_words=frozenset({"আমি", "আমার", "আমাকে", "ami", "amar", "amake"}),
     list_conjunctions=frozenset({"বা", "অথবা", "এবং", "ba", "othoba", "ebong"}),
     alternative_words=frozenset({"বা", "অথবা", "ba", "othoba"}),
     label="Bengali",
@@ -38,5 +41,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("আবার",),
     no_tokens=("না", "নাহ"),
-    language_names=frozenset({"bengali", "bangla", "বাংলা", "बांग्ला", "बंगाली"}),
+    language_names=frozenset({"बंगला", "bangali", "bengali", "bangla", "বাংলা", "बांग्ला", "बंगाली"}),
 )

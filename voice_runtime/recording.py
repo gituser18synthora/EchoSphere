@@ -103,6 +103,12 @@ class SessionRecorder:
         # human agent, so the channel is never killed and the end reason is
         # "transferred" rather than a generic shutdown.
         self.transferred: bool = False
+        # The transfer monitor's latest account of the transfer (state,
+        # outcome, hangup cause), written with the transcript at finalize.
+        self.transfer: dict | None = None
+        # Set once finalize has written the transcript document: a write
+        # that must come after it (a late transfer or hangup event) waits.
+        self._persisted = asyncio.Event()
         # Call outcome captured by the conversation policy (promise_to_pay,
         # payment_claimed, wrong_number, account_disputed, callback_requested,
         # complaint_recorded, escalated, …) — updated live by the brain.
@@ -262,6 +268,16 @@ class SessionRecorder:
         entry["characters"] += characters
         entry["requests"] += 1
 
+    async def wait_persisted(self, timeout: float = 20.0) -> None:
+        """Return once finalize has written the transcript (or ``timeout``
+        seconds have passed: a late event is still better written than not)."""
+        if self.end_reason is None or self._persisted.is_set():
+            return
+        try:
+            await asyncio.wait_for(self._persisted.wait(), timeout)
+        except asyncio.TimeoutError:
+            logger.warning("transcript write not seen for %s; writing late event anyway", self.session_id)
+
     def set_hangup(self, info: dict) -> bool:
         """Record how FreeSWITCH says the call ended. First writer wins —
         duplicate event deliveries can never rewrite the disconnect verdict.
@@ -374,6 +390,8 @@ class SessionRecorder:
                 payload["recording"] = self.recording_info
             if self.hangup:
                 payload["hangup"] = self.hangup
+            if self.transfer:
+                payload["transfer"] = self.transfer
             await Mongo.transcripts().update_one(
                 {"session_id": self.session_id},
                 {"$set": payload},
@@ -381,6 +399,8 @@ class SessionRecorder:
             )
         except Exception:  # noqa: BLE001
             logger.exception("transcript persistence failed for %s", self.session_id)
+        finally:
+            self._persisted.set()
 
         await asyncio.to_thread(self._write_control_plane_row, duration, reason)
 

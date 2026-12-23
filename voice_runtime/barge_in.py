@@ -187,6 +187,9 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
             a quiet speech start should wait for evidence before opening a turn.
         on_quiet_start: Evidence hook ``(outcome, reason, held_seconds)`` called
             when a held speech start is confirmed, not confirmed, or released.
+        reply_protected: Optional synchronous ``() -> bool``: the reply in
+            preparation must reach the caller before sound alone may take it
+            back again (the rewind bound of ``voice_runtime.reply_guard``).
         on_contact_check: Zero-argument evidence hook for each contact check or
             go-ahead held on an interim or final while the bot is speaking.
         on_provisional_change: Evidence hook ``(state, sustained_seconds)``
@@ -208,7 +211,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         on_suppressed=None, require_transcript: bool = False,
         meaningful_words: int = 2, start_protection: bool = False,
         caller_reference_ready=None, short_final_context=None, on_contact_check=None,
-        reply_in_preparation=None, on_quiet_start=None, on_unheard_transcript=None, **kwargs
+        reply_in_preparation=None, on_quiet_start=None, on_unheard_transcript=None,
+        reply_protected=None, **kwargs
     ):
         self._require_transcript = bool(require_transcript)
         self._meaningful_words = max(1, int(meaningful_words))
@@ -224,6 +228,13 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         self._on_provisional_change = on_provisional_change
         self._bot_speaking = False
         self._reply_in_preparation = reply_in_preparation
+        # ``() -> bool``: the reply being prepared has been taken back often
+        # enough with nothing said in between (voice_runtime.reply_guard).
+        # A quiet speech start then never opens a turn on sound or words
+        # alone; it is released when that reply becomes audible, and from
+        # there the caller interrupts it like any other reply.
+        self._reply_protected = reply_protected
+        self._quiet_protected = False
         self._on_quiet_start = on_quiet_start
         self._quiet_started_at: float | None = None
         self._quiet_stopped_at: float | None = None
@@ -270,6 +281,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         self._user_turn_open = True
         self._quiet_started_at = self._quiet_stopped_at = None
         self._quiet_background = False
+        self._quiet_protected = False
         self._vad_speech_since = None
         self._last_vad_stopped_at = None
         self._non_substantive = False
@@ -443,15 +455,17 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
         """Keep a brief VAD episode from discarding an in-flight, unheard reply."""
         started = self._quiet_started_at
         if isinstance(frame, VADUserStartedSpeakingFrame):
+            protected = _preparing_reply(self._reply_protected)
             if started is None and (
                 self._bot_speaking
                 or self._user_turn_open
-                or not _preparing_reply(self._reply_in_preparation)
+                or not (protected or _preparing_reply(self._reply_in_preparation))
             ):
                 return None
             self._quiet_started_at = time.monotonic()
             self._quiet_stopped_at = None
             self._quiet_background = False
+            self._quiet_protected = protected
             self._last_suppressed_at = None
             return ProcessFrameResult.CONTINUE
         if started is None:
@@ -459,19 +473,31 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
 
         now = time.monotonic()
         stopped = self._quiet_stopped_at
+        protected = self._quiet_protected and _preparing_reply(self._reply_protected)
         if isinstance(frame, BotStartedSpeakingFrame):
-            self._vad_speech_since = started if stopped is None else None
+            # A protected reply is given its own interruption window: only
+            # speech sustained over its audio cuts it, not the sound that
+            # was already there before it began.
+            self._vad_speech_since = (
+                None if stopped is not None else now if self._quiet_protected else started
+            )
             outcome, reason = "released", "bot_started_speaking"
         elif isinstance(frame, VADUserStoppedSpeakingFrame):
             self._quiet_stopped_at = now
             return ProcessFrameResult.CONTINUE
         elif isinstance(frame, TranscriptionFrame):
             words = len(meaningful_speech_words(frame.text or ""))
-            if words > _QUIET_START_SHORT_WORDS and not self._quiet_background:
+            if protected and stopped is None:
+                return ProcessFrameResult.CONTINUE
+            if words > _QUIET_START_SHORT_WORDS and not self._quiet_background and not protected:
                 outcome, reason = "confirmed", f"transcript ({words} words)"
             elif stopped is not None:
                 outcome = "not_confirmed"
-                reason = "background" if self._quiet_background else "short_final"
+                reason = (
+                    "background" if self._quiet_background
+                    else "reply_protected" if protected and words > _QUIET_START_SHORT_WORDS
+                    else "short_final"
+                )
             else:
                 return ProcessFrameResult.CONTINUE
         elif stopped is not None:
@@ -479,6 +505,8 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
                 return ProcessFrameResult.CONTINUE
             outcome, reason = "not_confirmed", "no_final"
         else:
+            if protected:
+                return ProcessFrameResult.CONTINUE
             if now - started >= _QUIET_START_S:
                 reason = "sustained speech"
             elif not _preparing_reply(self._reply_in_preparation):
@@ -496,6 +524,7 @@ class WordConfirmedBargeInStrategy(BaseUserTurnStartStrategy):
 
         self._quiet_started_at = self._quiet_stopped_at = None
         self._quiet_background = False
+        self._quiet_protected = False
         await _call_hook(self._on_quiet_start, outcome, reason, now - started)
         if outcome == "confirmed":
             await self.trigger_user_turn_started()

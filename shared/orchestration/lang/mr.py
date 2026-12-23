@@ -7,6 +7,9 @@ PACK = LanguagePack(
     code="mr",
     negative_number_words=frozenset({"मायनस", "माइनस", "उणे", "वजा", "ऋण"}),
     negation_words=frozenset({"नाही", "नको", "नका", "नाहीत", "न", "nahi", "nako", "naka", "मनाई", "manai"}),
+    unsure_phrases=(r"माहित\s+नाही", r"माहीत\s+नाही", r"mahit\s+nahi"),
+    contrast_words=frozenset({"पण", "परंतु", "pan", "parantu"}),
+    clause_opening_words=frozenset({"मी", "मला", "माझा", "माझी", "माझे", "mi", "mala", "majha", "majhi"}),
     list_conjunctions=frozenset({"किंवा", "आणि", "kinva", "ani"}),
     alternative_words=frozenset({"किंवा", "kinva"}),
     label="Marathi",
@@ -38,5 +41,5 @@ PACK = LanguagePack(
     leading_affirm_tokens=_AFFIRM,
     digits_restart=("पुन्हा",),
     no_tokens=("नाही", "नको"),
-    language_names=frozenset({"marathi", "मराठी"}),
+    language_names=frozenset({"मराठि", "marathi", "मराठी"}),
 )

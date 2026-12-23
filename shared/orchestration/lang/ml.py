@@ -8,6 +8,9 @@ PACK = LanguagePack(
     code='ml',
     negative_number_words=frozenset({"മൈനസ്", "ഋണ"}),
     negation_words=frozenset({"ഇല്ല", "വേണ്ട", "അല്ല", "illa", "venda", "പാടില്ല", "നിരോധനം", "paadilla", "nirodhanam"}),
+    unsure_phrases=(r"അറിയില്ല", r"ariyilla"),
+    contrast_words=frozenset({"പക്ഷേ", "പക്ഷെ", "എന്നാൽ", "pakshe", "ennal"}),
+    clause_opening_words=frozenset({"ഞാൻ", "എനിക്ക്", "എന്റെ", "njan", "enikku", "ente"}),
     list_conjunctions=frozenset({"അല്ലെങ്കിൽ", "allenkil"}),
     alternative_words=frozenset({"അല്ലെങ്കിൽ", "allenkil"}),
     label='Malayalam',
@@ -141,5 +144,5 @@ PACK = LanguagePack(
     },
     date_words=("തീയതി", "തിയ്യതി", "തിയതി", "ഡേറ്റ്"),
     ordinal_suffixes=("ാം", "-ാം", "ആം", "-ആം"),
-    language_names=frozenset({"malayalam", "मलयालम", "మలయాళం", "ಮಲಯಾಳಂ", "മലയാളം", "മലയാള", "மலையாளம்", "મલયાલમ"}),
+    language_names=frozenset({"मलयाली", "malayali", "malayalam", "मलयालम", "మలయాళం", "ಮಲಯಾಳಂ", "മലയാളം", "മലയാള", "மலையாளம்", "મલયાલમ"}),
 )

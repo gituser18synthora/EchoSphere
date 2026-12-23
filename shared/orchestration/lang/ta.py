@@ -7,6 +7,9 @@ PACK = LanguagePack(
     code='ta',
     negative_number_words=frozenset({"மைனஸ்", "கழித்தல்"}),
     negation_words=frozenset({"இல்லை", "வேண்டாம்", "அல்ல", "illai", "vendam", "கூடாது", "தடை", "koodathu", "thadai"}),
+    unsure_phrases=(r"தெரியாது", r"தெரியல", r"theriyathu", r"theriyala"),
+    contrast_words=frozenset({"ஆனால்", "ஆனா", "aanal", "aana"}),
+    clause_opening_words=frozenset({"நான்", "எனக்கு", "என்", "naan", "enakku", "en"}),
     list_conjunctions=frozenset({"அல்லது", "மற்றும்", "alladhu", "matrum"}),
     alternative_words=frozenset({"அல்லது", "alladhu"}),
     label='Tamil',
@@ -124,5 +127,5 @@ PACK = LanguagePack(
     },
     date_words=("தேதி", "டேட்"),
     ordinal_suffixes=("ஆம்", "-ஆம்", "ம்"),
-    language_names=frozenset({"tamil", "तमिल", "తమిళం", "తమిళ", "ತಮಿಳು", "തമിഴ്", "தமிழ்", "தமிழ", "તમિલ"}),
+    language_names=frozenset({"तामिल", "tamizh", "tamil", "तमिल", "తమిళం", "తమిళ", "ತಮಿಳು", "തമിഴ്", "தமிழ்", "தமிழ", "તમિલ"}),
 )

@@ -248,6 +248,35 @@ class Settings(BaseSettings):
     silence_retry_seconds: float = 15.0
     silence_max_prompts: int = 3
     silence_hold_grace_seconds: float = 45.0
+    # Reply recovery bounds (all tenants; see voice_runtime.reply_guard).
+    # Consecutive times a reply that has produced no audio may be taken back
+    # because the caller was heard again, before it is spoken regardless
+    # (0 = no bound), and the longest a recognised utterance waits for voice
+    # activity that never stops (0 = wait for ever).
+    voice_late_merge_max_rewinds: int = 2
+    voice_stuck_speech_dispatch_seconds: float = 6.0
+    # A greeting cut before the caller heard any of it is spoken once more
+    # in reply to their first words, unless those words carry a request of
+    # their own (voice_runtime.brain._opening_never_played).
+    voice_unheard_opening_recovery_enabled: bool = True
+    # An utterance that stops mid-sentence ("no, but I..."): seconds of extra
+    # wait for the rest before it is handled, after which the caller is
+    # invited to finish instead of the half being read as a refusal
+    # (shared.orchestration.unfinished). 0 disables both.
+    voice_unfinished_utterance_wait_seconds: float = 2.0
+    # How many times the same question may be asked again when the reply
+    # could not be placed, before the call is closed politely (0 = no bound).
+    voice_max_question_reasks: int = 3
+    # A caller who asks by name for a language the bot does not speak hears
+    # which languages it does speak this many times; the next such request
+    # closes the call politely (0 = never close on it).
+    voice_unsupported_language_max_requests: int = 2
+    # Automated speech on the caller's leg (all tenants; see
+    # voice_runtime.automated_line): voicemail, call screening and carrier
+    # notices end the call with their own disposition; a network hold notice
+    # is waited through, for at most this many seconds with no person heard.
+    automated_line_detection_enabled: bool = True
+    automated_hold_max_seconds: float = 120.0
     # Per-call audio recording (stereo WAV: caller left, bot right). Written by
     # the voice worker, served by /conversations/{id}/recording.
     voice_call_recording_enabled: bool = True
