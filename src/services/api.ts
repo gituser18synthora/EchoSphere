@@ -65,14 +65,15 @@ function securityQuery(filters: object): string {
 }
 
 /* ---------- Tenants (Super Admin) ---------- */
-export const listTenants = async (): Promise<Tenant[]> =>
-  (await http.getPaged<Tenant>("/tenants?pageSize=200")).items;
+/** Every tenant. The backend caps a page at 200, oldest first, so reading only
+    the first page would hide the newest (e.g. just imported) tenants. */
 export const listAllTenants = async (): Promise<Tenant[]> => {
   const first = await http.getPaged<Tenant>("/tenants?pageSize=200");
   const items = [...first.items];
   for (let page = 2; page <= first.meta.totalPages; page++) items.push(...(await http.getPaged<Tenant>(`/tenants?pageSize=200&page=${page}`)).items);
   return items;
 };
+export const listTenants = listAllTenants;
 export const getTenant = (id: string): Promise<Tenant> => http.get(`/tenants/${id}`);
 export const createTenant = (body: {
   name: string; code?: string; domain: string; industry?: string; region?: string;
