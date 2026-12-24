@@ -54,14 +54,15 @@ def graph(definition):
 _SERIAL = itertools.count()
 
 
-def call(graph, *said, language="hi-IN"):
-    """A whole call, turn by turn, read by the word lists alone."""
+def call(graph, *said, language="hi-IN", signal=None):
+    """A whole call, turn by turn, read by the word lists alone, or with the
+    label the decision model gave every turn (``signal``)."""
     state = {"current_node": None, "awaiting": None, "slots": {}, "node_retries": {}, "status": "collecting"}
     turns = []
     for text in said:
         state = asyncio.run(graph.ainvoke({
             "current_node": state["current_node"], "awaiting": state["awaiting"], "user_text": text,
-            "language": language, "signal_override": None, "signal_authoritative": True,
+            "language": language, "signal_override": signal, "signal_authoritative": True,
             "slots": dict(state["slots"]), "context_values": {}, "status": state["status"],
             "node_retries": dict(state["node_retries"]), "audit": [],
         }, {"configurable": {"thread_id": f"direct-{next(_SERIAL)}"}}))
@@ -105,13 +106,29 @@ def test_no_city_step_is_left(definition):
         assert word not in text
 
 
-def test_every_edge_joins_two_nodes_and_every_node_is_reached(definition):
+def test_the_builder_finds_nothing_wrong_with_the_flow(definition):
+    """What Studio shows on the canvas: no error and no warning. Every step is
+    joined to the start by a drawn connection; an answer option alone joins
+    nothing in the builder's eyes ("Not connected to the start node")."""
+    from backend.routers.workflows import validate_definition
+
+    errors, issues = validate_definition(definition["nodes"], definition["edges"])
+    assert errors == [] and issues == []
+
+
+def test_every_answer_option_leads_where_a_drawn_connection_also_leads(definition):
     ids = {node["id"] for node in definition["nodes"]}
-    assert all(edge["from"] in ids and edge["to"] in ids for edge in definition["edges"])
-    options = [option["to"] for node in definition["nodes"] for option in node["config"].get("answerOptions", [])]
-    assert set(options) <= ids
-    reached = {edge["to"] for edge in definition["edges"]} | set(options) | {"n_start"}
-    assert reached == ids
+    for node in definition["nodes"]:
+        drawn = {edge["to"] for edge in definition["edges"] if edge["from"] == node["id"]}
+        for option in node["config"].get("answerOptions", []):
+            assert option["to"] in ids and option["to"] in drawn, (node["id"], option["id"])
+
+
+def test_the_words_of_someone_undecided_carry_no_yes_and_no_no():
+    from shared.orchestration.workflow_engine import classify_user_signal
+
+    for token in (flow.UNDECIDED_WORDS + "/" + flow.DETAILS_FIRST_WORDS).split("/"):
+        assert classify_user_signal(token) is None, token
 
 
 def test_the_reason_for_the_call_is_the_dialers_sentence_and_nothing_else(definition):
@@ -133,6 +150,36 @@ def test_only_a_stated_wish_is_a_literal_yes(definition):
         label = next(edge["label"] for edge in definition["edges"] if edge["id"] == f"e_{hub}__yes")
         tokens = {token.casefold() for token in label.split("/")}
         assert not tokens & {"haan", "ji", "yes", "ok", "theek hai", "achha", "हाँ", "जी", "ठीक है", "अच्छा"}
+
+
+def test_every_connection_answers_only_the_labels_it_is_meant_for(definition):
+    """An edge answers a label of the decision model when one of its words is
+    read as that label by the runtime. "ilaaj" is read as a hardship, so a yes
+    edge that held "ilaaj karwana" also answered a money worry: with no other
+    word to go by, that caller would have been transferred."""
+    from shared.orchestration.workflow_engine import classify_user_signal
+
+    allowed = {
+        "n_handover_bd": {"affirm", "agent_request"},
+        "n_end_polite": {"refusal", "wrong_person"},
+        "n_end_callback": {"callback"},
+        "n_end_emergency": {"hardship"},
+        "n_end_later": {"hardship"},
+        "n_msg_answer": {"hardship"},
+        "n_msg_ack": {"affirm", "question", "clarify", "complaint", "hardship"},
+    }
+    for edge in definition["edges"]:
+        label = edge.get("label") or ""
+        if not label or label == "else":
+            continue
+        answers = {classify_user_signal(token) for token in label.split("/")} - {None}
+        assert answers <= allowed[edge["to"]], (edge["id"], answers)
+
+
+def test_at_every_question_the_undecided_connection_comes_before_the_emergency_one(definition):
+    for hub, first in (("n_hub_greeting", "unwell"), ("n_hub_context", "unsure"), ("n_hub_interest", "undecided")):
+        order = [edge["id"] for edge in definition["edges"] if edge["from"] == hub]
+        assert order.index(f"e_{hub}__{first}") < order.index(f"e_{hub}__emergency")
 
 
 def test_option_meanings_fit_the_limit(definition):
@@ -170,6 +217,33 @@ def test_the_greeting_can_end_the_call(graph, first, ending):
     assert turn["status"] == "done" and ending in turn["reply"]
 
 
+@pytest.mark.parametrize("first", ["theek nahi hoon, seene mein bahut tez dard ho raha hai saans nahi aa rahi",
+                                   "theek nahi hoon, behosh ho raha hoon", "tabiyat kharab hai, chest pain ho raha hai",
+                                   "bimar hoon, saans nahi aa rahi", "it is a medical emergency"])
+def test_an_emergency_the_model_calls_a_hardship_never_hears_the_reason_for_the_call(graph, first):
+    (turn,) = call(graph, first, signal="hardship")
+    assert turn["status"] == "done" and EMERGENCY in turn["reply"]
+
+
+@pytest.mark.parametrize("first", ["tabiyat theek nahi hai aaj", "bimar hoon thoda", "bukhar hai do din se",
+                                   "paise nahi hain aajkal"])
+def test_feeling_unwell_is_no_emergency_and_goes_on_to_the_acknowledgement(graph, first):
+    (turn,) = call(graph, first, signal="hardship")
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["reply"] == REASON
+
+
+@pytest.mark.parametrize("answer", ["paise nahi hain abhi", "abhi thodi tangi chal rahi hai", "naukri chali gayi hai"])
+def test_a_hardship_at_the_reason_is_reassured_and_never_transferred(graph, answer):
+    _, turn = call(graph, "theek hoon", answer, signal="hardship")
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_interest" and not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("answer", ["papa ko saans nahi aa rahi, behosh ho rahe hain", "seene mein dard ho raha hai"])
+def test_an_emergency_at_the_reason_closes_with_the_emergency_line(graph, answer):
+    _, turn = call(graph, "theek hoon", answer, signal="hardship")
+    assert turn["status"] == "done" and EMERGENCY in turn["reply"]
+
+
 @pytest.mark.parametrize("answer", ["haan", "haan ji", "ji", "ji haan", "bilkul", "हाँ", "जी हाँ", "yes",
                                     "haan chahiye", "theek hai karwa dijiye", "mujhe doctor se baat karni hai",
                                     "ऑपरेशन करवाना है"])
@@ -185,12 +259,28 @@ def test_a_reaction_is_asked_again_and_never_transferred(graph, answer):
     assert "reaction_not_answer" in [row["action"] for row in turn["audit"]]
 
 
-@pytest.mark.parametrize("answer", ["achha", "अच्छा", "theek hai", "kitna kharcha hoga?", "doctor kaun hoga?",
-                                    "woh to dekhna padega ghar par poochh ke"])
+@pytest.mark.parametrize("answer", ["achha", "अच्छा", "theek hai", "kitna kharcha hoga?", "doctor kaun hoga?"])
 def test_what_is_not_an_answer_goes_to_the_assistant_and_transfers_nobody(graph, answer):
     _, turn = call(graph, "theek hoon", answer)
     assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["off_script"] is True
     assert not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("answer", ["woh to dekhna padega ghar par poochh ke", "pata nahi, sochna padega",
+                                    "पता नहीं", "pehle bataiye kya hai", "not sure"])
+def test_someone_undecided_is_reassured_and_asked_the_short_question(graph, answer):
+    _, turn = call(graph, "theek hoon", answer)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_interest"
+    assert turn["reply"] == flow.INTEREST_HI and turn["off_script"] is True   # the assistant words the reassurance
+    assert not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("then, status, said", [("haan ji", "handoff", TRANSFER), ("nahi chahiye", "done", POLITE_END),
+                                                 ("abhi kuch keh nahi sakta", "done", THINK_IT_OVER),
+                                                 ("pata nahi", "done", THINK_IT_OVER)])
+def test_after_the_reassurance_a_yes_transfers_and_a_second_maybe_closes(graph, then, status, said):
+    *_, turn = call(graph, "theek hoon", "sochna padega", then)
+    assert turn["status"] == status and said in turn["reply"]
 
 
 @pytest.mark.parametrize("answer, ending", [("nahi", POLITE_END), ("nahi chahiye", POLITE_END),
@@ -203,7 +293,7 @@ def test_the_reason_can_end_the_call(graph, answer, ending):
 
 
 def test_two_replies_that_decide_nothing_close_without_pressure(graph):
-    turns = call(graph, "theek hoon", "woh to dekhna padega", "pata nahi")
+    turns = call(graph, "theek hoon", "achha", "accha ji")
     assert turns[-1]["status"] == "done" and THINK_IT_OVER in turns[-1]["reply"]
     assert not any(turn.get("handoff_queue") for turn in turns)
 
@@ -216,3 +306,7 @@ def test_every_intent_enters_the_flow_and_one_alone_carries_the_bare_yes():
     bare_yes = [item["name"] for item in flow.INTENTS if {"haan", "ji"} & set(item["samples"])]
     assert bare_yes == ["Greeting reply"]
     assert not [item["name"] for item in flow.INTENTS if "city" in json.dumps(item).casefold()]
+    # The intents archived from the old flow keep their names; a new intent of
+    # the same name is refused by the bot (HTTP 409).
+    assert not {item["name"] for item in flow.INTENTS} & {
+        "Lead enquiry confirm", "Not interested", "City reply", "Treatment enquiry", "Interested"}

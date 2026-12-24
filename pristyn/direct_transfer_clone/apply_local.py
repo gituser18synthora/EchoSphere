@@ -127,6 +127,12 @@ def intents(c) -> None:
         elif row["code"] in wanted and _same_intent(row, wanted[row["code"]]):
             kept.add(row["code"])
             print(f"     intent {row['name']!r} is already the new one")
+        elif row["code"] in wanted and (row.get("fallbackBehavior") or None) == wanted[row["code"]].get("fallbackBehavior"):
+            # Changed in place. Archiving it would keep its name taken: a bot
+            # cannot hold two intents of one name, archived or not.
+            kept.add(row["code"])
+            write(c, "PATCH", f"/intents/{row['id']}", f"intent {row['name']!r} ({row['code']}): update",
+                  json_body=wanted[row["code"]])
         else:
             write(c, "DELETE", f"/intents/{row['id']}", f"intent {row['name']!r} ({row['code']}): archive")
     for code, body in wanted.items():

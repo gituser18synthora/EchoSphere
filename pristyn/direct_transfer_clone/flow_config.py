@@ -20,9 +20,13 @@ INTEREST_EN = "So, would you like to speak to the doctor for a free consultation
 
 SYSTEM_PROMPT = (Path(__file__).parent / "system_prompt.txt").read_text(encoding="utf-8").strip()
 
-# Kept word for word from workflow v21 of this bot (the edges of the old
-# city hub): what a refusal, a call-back request and a request for a person
-# sound like. They are only read when the decision model gives no answer.
+# From workflow v21 of this bot (the edges of the old city hub): what a
+# refusal, a call-back request and a request for a person sound like. They are
+# read when the decision model gives no answer, and they decide which label of
+# the decision model an edge answers to. Left out on purpose: every wording
+# with "ilaaj"/"इलाज". The runtime reads that word as a hardship, so a yes edge
+# holding "ilaaj karwana" answered the hardship label too, and a money worry
+# with no other word in it would have been transferred.
 NOT_INTERESTED_WORDS = "/".join([
     "maine enquiry nahi ki", "mujhe interest nahi hai", "interest nahi", "nahi chahiye",
     "mujhe nahi chahiye", "galat number", "kisi aur ka number", "abhi nahi", "call na karein",
@@ -30,17 +34,17 @@ NOT_INTERESTED_WORDS = "/".join([
     "मुझे इंटरेस्ट नहीं है", "नहीं चाहिए", "गलत नंबर", "कॉल न करें", "nahi dekh raha", "nahi dekh rahi",
     "nahi dekh rahe", "dekh nahi raha", "dekh nahi rahi", "dekh nahi rahe", "nahi le raha", "nahi le rahi",
     "nahi le rahe", "le nahi raha", "le nahi rahi", "nahi lena", "nahi karwana", "nahi karana",
-    "treatment nahi chahiye", "ilaj nahi chahiye", "ilaaj nahi chahiye", "zarurat nahi", "jarurat nahi",
+    "treatment nahi chahiye", "zarurat nahi", "jarurat nahi",
     "koi zarurat nahi", "kuch nahi chahiye", "नहीं देख रहा", "नहीं देख रही", "नहीं देख रहे",
     "देख नहीं रहा", "देख नहीं रही", "देख नहीं रहे", "नहीं ले रहा", "नहीं ले रही", "नहीं ले रहे",
     "ले नहीं रहा", "ले नहीं रही", "नहीं लेना", "नहीं करवाना", "नहीं कराना", "ट्रीटमेंट नहीं चाहिए",
-    "इलाज नहीं चाहिए", "ज़रूरत नहीं", "जरूरत नहीं", "कोई ज़रूरत नहीं", "कुछ नहीं चाहिए", "अभी नहीं",
+    "ज़रूरत नहीं", "जरूरत नहीं", "कोई ज़रूरत नहीं", "कुछ नहीं चाहिए", "अभी नहीं",
     "बात नहीं करनी", "बात नहीं करना", "नहीं करनी", "नहीं करना", "baat nahi karni", "baat nahi karna",
     "nahi karni", "nahi karna", "not looking", "don't want", "do not want", "no need", "no thanks",
     "इंटरेस्ट नहीं", "इंटरेस्टेड नहीं", "interested nahi", "एन्क्वायरी नहीं की", "इन्क्वायरी नहीं",
     "इंक्वायरी नहीं", "enquiry nahi", "inquiry nahi", "काम हो गया", "हो गया अपना काम", "हो गया मेरा काम",
-    "इलाज हो गया", "ट्रीटमेंट हो गया", "ऑपरेशन हो गया", "करवा लिया", "करा लिया", "ठीक हो गया",
-    "सही हो गया", "kaam ho gaya", "ilaj ho gaya", "ilaaj ho gaya", "treatment ho gaya",
+    "ट्रीटमेंट हो गया", "ऑपरेशन हो गया", "करवा लिया", "करा लिया", "ठीक हो गया",
+    "सही हो गया", "kaam ho gaya", "treatment ho gaya",
     "operation ho gaya", "karwa liya", "kara liya", "theek ho gaya", "thik ho gaya", "सॉर्ट आउट हो गया",
     "सॉल्व हो गया", "सॉर्ट हो गया", "प्रॉब्लम खत्म", "sort out ho gaya", "solve ho gaya", "sorted out",
     "got treated", "already treated", "नंबर हटा", "नाम हटा", "नाम निकाल", "नंबर निकाल", "number hata",
@@ -102,15 +106,23 @@ CONTINUE = "/".join([
     "boliye", "bataiye", "bolo", "batao", "kahiye",
     "theek hoon", "theek hun", "thik hoon", "thik hun", "main theek", "mai theek", "badhiya", "accha hoon",
     "acha hoon", "mast", "first class", "sab theek", "sab badhiya", "fine", "good", "i am fine", "i'm fine",
-    "theek nahi", "thik nahi", "accha nahi", "acha nahi", "tabiyat", "tabiyat kharab", "bimar", "beemar", "not well",
+    "theek nahi", "thik nahi", "accha nahi", "acha nahi", "tabiyat", "tabiyat kharab", "not well",
     "aap kaise", "aap batao", "aap bataiye", "aap sunao",
     "हाँ", "हां", "जी", "हाँ जी", "जी हाँ", "हेलो", "हैलो", "नमस्ते", "नमस्कार", "बोलिए", "बताइए", "बोलो", "बताओ",
-    "ठीक हूँ", "ठीक हूं", "मैं ठीक", "बढ़िया", "अच्छा हूँ", "अच्छा हूं", "सब ठीक", "ठीक नहीं", "अच्छा नहीं", "तबीयत", "बीमार",
+    "ठीक हूँ", "ठीक हूं", "मैं ठीक", "बढ़िया", "अच्छा हूँ", "अच्छा हूं", "सब ठीक", "ठीक नहीं", "अच्छा नहीं", "तबीयत",
     "आप कैसे", "आप बताइए", "आप सुनाइए",
-    # one token per conversational signal (question / clarify / complaint / hardship)
+    # one token per conversational signal (question / clarify / complaint)
     "kya", "kyun", "kahan se", "kaun", "kaun bol raha", "kisliye", "kis liye", "कौन", "क्यों", "किसलिए",
-    "samajh nahi aaya", "समझ नहीं आया", "baar baar call kyun", "paise nahi hain",
+    "samajh nahi aaya", "समझ नहीं आया", "baar baar call kyun",
 ])
+
+# A reply the decision model labels a hardship ("bimar hoon", a money worry)
+# also goes on to the acknowledgement. It is an edge of its own, placed before
+# the emergency edge: both support that label, the one whose words were said
+# wins, and when neither was said the acknowledgement does. Kept inside
+# CONTINUE, a longer everyday word ("theek nahi") outweighed "behosh" and the
+# reason for the call was read out to someone describing an emergency.
+UNWELL_WORDS = "bimar/beemar/बीमार/paise nahi hain/paise ki dikkat/abhi paise nahi/afford nahi/पैसे नहीं हैं"
 
 REFUSAL_WORDS = "nahi/nahin/no/नहीं"
 
@@ -125,7 +137,7 @@ INTEREST_PHRASES = "/".join([
     "doctor se milna", "consultation chahiye", "consultation leni", "consultation lena", "consultation book",
     "appointment chahiye", "appointment book", "appointment leni", "appointment lena",
     "treatment karwana", "treatment karana", "treatment chahiye", "operation karwana", "operation karana",
-    "surgery karwani", "surgery karwana", "ilaaj karwana", "ilaj karwana", "ilaaj chahiye",
+    "surgery karwani", "surgery karwana", 
     "clinic se baat kara", "clinic se baat karwa", "clinic se connect", "connect kar dijiye", "connect kar do",
     "baat karwa dijiye", "baat kara dijiye", "baat karwa do", "baat kara do",
     "kara do baat", "karwa do baat", "kara dijiye baat", "karwa dijiye baat", "करा दो बात", "करवा दो बात",
@@ -133,7 +145,7 @@ INTEREST_PHRASES = "/".join([
     "डॉक्टर से बात करनी", "डॉक्टर से बात करना", "डॉक्टर से बात करा", "डॉक्टर से बात करवा", "डॉक्टर से मिलना",
     "कंसल्टेशन चाहिए", "कंसल्टेशन लेनी", "कंसल्टेशन लेना", "अपॉइंटमेंट चाहिए", "अपॉइंटमेंट लेनी", "अपॉइंटमेंट लेना",
     "ट्रीटमेंट करवाना", "ट्रीटमेंट कराना", "ट्रीटमेंट चाहिए", "ऑपरेशन करवाना", "ऑपरेशन कराना", "सर्जरी करवानी",
-    "इलाज करवाना", "इलाज कराना", "इलाज चाहिए", "क्लिनिक से बात करा", "क्लिनिक से बात करवा", "बात करवा दीजिए",
+    "क्लिनिक से बात करा", "क्लिनिक से बात करवा", "बात करवा दीजिए",
     "बात करा दीजिए", "कनेक्ट कर दीजिए",
     "talk to the doctor", "talk to a doctor", "speak to the doctor", "speak to a doctor", "want a consultation",
     "want the consultation", "book a consultation", "book an appointment", "want the treatment",
@@ -147,6 +159,34 @@ INTEREST_EXPLICIT = "/".join(t for t in INTEREST_PHRASES.split("/") if t not in 
     "बात कर लेते हैं", "बात करना चाहता", "बात करना चाहती", "बात करना चाहूँगा",
     "haan chahiye", "ji chahiye", "haan ji chahiye", "ji haan chahiye", "हाँ चाहिए", "जी चाहिए", "हाँ जी चाहिए",
     "connect me", "please connect", "i would like to", "i want to talk",
+])
+
+# Said by someone who has not decided. None of these carries a yes or a no of
+# its own, so the edge that holds them never competes for a reply the decision
+# model read as agreement or refusal. At the reason for the call they lead to
+# the reassurance step; said again after it, they close the call without
+# pressure. The same two paths the answer options name ("asks_or_unsure",
+# "undecided"): the edges make them part of the drawn flow, and they are what
+# is left when the decision model gives no answer.
+UNDECIDED_WORDS = "/".join([
+    "sochna padega", "soch ke bataunga", "soch kar bataunga", "sochkar bataunga", "sochta hoon", "sochti hoon",
+    "dekhna padega", "dekhte hain", "pata nahi", "pakka nahi", "sure nahi", "ghar par poochh", "ghar par pooch",
+    "ghar pe pooch", "family se pooch", "keh nahi sakta", "keh nahi sakti", "bata nahi sakta",
+    "सोचना पड़ेगा", "सोच के बताऊंगा", "सोच कर बताऊंगा", "सोचकर बताऊंगा", "देखना पड़ेगा", "देखते हैं", "पता नहीं",
+    "पक्का नहीं", "घर पर पूछ", "कह नहीं सकता", "कह नहीं सकती",
+    "not sure", "let me think", "need to think", "i will think", "think about it",
+])
+# A money worry is a hardship in the runtime's own reading. With these words
+# the undecided edges answer that label: reassurance first (the consultation
+# is free), never a transfer and never the emergency closing.
+MONEY_WORRY_WORDS = "paise nahi hain/paise ki dikkat/abhi paise nahi/afford nahi/पैसे नहीं हैं"
+# "medical emergency" is the one emergency wording the runtime itself reads as
+# a hardship: with it the emergency edges answer that label too, and win it
+# whenever one of their words was said.
+EMERGENCY_LABEL = "medical emergency"
+DETAILS_FIRST_WORDS = "/".join([
+    "pehle bataiye", "pehle batao", "details bataiye", "thoda detail", "samajh nahi aa raha", "पहले बताइए",
+    "tell me more",
 ])
 
 EMERGENCY_PHRASES = "/".join([
@@ -229,7 +269,10 @@ def workflow() -> dict:
         "id": "n_end_later", "kind": "end", "label": "End (undecided after clarifying)", "x": 1080, "y": 300,
         "config": {"text": later_hi, "responseMode": "fixed", "textByLanguage": {"hi": later_hi, "en": later_en}}}]
 
-    def hub_edges(hub: str, yes_words: bool) -> list[dict]:
+    def hub_edges(hub: str, yes_words: bool, undecided: dict | None = None) -> list[dict]:
+        """``undecided`` sits before the emergency edge: both answer the
+        hardship label, the one whose words were said wins, and when neither
+        was said the earlier one does."""
         rows = []
         if yes_words:
             # Only phrases that state the wish in full. A bare yes word is
@@ -238,12 +281,14 @@ def workflow() -> dict:
             # of yes words would also take "achha" for a yes whenever the
             # decision model is not available.
             rows.append({"id": f"e_{hub}__yes", "from": hub, "to": "n_handover_bd", "label": INTEREST_EXPLICIT})
+        if undecided:
+            rows.append({"from": hub, **undecided})
         rows += [
             {"id": f"e_{hub}__not_interested", "from": hub, "to": "n_end_polite",
              "label": lab["not_interested"] + ("/" + REFUSAL_WORDS)},
             {"id": f"e_{hub}__callback", "from": hub, "to": "n_end_callback", "label": lab["callback"]},
             {"id": f"e_{hub}__agent", "from": hub, "to": "n_handover_bd", "label": lab["agent"]},
-            {"id": f"e_{hub}__emergency", "from": hub, "to": "n_end_emergency", "label": EMERGENCY_PHRASES},
+            {"id": f"e_{hub}__emergency", "from": hub, "to": "n_end_emergency", "label": EMERGENCY_PHRASES + "/" + EMERGENCY_LABEL},
         ]
         return rows
 
@@ -253,17 +298,22 @@ def workflow() -> dict:
         {"id": "e_n_hub_greeting__interested", "from": "n_hub_greeting", "to": "n_handover_bd",
          "label": INTEREST_PHRASES},
     ]
-    edges += hub_edges("n_hub_greeting", yes_words=False)
+    edges += hub_edges("n_hub_greeting", yes_words=False, undecided={
+        "id": "e_n_hub_greeting__unwell", "to": "n_msg_ack", "label": UNWELL_WORDS})
     edges += [
         {"id": "e_n_hub_greeting__else", "from": "n_hub_greeting", "to": "n_msg_ack", "label": "else"},
         {"id": "e_n_msg_ack__n_hub_context", "from": "n_msg_ack", "to": "n_hub_context"},
     ]
-    edges += hub_edges("n_hub_context", yes_words=True)
+    edges += hub_edges("n_hub_context", yes_words=True, undecided={
+        "id": "e_n_hub_context__unsure", "to": "n_msg_answer",
+        "label": "/".join([UNDECIDED_WORDS, DETAILS_FIRST_WORDS, MONEY_WORRY_WORDS])})
     edges += [
         {"id": "e_n_hub_context__else", "from": "n_hub_context", "to": "n_end_later", "label": "else"},
         {"id": "e_n_msg_answer__n_hub_interest", "from": "n_msg_answer", "to": "n_hub_interest"},
     ]
-    edges += hub_edges("n_hub_interest", yes_words=True)
+    edges += hub_edges("n_hub_interest", yes_words=True, undecided={
+        "id": "e_n_hub_interest__undecided", "to": "n_end_later",
+        "label": "/".join([UNDECIDED_WORDS, MONEY_WORRY_WORDS])})
     edges += [{"id": "e_n_hub_interest__else", "from": "n_hub_interest", "to": "n_end_later", "label": "else"}]
     return {"nodes": nodes, "edges": edges}
 
@@ -283,7 +333,8 @@ INTENTS = [
                  "मैं ठीक हूँ आप कैसे हैं", "बढ़िया", "ठीक नहीं हूँ", "तबीयत ठीक नहीं है", "कौन बोल रहा है",
                  "कहाँ से बोल रहे हैं", "किसलिए कॉल किया", "yes", "i am fine", "i'm good", "who is this",
                  "why are you calling"]},
-    {"code": "lead_confirm", "name": "Interested", "category": "lead_qualification", "priority": 10,
+    # Not named "Interested" for the same reason: an archived intent holds it.
+    {"code": "lead_confirm", "name": "Wants the consultation", "category": "lead_qualification", "priority": 10,
      "fallback_behavior": None, "route": WF_ROUTE,
      "description": "Patient wants the consultation or treatment, wants to talk to the doctor, or talks about "
                     "the treatment or symptom they enquired for.",

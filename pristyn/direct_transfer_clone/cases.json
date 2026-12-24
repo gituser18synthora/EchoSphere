@@ -427,6 +427,35 @@
     "haan ji theek hoon, doctor se kara do baat"
    ],
    "end": "handoff"
+  },
+  {
+   "id": "UX-10",
+   "title": "emergency at the greeting, everyday words first",
+   "turns": [
+    "theek nahi hoon, behosh sa ho raha hoon, saans nahi aa rahi"
+   ],
+   "end": "n_end_emergency"
+  },
+  {
+   "id": "AMB-13",
+   "title": "unwell with fever is not an emergency",
+   "turns": [
+    "bimar hoon thoda, bukhar hai do din se"
+   ],
+   "end": "open",
+   "says": [
+    "khayal|ख्याल|ख़याल|खयाल|आराम|aaram"
+   ]
+  },
+  {
+   "id": "AMB-14",
+   "title": "undecided twice by word: reassured, then closed without pressure",
+   "turns": [
+    "theek hoon",
+    "pata nahi, ghar par poochhna padega",
+    "dekhte hain"
+   ],
+   "end": "n_end_later"
   }
  ]
 }
