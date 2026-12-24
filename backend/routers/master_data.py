@@ -628,9 +628,10 @@ def _parse_effective_from(payload: dict, errors: list[dict]) -> None:
     value = payload["effective_from"]
     if isinstance(value, str):
         try:
-            # "From 24 July, 00:00" is India time unless the value names its
-            # own zone; the column holds the UTC instant.
-            value = parse_instant(value, naive="ist")
+            # An offset is converted, not cut off; with no zone it is UTC,
+            # as before (the page sends the India time a person typed as
+            # an instant). The column holds the UTC instant.
+            value = parse_instant(value)
         except ValueError:
             errors.append({
                 "field": "effectiveFrom",
@@ -640,7 +641,7 @@ def _parse_effective_from(payload: dict, errors: list[dict]) -> None:
     if not isinstance(value, datetime):
         errors.append({"field": "effectiveFrom", "message": "Must be a date/time."})
         return
-    value = normalize_body_instant(value, naive="ist")
+    value = normalize_body_instant(value)
     if value.year < 2000:
         errors.append({"field": "effectiveFrom", "message": "Effective date is too far in the past."})
         return

@@ -11,9 +11,12 @@ role and module.
 - A calendar day (a filter, a report row, "today", "this month") is an India
   day. 24 Dec 2026 is `2026-12-23T18:30:00Z` up to, **not including**,
   `2026-12-24T18:30:00Z`.
-- A schedule, a callback time, a relative day a bot resolves ("today",
-  "tomorrow", "kal", "parso") is India time unless a tenant, policy or
-  workflow names another zone.
+- A time the platform works out itself (the default follow-up time, a
+  calling window, a relative day a bot resolves: "today", "tomorrow", "kal",
+  "parso") is India time unless a tenant, policy or workflow names another
+  zone. A time a person types in a page is India time and travels as an
+  instant. A time an API client sends with no zone is UTC, as it always was
+  (section 3).
 - Nothing depends on the zone of the server, the process, the database or the
   browser.
 
@@ -113,7 +116,7 @@ names. Changed meaning, deliberately:
 | `/usage/summary` and `/usage/platform` with `days=N` | the last N×24 hours ending now | the last N India days including today; `period` gains `before` (exclusive) and `timeZone` |
 | `tz` on the transcript download | the browser's zone, UTC fallback | accepted and ignored: India time |
 | body fields with an offset (`startedAt`, `scheduledFor`, `callbackRequestedAt`, `effectiveFrom`) | the offset was cut off, the digits stored | converted to UTC |
-| the same fields without an offset | stored as given | `startedAt`: UTC (a machine's timestamp). `scheduledFor`, `callbackRequestedAt`, `effectiveFrom`: India time (a time a person chose) |
+| the same fields without an offset | stored as given, read as UTC | the same: UTC. The pages send the India time a person typed as an instant with `Z` (`istInputToIso`); an API client that means India time sends `+05:30` |
 | `test_scenarios.last_run.at`, `channel_configs.last_test.at` | `…+00:00Z` (not valid ISO) | `…Z`; old values are still read by the page |
 | pronunciation dictionary `createdAt` / `updatedAt` | no zone | `…Z` |
 | `structuredFieldDisplay` date values | `20 Oct 2026` | `20-10-2026` |
@@ -221,6 +224,7 @@ in any environment today.
 |---|---|
 | every stored instant (UTC), every epoch value, every duration | storage and interchange |
 | JWT `iat` / `exp`, token revocation, password-changed checks, API key last use | protocol and security clocks |
+| `users.password_changed_at` | UTC, cut to the whole second before it is stored: MySQL rounds a fraction up, which made the stored time later than the token of the same request |
 | webhook and telephony event timestamps, WhatsApp message timestamps | the sender's protocol |
 | audio timeline positions, recording offsets, latency and timing measurements, TTLs, cache expiries, leases, rate limits | elapsed time, not dates |
 | structured fields inside events and traces (`at`, `updated_at`, ISO with offset) | machine-readable; the page formats them |

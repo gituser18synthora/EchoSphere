@@ -17,6 +17,7 @@ from backend.core.deps import (
     require_super_admin,
     resolve_tenant_id,
 )
+from shared.ist import utc_now_naive
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
 from backend.core.pagination import PageParams, page_params
@@ -32,6 +33,19 @@ from shared.models import Permission, Role, User, VoiceBot, Tenant
 from backend.serializers import serialize_role, serialize_team_member, serialize_user_public
 
 router = APIRouter(tags=["Users & Roles"])
+
+
+def _password_change_instant():
+    """The moment a password changed, in whole seconds (UTC).
+
+    The column keeps whole seconds and MySQL rounds, it does not cut: a
+    change at 10:00:00.7 was stored as 10:00:01, later than the token issued
+    for the same request at 10:00:00.71, so the session that had just changed
+    its password was signed out about every second time. Cutting the
+    fraction here stores a value that is never later than that token; tokens
+    issued before this second are still refused (backend.core.deps).
+    """
+    return utc_now_naive().replace(microsecond=0)
 
 
 def _bots_owned_map(db: Session, user_ids: list[str]) -> dict[str, int]:
@@ -256,7 +270,7 @@ def change_my_password(
     validate_password_policy(body.new_password)
 
     user.password_hash = hash_password(body.new_password)
-    user.password_changed_at = datetime.now(tz.utc)
+    user.password_changed_at = _password_change_instant()
     user.auth_version += 1
     user.updated_by = user.id
     if user.status == "invited":
@@ -351,7 +365,7 @@ def admin_reset_password(
         response = {"reset": True, "sessionsInvalidated": True,
                     "temporaryPassword": temp_password}
 
-    row.password_changed_at = datetime.now(tz.utc)
+    row.password_changed_at = _password_change_instant()
     row.auth_version += 1
     row.updated_by = user.id
     record_audit(

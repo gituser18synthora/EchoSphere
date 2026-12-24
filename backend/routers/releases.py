@@ -150,8 +150,8 @@ def create_release(
     row = Release(
         id=new_id("rel"), tenant_id=bot.tenant_id, bot_id=bot.id, version=body.version,
         stage="review", notes=body.notes, requested_by=user.name,
-        # A time a person schedules is India time unless it names its own zone.
-        scheduled_for=normalize_body_instant(body.scheduled_for, naive="ist"),
+        # An offset is converted, not cut off; with no zone it is UTC, as before.
+        scheduled_for=normalize_body_instant(body.scheduled_for),
         checklist=_build_checklist(db, bot),
         diff=body.diff, created_by=user.id,
     )
