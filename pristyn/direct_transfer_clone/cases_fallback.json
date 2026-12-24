@@ -1,0 +1,213 @@
+{
+ "cases": [
+  {
+   "id": "F1",
+   "title": "FALLBACK fine -> haan ji",
+   "turns": [
+    "main theek hoon",
+    "haan ji"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F2",
+   "title": "FALLBACK haan boliye x2 (must not transfer)",
+   "turns": [
+    "haan boliye",
+    "haan boliye"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "F3",
+   "title": "FALLBACK not interested at greeting",
+   "turns": [
+    "mujhe interest nahi hai"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "F4",
+   "title": "FALLBACK theek nahi hoon (must not close)",
+   "turns": [
+    "theek nahi hoon aaj",
+    "nahi chahiye"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "F5",
+   "title": "FALLBACK busy",
+   "turns": [
+    "theek hoon",
+    "abhi busy hoon baad mein call karo"
+   ],
+   "end": "n_end_callback"
+  },
+  {
+   "id": "F6",
+   "title": "FALLBACK question then yes",
+   "turns": [
+    "theek hoon",
+    "kitna kharcha hoga?",
+    "theek hai karwa dijiye"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F7",
+   "title": "FALLBACK unclear statement after context (must not transfer)",
+   "turns": [
+    "theek hoon",
+    "woh to dekhna padega ghar par poochh ke",
+    "pata nahi"
+   ],
+   "end": "n_end_later"
+  },
+  {
+   "id": "F8",
+   "title": "FALLBACK explicit interest at greeting",
+   "turns": [
+    "haan ji mujhe doctor se baat karni hai"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F9",
+   "title": "FALLBACK kaun bol raha hai",
+   "turns": [
+    "kaun bol raha hai",
+    "achha",
+    "nahi"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "F10",
+   "title": "FB achha (must not transfer)",
+   "turns": [
+    "theek hoon",
+    "achha"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "F11",
+   "title": "FB haan ji",
+   "turns": [
+    "theek hoon",
+    "haan ji"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F12",
+   "title": "FB ji",
+   "turns": [
+    "theek hoon",
+    "ji"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F13",
+   "title": "FB theek hai",
+   "turns": [
+    "theek hoon",
+    "theek hai"
+   ],
+   "end": "any"
+  },
+  {
+   "id": "F14",
+   "title": "FB theek hai karwa dijiye",
+   "turns": [
+    "theek hoon",
+    "theek hai karwa dijiye"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F15",
+   "title": "FB haan chahiye",
+   "turns": [
+    "theek hoon",
+    "haan chahiye"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F16",
+   "title": "FB bilkul",
+   "turns": [
+    "theek hoon",
+    "bilkul"
+   ],
+   "end": "any"
+  },
+  {
+   "id": "F17",
+   "title": "FB haan boliye (must not transfer)",
+   "turns": [
+    "theek hoon",
+    "haan boliye"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "F18",
+   "title": "FB achha theek hai then haan",
+   "turns": [
+    "theek hoon",
+    "achha theek hai",
+    "haan"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F19",
+   "title": "FB nahi",
+   "turns": [
+    "theek hoon",
+    "nahi"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "F20",
+   "title": "FB mujhe doctor se baat karni hai",
+   "turns": [
+    "theek hoon",
+    "mujhe doctor se baat karni hai"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F21",
+   "title": "FB haan dekh raha tha par abhi nahi karwana",
+   "turns": [
+    "theek hoon",
+    "haan dekh raha tha par abhi nahi karwana"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "F22",
+   "title": "FB bare haan at greeting",
+   "turns": [
+    "haan"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "F23",
+   "title": "FB achha at interest hub",
+   "turns": [
+    "theek hoon",
+    "kitna kharcha hoga?",
+    "achha"
+   ],
+   "end": "open"
+  }
+ ]
+}
