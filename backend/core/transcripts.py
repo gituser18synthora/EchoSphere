@@ -234,3 +234,68 @@ def recording_descriptor(c: ConversationSession, doc: dict | None) -> dict | Non
         except (ValueError, OverflowError):
             continue
     return result
+
+
+# ── transfer outcomes for report builders ────────────────────────────────────
+
+_sync_client = None
+_TRANSFER_LOOKUP_CHUNK = 500
+
+
+def _sync_transcripts():
+    """The transcripts collection for code that runs outside the event loop:
+    report builders run in worker threads, where the Motor client of the API
+    process cannot be awaited."""
+    global _sync_client
+    from pymongo import MongoClient
+
+    from shared.db.mongo import COLLECTION_TRANSCRIPTS
+
+    settings = get_settings()
+    if _sync_client is None:
+        _sync_client = MongoClient(settings.mongodb_uri, serverSelectionTimeoutMS=3000)
+    return _sync_client[settings.mongodb_database][COLLECTION_TRANSCRIPTS]
+
+
+def transfer_labels(tenant_id: str | None, conversation_ids: list[str]) -> dict[str, str]:
+    """How the transfer of each conversation ended, in words, for the ones
+    that asked for a transfer (shared.transfer_outcomes). A report is still
+    produced when the transcripts cannot be read: the column is then empty."""
+    import logging
+
+    from shared.transfer_outcomes import transfer_view
+
+    labels: dict[str, str] = {}
+    try:
+        collection = _sync_transcripts()
+        for start in range(0, len(conversation_ids), _TRANSFER_LOOKUP_CHUNK):
+            ids = conversation_ids[start:start + _TRANSFER_LOOKUP_CHUNK]
+            query: dict = {
+                "$and": [
+                    {"$or": [{"session_id": {"$in": ids}}, {"control_plane_id": {"$in": ids}}]},
+                    {"$or": [
+                        {"transfer": {"$exists": True}}, {"end_reason": "transferred"},
+                        {"events.kind": {"$in": ["transfer_requested", "handoff"]}},
+                    ]},
+                ],
+            }
+            if tenant_id:
+                query["tenant_id"] = tenant_id
+            projection = {
+                "session_id": 1, "control_plane_id": 1, "transfer": 1, "end_reason": 1,
+                "channel": 1, "events.kind": 1,
+            }
+            wanted = set(ids)
+            for doc in collection.find(query, projection, max_time_ms=8000):
+                view = transfer_view(doc)
+                if view is None:
+                    continue
+                label = view["label"]
+                if view.get("reasonLabel"):
+                    label = f"{label} ({view['reasonLabel']})"
+                for key in (doc.get("control_plane_id"), doc.get("session_id")):
+                    if key in wanted:
+                        labels[key] = label
+    except Exception:  # noqa: BLE001 — a report must not fail on the document store
+        logging.getLogger(__name__).warning("transfer outcomes unavailable for a report", exc_info=True)
+    return labels

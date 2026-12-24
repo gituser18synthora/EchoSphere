@@ -413,15 +413,35 @@ def test_transferred_calls_count_only_calls_sent_to_the_telephony_side(analytics
     transcripts(f"tn_other_{uuid.uuid4().hex[:8]}", bot, noon, end_reason="transferred")
 
     query = f"/analytics/tenant?dateFrom={day}&dateTo={day}"
-    kpi = _kpi(_get(query, analytics_tenant).json(), "Transferred calls")
+    kpi = _kpi(_get(query, analytics_tenant).json(), "Transfer requests")
     assert (kpi["value"], kpi["spark"], kpi["delta"]) == ("4", [4], 300.0)  # one the day before
-    assert _kpi(_get(f"{query}&botId={bot}", analytics_tenant).json(), "Transferred calls")["value"] == "3"
+    assert _kpi(_get(f"{query}&botId={bot}", analytics_tenant).json(), "Transfer requests")["value"] == "3"
 
     week = _get("/analytics/tenant?days=7", analytics_tenant).json()
-    assert _kpi(week, "Transferred calls")["value"] == "5"
-    assert _kpi(week, "Transferred calls")["spark"] == [0, 0, 1, 4, 0, 0, 0]
+    assert _kpi(week, "Transfer requests")["value"] == "5"
+    assert _kpi(week, "Transfer requests")["spark"] == [0, 0, 1, 4, 0, 0, 0]
     labels = [k["label"] for k in week["data"]["kpis"]]
-    assert labels.index("Transferred calls") == labels.index("Escalations") + 1
+    assert labels.index("Transfer requests") == labels.index("Escalations") + 1
+    assert labels.index("Agent connected") == labels.index("Transfer requests") + 1
+    # None of these calls says how its transfer ended: unknown, not zero.
+    assert _kpi(week, "Agent connected")["value"] == "—"
+
+
+def test_agent_connected_counts_only_transfers_an_agent_answered(analytics_tenant, transcripts):
+    tid, bot = analytics_tenant["tenant_id"], analytics_tenant["bot_id"]
+    day = reporting_today() - timedelta(days=2)
+    noon = datetime.combine(day, time(6, 30))
+    for outcome in ("connected", "connected", "agent_busy", "agent_rejected", "no_answer",
+                    "ended_before_answer", "caller_hung_up", "failed", "unconfirmed", "pending"):
+        transcripts(tid, bot, noon, end_reason="transferred", transfer={"state": "x", "outcome": outcome})
+    transcripts(tid, bot, noon, end_reason="transferred")                      # recorded before outcomes were kept
+    transcripts(tid, bot, noon - timedelta(days=1), end_reason="transferred",
+                transfer={"state": "completed", "outcome": "connected"})
+
+    kpis = _get(f"/analytics/tenant?dateFrom={day}&dateTo={day}", analytics_tenant).json()
+    requested, connected = _kpi(kpis, "Transfer requests"), _kpi(kpis, "Agent connected")
+    assert (requested["value"], requested["spark"]) == ("11", [11])
+    assert (connected["value"], connected["spark"], connected["delta"]) == ("2", [2], 100.0)
 
 
 def test_analytics_still_load_when_transcripts_are_unavailable(analytics_tenant, monkeypatch):
@@ -435,5 +455,5 @@ def test_analytics_still_load_when_transcripts_are_unavailable(analytics_tenant,
     monkeypatch.setattr(Mongo, "transcripts", unavailable)
     response = _get("/analytics/tenant?days=7", analytics_tenant)
     assert response.status_code == 200, response.text
-    assert _kpi(response.json(), "Transferred calls")["value"] == "—"
+    assert _kpi(response.json(), "Transfer requests")["value"] == "—"
     assert _kpi(response.json(), "Total calls")["value"] == "20"

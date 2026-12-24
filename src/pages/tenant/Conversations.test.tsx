@@ -487,6 +487,42 @@ describe("Tenant conversation review", () => {
     await waitFor(() => expect(download).toBeEnabled());
   });
 
+  it("shows how a transfer ended, apart from the fact that one was asked for", async () => {
+    const transfer = {
+      requested: true, outcome: "agent_busy", label: "Agent busy", connected: false, reason: null,
+      reasonLabel: null, hangupCause: "USER_BUSY", endedBy: null, inProgress: false, updatedAt: null,
+    };
+    vi.mocked(api.getConversation).mockResolvedValue({ ...DETAIL, transfer } as never);
+    const user = userEvent.setup();
+    const dialog = await openDrawer(user);
+    const shown = await within(dialog).findByTestId("transfer-outcome");
+    expect(shown).toHaveTextContent("Transfer to agent: Agent busy");
+    expect(shown).toHaveTextContent("Telephony cause: USER BUSY");
+    expect(shown.className).toContain("callout-warning");
+  });
+
+  it("says when the outcome of a transfer is not known, and why", async () => {
+    const transfer = {
+      requested: true, outcome: "unconfirmed", label: "Outcome not confirmed", connected: null,
+      reason: "monitor_disconnected", reasonLabel: "The telephony event feed was lost during the transfer",
+      hangupCause: null, endedBy: null, inProgress: false, updatedAt: null,
+    };
+    vi.mocked(api.getConversation).mockResolvedValue({ ...DETAIL, transfer } as never);
+    const user = userEvent.setup();
+    const dialog = await openDrawer(user);
+    const shown = await within(dialog).findByTestId("transfer-outcome");
+    expect(shown).toHaveTextContent("Outcome not confirmed");
+    expect(shown).toHaveTextContent("The telephony event feed was lost during the transfer");
+    expect(shown.className).toContain("callout-info");
+  });
+
+  it("shows no transfer line for a call that asked for none", async () => {
+    const user = userEvent.setup();
+    const dialog = await openDrawer(user);
+    await within(dialog).findByText("Namaste, this is Billing Bot.");
+    expect(within(dialog).queryByTestId("transfer-outcome")).not.toBeInTheDocument();
+  });
+
   it("loads the transcript from the detail endpoint with speakers, order and timestamps", async () => {
     const user = userEvent.setup();
     const dialog = await openDrawer(user);

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.conversation_search import conversation_search_clause
 from backend.core.conversation_search import search_pattern as _search_pattern
+from backend.core.transcripts import transfer_labels
 from backend.reports.registry import ReportColumn, ReportData, ReportDefinition
 from shared.post_call.dispositions import effective_disposition, structured_dispositions
 from shared.reporting_day import reporting_today
@@ -92,6 +93,10 @@ CONVERSATIONS_EXPORT = ReportDefinition(
         # keep working: the runtime's stored disposition, else the bot's
         # structured-summary disposition (shared.post_call.dispositions).
         ReportColumn("disposition", "Disposition", "text", 34, wrap=True),
+        # Appended after it for the same reason. Empty for a call that asked
+        # for no transfer; "Agent connected" only when the telephony side
+        # reported the bridge (shared.transfer_outcomes).
+        ReportColumn("transfer_outcome", "Transfer Outcome", "text", 34, wrap=True),
     ),
 )
 
@@ -311,6 +316,7 @@ def build_conversations_export(
     # Same disposition the conversations list shows: the runtime's stored
     # value, else the bot's structured-summary disposition field.
     structured = structured_dispositions(db, [conversation.id for conversation, _ in records])
+    transfers = transfer_labels(tenant_id, [conversation.id for conversation, _ in records])
     return ReportData(
         CONVERSATIONS_EXPORT,
         [
@@ -327,6 +333,7 @@ def build_conversations_export(
                 "disposition": effective_disposition(
                     conversation.disposition, structured.get(conversation.id)
                 ) or "",
+                "transfer_outcome": transfers.get(conversation.id, ""),
                 "escalation_reason": conversation.escalation_reason or "",
                 "csat": conversation.csat,
                 "cost_usd": conversation.cost_usd,

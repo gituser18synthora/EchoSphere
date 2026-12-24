@@ -42,6 +42,7 @@ from shared.db.mongo import Mongo
 from shared.db.mysql import get_db
 from shared.models import ConversationMemory, ConversationSession, UsageEvent, User, VoiceBot
 from shared.post_call.dispositions import structured_dispositions
+from shared.transfer_outcomes import transfer_view
 from backend.serializers import (
     serialize_conversation,
     serialize_conversation_memory,
@@ -238,6 +239,7 @@ async def get_conversation(
         c, bot_name=names.get(c.bot_id, "—"), transcript=transcript,
         structured_disposition=structured_dispositions(db, [c.id]).get(c.id),
         recording=recording_descriptor(c, doc),
+        transfer=transfer_view(doc),
         # The breakdown is not even computed for viewers without costs.view.
         cost_breakdown=(
             _cost_breakdown(db, c, session_id, currency) if include_costs else None

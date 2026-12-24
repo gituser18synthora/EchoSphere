@@ -144,9 +144,11 @@ def test_csv_export_appends_the_disposition_column(client, tenant_admin):
     rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
     headers = [column.header for column in CONVERSATIONS_EXPORT.columns]
     assert rows[0] == headers
-    assert headers[-1] == "Disposition"  # appended, so positional readers are unaffected
+    # Appended, so positional readers are unaffected; the transfer outcome
+    # was appended after it for the same reason.
+    assert headers[-2:] == ["Disposition", "Transfer Outcome"]
     assert headers.index("Flagged") == 14
-    by_id = {row[0]: row[-1] for row in rows[1:]}
+    by_id = {row[0]: row[-2] for row in rows[1:]}
     assert set(by_id) == {_cid(name) for name in CASES}
     for name, expected in EXPECTED.items():
         assert by_id[_cid(name)] == (expected or ""), name

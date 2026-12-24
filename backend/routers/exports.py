@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from backend.core.audit import record_audit
 from backend.core.date_filters import parse_date_range
 from backend.core.transcripts import find_transcript_doc, ui_turns
+from shared.transfer_outcomes import transfer_view
 from backend.core.deps import (
     assert_tenant_access,
     can_view_costs,
@@ -367,6 +368,7 @@ async def export_conversation_transcript(
             turns=turns,
             summary=_ai_summary(db, conversation),
             zone=resolve_viewer_zone(tz),
+            transfer=transfer_view(transcript_doc),
         )
         content = (
             render_conversation_pdf(document)

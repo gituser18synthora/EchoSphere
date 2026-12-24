@@ -364,6 +364,7 @@ function ConversationDrawer({ conv, money, onClose, onUpdate }: { conv: Conversa
   const detail = detailQ.data?.id === conv.id ? detailQ.data : null;
   const transcript = detail?.transcript ?? [];
   const recording = detail?.recording ?? null;
+  const transfer = detail?.transfer ?? null;
   const cost = detail?.cost ?? null;
   const turnOffsets = transcript.map((turn) => recording ? recordingOffset(turn, recording, conv.startedAt, transcript) : null);
   // Transcript order can differ from timestamp order (overlapping speech).
@@ -503,6 +504,22 @@ function ConversationDrawer({ conv, money, onClose, onUpdate }: { conv: Conversa
             <div>
               <div className="callout-title">Escalated to a human</div>
               <div className="callout-body">{conv.escalationReason}</div>
+            </div>
+          </div>
+        )}
+
+        {transfer && (
+          <div className={`callout ${transfer.connected ? "callout-good" : transfer.connected === false ? "callout-warning" : "callout-info"}`} data-testid="transfer-outcome">
+            <Icon name="headphones" size={15} />
+            <div>
+              <div className="callout-title">Transfer to agent: {transfer.label}</div>
+              {(transfer.reasonLabel || transfer.hangupCause) && (
+                <div className="callout-body">
+                  {transfer.reasonLabel}
+                  {transfer.reasonLabel && transfer.hangupCause ? " · " : ""}
+                  {transfer.hangupCause ? `Telephony cause: ${transfer.hangupCause.replaceAll("_", " ")}` : ""}
+                </div>
+              )}
             </div>
           </div>
         )}

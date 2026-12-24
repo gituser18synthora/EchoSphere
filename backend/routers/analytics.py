@@ -17,6 +17,7 @@ from backend.core.deps import (
 )
 from backend.core.date_filters import resolve_day_window
 from backend.core.responses import ok
+from shared import transfer_outcomes
 from shared.db.mongo import Mongo
 from shared.db.mysql import get_db
 from shared.models import (
@@ -118,14 +119,33 @@ def _kpi(label: str, value: str, delta: float | None, spark: list, intent: str) 
     return out
 
 
-def _transfer_kpi(transfers: dict[date, int] | None, dates: list[date]) -> dict:
+def _transfer_kpis(transfers: dict[date, dict[str, int]] | None, dates: list[date]) -> list[dict]:
+    """Two numbers that are not each other: transfers asked for, and
+    transfers in which an agent answered. The second is only known for calls
+    whose telephony side reported an outcome; with none in the window it is
+    a dash, never a zero."""
     if transfers is None:
-        return _kpi("Transferred calls", "—", None, [], "neutral")
-    series = [transfers.get(d, 0) for d in dates]
-    total = sum(series)
-    previous = sum(transfers.values()) - total
-    return _kpi("Transferred calls", f"{total:,}", _delta(total, previous),
-                series[-14:], "neutral")
+        return [
+            _kpi("Transfer requests", "—", None, [], "neutral"),
+            _kpi("Agent connected", "—", None, [], "neutral"),
+        ]
+
+    def series(key: str) -> list[int]:
+        return [transfers.get(d, {}).get(key, 0) for d in dates]
+
+    def before(key: str) -> int:
+        return sum(day.get(key, 0) for day in transfers.values()) - sum(series(key))
+
+    requested, connected, known = series("requested"), series("connected"), series("known")
+    kpis = [_kpi("Transfer requests", f"{sum(requested):,}", _delta(sum(requested), before("requested")),
+                 requested[-14:], "neutral")]
+    if sum(known):
+        kpis.append(_kpi("Agent connected", f"{sum(connected):,}",
+                         _delta(sum(connected), before("connected")) if before("known") else None,
+                         connected[-14:], "up-good"))
+    else:
+        kpis.append(_kpi("Agent connected", "—", None, [], "neutral"))
+    return kpis
 
 
 def _avg_call_sec(minutes: float, calls: int) -> int | None:
@@ -154,15 +174,19 @@ async def _transfers_by_day(
     tenant_id: str | None = Query(None, alias="tenantId"),
     bot_id: str | None = Query(None, alias="botId"),
     user: User = Depends(get_current_user),
-) -> dict[date, int] | None:
-    """Calls sent on to a person, per day, for the window and the one before it.
+) -> dict[date, dict[str, int]] | None:
+    """Calls sent on to a person, per day, for the window and the one before it:
+    ``requested`` (a transfer went out), ``known`` (the telephony side said how
+    it ended) and ``connected`` (an agent answered).
 
     An escalation is any handover the bot decided on, including browser and
     WhatsApp chats that have no call to move. A transferred call is one whose
     transfer request went out to the telephony side: FreeSWITCH calls end as
     ``transferred`` (a transfer the switch did not take up is withdrawn and does
     not), Vaani calls carry the handoff event. Whether the agent then answered
-    is not known here. None when the transcripts cannot be read.
+    is the transcript's ``transfer.outcome`` (voice_runtime.freeswitch); calls
+    without one are requests with an outcome that is not known. None when the
+    transcripts cannot be read.
     """
     tid = resolve_tenant_id(user, tenant_id)
     start, end = resolve_day_window(days, date_from, date_to)
@@ -182,13 +206,27 @@ async def _transfers_by_day(
     }}
     try:
         rows = await Mongo.transcripts().aggregate(
-            [{"$match": match}, {"$group": {"_id": day, "calls": {"$sum": 1}}}],
+            [{"$match": match},
+             {"$group": {"_id": {"day": day, "outcome": {"$ifNull": ["$transfer.outcome", ""]}},
+                         "calls": {"$sum": 1}}}],
             maxTimeMS=5000,
         ).to_list(None)
     except (PyMongoError, RuntimeError):
         logger.exception("transferred-call count unavailable for tenant %s", tid)
         return None
-    return {date.fromisoformat(row["_id"]): row["calls"] for row in rows}
+    by_day: dict[date, dict[str, int]] = {}
+    for row in rows:
+        key = row["_id"]
+        # A row grouped by day alone is the shape before outcomes were kept.
+        when, outcome = (key.get("day"), key.get("outcome") or "") if isinstance(key, dict) else (key, "")
+        bucket = by_day.setdefault(date.fromisoformat(when), {"requested": 0, "known": 0, "connected": 0})
+        bucket["requested"] += row["calls"]
+        if outcome == transfer_outcomes.CONNECTED:
+            bucket["connected"] += row["calls"]
+            bucket["known"] += row["calls"]
+        elif outcome in transfer_outcomes.NOT_CONNECTED:
+            bucket["known"] += row["calls"]
+    return by_day
 
 
 @router.get("/analytics/tenant")
@@ -198,7 +236,7 @@ def tenant_analytics(
     date_to: date | None = Query(None, alias="dateTo"),
     tenant_id: str | None = Query(None, alias="tenantId"),
     bot_id: str | None = Query(None, alias="botId"),
-    transfers: dict[date, int] | None = Depends(_transfers_by_day),
+    transfers: dict[date, dict[str, int]] | None = Depends(_transfers_by_day),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -347,7 +385,7 @@ def tenant_analytics(
         _kpi("Escalations", f"{total_escalations:,}",
              _delta(total_escalations, prev_escalations),
              [daily.get(d, {}).get("escalations", 0) for d in dates][-14:], "down-good"),
-        _transfer_kpi(transfers, dates),
+        *_transfer_kpis(transfers, dates),
         _kpi("Avg call duration", _mmss(avg_call_sec),
              _delta(avg_call_sec or 0, prev_avg_call_sec or 0),
              avg_call_series[-14:], "neutral"),

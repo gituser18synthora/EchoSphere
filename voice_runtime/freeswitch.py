@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
+from shared import transfer_outcomes as _outcomes
 from shared.config import get_settings
 from shared.providers.base import ProviderError
 
@@ -322,32 +323,60 @@ async def _after_transcript_write(recorder) -> None:
 # us only how the CALLER's channel ended (the agent leg is dialled by the
 # switch dialplan and is visible here only once it bridges), so "the agent
 # was busy" is read from the hangup cause the switch put on that channel.
-TRANSFER_CONNECTED = "connected"            # an agent answered and was bridged
-TRANSFER_AGENT_BUSY = "agent_busy"          # the agent number was busy
-TRANSFER_NO_ANSWER = "no_answer"            # the agent number rang out
-TRANSFER_CALLER_HUNG_UP = "caller_hung_up"  # the caller left before an agent answered
-TRANSFER_FAILED = "failed"                  # the switch could not place or complete it
-TRANSFER_UNCONFIRMED = "unconfirmed"        # no bridge and no hangup seen in the ring window
-TRANSFER_PENDING = "pending"                # requested, nothing known yet
+#
+# Every transfer request ends on one of these words. ``pending`` is only
+# ever the state of a transfer that is still being watched: once the watch
+# is over, for whatever reason, a transfer with no bridge and no hangup seen
+# is ``unconfirmed`` and ``outcome_reason`` says why nobody can tell.
+TRANSFER_CONNECTED = _outcomes.CONNECTED
+TRANSFER_AGENT_BUSY = _outcomes.AGENT_BUSY
+TRANSFER_AGENT_REJECTED = _outcomes.AGENT_REJECTED
+TRANSFER_NO_ANSWER = _outcomes.NO_ANSWER
+TRANSFER_CALLER_HUNG_UP = _outcomes.CALLER_HUNG_UP
+TRANSFER_ENDED_BEFORE_ANSWER = _outcomes.ENDED_BEFORE_ANSWER
+TRANSFER_FAILED = _outcomes.FAILED
+TRANSFER_UNCONFIRMED = _outcomes.UNCONFIRMED
+TRANSFER_PENDING = _outcomes.PENDING
 
-_BUSY_CAUSES = {"USER_BUSY", "CALL_REJECTED"}
+# Why an outcome is ``unconfirmed`` (or ``failed`` without a hangup cause).
+REASON_RING_WINDOW = "no_bridge_in_ring_window"       # still watching, but an agent should have answered by now
+REASON_MONITOR_UNAVAILABLE = "monitor_unavailable"    # the event socket could not be used at all
+REASON_MONITOR_DISCONNECTED = "monitor_disconnected"  # the event socket was lost while watching
+REASON_MONITOR_TIMEOUT = "monitor_timeout"            # the longest watch ended with nothing seen
+REASON_MONITOR_ERROR = "monitor_error"                # the watch itself failed
+REASON_NOT_TAKEN_UP = "not_taken_up"                  # the switch never acted on the request; it was withdrawn
+
+_BUSY_CAUSES = {"USER_BUSY"}
+_REJECTED_CAUSES = {"CALL_REJECTED"}
 _NO_ANSWER_CAUSES = {
     "NO_ANSWER", "NO_USER_RESPONSE", "ALLOTTED_TIMEOUT", "RECOVERY_ON_TIMER_EXPIRE",
     "PROGRESS_TIMEOUT", "SUBSCRIBER_ABSENT",
 }
+TRANSFER_NOT_CONNECTED = _outcomes.NOT_CONNECTED
 
 
-def transfer_outcome(state: str, hangup_cause: str | None = None, *, unconfirmed: bool = False) -> str:
+def transfer_outcome(
+    state: str, hangup_cause: str | None = None, *, unconfirmed: bool = False,
+    ended_by: str | None = None,
+) -> str:
     """One word for how a transfer ended, from the monitor's state and the
-    caller channel's hangup cause."""
+    caller channel's hangup cause.
+
+    ``ended_by`` is who ended the caller's channel as far as the switch
+    said (``"caller"`` when the hangup came in from the caller's side). A
+    call that ended before an agent answered is ``caller_hung_up`` only with
+    that evidence: a normal clearing cause alone is also what a dialplan
+    leaves when it gives up on the agent."""
     cause = (hangup_cause or "").upper()
     if state in ("connected", "completed"):
         return TRANSFER_CONNECTED
     if state == "abandoned":
-        return TRANSFER_CALLER_HUNG_UP
+        return TRANSFER_CALLER_HUNG_UP if ended_by == "caller" else TRANSFER_ENDED_BEFORE_ANSWER
     if state == "failed":
         if cause in _BUSY_CAUSES:
             return TRANSFER_AGENT_BUSY
+        if cause in _REJECTED_CAUSES:
+            return TRANSFER_AGENT_REJECTED
         if cause in _NO_ANSWER_CAUSES:
             return TRANSFER_NO_ANSWER
         return TRANSFER_FAILED
@@ -386,11 +415,28 @@ class TransferStateMachine:
         self.state = "requested"
         self.agent_uuid: str | None = None
         self.hangup_cause: str | None = None
+        #: "caller" when the switch said the hangup came in from the caller's
+        #: side, "switch" when the switch sent it, None when it did not say.
+        self.ended_by: str | None = None
         self._seen_sequences: set[str] = set()
+        self._terminal_sequence: int | None = None
 
     @property
     def terminal(self) -> bool:
         return self._ORDER.get(self.state, 0) >= 3
+
+    @property
+    def settled(self) -> bool:
+        """Nothing delivered later can change what happened: the caller
+        reached an agent and the call is over."""
+        return self.state == "completed"
+
+    @staticmethod
+    def _sequence(event: dict) -> int | None:
+        try:
+            return int(event.get("Event-Sequence") or "")
+        except ValueError:
+            return None
 
     def _advance(self, state: str) -> bool:
         if self.terminal or self._ORDER[state] <= self._ORDER.get(self.state, 0):
@@ -419,6 +465,16 @@ class TransferStateMachine:
             if self.call_uuid not in (uuid, other):
                 return []
             agent = other if uuid == self.call_uuid else uuid
+            if self.terminal and not self.settled:
+                # The bridge, delivered after the hangup it came before (the
+                # switch numbers its events): an agent did answer. Without
+                # that order a bridge after the end of the call is ignored.
+                at = self._sequence(event)
+                if at is None or self._terminal_sequence is None or at >= self._terminal_sequence:
+                    return []
+                self.state = "completed"
+                self.agent_uuid = agent or None
+                return [{"kind": "transfer_connected", "agent_uuid": self.agent_uuid, "late": True}]
             if not self._advance("connected"):
                 return []
             self.agent_uuid = agent or None
@@ -467,7 +523,15 @@ class TransferStateMachine:
     def _handle_hangup(self, event: dict, uuid: str) -> list[dict]:
         cause = event.get("Hangup-Cause") or ""
         if uuid == self.call_uuid:
+            if self.terminal:
+                return []               # a second hangup report changes nothing
             self.hangup_cause = cause
+            self._terminal_sequence = self._sequence(event)
+            disposition = (event.get("variable_sip_hangup_disposition") or "").lower()
+            if disposition.startswith("recv"):
+                self.ended_by = "caller"
+            elif disposition.startswith("send"):
+                self.ended_by = "switch"
             if self.state == "connected":
                 # The caller spoke to the agent; however the call ended, the
                 # transfer itself succeeded — never a failure.
@@ -518,11 +582,28 @@ class FreeSwitchTransferMonitor:
         self._ring_seconds = float(settings.freeswitch_transfer_ring_seconds)
         self._max_seconds = float(settings.freeswitch_transfer_monitor_max_seconds)
         self._unconfirmed = False
+        #: Why the outcome cannot be told, once that is so (REASON_*).
+        self._reason: str | None = None
+        #: The watch is over (for REASON_* in ``_reason``, or with an outcome).
+        self._ended = False
         self.task: asyncio.Task | None = None
+
+    async def _end_without_outcome(self, reason: str) -> None:
+        """The watch is over. A transfer that reached an agent, or whose
+        ending was seen, keeps that outcome; any other is unconfirmed from
+        now on, with the reason nobody can tell."""
+        self._ended = True
+        if not self.machine.terminal and self.machine.state != "connected":
+            self._unconfirmed = True
+            self._reason = reason
+        await self._store_summary(monitor_ended=reason)
 
     async def run(self) -> None:
         client = ESLClient()
         try:
+            # On the recorder before anything can fail: a transfer that was
+            # requested is never without a record.
+            await self._store_summary()
             try:
                 await client.connect()
                 # Filters first (nothing can match yet), subscription last —
@@ -539,16 +620,15 @@ class FreeSwitchTransferMonitor:
                     "transfer monitor unavailable for %s: %s", self.session_id, exc
                 )
                 await self._record("transfer_monitor_unavailable", reason=str(exc))
+                await self._end_without_outcome(REASON_MONITOR_UNAVAILABLE)
                 return
             await self._record(
                 "transfer_monitor_started", call_uuid=self.machine.call_uuid
             )
-            # The transcript says a transfer is in progress from the start:
-            # a monitor that dies or times out must not leave it blank.
-            await self._store_summary()
             await self._watch(client)
         except Exception:  # noqa: BLE001 — the monitor must never crash the worker
             logger.exception("transfer monitor crashed for %s", self.session_id)
+            await self._end_without_outcome(REASON_MONITOR_ERROR)
         finally:
             await client.close()
 
@@ -563,7 +643,7 @@ class FreeSwitchTransferMonitor:
                 await self._record(
                     "transfer_monitor_timeout", state=self.machine.state
                 )
-                await self._store_summary()
+                await self._end_without_outcome(REASON_MONITOR_TIMEOUT)
                 return
             timeout = min(30.0, self._max_seconds - elapsed)
             recorder = self._recorder
@@ -576,6 +656,7 @@ class FreeSwitchTransferMonitor:
                         self._release_session()
                         await self._record("transfer_not_taken_up", state=self.machine.state,
                                            waited_s=round(waited, 3))
+                        await self._end_without_outcome(REASON_NOT_TAKEN_UP)
                         return
                     on_not_taken_up = None
                     continue
@@ -587,6 +668,7 @@ class FreeSwitchTransferMonitor:
                     "transfer_monitor_disconnected",
                     state=self.machine.state, detail=str(exc),
                 )
+                await self._end_without_outcome(REASON_MONITOR_DISCONNECTED)
                 return
             if (
                 not ring_expired_noted
@@ -597,6 +679,7 @@ class FreeSwitchTransferMonitor:
                 # legitimately take longer, so keep watching).
                 ring_expired_noted = True
                 self._unconfirmed = True
+                self._reason = REASON_RING_WINDOW
                 await self._record(
                     "transfer_unconfirmed",
                     state=self.machine.state,
@@ -605,17 +688,40 @@ class FreeSwitchTransferMonitor:
                 await self._store_summary()
             if event is None:
                 continue
-            records = self.machine.handle(event)
-            for record in records:
-                data = dict(record)
-                kind = data.pop("kind")
-                if self.machine.terminal and kind in (
-                    "transfer_completed", "transfer_abandoned", "transfer_failed",
-                ):
-                    data["outcome"] = self.outcome
-                await self._record(kind, state=self.machine.state, **data)
-            if records:
-                await self._store_summary()
+            await self._fold(event)
+        self._ended = True
+        await self._store_summary()
+        if not self.machine.settled:
+            await self._late_bridge(client)
+
+    async def _fold(self, event: dict) -> None:
+        records = self.machine.handle(event)
+        for record in records:
+            data = dict(record)
+            kind = data.pop("kind")
+            if self.machine.terminal and kind in (
+                "transfer_completed", "transfer_abandoned", "transfer_failed",
+            ):
+                data["outcome"] = self.outcome
+            await self._record(kind, state=self.machine.state, **data)
+        if records:
+            await self._store_summary()
+
+    async def _late_bridge(self, client: ESLClient) -> None:
+        """The call ended with no bridge seen. Events are not always handed
+        over in the order they happened: a bridge the switch numbered before
+        the hangup, arriving just after it, still means an agent answered."""
+        deadline = time.monotonic() + _LATE_EVENT_SECONDS
+        while not self.machine.settled:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                event = await client.next_event(timeout=remaining)
+            except ProviderError:
+                return
+            if event is not None:
+                await self._fold(event)
 
     def _release_session(self) -> None:
         if _active_monitors.get(self.session_id) is self:
@@ -629,18 +735,19 @@ class FreeSwitchTransferMonitor:
     def outcome(self) -> str:
         return transfer_outcome(
             self.machine.state, self.machine.hangup_cause, unconfirmed=self._unconfirmed,
+            ended_by=self.machine.ended_by,
         )
 
-    async def _store_summary(self) -> None:
+    async def _store_summary(self, *, monitor_ended: str | None = None) -> None:
         """Current transfer state as a queryable field on the transcript."""
-        summary = {
-            "state": self.machine.state,
-            "outcome": self.outcome,
-            "call_uuid": self.machine.call_uuid,
-            "agent_uuid": self.machine.agent_uuid,
-            "hangup_cause": self.machine.hangup_cause,
-            "updated_at": datetime.now(timezone.utc),
-        }
+        outcome = self.outcome
+        summary = transfer_summary(
+            state=self.machine.state, outcome=outcome,
+            reason=self._reason if outcome in (TRANSFER_UNCONFIRMED, TRANSFER_PENDING) else None,
+            call_uuid=self.machine.call_uuid, agent_uuid=self.machine.agent_uuid,
+            hangup_cause=self.machine.hangup_cause, ended_by=self.machine.ended_by,
+            watching=not self._ended, monitor_ended=monitor_ended,
+        )
         recorder = self._recorder
         try:
             if recorder is not None:
@@ -661,7 +768,48 @@ class FreeSwitchTransferMonitor:
             logger.warning("transfer summary write failed for %s", self.session_id)
 
 
+def transfer_summary(
+    *, state: str, outcome: str, reason: str | None = None, call_uuid: str | None = None,
+    agent_uuid: str | None = None, hangup_cause: str | None = None, ended_by: str | None = None,
+    watching: bool = False, monitor_ended: str | None = None,
+) -> dict:
+    """The ``transfer`` field of a transcript: what was asked for and what
+    is known of how it ended."""
+    summary = {
+        "state": state,
+        "outcome": outcome,
+        "outcome_reason": reason,
+        "call_uuid": call_uuid,
+        "agent_uuid": agent_uuid,
+        "hangup_cause": hangup_cause,
+        "ended_by": ended_by,
+        # False once nothing more will be learned about this transfer.
+        "watching": watching,
+        "updated_at": datetime.now(timezone.utc),
+    }
+    if monitor_ended:
+        summary["monitor_ended"] = monitor_ended
+    return summary
+
+
+# How long after the end of a call a bridge delivered late is still read.
+_LATE_EVENT_SECONDS = 1.0
+
 _active_monitors: dict[str, FreeSwitchTransferMonitor] = {}
+
+
+def _unwatched_transfer(recorder, call_uuid: str | None, detail: str) -> None:
+    """A transfer was requested and cannot be watched at all: recorded as
+    unconfirmed, with the reason, instead of not at all."""
+    recorder.flush_event_soon("transfer_monitor_unavailable", reason=detail)
+    try:
+        recorder.transfer = transfer_summary(
+            state="requested", outcome=TRANSFER_UNCONFIRMED, reason=REASON_MONITOR_UNAVAILABLE,
+            call_uuid=call_uuid if valid_call_uuid(call_uuid) else None,
+            monitor_ended=REASON_MONITOR_UNAVAILABLE,
+        )
+    except Exception:  # noqa: BLE001 — recording must never stop a transfer
+        logger.warning("transfer summary could not be kept on the recorder")
 
 
 def start_transfer_monitor(
@@ -679,14 +827,10 @@ def start_transfer_monitor(
             "transfer monitor skipped for %s: no usable FreeSWITCH call uuid",
             session_id,
         )
-        recorder.flush_event_soon(
-            "transfer_monitor_unavailable", reason="missing or invalid call uuid"
-        )
+        _unwatched_transfer(recorder, call_uuid, "missing or invalid call uuid")
         return None
     if not esl_configured():
-        recorder.flush_event_soon(
-            "transfer_monitor_unavailable", reason="event socket not configured"
-        )
+        _unwatched_transfer(recorder, call_uuid, "event socket not configured")
         return None
     monitor = FreeSwitchTransferMonitor(
         session_id=session_id, call_uuid=call_uuid, recorder=recorder,

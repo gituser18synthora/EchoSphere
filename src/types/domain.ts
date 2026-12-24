@@ -1838,6 +1838,26 @@ export interface Conversation {
   summary?: ConversationAiSummary | null;
   /** Actual per-call STT/TTS character counters and ratio over call duration. */
   characterUsage?: ConversationCharacterUsage | null;
+  /** The transfer to a person this call asked for and how it ended; detail
+      endpoint only, null when no transfer was asked for. */
+  transfer?: ConversationTransfer | null;
+}
+
+/** A transfer that was asked for is not a transfer an agent answered:
+    `connected` is true only when the telephony side reported the bridge,
+    false when it reported that no agent was reached, null when it reported
+    nothing (see `label` and `reasonLabel`). */
+export interface ConversationTransfer {
+  requested: true;
+  outcome: string;
+  label: string;
+  connected: boolean | null;
+  reason: string | null;
+  reasonLabel: string | null;
+  hangupCause: string | null;
+  endedBy: string | null;
+  inProgress: boolean;
+  updatedAt: string | null;
 }
 
 export interface ConversationCharacterUsage {

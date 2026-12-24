@@ -71,6 +71,20 @@ local function stop_media_clock()
   api:execute("uuid_setvar", uuid .. " voicebot_monitor_stop true")
 end
 
+-- How long the agent's phone may ring, as EchoSphere sent it with the
+-- transfer ("ring_timeout_seconds", whole seconds). Only a plain number in a
+-- sane range is used; anything else leaves the dialplan's own timeout alone.
+local RING_TIMEOUT_MIN, RING_TIMEOUT_MAX = 5, 120
+
+local function requested_ring_timeout(event_body)
+  local raw = tostring(event_body or ""):match('"ring_timeout_seconds"%s*:%s*"?(%d+)"?')
+  local seconds = tonumber(raw or "")
+  if not seconds or seconds < RING_TIMEOUT_MIN or seconds > RING_TIMEOUT_MAX then
+    return nil
+  end
+  return math.floor(seconds)
+end
+
 local function handle_transfer_request(event)
   local destination = channel_variable("voicebot_transfer_destination")
   local dialplan = channel_variable("voicebot_transfer_dialplan", "XML")
@@ -98,6 +112,20 @@ local function handle_transfer_request(event)
     "voicebot monitor: EchoSphere transfer event call_uuid=" .. uuid
       .. " data=" .. event_body:sub(1, 500) .. "\n"
   )
+  -- The ring limit is put on the caller's channel before it enters the
+  -- transfer dialplan: "call_timeout" is what the bridge application waits
+  -- for an answer, unless the dialplan sets its own. The same number is left
+  -- in "voicebot_transfer_ring_timeout" for a dialplan that builds its own
+  -- dial string (leg_timeout) or tries a second number.
+  local ring_timeout = requested_ring_timeout(event_body)
+  if ring_timeout then
+    api:execute("uuid_setvar", uuid .. " call_timeout " .. ring_timeout)
+    api:execute("uuid_setvar", uuid .. " voicebot_transfer_ring_timeout " .. ring_timeout)
+    freeswitch.consoleLog(
+      "info",
+      "voicebot monitor: transfer ring timeout " .. ring_timeout .. "s uuid=" .. uuid .. "\n"
+    )
+  end
   stop_media_clock()
   stop_fork()
   fire_transfer_event("initiated", destination)

@@ -219,6 +219,7 @@ def build_conversation_document(
     summary: dict | None,
     zone: ZoneInfo,
     now: datetime | None = None,
+    transfer: dict | None = None,
 ) -> ConversationDocument:
     """``turns`` are ui_turns() output; times render in ``zone`` — the viewer's
     own timezone, so the file matches the page it was downloaded from."""
@@ -251,6 +252,13 @@ def build_conversation_document(
         details.append(("Disposition", str(structured_disposition)))
     if conversation.sentiment:
         details.append(("Sentiment", _words(conversation.sentiment)))
+    if transfer:
+        # What became of the transfer to a person (shared.transfer_outcomes):
+        # asked for is not the same as answered.
+        outcome = str(transfer.get("label") or "—")
+        if transfer.get("reasonLabel"):
+            outcome = f"{outcome} ({transfer['reasonLabel']})"
+        details.append(("Transfer to agent", outcome))
 
     document_turns = []
     for turn in turns:

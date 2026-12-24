@@ -681,7 +681,8 @@ def serialize_conversation(c: ConversationSession, *, bot_name: str,
                            summary: dict | None = None,
                            character_usage: dict | None = None,
                            include_costs: bool = True,
-                           structured_disposition: str | None = None) -> dict:
+                           structured_disposition: str | None = None,
+                           transfer: dict | None = None) -> dict:
     """One conversation for the API.
 
     ``costUsd`` is the single authoritative total for BOTH the list and the
@@ -751,6 +752,9 @@ def serialize_conversation(c: ConversationSession, *, bot_name: str,
         "summary": summary,
         # Detail-only operational voice usage. Independent of cost visibility.
         "characterUsage": character_usage,
+        # Detail-only: the transfer to a person this call asked for and how
+        # it ended (shared.transfer_outcomes); null when none was asked for.
+        "transfer": transfer,
     }
 
 
