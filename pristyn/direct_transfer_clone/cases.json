@@ -580,7 +580,6 @@
    "turns": [
     "kisliye phone kiya hai?",
     "kaunsi enquiry?",
-    "achha haan",
     "nahi rehne do"
    ],
    "end": "n_end_polite",
@@ -755,11 +754,11 @@
     "nahi rehne do"
    ],
    "end": "n_end_polite",
-   "via": [
-    "n_msg_clinic"
-   ],
    "never": [
     "Dr\\.|डॉ\\."
+   ],
+   "says": [
+    "क्लिनिक टीम|clinic team"
    ]
   },
   {
@@ -1083,6 +1082,285 @@
    ],
    "end": "handoff",
    "context_max": 2
+  },
+  {
+   "id": "SAME-01",
+   "title": "cv_92324e32ec5d / cv_2b3456dbc220: where from as the first reply, answered with the reason in the same turn",
+   "turns": [
+    "कहाँ से बोल रहे हो?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ],
+   "via": [
+    "n_hub_context_who"
+   ]
+  },
+  {
+   "id": "SAME-02",
+   "title": "where from (feminine), then who again: the reason is not read a second time",
+   "turns": [
+    "कहाँ से बोल रही हो?",
+    "कौन बोल रहा है?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ],
+   "via": [
+    "n_hub_context_who"
+   ]
+  },
+  {
+   "id": "SAME-03",
+   "title": "three identity questions in a row, Roman script",
+   "turns": [
+    "kaun bol raha hai?",
+    "kahan se?",
+    "aap kaun?",
+    "haan ji"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ]
+  },
+  {
+   "id": "SAME-04",
+   "title": "haan, kaun? then no",
+   "turns": [
+    "हाँ, कौन?",
+    "नहीं चाहिए"
+   ],
+   "end": "n_end_polite",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ]
+  },
+  {
+   "id": "SAME-05",
+   "title": "English: who is this, twice",
+   "turns": [
+    "Who is this?",
+    "sorry, who are you again?",
+    "yes"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care"
+   ],
+   "via": [
+    "n_hub_context_who"
+   ]
+  },
+  {
+   "id": "SAME-06",
+   "title": "aap kahan se ho",
+   "turns": [
+    "आप कहाँ से हो?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ],
+   "via": [
+    "n_hub_context_who"
+   ]
+  },
+  {
+   "id": "SAME-07",
+   "title": "which company, why did you call, yes",
+   "turns": [
+    "कौन सी कंपनी से बोल रहे हो?",
+    "किसलिए फोन किया?",
+    "हाँ जी"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ]
+  },
+  {
+   "id": "SAME-08",
+   "title": "reason first, then two identity questions: answered without the reason",
+   "turns": [
+    "हाँ बोलिए",
+    "कहाँ से बोल रहे हो?",
+    "आप कौन?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_hub_context"
+   ],
+   "not_via": [
+    "n_hub_context_who"
+   ]
+  },
+  {
+   "id": "SAME-09",
+   "title": "whose call is it, achha, yes",
+   "turns": [
+    "किसका फोन है?",
+    "अच्छा",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ]
+  },
+  {
+   "id": "SAME-10",
+   "title": "where from, kya?, yes",
+   "turns": [
+    "kahan se bol rahe ho?",
+    "kya?",
+    "haan"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn Care से बोल रह(ा|ी) हूँ। Aapne Pristyn Care mein proctology"
+   ]
+  },
+  {
+   "id": "ONCE-01",
+   "title": "cv_3f7b07a1af43: to main kya karun, then no: the reason is heard once",
+   "turns": [
+    "तो मैं क्या करूँ?",
+    "नहीं।"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "ONCE-02",
+   "title": "haan to?, then yes",
+   "turns": [
+    "हाँ तो?",
+    "हाँ"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "ONCE-03",
+   "title": "bolo kya hai, kidney stone lead",
+   "turns": [
+    "बोलो क्या है",
+    "हाँ ठीक है"
+   ],
+   "end": "handoff",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein kidney stone related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-04",
+   "title": "kya chahiye aapko, hernia lead",
+   "turns": [
+    "क्या चाहिए आपको?",
+    "नहीं चाहिए"
+   ],
+   "end": "n_end_polite",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein hernia related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-05",
+   "title": "irritated: baar baar call, gynaecology lead",
+   "turns": [
+    "बार बार कॉल क्यों करते हो यार",
+    "अच्छा हाँ"
+   ],
+   "end": "any",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein gynaecology related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-06",
+   "title": "unwell first, cataract lead",
+   "turns": [
+    "अभी तबीयत ठीक नहीं है",
+    "हाँ जी"
+   ],
+   "end": "any",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein cataract related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-07",
+   "title": "busy, jaldi bolo, piles lead",
+   "turns": [
+    "जल्दी बोलो मैं बिज़ी हूँ",
+    "हाँ"
+   ],
+   "end": "any",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein piles related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-08",
+   "title": "kis cheez ka call hai: the fixed identity line answers it",
+   "turns": [
+    "किस चीज़ का कॉल है?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_hub_context_who"
+   ],
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein kidney stone related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-09",
+   "title": "kya baat hai boliye, Roman",
+   "turns": [
+    "kya baat hai boliye",
+    "nahi"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "ONCE-10",
+   "title": "how are you asked back: a warm word, then the reason once",
+   "turns": [
+    "main theek hoon aap kaise ho",
+    "haan"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "ONCE-11",
+   "title": "aap robot ho kya, hernia lead",
+   "turns": [
+    "आप रोबोट हो क्या?",
+    "हाँ"
+   ],
+   "end": "any",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein hernia related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
+  },
+  {
+   "id": "ONCE-12",
+   "title": "mujhe kya karna hai",
+   "turns": [
+    "मुझे क्या करना है?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "payload": {
+    "contextLine": "Aapne Pristyn Care mein gynaecology related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?"
+   }
   }
  ]
 }

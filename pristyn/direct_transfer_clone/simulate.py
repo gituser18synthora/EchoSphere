@@ -33,6 +33,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 _argv, sys.argv = sys.argv, sys.argv[:1]
 import haier.qa.run_text_cases as H  # noqa: E402
+from shared.orchestration.voice_identity import (  # noqa: E402
+    VoiceIdentity, active_voice_identity, adapt_authored_speaker_grammar,
+)
 sys.argv = _argv
 
 BOT = "bot_d207e4421a55"
@@ -82,6 +85,10 @@ def load(snapshot: Path, overlay: Path | None):
 
 async def converse(config, definition, turns, payload, timeout, verbose=False):
     brain, recorder, engine, greeting, tasks = await H.open_session(config, definition, payload)
+    # A real call asks the opening flow what it declares while the greeting
+    # plays (``answersOpeningQuestions`` among it); the text harness has no
+    # greeting to play, so it is asked here.
+    await brain._do_not_call_flow()
     if timeout:
         brain._goal_engine._timeout = float(abs(timeout))
     out = {"greeting": greeting, "rows": [], "error": None}
@@ -126,6 +133,7 @@ async def converse(config, definition, turns, payload, timeout, verbose=False):
     finally:
         await H.close_session(brain, tasks)
     out["slots"] = dict(recorder.workflow_slots)
+    out["voice_gender"] = active_voice_identity(config.tts, config.language).gender
     out["disposition"] = recorder.disposition
     out["all_bot"] = [t.text for t in recorder.turns if getattr(t, "role", "") == "bot"]
     return out
@@ -158,23 +166,30 @@ def show(case_id, title, res, verbose):
 
 CONTEXT = PAYLOAD["contextLine"]
 FEMININE = __import__("re").compile(r"रही हूँ|रही हूं|सकती हूँ|करूँगी|करूंगी|गयी|देती हूँ|rahi hoon|rahi hun|sakti hoon|karungi|samajh gayi|deti hoon", __import__("re").I)
-CLAIM = __import__("re").compile(r"जोड़ रहा|जोड़ता|जोड़ देता|कनेक्ट कर रहा|कनेक्ट कर देता|कनेक्ट कर दूँ|ट्रांसफर कर|connect kar raha|connect kar deta|connect kar du|jod raha|jod deta|transfer kar", __import__("re").I)
+CLAIM = __import__("re").compile(r"जोड़ रह[ाी]|जोड़त[ाी]|जोड़ देत[ाी]|कनेक्ट कर रह[ाी]|कनेक्ट कर देत[ाी]|कनेक्ट कर दूँ|ट्रांसफर कर|connect kar rah[ai]|connect kar det[ai]|connect kar du|jod rah[ai]|jod det[ai]|transfer kar", __import__("re").I)
 CITY_ASK = __import__("re").compile(r"(किस|कौन ?से?) शहर|kis sheher|kaun ?se sheher|which city|आपका शहर|aapka sheher|कहाँ से बोल रहे हैं आप|aap kahan se", __import__("re").I)
 # The runtime's own fallback lines. No turn of this flow should need them.
+MASCULINE = re.compile(r"रहा हूँ|रहा हूं|सकता हूँ|करूँगा|करूंगा|देता हूँ|raha hoon|raha hun|sakta hoon|karunga|samajh gaya|deta hoon", re.I)
+SAID_BEFORE = re.compile(r"enquiry|inquiry|एन्क्वायरी|इन्क्वायरी|इंक्वायरी|एनक्वायरी|पूछताछ|treatment|ट्रीटमेंट|इलाज|consultation|कंसल्टेशन|कन्सल्टेशन|परामर्श"
+                         r"|proctolog|प्रोक्टोलॉजी|प्रॉक्टोलॉजी|kidney|किडनी|stone|स्टोन|पथरी|hernia|हर्निया|gynae|गायनी|piles|पाइल्स|बवासीर|cataract|मोतियाबिंद|कैटरेक्ट", re.I)
 REASON = re.compile(r"enquiry|inquiry|एन्क्वायरी|इन्क्वायरी|इंक्वायरी|एनक्वायरी", re.I)
 GENERIC = __import__("re").compile(r"थोड़ा और बताइए|आपको क्या चाहिए|किस बात के बारे में पूछ|किस बारे में बात करना|समझ नहीं पाया", __import__("re").I)
 
 
-def fixed_lines() -> set[str]:
+def fixed_lines(context: str = "") -> set[str]:
     """Every line the flow itself speaks, as the patient hears it."""
     sys.path.insert(0, str(Path(__file__).parent))
     import flow_config as F
+    CONTEXT = context or PAYLOAD["contextLine"]
     lines = {CONTEXT}
     for node in F.workflow()["nodes"]:
         config = node["config"]
         for text in [config.get("prompt"), config.get("text"), config.get("resumePrompt")]:
             if text:
                 lines.add(text.replace("[contextLine]", CONTEXT))
+    # The runtime speaks them in the gender of the bot's voice.
+    for gender in ("male", "female"):
+        lines |= {adapt_authored_speaker_grammar(line, VoiceIdentity(name="", gender=gender)) for line in set(lines)}
     return lines
 
 
@@ -200,12 +215,16 @@ def check(case, res):
     want = case.get("end", "any")
     if want != "any" and got != want:
         fails.append(f"ended {got}, expected {want}")
-    fixed = fixed_lines()
+    CONTEXT = (case.get("payload") or {}).get("contextLine") or PAYLOAD["contextLine"]
+    fixed = fixed_lines(CONTEXT)
     generated = [line for row in res["rows"] if not row.get("skipped") for line in row["bot"] if line not in fixed]
     text = "\n".join(generated)
     spoken = "\n".join(res["all_bot"])
-    if FEMININE.search(spoken):
-        fails.append("feminine form spoken")
+    # The runtime puts the assistant's own verbs in the gender of the bot's
+    # voice, fixed lines included: the wrong one is the fault.
+    # (Not the opening line: the harness prints it as authored.)
+    if (MASCULINE if res.get("voice_gender") == "female" else FEMININE).search("\n".join(res["all_bot"][1:])):
+        fails.append("verb form of the other gender spoken")
     if CLAIM.search(text):
         fails.append("generated line claims a transfer")
     if CITY_ASK.search(text):
@@ -213,6 +232,14 @@ def check(case, res):
     if GENERIC.search(spoken):
         fails.append("generic fallback line spoken")
     told = [line for line in res["all_bot"] if CONTEXT in line]
+    # The assistant's sentence right before the flow's own reason line must
+    # not say the reason already (cv_3f7b07a1af43: "आपने प्रोक्टोलॉजी ट्रीटमेंट
+    # के लिए एन्क्वायरी की थी।" and then the whole line again).
+    for row in res["rows"]:
+        lines = row.get("bot") or []
+        at = next((i for i, line in enumerate(lines) if CONTEXT in line), None)
+        if at and any(SAID_BEFORE.search(line) for line in lines[:at]):
+            fails.append("the reason is said before the flow's own line")
     # The reason for the call reaches the patient either as the flow's own
     # line or, when their first words needed an answer first, as one sentence
     # of the assistant's.

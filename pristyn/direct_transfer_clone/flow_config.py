@@ -193,25 +193,42 @@ LISTENING_ONLY = "/".join([
 WHO = "/".join([
     "kaun bol raha", "kaun bol rahe", "kaun bol rahi", "kaun hai", "aap kaun", "kaun sahab", "ji kaun", "kaun?",
     "kahan se bol", "kahan se call", "kahan se phone", "kahan se baat", "kisliye", "kis liye", "kya kaam hai",
-    "kyun call", "kyun phone", "kis baare mein",
+    "kyun call", "kyun phone", "kis baare mein", "kahan se ho", "kahan se hain", "kahan se aaya", "kahan se aa raha",
+    "kaun si company", "kaunsi company", "kis company", "kiska call", "kiska phone", "kaun baat kar",
+    "kis cheez ka", "kis cheez ke", "kaisa call", "kis silsile", "kya baat hai", "kyun kiya",
     "कौन बोल रहा", "कौन बोल रहे", "कौन बोल रही", "कौन है", "आप कौन", "जी कौन", "कौन?", "कहाँ से बोल", "कहाँ से कॉल",
     "कहाँ से फोन", "कहाँ से बात", "किसलिए", "किस लिए", "क्या काम है", "क्यों कॉल", "क्यों फोन", "किस बारे में",
+    "कहाँ से हो", "कहाँ से हैं", "कहाँ से आया", "कहाँ से आ रहा", "कौन सी कंपनी", "कौनसी कंपनी", "किस कंपनी",
+    "किसका कॉल", "किसका फोन", "कौन बात कर",
+    "किस चीज़ का", "किस चीज का", "किस चीज़ के", "किस चीज के", "कैसा कॉल", "किस सिलसिले", "क्या बात है", "क्यों किया",
     "who is this", "who is calling", "who's calling", "where are you calling from", "why are you calling",
+    "who are you", "which company", "where are you from", "where from", "what is this about", "what is this call",
 ])
 
 # First replies that deserve a sentence of their own before the reason for the
-# call: a question, an irritated remark, someone who is unwell or has a money
-# worry. The assistant words that sentence; the reason follows it. This edge
-# stands before the emergency edge: both answer the hardship label, the one
-# whose words were said wins, and when neither was said this one does.
+# call: an irritated remark, someone who is unwell or has a money worry, "how
+# are you", and the few questions the reason line does not answer (robot, name,
+# where the number came from, where the clinic is). The assistant words that
+# sentence; the reason follows it. This edge stands before the emergency edge:
+# both answer the hardship label, the one whose words were said wins, and when
+# neither was said this one does.
+#
+# The bare question words ("kya", "kyun", "kahan") are NOT here any more
+# (cv_3f7b07a1af43, 2026-12-24): "to main kya karun?" went to the assistant,
+# which answered with the reason, and the flow then read the reason again. A
+# question that names none of the things below is answered by the reason line
+# itself: the who-is-calling line for a question, the plain line otherwise.
 TALK = "/".join([
-    "kya", "kyun", "kahan",
     "aap kaise", "aap kaise hain", "aap kaise ho", "aap batao", "aap bataiye", "aap sunao", "aap sunaiye",
-    "क्या", "क्यों", "कहाँ",
     # longer than any plain "I am fine" word, so that a reply which also asks
     # back is answered before the reason for the call
     "आप कैसे", "आप कैसे हैं", "आप कैसे हो", "आप बताइए", "आप सुनाइए",
-    "baar baar call kyun", "बार बार कॉल",
+    "baar baar call kyun", "baar baar", "बार बार कॉल", "बार बार", "pareshan", "परेशान",
+    # questions of their own; "robot ho?" and "naam kya hai?" also keep this
+    # edge among those that answer the question label
+    "robot", "robot ho?", "रोबोट", "रोबोट हो?", "machine", "मशीन", "naam kya hai?", "aapka naam", "आपका नाम",
+    "नाम क्या", "number kahan se", "number kaise mila", "नंबर कहाँ से", "नंबर कैसे मिला",
+    "clinic", "hospital", "क्लिनिक", "हॉस्पिटल", "अस्पताल",
     # "theek nahi" has to stand here: it is longer than the bare "nahi" of the
     # refusal edge, which would otherwise end the call of someone unwell.
     "theek nahi", "thik nahi", "accha nahi", "tabiyat", "tabiyat kharab", "not well", "ठीक नहीं", "अच्छा नहीं",
@@ -379,8 +396,12 @@ def workflow() -> dict:
         {"id": "n_start", "kind": "start", "label": "Outbound call answered", "x": 40, "y": 40,
          "config": {}},
         {"id": "n_hub_greeting", "kind": "intent", "label": "First reply to the opening line", "x": 300, "y": 40,
+         # ``answersOpeningQuestions``: "who is this?" / "where are you calling
+         # from?" as the FIRST reply enters the flow and is read by this hub's
+         # edges, so the flow's own line answers it with the reason for the
+         # call in the same turn, and the flow knows the reason has been said.
          "config": {"prompt": OPENING_AGAIN_HI, "responseMode": "fixed", "answersOpening": True,
-                    "elseIsAnswer": True,
+                    "answersOpeningQuestions": True, "elseIsAnswer": True,
                     "textByLanguage": {"hi": OPENING_AGAIN_HI, "en": OPENING_AGAIN_EN}}},
         decision_hub("n_hub_context", "Reason for the call ({contextLine})", 820, 40, CONTEXT_HI, CONTEXT_EN,
                      resume=True, ask_to="n_msg_answer"),
@@ -458,9 +479,13 @@ def workflow() -> dict:
         {"id": "e_n_hub_greeting__interested", "from": "n_hub_greeting", "to": "n_handover_bd",
          "label": INTEREST_PHRASES},
     ]
+    # Who-is-calling stands first: a question that names nothing of either
+    # list ("to main kya karun?", "kyun?") takes the earliest connection that
+    # answers the question label, and the fixed line "who + the reason" is
+    # that answer. Said once, by the flow, with nothing generated before it.
     edges += hub_edges("n_hub_greeting", yes_words=False, clinic=False, before_emergency=[
-        {"id": "e_n_hub_greeting__talk", "to": "n_msg_ack", "label": TALK},
-        {"id": "e_n_hub_greeting__who", "to": "n_hub_context_who", "label": WHO}])
+        {"id": "e_n_hub_greeting__who", "to": "n_hub_context_who", "label": WHO},
+        {"id": "e_n_hub_greeting__talk", "to": "n_msg_ack", "label": TALK}])
     edges += [
         {"id": "e_n_hub_greeting__else", "from": "n_hub_greeting", "to": "n_hub_context", "label": "else"},
         {"id": "e_n_msg_ack__n_hub_context_ack", "from": "n_msg_ack", "to": "n_hub_context_ack"},
@@ -546,7 +571,8 @@ INTENTS = [
      "priority": 5, "fallback_behavior": None, "route": WF_ROUTE,
      "description": "The patient describes a medical emergency happening right now: severe chest pain, cannot "
                     "breathe, heavy bleeding that does not stop, fainting or unconscious, signs of a stroke. The "
-                    "flow tells them to get emergency care and ends the call.",
+                    "flow tells them to get emergency care and ends the call. Being unwell, tired or having a "
+                    "bad day ('tabiyat theek nahi hai') is NOT this.",
      "samples": ["seene mein bahut dard ho raha hai", "saans nahi aa rahi hai", "behosh ho raha hoon",
                  "khoon nahi ruk raha", "सीने में बहुत दर्द हो रहा है", "साँस नहीं आ रही है", "बेहोश हो रहा हूँ",
                  "खून नहीं रुक रहा", "i cannot breathe", "severe chest pain"]},
@@ -579,7 +605,15 @@ INTENT_KEYS = ("api_connection_id", "confidence_threshold", "description", "enti
                "name", "optional_entities", "route", "samples", "workflow_id")
 
 
-def runtime_intents(threshold: float = 0.5) -> list[dict]:
+# Every intent leads into the one flow, and the flow's own steps read the
+# reply by its words and its label. A match the decision model is not sure of
+# must therefore still enter the flow: below the threshold the runtime asks
+# its own "थोड़ा और बताइए कि आपको क्या चाहिए?" instead ("अभी तबीयत ठीक नहीं है" as
+# the first reply, read as a doubtful "Medical emergency now", 2 of 4 runs).
+INTENT_THRESHOLD = 0.2
+
+
+def runtime_intents(threshold: float = INTENT_THRESHOLD) -> list[dict]:
     """The intents in the shape the voice runtime loads them."""
     rows = []
     for item in INTENTS:

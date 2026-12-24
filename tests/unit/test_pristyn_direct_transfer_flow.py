@@ -90,14 +90,19 @@ def test_the_greeting_is_the_owners_opening_line_and_asks_nothing():
     assert "?" not in flow.GREETING["hi-IN"]
 
 
-def test_the_bot_speaks_as_a_man_everywhere(definition):
-    """The configured voices are male: the greeting, every line a step speaks
-    and the prompt's own examples keep one gender. (The words a patient may
-    say, on the connections, are of either gender.)"""
+def test_the_authored_lines_keep_one_gender_and_the_prompt_follows_the_voice(definition):
+    """Every line a step speaks and the greeting are authored in the masculine;
+    the runtime puts them in the gender of the bot's voice. The prompt must
+    not fix a gender of its own: the owner changed the clone to a woman's
+    voice on 2026-12-24 and a prompt that said "male, always masculine" made
+    the assistant's own replies masculine in that voice in 3 of 30 runs. (The
+    words a patient may say, on the connections, are of either gender.)"""
     authored = json.dumps([node["config"] for node in definition["nodes"]], ensure_ascii=False)
     authored += " ".join(flow.GREETING.values())
     assert not FEMININE.search(authored)
-    assert "masculine" in flow.SYSTEM_PROMPT and "female" not in flow.SYSTEM_PROMPT.lower()
+    prompt = flow.SYSTEM_PROMPT
+    assert "follow the gender of the voice" in prompt
+    assert "male voice executive" not in prompt and "Always masculine" not in prompt
 
 
 def test_the_prompt_leaves_the_flows_lines_to_the_flow():
@@ -190,6 +195,9 @@ def test_asked_again_the_reason_is_only_the_short_question(definition):
 def test_the_opening_step_reads_every_first_reply_as_an_answer(definition):
     config = _node(definition, "n_hub_greeting")["config"]
     assert config["answersOpening"] is True and config["elseIsAnswer"] is True
+    # "who is this?" as the first reply enters the flow too (the runtime reads
+    # this only from a flow that says so), and this hub's edges read it.
+    assert config["answersOpeningQuestions"] is True
     assert "answerOptions" not in config
     other = next(edge for edge in definition["edges"] if edge["id"] == "e_n_hub_greeting__else")
     assert other["to"] == "n_hub_context"
@@ -294,7 +302,26 @@ def test_who_is_calling_is_answered_with_the_reason_in_one_fixed_line(graph, fir
     assert turn["off_script"] is False and not turn.get("handoff_queue")
 
 
-@pytest.mark.parametrize("first, signal", [("clinic kahan hai", "question"), ("consultation free hai kya", "question"),
+@pytest.mark.parametrize("first, signal", [("to main kya karun?", "question"), ("तो मैं क्या करूँ?", "question"),
+                                           ("kyun?", "question"), ("मुझे क्या करना है?", "question"),
+                                           ("consultation free hai kya", "question"), ("kis cheez ka call hai", None)])
+def test_a_question_that_the_reason_answers_gets_the_fixed_line_and_nothing_generated(graph, first, signal):
+    """cv_3f7b07a1af43: "तो मैं क्या करूँ?" went to the assistant, which said
+    the reason, and the flow then read the reason again. Such a question now
+    takes the fixed who-and-why line: the reason is heard once."""
+    (turn,) = call(graph, first, signal=signal)
+    assert turn["awaiting"] == "n_hub_context_who" and turn["reply"] == REASON_AFTER_WHO
+    assert turn["off_script"] is False
+
+
+@pytest.mark.parametrize("first", ["to main kya karun", "तो मैं क्या करूँ", "kya chahiye aapko", "haan to"])
+def test_the_same_words_without_a_label_get_the_plain_reason_line(graph, first):
+    (turn,) = call(graph, first, signal=None)
+    assert turn["awaiting"] in ("n_hub_context", "n_hub_context_who") and turn["off_script"] is False
+
+
+@pytest.mark.parametrize("first, signal", [("clinic kahan hai", "question"), ("aap robot ho kya?", "question"),
+                                           ("aapka naam kya hai?", "question"),
                                            ("aap kaise hain", "question"), ("मैं ठीक हूँ, आप कैसे हैं?", "question"),
                                            ("baar baar call kyun karte ho", "complaint"),
                                            ("tabiyat theek nahi hai aaj", "hardship"), ("bimar hoon thoda", "hardship"),

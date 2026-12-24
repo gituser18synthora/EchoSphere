@@ -107,7 +107,7 @@ def _intent_body(item: dict) -> dict:
     body = {
         "name": item["name"], "code": item["code"], "category": item["category"],
         "description": item["description"], "samples": item["samples"], "languages": ["hi-IN", "en-IN"],
-        "confidenceThreshold": item.get("confidence_threshold", 0.5), "route": item["route"],
+        "confidenceThreshold": item.get("confidence_threshold", F.INTENT_THRESHOLD), "route": item["route"],
         "workflowId": F.WORKFLOW_ID, "priority": item["priority"], "status": "active",
     }
     if item.get("fallback_behavior"):
