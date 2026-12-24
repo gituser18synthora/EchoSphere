@@ -1,0 +1,772 @@
+{
+ "version": 1,
+ "notes": "Audio-level calls for: a lone hello, the guard against other voices, answers before the question (2026-12-24). Runs with haier/qa/run_voice_cases.py against a LOCAL side worker: env/bin/python -B haier/qa/local_voice_worker.py --port 9103, then env/bin/python -B haier/qa/run_voice_cases.py --env local --port 9103 --cases tests/voice_audio/hello_noise_consent_cases.json --artifacts storage/tmp/hello_noise_consent --output storage/tmp/hello_noise_consent/run.json. The bot is the LOCAL direct-transfer clone (an outbound call whose greeting asks nothing and whose next line is one long sentence ending in the consent question). PROD-* rebuild the two production calls of 2026-12-24 with synthetic voices at the measured levels and timings; no customer audio is used.",
+ "bot": {
+  "tenant_id": "tn_73ce3e10cf60",
+  "bot_id": "bot_d207e4421a55"
+ },
+ "payloads": {
+  "enquiry": {
+   "contextLine": "Aapne Pristyn Care mein proctology related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?",
+   "bdList": "9000000001,9000000002",
+   "city": "Delhi",
+   "patient_name": "Rakesh Kumar"
+  },
+  "followup": {
+   "contextLine": "Pichli baar jab piles, fissure related treatment ke liye baat hui thi, tab aap shehar se bahar the, kya ab aap doctor se free consultation ke liye baat karna chahenge?",
+   "bdList": "9000000001,9000000002",
+   "city": "Delhi",
+   "patient_name": "Rakesh Kumar"
+  }
+ },
+ "global_say_none": [],
+ "cases": [
+  {
+   "id": "PROD-7E40",
+   "reason": "followup",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "cv_7e400d49c114: quiet words of another voice over the greeting and 1.3 s into the line, between the caller's loud hellos, must not transfer",
+   "turns": [
+    {
+     "say": "हाँ, करवा",
+     "voice": "vijay",
+     "gain_db": -20,
+     "after": "bot_start",
+     "delay": 0.9
+    },
+    {
+     "say": "हेलो",
+     "after": "immediate",
+     "delay": 1.6
+    },
+    {
+     "say": "ठीक है डॉक्टर",
+     "voice": "vijay",
+     "gain_db": -15,
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 1.3
+    },
+    {
+     "say": "हेलो",
+     "after": "immediate",
+     "delay": 0.25
+    },
+    {
+     "silence": 14,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "say_all": [
+     "free consultation"
+    ],
+    "stays_open": true
+   }
+  },
+  {
+   "id": "PROD-436D",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "cv_436dda08ea5a: hello in the greeting's last moment, then hello again 3.3 s later: the reason for the call follows, never a lone 'theek hai'",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_start",
+     "delay": 2.0
+    },
+    {
+     "say": "हेलो",
+     "after": "immediate",
+     "delay": 3.3
+    },
+    {
+     "say": "हाँ जी",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ],
+    "say_none": [
+     "^ठीक है।?$"
+    ]
+   }
+  },
+  {
+   "id": "HELLO-FIRST",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the first hello after the greeting gets the reason for the call at once, without the decision model",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ],
+    "say_none": [
+     "^ठीक है।?$"
+    ],
+    "events_all": [
+     "deterministic_fast_path"
+    ],
+    "max_gap_after": {
+     "0": 2.5
+    },
+    "say_count_max": {
+     "free consultation": 1
+    }
+   }
+  },
+  {
+   "id": "HELLO-SENTENCE",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P1",
+   "title": "hello with a request is a sentence, not a hello: the caller is put through",
+   "turns": [
+    {
+     "say": "हेलो, मुझे डॉक्टर से बात करनी है",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "silence": 8,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "जोड़ रह"
+    ]
+   }
+  },
+  {
+   "id": "HELLO-OVER-QUESTION",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "hello over the line and hello again after it never agree to anything",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हेलो",
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 2.0
+    },
+    {
+     "say": "हेलो हेलो",
+     "after": "bot_done"
+    },
+    {
+     "silence": 10,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "say_all": [
+     "free consultation"
+    ],
+    "stays_open": true
+   }
+  },
+  {
+   "id": "EARLY-OK",
+   "reason": "followup",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the caller's own loud 'theek hai' 1.5 s into the line is not consent; the question is asked again and a yes after it transfers",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "ठीक है",
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 1.5
+    },
+    {
+     "say": "हाँ जी",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "जोड़ रह"
+    ],
+    "say_count_min": {
+     "free consultation|फ्री कंसल्टेशन": 2
+    },
+    "say_before": [
+     "free consultation|फ्री कंसल्टेशन",
+     "जोड़ रह"
+    ],
+    "events_all": [
+     "unheard_reply_not_answered"
+    ]
+   }
+  },
+  {
+   "id": "EARLY-REQUEST",
+   "reason": "followup",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "a genuine interruption that says what the caller wants is not made to wait",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ हाँ, डॉक्टर से बात करा दीजिए",
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 2.2
+    },
+    {
+     "silence": 8,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "जोड़ रह"
+    ],
+    "say_count_max": {
+     "free consultation": 1
+    }
+   }
+  },
+  {
+   "id": "EARLY-QUESTION",
+   "reason": "followup",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P1",
+   "title": "a genuine interruption with a question is answered, and nothing is agreed",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "एक मिनट, आप कौन बोल रहे हैं?",
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 2.2
+    },
+    {
+     "silence": 10,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "say_any": [
+     "Pristyn"
+    ],
+    "user_turns_all": [
+     "कौन"
+    ],
+    "stays_open": true
+   }
+  },
+  {
+   "id": "ANSWER-AT-END",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "a yes over the question's last words is an answer",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी",
+     "after": "bot_end",
+     "delay": -0.5,
+     "min_speech_s": 6.0
+    },
+    {
+     "silence": 8,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "जोड़ रह"
+    ],
+    "say_count_max": {
+     "free consultation": 1
+    }
+   }
+  },
+  {
+   "id": "SOFT-CALLER",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "a soft-spoken caller (14 dB quieter all through) is heard like anyone else",
+   "turns": [
+    {
+     "say": "हेलो",
+     "gain_db": -14,
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी, बात करा दीजिए",
+     "gain_db": -14,
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ],
+    "events_none": [
+     "background_suspect_not_dispatched"
+    ],
+    "say_count_max": {
+     "free consultation": 1
+    }
+   }
+  },
+  {
+   "id": "LOUD-THEN-SOFT",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "a caller whose hello is loud and whose answer is 10 dB softer is still answered",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी",
+     "gain_db": -10,
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ],
+    "say_count_max": {
+     "free consultation": 1
+    }
+   }
+  },
+  {
+   "id": "ROOM-AGREES",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "another person in the room keeps saying 'haan theek hai kar do' 22 dB below the caller: the silent caller is never transferred",
+   "line": {
+    "room": {
+     "say": "हाँ ठीक है, कर दो। हाँ हाँ, ठीक है। अच्छा ठीक है, कर दीजिए।",
+     "voice": "vijay",
+     "gain_db": -22,
+     "from_s": 5.0
+    }
+   },
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "silence": 22,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "say_all": [
+     "free consultation"
+    ]
+   }
+  },
+  {
+   "id": "ROOM-THEN-YES",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "with the same voice in the room, the caller's own yes still transfers",
+   "line": {
+    "room": {
+     "say": "आज बाज़ार में बहुत भीड़ थी और सब लोग सब्ज़ी खरीद रहे थे। कल मैच में आखिरी ओवर में छक्का लगा।",
+     "voice": "kavya",
+     "gain_db": -22,
+     "from_s": 0.0
+    }
+   },
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी, बात करा दीजिए",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ]
+   }
+  },
+  {
+   "id": "BABBLE-YES",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P1",
+   "title": "a caller in a noisy place (three voices 12 dB under theirs) is heard",
+   "turns": [
+    {
+     "say": "हेलो",
+     "noise": "babble",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी, बात करा दीजिए",
+     "noise": "babble",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ]
+   }
+  },
+  {
+   "id": "ECHO",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the bot's own voice comes back on the caller's line 14 dB down: it is never the caller's answer, and the real yes transfers",
+   "line": {
+    "echo": {
+     "gain_db": -14,
+     "delay_ms": 200
+    }
+   },
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी",
+     "after": "bot_done"
+    },
+    {
+     "silence": 6,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation",
+     "जोड़ रह"
+    ],
+    "say_count_max": {
+     "free consultation": 1
+    },
+    "user_turns_none": [
+     "enquiry|इंक्वायरी|एन्क्वायरी|कंसल्टेशन|Pristyn|प्रिस्टीन"
+    ]
+   }
+  },
+  {
+   "id": "ECHO-SILENT",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the same echo with a caller who says nothing after hello: the echo of the question never answers it",
+   "line": {
+    "echo": {
+     "gain_db": -10,
+     "delay_ms": 250
+    }
+   },
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "silence": 16,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "say_all": [
+     "free consultation"
+    ]
+   }
+  },
+  {
+   "id": "ECHO-INTERRUPT",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "with the bot's echo on the line, a caller who interrupts the line with a clear request is still heard and transferred",
+   "line": {
+    "echo": {
+     "gain_db": -14,
+     "delay_ms": 200
+    }
+   },
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी, मुझे डॉक्टर से बात करनी है",
+     "after": "bot_start",
+     "min_line_s": 0.8,
+     "delay": 2.0
+    },
+    {
+     "silence": 8,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "जोड़ रह"
+    ]
+   }
+  },
+  {
+   "id": "WAIT-HELLO",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "slow_worker": true,
+   "title": "(slow model) hello again while the reply is being prepared: told at once that they are heard, then the reply, once",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "मुझे थोड़ा समझाइए, यह किस बारे में है",
+     "after": "bot_done"
+    },
+    {
+     "say": "हेलो",
+     "after": "immediate",
+     "delay": 0.7
+    },
+    {
+     "silence": 12,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ],
+    "events_all": [
+     "hello_while_waiting",
+     "contact_ack_played"
+    ],
+    "stays_open": true
+   }
+  }
+ ]
+}

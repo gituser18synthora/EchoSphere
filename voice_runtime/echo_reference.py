@@ -33,8 +33,9 @@ Modes (``mode``): ``off`` — the pipeline builds nothing, no correlation work;
 ``shadow`` — decisions and evidence are computed and recorded, caller audio
 is never suppressed; ``enforce`` — the gate treats a frame as non-speech only
 when the complete decision (correlation, lag consistency and plausibility)
-passes. Platform default is ``off``; the mode and the lag search span come
-from the generic telephony noise-gate configuration.
+passes. Platform default for telephony is ``enforce`` (since 2026-12-24;
+``off`` before); the mode and the lag search span come from the generic
+telephony noise-gate configuration.
 
 Evidence is aggregated in :attr:`EchoReference.stats` (exposed in the gate's
 end-of-call stats) plus one ``echo_reference_burst`` recorder event at the

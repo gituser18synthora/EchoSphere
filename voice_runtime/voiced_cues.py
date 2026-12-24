@@ -71,7 +71,9 @@ MATCH_PEAK_CEILING_DBFS = -3.0
 # tail); a word still sounding rejects the take instead — the old blind cut
 # at a 1000 ms default turned "जी, ठीक है…" into "जी, ठीक ह-" on a call
 # (cv_ceb9e7e7f458).
-_MAX_CUE_MS = {"hmm": 900, "wait": 1400, "ack": 1400}
+# "contact" is the one full sentence among the cues: "Hello, yes, I am
+# listening." (voice_runtime.hello_turns), in the longest of the languages.
+_MAX_CUE_MS = {"hmm": 900, "wait": 1400, "ack": 1400, "contact": 3600}
 _FADE_IN_MS = 10
 _FADE_OUT_MS = 40
 _TRIM_THRESHOLD_DBFS = -45.0
@@ -495,6 +497,18 @@ class VoicedCueLibrary:
             return b""
         return self._cached_clip(
             engine, language, "ack", text, sample_rate, target_rms_dbfs=target_rms_dbfs,
+        )
+
+    def contact_clip(
+        self, engine: dict | None, language: str, text: str, sample_rate: int,
+        target_rms_dbfs: float | None = None,
+    ) -> bytes:
+        """The spoken "I am listening" line from the same background-render
+        cache: b"" (and a render started) while it is not ready."""
+        if not text or sample_rate <= 0:
+            return b""
+        return self._cached_clip(
+            engine, language, "contact", text, sample_rate, target_rms_dbfs=target_rms_dbfs,
         )
 
     def level_matched(self, key: str, pcm: bytes, sample_rate: int, target_rms_dbfs: float) -> bytes:

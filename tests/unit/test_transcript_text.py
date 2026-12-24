@@ -233,10 +233,13 @@ async def test_only_stt_output_is_wrapped_in_original_pipeline(monkeypatch, chan
     try:
         pipeline, = (proc for proc in worker.pipeline.processors if isinstance(proc, Pipeline))
         vad = [] if provider == "deepgram" else ["VADProcessor", "VADLatencyProbe", "VADConfidenceProbe"]
+        # Telephony compares caller audio with the bot's own (on by default
+        # since 2026-12-24); this test output has no write-path hook for it.
+        echo = ["EchoReferenceTap"] if channel == "telephony" else []
         assert [type(p).__name__ for p in pipeline.processors] == [
             "PipelineSource", "Wire", "CallerAudioGate", *vad, service, "UserTurnProcessor",
             "ConversationBrain", "EchoTTSService", "LatencyFillerProcessor", "CaptureOutput",
-            "ClosingPlaybackObserver", "PipelineSink",
+            "ClosingPlaybackObserver", *echo, "PipelineSink",
         ]
         stt = next(proc for proc in pipeline.processors if type(proc).__name__ == service)
         assert stt.push_frame.__wrapped__ == type(stt).push_frame.__get__(stt)

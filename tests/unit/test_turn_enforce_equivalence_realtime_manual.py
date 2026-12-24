@@ -72,9 +72,10 @@ def build(patch, *, policy="shadow", model="saaras:v4", smart=False, recorder=No
         "voice_call_recording_enabled": False, "smart_turn_enabled": smart,
     })
     patch.setattr(pipeline, "get_settings", lambda: settings)
+    # The guard is on by default since 2026-12-24; these scripts name their choice.
     config = local._config({
-        "mode": "custom", "overrides": {"telephony": {"turn_detection": {"background_speech_guard": 1}}},
-    } if guard else None)
+        "mode": "custom", "overrides": {"telephony": {"turn_detection": {"background_speech_guard": int(guard)}}},
+    })
     config.language, config.languages = "en-IN", ["en-IN"]
     config.stt.update(provider="sarvam", model=model, api_key_reference="offline")
     recorder = recorder or SessionRecorder("manual-script", config)
@@ -98,7 +99,8 @@ def build(patch, *, policy="shadow", model="saaras:v4", smart=False, recorder=No
 
 def check_manual(call, smart=False, guard=False):
     admission = call.admission
-    assert admission.turn_mode == MODE and bool(admission.tenant_keys) == guard
+    assert admission.turn_mode == MODE
+    assert admission.tenant_keys == ("turn_detection.background_speech_guard",)
     assert admission.turn["background_speech_guard"] == int(guard)
     assert admission.process["sarvam_realtime_stt"] is True
     assert admission.process["realtime_endpointing_requested"] == "manual"

@@ -165,7 +165,8 @@ def test_safety_net_is_off_unless_the_tenant_opts_in(raw, _spoken):
     assert sanitize_for_tts(raw) == verbalize_booking_ids(raw)      # today's behaviour, unchanged
     for transport in TURN_DETECTION_DEFAULTS.values():
         assert transport["tts_english_identifier_digits"] == 0.0
-        assert transport["unheard_reply_guard_enabled"] == 0.0
+        # On for every tenant since 2026-12-24 (see test_hello_noise_consent).
+        assert transport["unheard_reply_guard_enabled"] == 1.0
 
 
 @pytest.mark.asyncio

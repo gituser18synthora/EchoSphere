@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import automated_line, closing_lifecycle, hub_context, language_follow, opening_question, overlap_speech, reread_check, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -2621,6 +2621,7 @@ class ConversationBrain(FrameProcessor):
             else self._pending_newest_final_at
         )
         overlap_speech.caller_went_on(self)
+        answer_evidence.segment_spoken(self, text)
         provenance = dict(provenance or self._final_provenance(None))
         provenance["caller_confirmed"] = (
             self._turn_active or self._confirmed_buffer_continuation(provenance)
@@ -3195,10 +3196,17 @@ class ConversationBrain(FrameProcessor):
         suspect = level_verdict.suspect
         action, reason = "accepted", level_verdict.label
         trained = False
+        echo = answer_evidence.echoes_bot(self, text, during_bot, level)
         if baseline.start_protection and not baseline.established and during_bot:
             self._suspect_in_turn = True
             self._suspects_held_during_bot_audio += 1
             action, reason = "held", "caller_reference_not_ready"
+        elif echo:
+            # The bot's own sentence, heard back on the caller's line.
+            reason = "bot_echo_text" if enforced else "bot_echo_text_shadow"
+            if enforced:
+                self._suspect_in_turn, action = True, "held"
+                self._suspects_held_during_bot_audio += 1
         if suspect and not enforced:
             reason = (
                 "background_suspect_identifier_exempt"
@@ -3219,6 +3227,7 @@ class ConversationBrain(FrameProcessor):
                 action, reason = "accepted", "background_quiet_failopen"
                 self._quiet_suspect_holds = 0
                 self._discard_suspects("background_quiet_failopen")
+                baseline.insisted(level)
             elif self._quiet_answer_repeated(text):
                 # The same short answer again, right after the question was
                 # asked again because of it: two matching answers to one
@@ -3226,6 +3235,7 @@ class ConversationBrain(FrameProcessor):
                 action, reason = "accepted", "background_quiet_repeated_answer"
                 self._quiet_suspect_holds = 0
                 self._discard_suspects("background_quiet_repeated_answer")
+                baseline.insisted(level)
             else:
                 self._suspect_in_turn = True
                 action, reason = "held", "background_quiet"
@@ -3233,6 +3243,8 @@ class ConversationBrain(FrameProcessor):
         elif level_verdict.label == LABEL_CALLER:
             self._quiet_suspect_holds = 0
             self._discard_suspects("caller_spoke")
+        if action == "accepted" and not echo and not suspect and verdict.reason == "ok":
+            baseline.observe_quiet(level, segment_ms)
         if action == "accepted" and not trained and qualifies_for_baseline(
             accepted=True,
             verdict_reason=verdict.reason,
@@ -4720,7 +4732,9 @@ class ConversationBrain(FrameProcessor):
             return
         if orphan:
             decision = turn_recovery.short_final_after_reply_queued(self)
-            if decision == "wait":
+            if decision == "wait" and not answer_evidence.hello_ends_turn(self):
+                if await hello_turns.acknowledge_waiting(self):
+                    return              # "hello?" again: told at once that they are heard
                 delay = turn_recovery.reply_audio_recheck_delay(self, wait or _DEFAULT_FINALIZE_SETTLE)
                 await self._schedule_finalize(delay, orphan=True)
                 return
@@ -5050,7 +5064,7 @@ class ConversationBrain(FrameProcessor):
             claimed = self._claim_open_turn()
             await self._cancel_generation("late_transcript_merge")
             await self._rollback_open_turn(claimed)
-        text = " ".join(self._pending_segments).strip()
+        text = hello_turns.without_scrap(self, " ".join(self._pending_segments).strip())
         if await turn_guards.wait_for_rest(self, text):
             return
         audio_started_at = self._transcript_timing.take_start()
@@ -5126,6 +5140,7 @@ class ConversationBrain(FrameProcessor):
         self._open_turn.workflow_committed = False
         # The reply for THIS turn has produced no audio yet.
         self._reply_audio_started = False
+        answer_evidence.spoken_before_question(self)
         self._begin_reply_tracking()
         # From here the caller is waiting on us: if no reply audio starts within the configured delay, a
         # gender-matched breath fills the gap (then, on a long wait, a voiced cue in the bot's own voice).
@@ -5676,7 +5691,7 @@ class ConversationBrain(FrameProcessor):
             # middle of the purpose line) answered the unasked question.
             self._reply_cut_report = frame
             return
-        cut, self._reply_cut = self._reply_cut, None
+        cut, self._reply_cut = answer_evidence.cut_taken(self, frame), None
         if not cut or frame.marker != cut["marker"] or not cut["nodes"]:
             return
         sentences = list(frame.sentences or [])
@@ -5685,12 +5700,8 @@ class ConversationBrain(FrameProcessor):
         if pending and pending.get("marker") == cut["marker"] and texts:
             # Cut in its first moments: repeat the wording that was spoken.
             pending["text"] = " ".join(texts)
-        if len(sentences) < 2:
-            self._recorder.add_event(
-                "reply_cut_measured", played_s=round(float(cut["played"]), 2),
-                sentences=len(sentences), texts=len(texts), heard=None,
-            )
-            return                      # a one-sentence reply is heard only in full
+        if len(sentences) < 2:          # one sentence: where does its question start?
+            return answer_evidence.one_sentence_cut(self, cut, sentences, texts)
         played = float(cut["played"]) + 0.3          # transport latency slack
         heard = 0
         elapsed = 0.0
@@ -5761,7 +5772,8 @@ class ConversationBrain(FrameProcessor):
             # One repeat per reply: a caller who talks over the repeat as
             # well is answered on what they said — the call cannot loop.
             or record["nodes"] == self._unheard_repeated
-            or not (self._bare_yes_no_turn(text, signal) or self._attention_reaction(text))
+            or not (self._bare_yes_no_turn(text, signal) or self._attention_reaction(text)
+                    or answer_evidence.only_reacts(record, text, signal))
             # A cut reply is on record for every bot; without the tenant's
             # guard only an acknowledgement is kept from answering it.
             or not (self._unheard_reply_guard or record["reason"] in _UNHEARD_FOR_EVERY_BOT
@@ -7271,7 +7283,7 @@ class ConversationBrain(FrameProcessor):
             self._opening_greeting and self._hearing_probe_pending is None
             and not self._workflow_ever_routed and self._active_workflow is None
             and not self._identity.confirmed and not self._closing
-        ):
+        ) or hello_turns.goes_on(self, text):
             return False
         return (
             self._pickup_hello_only(text) or self._pickup_response_before_question(text)
@@ -7345,6 +7357,7 @@ class ConversationBrain(FrameProcessor):
             await self._say(text, authored=authored)
         finally:
             self._queuing_opening_greeting = False
+        hello_turns.warm(self)
         opening = self._opening_greeting
         if opening and opening["marker"] is not None:
             # TTS services queue this non-System frame behind all opening
@@ -7370,62 +7383,7 @@ class ConversationBrain(FrameProcessor):
         }
 
     async def _answer_pickup_hello(self, text: str, audio_started_at: float | None) -> None:
-        opening = self._opening_greeting
-        self._open_turn.semantic_snapshot = {"text": text, "opening_greeting": dict(opening)}
-        self._turn_counter += 1
-        self._latency.turn_id = self._turn_counter
-        self._turn_reply_queued = False
-        self._turn_speech_plan = None
-        self._naturalness.set_turn_criticality(True, "pickup_greeting")
-        self._discard_decision_prefetch("pickup_greeting")
-        self._discard_extraction_ahead()
-        record = TurnRecord(role="user", text=text, audio_started_at=audio_started_at,
-                            route="pickup_greeting")
-        self._recorder.add_turn(record)
-        self._open_turn.record = record
-        self._history.append({"role": "user", "content": text})
-        del self._history[:-_HISTORY_MAX_TURNS]
-        await self._notify_client({"type": "transcript", "text": text,
-                                   "at": turn_time_iso(time.time())})
-        if not opening["interrupted"] and not opening["failed"] and not opening["heard"]:
-            # A soft hello may miss the turn controller's interruption gate.
-            # The existing opening is still queued/playing: let it finish,
-            # rather than queueing a second identity question behind it.
-            self._recorder.add_event("pickup_hello_answered", opening_continues=True)
-            self._open_turn.text = self._open_turn.record = None
-            return
-        self._begin_reply_tracking()
-        from shared.orchestration.phrases import entry_question
-
-        reply = ""
-        # A cut can discard the final playback fence after the question has played.
-        question_heard = opening["interrupted"] and opening["played"] >= self._greeting_question_heard_after(
-            opening["text"], opening.get("audio_s")
-        )
-        recover = bool((opening["interrupted"] or opening["failed"])
-                       and not opening["heard"] and not opening["recovered"] and not question_heard)
-        if recover:
-            reply = opening["text"]
-            # Router sentence byte shares may describe only a synthesized
-            # fragment, not completed sentence playback. Only the ordered
-            # opening fence proves delivery; recover the full rendered
-            # introduction once rather than infer an unheard sentence tail.
-            self._recorder.add_event("opening_greeting_recovered", marker=opening["marker"],
-                                     played_s=round(opening["played"], 2))
-        else:
-            reply = entry_question(opening["text"]) or canned("ack", self._conversation_language)
-            self._recorder.add_event("pickup_hello_answered", opening_heard=opening["heard"],
-                                     recovery_used=opening["recovered"])
-        # Pure hello never reaches the identity rule, workflow capture, or
-        # decision model. One introduction recovery prevents a hello loop.
-        if recover and reply:
-            await self._say_opening_greeting(reply, authored=opening["authored"], recovered=True)
-        else:
-            self._opening_greeting = None
-            await self._ensure_session_setup()
-            await self._say(reply)
-        if self._turn_reply_queued and not self._reply_audio_started:
-            self._open_turn.completed_at = time.monotonic()
+        await hello_turns.answer_pickup(self, text, audio_started_at)
 
     async def _handle_turn(self, text: str) -> None:
         hub_context.refresh(self, text)
@@ -8301,7 +8259,7 @@ class ConversationBrain(FrameProcessor):
             if not looks_like_question(text) and classify_user_signal(text) == "hold":
                 return "identifier_hold"
         if self._policy is None:
-            return self._identity_fast_path(text, route)
+            return hello_turns.fast_path(self, text) or self._identity_fast_path(text, route)
         return self._policy.deterministic_turn_resolution(
             text, classify_user_signal(text)
         )

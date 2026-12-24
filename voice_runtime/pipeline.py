@@ -1217,8 +1217,11 @@ def build_voice_pipeline(
     # audio and rejects inbound frames that correlate with it. Browser
     # sessions keep their own echo canceller and are untouched.
     # Mode (0 off, 1 shadow, 2 enforce) and lag span come from the generic
-    # telephony noise-gate configuration; the platform default is OFF, in
-    # which case nothing is built and no correlation work happens.
+    # telephony noise-gate configuration. The platform default is ENFORCE
+    # since 2026-12-24: on a line that returns the bot's voice, speech-to-text
+    # turned the echo into short words of its own ("theek hai", "80") and one
+    # of them answered the bot's question (LOCAL audio runs). With mode 0
+    # nothing is built and no correlation work happens.
     echo_reference = None
     if transport_kind == "telephony" and gate_conf["enabled"] >= 0.5:
         from voice_runtime.echo_reference import MODE_OFF, EchoReference, mode_from_setting

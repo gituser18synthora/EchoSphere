@@ -419,6 +419,7 @@ class TurnRouter:
         self._knowledge_vocab = vocab
         self._workflows = workflows or {}
         self._affirm_entry = self._derive_affirm_entry()
+        self.hello_enters = False
 
     @property
     def affirm_entry(self) -> tuple[str, str] | None:
@@ -631,6 +632,21 @@ class TurnRouter:
                 kind=RouteKind.WORKFLOW, intent=name, confidence=0.6, action=action,
                 reason="affirm_entry_workflow", signal="affirm",
             )
+
+        # 3c. A lone "hello" after an opening that asked nothing: the caller
+        # is on the line and the conversation goes on, so the opening flow
+        # starts. It is not a yes: no signal is given, and the flow's first
+        # step reads the word itself. The runtime sets ``hello_enters`` once
+        # such an opening has been delivered (voice_runtime.hello_turns).
+        if allow_affirm_entry and self._affirm_entry and self.hello_enters:
+            from shared.orchestration.deterministic_answers import pickup_salutation_only
+
+            if pickup_salutation_only(stripped):
+                name, action = self._affirm_entry
+                return RouteDecision(
+                    kind=RouteKind.WORKFLOW, intent=name, confidence=0.6, action=action,
+                    reason="hello_entry_workflow",
+                )
 
         # 4. Unconfigured smalltalk never hits the knowledge base.
         if _SMALLTALK.match(stripped):

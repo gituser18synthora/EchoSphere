@@ -608,6 +608,9 @@ _AFTER_ACK_GAP_S = 1.2
 _CUE_BELOW_REPLY_DB = 3.0
 _REPLY_LEVEL_EMA = 0.15
 _REPLY_LEVEL_MIN_DBFS = -50.0  # frames below this are silence, not level
+# Quiet between the spoken "I am listening" line and the reply behind it,
+# where the bot has no voiced-cue gap of its own.
+_CONTACT_GAP_MS = 200
 # Minimum quiet between two rungs (the next rung's schedule may be earlier):
 # a breath and a "Hmm…" less than a second apart read as one stuttered noise.
 _MIN_RUNG_GAP_S = 1.0
@@ -919,6 +922,114 @@ class LatencyFillerProcessor(FrameProcessor):
             if self._recorder is not None:
                 self._recorder.add_event("latency_filler_not_ready", turn=armed.turn_id)
             self._armed = None
+
+    # -- the caller checks the line while the reply is on its way -------
+
+    def _contact_clip(self, engine: dict | None, language: str, text: str) -> bytes:
+        get_clip = getattr(self._cue_library, "contact_clip", None)
+        if get_clip is None or not text:
+            return b""
+        level = self._cue_level_kwargs()
+        try:
+            clip = get_clip(engine, language, text, self._sample_rate, **level)
+        except Exception:  # Decoration failure must not hold up the reply.
+            logger.debug("latency-filler: contact line unavailable", exc_info=True)
+            return b""
+        return self._note_cue_level(clip, level)
+
+    def prepare_contact_ack(self, *, engine: dict | None, language: str, text: str) -> None:
+        """Start rendering the line (once per voice and language): it is
+        played only from the cache, never synthesized while the caller waits."""
+        self._contact_clip(engine, language, text)
+
+    async def play_contact_ack(
+        self, *, turn_id: int, gender: str, text: str, language: str = "",
+        engine: dict | None = None,
+    ) -> bool:
+        """Say "Hello, yes, I am listening." now, ahead of the pending reply.
+
+        False (and nothing played) when the reply's audio has already
+        arrived, another word of the bot is playing, or the clip is not
+        rendered yet. The reply waits for the end of the line; caller speech
+        cuts it like every other waiting sound. The waiting ladder of this
+        turn ends here: the bot has just spoken.
+        """
+        epoch = self._locale_epoch
+        if epoch % 2 or (self.active_language and language != self.active_language()):
+            return False
+        armed = self._armed
+        if self._bot_speaking or self._voiced_handoff is not None or (armed is not None and (
+            armed.reply_pending
+            # A word of the bot is being said; a breath simply gives way.
+            or (armed.playing_since is not None
+                and (armed.rung_kind != "breath" or armed.playing_acknowledgement))
+        )):
+            return False
+        clip = self._contact_clip(engine, language, text)
+        if not clip:
+            return False
+        await self._cut("contact_ack")
+        if epoch != self._locale_epoch or self._bot_speaking or self._voiced_handoff is not None:
+            return False
+        now = time.monotonic()
+        armed = _ArmedTurn(
+            turn_id=int(turn_id), gender=normalize_gender(gender), origin=now, fire_at=now,
+            owner=FillerAudioOwner(turn_id=int(turn_id)), language=language or "",
+            engine=dict(engine) if engine else None, allow_spoken=False, allow_voiced=False,
+            rung_kind="contact",
+        )
+        armed.clip_ms = len(clip) / (self._sample_rate * 2) * 1000.0
+        gap_ms = self._voiced_cue_gap_ms or _CONTACT_GAP_MS
+        armed.clip = clip + b"\x00\x00" * int(self._sample_rate * gap_ms / 1000)
+        voiced = _VoicedHandoff(armed.owner)
+        self._armed, self._voiced_handoff = armed, voiced
+        try:
+            self._task = self.create_task(self._run_contact(armed, voiced, gap_ms))
+        except Exception:  # noqa: BLE001 - before pipeline setup: no line, the reply goes on
+            self._armed = self._voiced_handoff = None
+            return False
+        return True
+
+    async def _run_contact(self, armed: _ArmedTurn, voiced: _VoicedHandoff, gap_ms: int) -> None:
+        try:
+            armed.playing_since = time.monotonic()
+            self._output_owners.append(armed.owner)
+            self.fillers_played += 1
+            self.rungs_played["contact"] = self.rungs_played.get("contact", 0) + 1
+            self._event(
+                "contact_ack_played", turn=armed.turn_id, gender=armed.gender,
+                language=armed.language, clip_ms=round(armed.clip_ms, 1),
+                **(self._last_cue_level or {}),
+            )
+            self._begin_cue_window(armed)
+            try:
+                await self._stream(armed)
+            finally:
+                self._end_cue_window(armed)
+            if armed.owner.cancelled or (self.active_language and self.active_language() != armed.language):
+                return
+            if self._emit_flush_marker:
+                await self.push_frame(
+                    OutputTransportMessageFrame(message={
+                        "type": AUDIO_FLUSH_MESSAGE_TYPE, "filler_owner": armed.owner.token,
+                    })
+                )
+            self._event(
+                "contact_ack_completed", turn=armed.turn_id,
+                played_ms=round(armed.clip_ms, 1), gap_ms=gap_ms,
+            )
+            voiced.finished.set()
+            armed.playing_since = None
+            armed.clip = b""
+        except Exception:
+            logger.warning("latency-filler: contact line failed", exc_info=True)
+        finally:
+            if self._voiced_handoff is voiced and not voiced.finished.is_set():
+                voiced.failed = True
+                voiced.finished.set()
+            if self._armed is armed and not armed.owner.cancelled:
+                self._armed = None
+                self._task = None
 
     async def cancel(self, reason: str = "cancelled") -> None:
         if reason != "language_change" or not self.active_language:

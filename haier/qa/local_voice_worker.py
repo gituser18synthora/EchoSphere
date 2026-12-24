@@ -44,6 +44,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--turn-detection-from", type=Path)
+    parser.add_argument("--decision-delay-ms", type=int, default=0,
+                        help="make every decision request this much slower in THIS process "
+                             "(a slow model, to test what the caller hears while a reply is prepared)")
     opts = parser.parse_args()
     if opts.port in (9001, 9002, 9003, 9011):
         raise SystemExit("Pick a spare port: 9001/9002/9003/9011 belong to the developer's own services")
@@ -65,6 +68,19 @@ def main() -> None:
         telephony = ((settings.get("telephony") or {}).get("turn_detection") or {})
         print(f"turn detection of tenant {tenant} from {opts.turn_detection_from}: "
               f"{json.dumps(telephony, sort_keys=True)}", flush=True)
+    if opts.decision_delay_ms > 0:
+        import asyncio
+
+        from voice_runtime.brain import ConversationBrain
+
+        take = ConversationBrain._take_decision
+
+        async def slow_decision(self, *args, **kwargs):
+            await asyncio.sleep(opts.decision_delay_ms / 1000.0)
+            return await take(self, *args, **kwargs)
+
+        ConversationBrain._take_decision = slow_decision
+        print(f"every decision request is delayed by {opts.decision_delay_ms} ms", flush=True)
     uvicorn.run(worker.app, host="127.0.0.1", port=opts.port)
 
 

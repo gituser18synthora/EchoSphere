@@ -30,6 +30,13 @@ bot speech that line has before its last sentence arrives),
 ``delay`` seconds, ``silence`` seconds, ``hangup``, ``noise`` ("babble"),
 ``gain_db`` (negative = a quiet caller), ``voice``.
 
+Case option ``line`` (what else is on the caller's line for the whole call):
+``room`` = another person talking near the phone ({"say": text, "voice":
+speaker, "gain_db": level against a normal caller, "from_s": seconds into the
+call}), looped; ``echo`` = the bot's own audio coming back on the caller's
+line ({"gain_db": level against the bot's audio, "delay_ms": round trip}).
+A cases file may name its bot: ``"bot": {"tenant_id": ..., "bot_id": ...}``.
+
 Audio-level expectations (in addition to those of the text harness):
 ``closes_within_s`` (the BOT ends the call within N s of the caller's last
 words), ``stays_open`` (the bot must not end the call), ``events_any`` /
@@ -95,8 +102,11 @@ def run_env_script(env: str, script: Path, args: list[str], timeout: int = 120) 
     return proc.stdout
 
 
-def create_session(env: str, variables: dict) -> str:
-    out = run_env_script(env, REPO / "haier/qa/create_session.py", [json.dumps(variables, ensure_ascii=False)])
+def create_session(env: str, variables: dict, bot: dict | None = None) -> str:
+    args = [json.dumps(variables, ensure_ascii=False)]
+    if bot:
+        args += [bot["tenant_id"], bot["bot_id"]]
+    out = run_env_script(env, REPO / "haier/qa/create_session.py", args)
     m = re.search(r"SESSION=(vs_[A-Za-z0-9_\-]+)", out)
     if not m:
         raise RuntimeError(f"no session id in output: {out[-300:]}")
@@ -182,6 +192,7 @@ class Call:
         self.caller_utt: list[dict] = []
         self.log: list[str] = []
         self.kills = 0
+        self.kill_times: list[float] = []
         self.server_closed_at: float | None = None  # the BOT ended the call
         self.last_speech_at = 0.0   # arrival of the newest bot audio chunk that carried SPEECH
         self.script_done_at: float | None = None
@@ -221,9 +232,29 @@ class Call:
         self.playout_end = start + len(samples) / RATE
         self.bot_pcm.append((start, audio))
 
+    def played_at(self, t: float, n: int) -> np.ndarray:
+        """The ``n`` samples of bot audio the far end was playing from ``t``
+        on (what an echo of the bot is made of); audio a killAudio discarded
+        was never played."""
+        out = np.zeros(n, np.float32)
+        for start, audio in reversed(self.bot_pcm[-600:]):
+            samples = np.frombuffer(audio[:len(audio) - len(audio) % 2], dtype="<i2").astype(np.float32)
+            end = start + len(samples) / RATE
+            if end <= t:
+                break
+            cut = next((k for k in self.kill_times if start < k < end), None)
+            if cut is not None:
+                samples = samples[:int((cut - start) * RATE)]
+            offset = int(round((start - t) * RATE))
+            a, b = max(0, offset), min(n, offset + len(samples))
+            if b > a:
+                out[a:b] += samples[a - offset:b - offset]
+        return out
+
     def on_kill(self):
         now = self.now()
         self.kills += 1
+        self.kill_times.append(now)
         self.bot_segments = [seg for seg in self.bot_segments if seg[0] < now]
         if self.bot_segments and self.bot_segments[-1][1] > now:
             self.bot_segments[-1][1] = now
@@ -238,12 +269,22 @@ class Call:
         return None
 
 
-async def run_call(env: str, sid: str, turns: list[dict], voice: Voice, case_seed: int) -> Call:
+async def run_call(env: str, sid: str, turns: list[dict], voice: Voice, case_seed: int,
+                   line: dict | None = None) -> Call:
     import websockets
 
     call = Call()
     rng = random.Random(case_seed)
     speaker = CALLER_VOICES[case_seed % len(CALLER_VOICES)]
+    line = line or {}
+    room, echo = line.get("room"), line.get("echo")
+    room_track = None
+    if room:
+        said = room["say"]
+        track = np.frombuffer(await voice.pcm(said, room.get("voice", "vijay"), "en-IN" if is_english(said) else "hi-IN"),
+                              dtype="<i2").astype(np.float32)
+        room_track = np.concatenate([track, np.zeros(int(0.5 * RATE), np.float32)]) * (10 ** (float(room.get("gain_db", -20.0)) / 20.0))
+    room_at = 0
     url = ENVS[env]["ws"].format(sid=sid)
     if env == "local" and LOCAL_PORT:
         url = url.replace(":9002/", f":{LOCAL_PORT}/")
@@ -251,6 +292,7 @@ async def run_call(env: str, sid: str, turns: list[dict], voice: Voice, case_see
         call.t0 = time.monotonic()
 
         async def sender():
+            nonlocal room_at
             next_t = time.monotonic()
             while not call.closed:
                 if len(call.queue) >= FRAME_BYTES:
@@ -262,6 +304,17 @@ async def run_call(env: str, sid: str, turns: list[dict], voice: Voice, case_see
                 else:
                     noise = (np.random.default_rng().normal(0, 18, FRAME_BYTES // 2)).astype("<i2")
                     frame = noise.tobytes()
+                if room_track is not None or echo:
+                    n = FRAME_BYTES // 2
+                    mixed = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+                    now = time.monotonic()
+                    if room_track is not None and now - call.t0 >= float(room.get("from_s", 0.0)):
+                        mixed = mixed + np.take(room_track, range(room_at, room_at + n), mode="wrap")
+                        room_at = (room_at + n) % len(room_track)
+                    if echo:
+                        back = call.played_at(now - float(echo.get("delay_ms", 180)) / 1000.0, n)
+                        mixed = mixed + back * (10 ** (float(echo.get("gain_db", -18.0)) / 20.0))
+                    frame = np.clip(mixed, -32768, 32767).astype("<i2").tobytes()
                 call.caller_pcm.append((time.monotonic(), frame))
                 try:
                     await ws.send(frame)
@@ -481,9 +534,9 @@ async def main(opts) -> int:
         rec = {"id": case["id"], "repeat": rep, "reason": case["reason"], "title": case["title"],
                "priority": case.get("priority"), "patterns": case.get("patterns"), "env": opts.env}
         try:
-            sid = create_session(opts.env, payloads[case["reason"]])
+            sid = create_session(opts.env, payloads[case["reason"]], spec.get("bot"))
             rec["session_id"] = sid
-            call = await run_call(opts.env, sid, case["turns"], voice, seed)
+            call = await run_call(opts.env, sid, case["turns"], voice, seed, case.get("line"))
             rec.update({"caller_utterances": call.caller_utt, "bot_segments": [[call.rel(s), call.rel(e)] for s, e in call.bot_segments],
                         "response_gaps": response_gaps(call), "kills": call.kills, "log": call.log,
                         "close_info": call.close_info,

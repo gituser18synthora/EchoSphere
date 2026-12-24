@@ -70,6 +70,23 @@ MIN_TRAIN_WORDS = 2
 # for a level verdict — onset frames bias the running mean low.
 MIN_LIVE_SEGMENT_MS = 300.0
 
+# The first moments of a call, before the baseline is trusted (it needs
+# several multi-word turns the call has vouched for, and most short calls end
+# before that: 33 of 58 in the 2026-09-18 evaluation). Until then the guard
+# was inert exactly where background speech did the most damage. What has
+# been heard so far gives a provisional reference from the first word: the
+# caller holds the handset, so of the levels heard the loudest group is
+# theirs. It can only ever mark a much quieter segment as suspect; it never
+# calls anything "caller", never trains the baseline, and it is dropped the
+# moment the caller insists (the same answer again). It also corrects a
+# trusted baseline that sits far below it: the call "vouched" for a turn
+# (the flow advanced on it) that a voice in the room or the bot's own echo
+# had produced, and the baseline then called the real caller's hello 16 dB
+# "too loud" and the room voice "the caller" (LOCAL audio run, 2026-12-24).
+PROVISIONAL_HISTORY = 6
+# One sample is thin evidence: the segment must be this much further below it.
+PROVISIONAL_SINGLE_EXTRA_DB = 6.0
+
 LABEL_UNKNOWN = "unknown"            # no trusted baseline yet: preserve current behaviour
 LABEL_CALLER = "caller"
 LABEL_BACKGROUND = "background_suspect"
@@ -85,6 +102,8 @@ class LevelVerdict:
     delta_db: float | None
     margin_db: float
     baseline_segments: int
+    # Judged against the provisional reference of the call's first moments.
+    provisional: bool = False
 
     @property
     def suspect(self) -> bool:
@@ -98,6 +117,7 @@ class LevelVerdict:
             "delta_db": self.delta_db,
             "margin_db": self.margin_db,
             "baseline_segments": self.baseline_segments,
+            **({"provisional": True} if self.provisional else {}),
         }
 
 
@@ -170,6 +190,7 @@ class CallerLevelBaseline:
         self._rebased = 0
         self._trusted = 0
         self._vouched = False
+        self._quiet: deque[float] = deque(maxlen=PROVISIONAL_HISTORY)
 
     # ── baseline ─────────────────────────────────────────────────────────
     def _consistent(self) -> list[float]:
@@ -286,6 +307,33 @@ class CallerLevelBaseline:
             return True, self.rebase(value)
         return False, self.observe(value)
 
+    # ── the call's first moments ─────────────────────────────────────────
+    def observe_quiet(self, level_dbfs: float | None, segment_ms: float | None) -> None:
+        """Note the level of an accepted segment that was not judged
+        background or the bot's own words. One word is enough ("hello"), but
+        not a burst too short for a stable measurement."""
+        try:
+            value, length = float(level_dbfs), float(segment_ms)
+        except (TypeError, ValueError):
+            return
+        if value == value and length >= MIN_LIVE_SEGMENT_MS:
+            self._quiet.append(value)
+
+    def provisional(self) -> tuple[float | None, int]:
+        """``(reference, agreeing samples)`` of the loudest group heard with
+        the bot quiet; ``(None, 0)`` before anything was."""
+        if not self._quiet:
+            return None, 0
+        top = max(self._quiet)
+        group = [level for level in self._quiet if top - level <= self.consistency_db]
+        return round(statistics.median(group), 1), len(group)
+
+    def insisted(self, level_dbfs: float | None) -> None:
+        """A segment held as too quiet was said again and accepted: the
+        provisional reference was not the caller's level, this is."""
+        self._quiet.clear()
+        self.observe_quiet(level_dbfs, MIN_LIVE_SEGMENT_MS)
+
     # ── classification ───────────────────────────────────────────────────
     def quiet_should_fail_open(self, held_count: int) -> bool:
         return self.quiet_failopen_enabled and held_count >= self.quiet_max_holds
@@ -310,9 +358,24 @@ class CallerLevelBaseline:
             level = None if level_dbfs is None else float(level_dbfs)
         except (TypeError, ValueError):
             level = None
-        if level is None or level != level or baseline is None:
+        if level is None or level != level:
             return LevelVerdict(
                 LABEL_UNKNOWN, level, baseline, None, margin, self.consistent_segments,
+            )
+        reference, agreeing = self.provisional()
+        extra = 0.0 if agreeing >= 2 else PROVISIONAL_SINGLE_EXTRA_DB
+        if baseline is None or (
+            reference is not None and reference - baseline >= self.margin_db + extra
+        ):
+            if reference is None:
+                return LevelVerdict(
+                    LABEL_UNKNOWN, level, None, None, margin, self.consistent_segments,
+                )
+            margin += extra
+            delta = round(level - reference, 1)
+            return LevelVerdict(
+                LABEL_BACKGROUND if delta <= -margin else LABEL_UNKNOWN,
+                level, reference, delta, margin, self.consistent_segments, provisional=True,
             )
         delta = round(level - baseline, 1)
         label = LABEL_BACKGROUND if delta <= -margin else LABEL_CALLER

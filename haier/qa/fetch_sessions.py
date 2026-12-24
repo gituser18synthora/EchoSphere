@@ -42,6 +42,11 @@ KEEP = {
     "filler_only_dropped", "stt_segment_rejected", "stt_segment_appended", "pending_question_resumed",
     "early_answer_deferred", "early_answer_reasked", "short_segment_retranscribed",
     "short_segment_retranscribe_failed", "unsupported_language_retranscribe_failed", "backchannel_suppressed",
+    # hello handling, the guard against other voices, answers before the question (2026-12-24)
+    "hello_while_waiting", "contact_ack_played", "contact_ack_completed", "listening_word_waits_for_reply",
+    "caller_level_segment", "reply_cut_measured", "barge_in", "transfer_requested", "handoff_requested",
+    "human_handoff", "transfer_abandoned", "route_decision", "latency_filler_cut",
+    "answer_spoken_before_question", "hello_stray_word_dropped", "echo_reference_burst", "caller_audio_gate",
 }
 
 

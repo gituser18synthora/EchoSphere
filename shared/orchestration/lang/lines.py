@@ -165,6 +165,24 @@ PHRASES: dict[str, dict[str, str]] = {
         "ur": "ٹھیک ہے، اب آہستہ بتاتے ہیں۔ بتائیے، آپ کیا جاننا چاہتے ہیں؟",
         "or": "ଠିକ୍ ଅଛି, ଏବେ ଧୀରେ କହୁଛି। କୁହନ୍ତୁ, ଆପଣ କ'ଣ ଜାଣିବାକୁ ଚାହାଁନ୍ତି?",
     },
+    # The caller said "hello?" again while the reply was still on its way
+    # (voice_runtime.hello_turns). Hindi is written for a male voice and
+    # follows the voice's gender when spoken; the other languages use a
+    # wording that is the same for both.
+    "hello_listening": {
+        "en": "Hello, yes, I am listening.",
+        "hi": "हेलो, हाँ जी, मैं सुन रहा हूँ।",
+        "ml": "ഹലോ, അതെ, ഞാൻ കേൾക്കുന്നുണ്ട്.",
+        "ta": "ஹலோ, ஆமாம், நான் கேட்டுக்கொண்டிருக்கிறேன்.",
+        "te": "హలో, అవును, నేను వింటున్నాను.",
+        "mr": "हॅलो, हो, मी ऐकत आहे.",
+        "gu": "હેલો, હા જી, હું સાંભળું છું.",
+        "pa": "ਹੈਲੋ, ਹਾਂ ਜੀ, ਮੈਂ ਲਾਈਨ 'ਤੇ ਹਾਂ।",
+        "kn": "ಹಲೋ, ಹೌದು, ನಾನು ಕೇಳುತ್ತಿದ್ದೇನೆ.",
+        "bn": "হ্যালো, হ্যাঁ, আমি শুনছি।",
+        "ur": "ہیلو، جی ہاں، میں لائن پر ہوں۔",
+        "or": "ହେଲୋ, ହଁ, ମୁଁ ଶୁଣୁଛି।",
+    },
     "invite_speak": {
         "hi": "जी, बताइए।",
         "ml": "ശരി, പറയൂ.",

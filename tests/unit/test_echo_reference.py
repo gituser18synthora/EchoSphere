@@ -535,12 +535,14 @@ class TestModes:
         with pytest.raises(ValueError):
             EchoReference(sample_rate=SR, mode="loud")
 
-    def test_platform_default_is_off_and_builds_nothing(self):
+    def test_platform_default_enforces_on_telephony_only(self):
+        # Enforce on telephony since 2026-12-24 (see test_hello_noise_consent);
+        # a browser keeps its own echo canceller.
         from shared.turn_detection import NOISE_GATE_DEFAULTS, NOISE_GATE_RECOMMENDED
 
-        for transport in ("browser", "telephony"):
-            assert NOISE_GATE_DEFAULTS[transport]["echo_reference_mode"] == 0.0
-            assert NOISE_GATE_RECOMMENDED[transport]["echo_reference_mode"] == 0.0
+        for transport, mode in (("browser", 0.0), ("telephony", 2.0)):
+            assert NOISE_GATE_DEFAULTS[transport]["echo_reference_mode"] == mode
+            assert NOISE_GATE_RECOMMENDED[transport]["echo_reference_mode"] == mode
             assert NOISE_GATE_DEFAULTS[transport]["echo_reference_max_lag_ms"] == 700.0
 
     def test_burst_events_are_capped_per_call(self):

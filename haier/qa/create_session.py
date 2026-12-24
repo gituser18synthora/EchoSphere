@@ -5,7 +5,8 @@ minus the dialer: no number is dialled, no FreeSWITCH channel exists.
 call_id is deliberately None, so the runtime never sends ESL commands
 (uuid_kill / hangup monitor) to the real switch for this session.
 
-args: <variables-json>      prints: SESSION=<vs_id>
+args: <variables-json> [<tenant_id> <bot_id>]      prints: SESSION=<vs_id>
+(another bot of the same environment: a cases file with a "bot" entry)
 Local: env/bin/python -B haier/qa/create_session.py '{"customer_name": ...}'
 Demo:  ssh echosphere-live 'cd /var/www/html/EchoSphere && env/bin/python - <json>' < haier/qa/create_session.py
 """
@@ -27,8 +28,9 @@ BOT = "bot_450a4f7b4832"
 async def main() -> None:
     variables = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
     variables = {str(k): str(v) for k, v in variables.items()}
+    tenant, bot = (sys.argv[2], sys.argv[3]) if len(sys.argv) > 3 else (TENANT, BOT)
     payload = await create_voice_session(
-        tenant_id=TENANT, bot_id=BOT, user_id=None, channel="phone",
+        tenant_id=tenant, bot_id=bot, user_id=None, channel="phone",
         caller=None, call_id=None, variables=variables,
     )
     print("SESSION=" + payload["session_id"])
