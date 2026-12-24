@@ -23,18 +23,35 @@ The first three end the call: nobody is there to talk to. ``hold`` is a real
 person who stepped away: the bot stays quiet and waits, for a bounded time
 (``automated_hold_max_seconds``).
 
-The matcher is narrow on purpose. Each kind needs the wording of the notice
-itself; a person saying "please hold on", "stay on the line", "I am not
-available now" or "leave me a message on WhatsApp" matches nothing here and is
-handled as speech (the hold and callback handling already exists). A caller
-who REPORTS a notice ("it said the number is not available", "voicemail pe
-chala gaya tha") is speaking, not a machine. Short pieces of a notice the
-recognizer split off ("At the tone.", "Please stay on the line.") count only
-after the same call has produced a full notice.
+Ending a call on a person is far worse than answering a machine once more,
+so the evidence is graded (``shared.orchestration.lang.notices``):
 
-A sentence of several words recognised again and again, word for word, is a
-recording whatever it says: :class:`AutomatedLineTracker` reports it as
-``repeated``.
+* wording only a machine uses ends the call on its own;
+* wording a person says too ("I'll pass on your message", "your call was
+  forwarded", "state your name and reason for calling", "his phone is switched
+  off") is a hint. A hint alone is speech and is answered. It counts only with
+  a second piece of evidence from the same call: a full notice already heard,
+  another hint, or a split-off piece of a notice;
+* a sentence that shows a person talking to us (asking who is calling, saying
+  who they are, asking for a call back, asking not to be called) is never a
+  hint, and once such a sentence has been heard no later hint counts either.
+
+A caller who REPORTS a notice ("it said the number is not available",
+"voicemail pe chala gaya tha") is speaking, not a machine. Short pieces of a
+notice the recognizer split off ("At the tone.", "Please stay on the line.")
+count only after the same call has produced a notice.
+
+A caller's request not to be called again is never taken for a notice unless
+the sentence carries wording only a machine uses: it goes on to the caller
+gate and the opt-out handling like any other speech, and an opt-out already
+recorded is kept whatever is heard later.
+
+A long sentence recognised again and again, word for word, with nothing else
+said in between, is a recording whatever it says:
+:class:`AutomatedLineTracker` reports it as ``repeated``. A person repeating a
+request is not: anything new heard between the repeats starts the count
+again, repeats far apart in time do not add up, and a sentence that shows a
+person talking to us is never counted.
 """
 
 from __future__ import annotations
@@ -45,14 +62,19 @@ from dataclasses import dataclass, field
 
 from shared.orchestration.lang.notices import (  # noqa: F401 — re-exported
     CALL_SCREENING, ENDING_KINDS, HOLD, REPEATED, UNREACHABLE, VOICEMAIL,
-    classify, fragment_of, sentence_key as _key, without_sentence_breaks,
+    classify, fragment_of, hints, person_speaking, sentence_key as _key, without_sentence_breaks,
 )
+from shared.orchestration.router import detect_do_not_call
 
-# A sentence at least this long, recognised this many times word for word,
-# is a recording.
+# A sentence at least this long, recognised this many times word for word
+# with nothing new said in between, is a recording.
 REPEAT_MIN_WORDS = 8
 REPEAT_MIN_TIMES = 3
 _REPEAT_MEMORY = 24
+#: Repeats further apart than this are not one loop.
+REPEAT_MAX_GAP_S = 90.0
+#: How long a hint waits for a second piece of evidence.
+HINT_MEMORY_S = 45.0
 
 
 @dataclass
@@ -64,42 +86,86 @@ class AutomatedLineTracker:
     #: when the current run of hold notices began / was last heard (monotonic)
     hold_started_at: float | None = None
     hold_last_at: float | None = None
-    _sentences: dict[tuple[str, ...], int] = field(default_factory=dict)
+    #: a sentence showed a person talking to us: hints no longer count
+    person_heard: bool = False
+    #: sentence -> (times heard in the current run, when last heard)
+    _sentences: dict[tuple[str, ...], tuple[int, float]] = field(default_factory=dict)
+    #: the hint waiting for a second piece of evidence: (kind, name, when)
+    _hint: tuple[str, str, float] | None = None
 
-    def observe(self, text: str, *, now: float | None = None) -> str | None:
+    def observe(self, text: str, *, now: float | None = None, person: bool = False) -> str | None:
         """Judge one recognised segment (or a whole merged turn).
 
         Returns the kind of notice, ``"repeated"`` for a long sentence heard
-        word for word for the third time, or None for speech.
+        word for word for the third time in a row, or None for speech.
+        ``person``: the caller of this call is known to have said it (an
+        opt-out, for one); only wording no person uses still counts.
         """
         now = time.monotonic() if now is None else now
         kind = classify(text)
         if kind is None:
-            piece = fragment_of(text)
-            if piece is not None and (
-                self.seen.get(piece)
-                # A mailbox and a screening assistant say the same pieces.
-                or (piece in ENDING_KINDS and any(self.seen.get(k) for k in ENDING_KINDS))
-            ):
-                kind = piece
-        if kind is None:
-            key = _key(text)
-            if len(key) >= REPEAT_MIN_WORDS:
-                count = self._sentences.get(key, 0) + 1
-                self._sentences[key] = count
-                if len(self._sentences) > _REPEAT_MEMORY:
-                    del self._sentences[next(iter(self._sentences))]
-                if count >= REPEAT_MIN_TIMES:
-                    kind = REPEATED
-            if kind is None:
+            if person or person_speaking(text):
+                self.person_heard = True
+                self._hint = None
+                self._sentences.clear()
                 return None
+            kind = self._corroborated(text, now)
+        if kind is None:
+            kind = self._repeated(text, now)
+        if kind is None:
+            return None
         self.note(kind, now=now)
         return kind
+
+    def _corroborated(self, text: str, now: float) -> str | None:
+        """The kind a hint or a split-off piece stands for, once the call
+        holds a second piece of evidence; None while it is alone."""
+        ending_heard = any(self.seen.get(k) for k in ENDING_KINDS)
+        pending = self._hint if self._hint and now - self._hint[2] <= HINT_MEMORY_S else None
+        found = hints(text)
+        if found and not self.person_heard:
+            names = {name for _, name in found}
+            if len(names) >= 2 or ending_heard or (pending and pending[1] not in names):
+                return found[0][0]
+            self._hint = (found[0][0], found[0][1], now)
+            return None
+        piece = fragment_of(text)
+        if piece is None:
+            return None
+        if self.seen.get(piece):
+            return piece
+        # A mailbox and a screening assistant say the same pieces.
+        if piece in ENDING_KINDS and not self.person_heard and (ending_heard or pending):
+            return piece
+        return None
+
+    def _repeated(self, text: str, now: float) -> str | None:
+        """``"repeated"`` when ``text`` closes a loop: the same long sentence
+        for the third time with only the loop's own sentences in between."""
+        key = _key(text)
+        if not key:
+            return None
+        count, last = self._sentences.get(key, (0, now))
+        if count and now - last > REPEAT_MAX_GAP_S:
+            count = 0
+        if not count and any(times >= 2 for times, _ in self._sentences.values()):
+            # Something new in the middle of a repetition: a person is
+            # talking, and what they repeat is theirs to repeat.
+            self._sentences.clear()
+        count += 1
+        self._sentences.pop(key, None)
+        self._sentences[key] = (count, now)
+        if len(self._sentences) > _REPEAT_MEMORY:
+            del self._sentences[next(iter(self._sentences))]
+        if len(key) >= REPEAT_MIN_WORDS and count >= REPEAT_MIN_TIMES:
+            return REPEATED
+        return None
 
     def note(self, kind: str, *, now: float | None = None) -> None:
         """Count a notice of ``kind`` (one judged elsewhere, as a whole turn)."""
         now = time.monotonic() if now is None else now
         self.seen[kind] = self.seen.get(kind, 0) + 1
+        self._hint = None
         if kind in (HOLD, REPEATED):
             if self.hold_started_at is None:
                 self.hold_started_at = now
@@ -178,7 +244,10 @@ async def on_segment(brain, text: str, *, rejected: bool = False, kind: str | No
     if tracker is None or brain._closing:
         return False
     if kind is None:
-        kind = tracker.observe(text)
+        # A request not to be called again is the caller's own: it goes on
+        # to the caller gate and the opt-out handling. Only wording no
+        # person uses can still make the sentence a notice.
+        kind = tracker.observe(text, person=not rejected and detect_do_not_call(text))
     else:
         tracker.note(kind)
     if kind is None:
@@ -226,13 +295,15 @@ async def close(brain, kind: str, text: str, audio_started_at: float | None, *, 
         brain._recorder.add_turn(TurnRecord(
             role="user", text=text, audio_started_at=audio_started_at, route="automated_line",
         ))
-    disposition = DISPOSITIONS.get(kind, "voicemail")
-    brain._recorder.disposition = disposition
-    brain._recorder.call_state = {
-        **(getattr(brain._recorder, "call_state", {}) or {}),
-        "last_disposition": disposition, "automated_line": kind,
-        "answering_machine_detected": kind in ENDING_KINDS,
-    }
+    state = dict(getattr(brain._recorder, "call_state", {}) or {})
+    state.update({"automated_line": kind, "answering_machine_detected": kind in ENDING_KINDS})
+    if not brain._dnc:
+        # A request not to be called again, once recorded, stays the call's
+        # outcome whatever is heard afterwards.
+        disposition = DISPOSITIONS.get(kind, "voicemail")
+        brain._recorder.disposition = disposition
+        state["last_disposition"] = disposition
+    brain._recorder.call_state = state
     brain._recorder.flush_event_soon("automated_line_detected", notice=kind, source=source)
     await brain.push_frame(InterruptionFrame())
     await brain.push_frame(EndWorkerFrame(reason="automated_line:" + kind))
@@ -243,11 +314,26 @@ def merged_turn_kind(brain, text: str) -> str | None:
 
     The pieces arrive as separate sentences ("Their phone is. Unreachable
     right now. I will pass on. What you said to her?"), so the turn is also
-    read with the sentence breaks taken out.
+    read with the sentence breaks taken out. Wording a person says too counts
+    here as it does for a segment: two different pieces of it in the one
+    turn, or one piece after other evidence, and never in a turn that shows a
+    person talking to us or asks not to be called.
     """
-    if brain._automated_line is None:
+    tracker = brain._automated_line
+    if tracker is None:
         return None
-    return classify(text) or classify(without_sentence_breaks(text))
+    joined = without_sentence_breaks(text)
+    kind = classify(text) or classify(joined)
+    if kind is not None:
+        return kind
+    if detect_do_not_call(text) or person_speaking(text) or tracker.person_heard:
+        return None
+    found = hints(joined)
+    if len({name for _, name in found}) >= 2 or (
+        found and any(tracker.seen.get(k) for k in ENDING_KINDS)
+    ):
+        return found[0][0]
+    return None
 
 
 def hold_in_progress(brain) -> bool:
@@ -259,5 +345,5 @@ def hold_in_progress(brain) -> bool:
 __all__ = [
     "AutomatedLinePolicy", "AutomatedLineTracker", "CALL_SCREENING", "DISPOSITIONS",
     "ENDING_KINDS", "HOLD", "REPEATED", "UNREACHABLE", "VOICEMAIL", "classify",
-    "fragment_of", "hold_in_progress", "merged_turn_kind", "on_segment",
+    "fragment_of", "hints", "hold_in_progress", "merged_turn_kind", "on_segment", "person_speaking",
 ]

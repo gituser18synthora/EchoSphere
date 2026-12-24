@@ -215,8 +215,9 @@ def _clear_controls(brain, kind):
 
 def _record_dnc(brain):
     brain._recorder.disposition = "do_not_call"
+    # Recording the request must not depend on what else the recorder holds.
     brain._recorder.call_state = {
-        **(brain._recorder.call_state or {}),
+        **(getattr(brain._recorder, "call_state", None) or {}),
         "last_disposition": "do_not_call", "is_final_transcript": True,
     }
     brain._recorder.flush_event_soon("call_control", action="do_not_call")
@@ -245,7 +246,7 @@ def record_policy_disposition(brain):
     recorder = brain._recorder
     if brain._dnc:
         recorder.disposition = "do_not_call"
-        recorder.call_state = {**(recorder.call_state or {}), "last_disposition": "do_not_call"}
+        recorder.call_state = {**(getattr(recorder, "call_state", None) or {}), "last_disposition": "do_not_call"}
     else:
         recorder.disposition = brain._policy.disposition() if brain._policy else None
     return recorder.disposition

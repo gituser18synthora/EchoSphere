@@ -73,7 +73,8 @@ from dataclasses import dataclass, field
 
 from shared.orchestration.deterministic_answers import acknowledgement_only
 from shared.orchestration.lang.scripts import (
-    LANGUAGE_REQUEST_COMPANIONS, LANGUAGE_REQUEST_NEGATIONS, WORD_BREAKS,
+    CLAUSE_BREAKS, LANGUAGE_ANSWER_NO, LANGUAGE_NEGATION_REACH, LANGUAGE_NEGATION_TAGS,
+    LANGUAGE_NEGATIONS_BEFORE_EXTRA, LANGUAGE_REQUEST_ASKS, LANGUAGE_REQUEST_COMPANIONS, WORD_BREAKS,
 )
 from shared.orchestration.phrases import canned, entry_question
 from shared.orchestration.placeholders import resolve_placeholders
@@ -962,18 +963,31 @@ async def _speak_in(brain, target: str) -> None:
     await brain._notify_client({"type": "language", "language": target})
 
 
-# ── a language asked for by name, and nothing else ──────────────────────────
+# ── a language asked for, or turned down, by name ───────────────────────────
 #
 # "हेलो, कन्नडा", "Kannada please", "हिंदी नहीं, तमिल में बोलो": the caller
 # names the language they want. The turn decision reads such a turn as a
 # language request most of the time; when it does not, the name alone was
 # answered with a generic "please tell me more", turn after turn (production
 # 2026-12-23). The names every language pack lists decide it without a model.
+#
+# A name is not always a request. "I don't speak Kannada", "Kannada nahi",
+# "mujhe Hindi nahi aati" turn the language down. English puts the negation
+# in front of the name, the Indian languages after it, so each negation word
+# is read in the direction of the language it belongs to, inside its own
+# clause.
 
 _REQUEST_MAX_WORDS = 8
 _REQUEST_COMPANIONS = LANGUAGE_REQUEST_COMPANIONS
-_REQUEST_NEGATIONS = LANGUAGE_REQUEST_NEGATIONS
 _REQUEST_SPLIT = WORD_BREAKS
+
+
+@dataclass(frozen=True)
+class LanguageMention:
+    """What a turn says about languages by name (base codes)."""
+
+    requested: str | None = None
+    declined: tuple[str, ...] = ()
 
 
 def _language_name_codes() -> dict[str, str]:
@@ -986,38 +1000,85 @@ def _language_name_codes() -> dict[str, str]:
     return names
 
 
+def _negations() -> tuple[frozenset[str], frozenset[str]]:
+    """Negation words that stand before the name they refuse (English) and
+    after it (every other language of the platform)."""
+    from shared.orchestration import lang as _lang
+
+    before = frozenset(_lang.union("negation_words", ["en"])) | LANGUAGE_NEGATIONS_BEFORE_EXTRA
+    others = [code for code in _lang.codes() if code != "en"]
+    after = frozenset(_lang.union("negation_words", others)) - before - LANGUAGE_NEGATION_TAGS
+    return before, after
+
+
 _LANGUAGE_NAMES: dict[str, str] | None = None
+_NEGATIONS: tuple[frozenset[str], frozenset[str]] | None = None
+
+
+def language_mentions(text: str, *, alone: bool = True) -> LanguageMention | None:
+    """The languages ``text`` asks for and turns down by name; None when it
+    names none. With ``alone`` (the default) also None when the turn says
+    anything besides: only a turn that is about languages is read.
+
+    "Hindi nahi, English mein bolo" asks for English and turns Hindi down;
+    "I don't speak Kannada" and "Kannada nahi aati" turn Kannada down and
+    ask for nothing."""
+    global _LANGUAGE_NAMES, _NEGATIONS
+    if _LANGUAGE_NAMES is None:
+        _LANGUAGE_NAMES = _language_name_codes()
+    if _NEGATIONS is None:
+        _NEGATIONS = _negations()
+    before_words, after_words = _NEGATIONS
+    folded = unicodedata.normalize("NFC", text or "").casefold().replace("’", "'")
+    clauses = [[word for word in _REQUEST_SPLIT.split(clause) if word] for clause in CLAUSE_BREAKS.split(folded)]
+    words = [word for clause in clauses for word in clause]
+    if not any(word in _LANGUAGE_NAMES for word in words):
+        return None
+    if alone and (
+        len(words) > _REQUEST_MAX_WORDS
+        or any(
+            word not in _LANGUAGE_NAMES and word not in _REQUEST_COMPANIONS
+            and word not in before_words and word not in after_words
+            for word in words
+        )
+    ):
+        return None
+    requested: list[str] = []
+    declined: list[str] = []
+    for clause in clauses:
+        named = [(index, _LANGUAGE_NAMES[word]) for index, word in enumerate(clause) if word in _LANGUAGE_NAMES]
+        for place, (index, code) in enumerate(named):
+            earlier = named[place - 1][0] if place else -1
+            later = named[place + 1][0] if place + 1 < len(named) else len(clause)
+            before = clause[max(earlier + 1, index - LANGUAGE_NEGATION_REACH):index]
+            after = clause[index + 1:min(later, index + 1 + LANGUAGE_NEGATION_REACH)]
+            if any(word in after_words for word in after):
+                refused = True                       # "Kannada nahi", "Hindi mein mat bolo"
+            elif any(word in before_words for word in before):
+                # "No Kannada", "I don't speak Kannada", "not Kannada"; a
+                # plain "no" in front of a name that is then asked for is
+                # the answer to something else.
+                refused = not (
+                    all(word in LANGUAGE_ANSWER_NO for word in before if word in before_words)
+                    and any(word in LANGUAGE_REQUEST_ASKS for word in after)
+                )
+            else:
+                # "Kannada no": the last name of its clause, refused after it.
+                refused = later == len(clause) and any(word in before_words for word in after)
+            (declined if refused else requested).append(code)
+    asked = requested[-1] if requested else None
+    return LanguageMention(
+        requested=asked,
+        declined=tuple(dict.fromkeys(code for code in declined if code not in requested)),
+    )
 
 
 def named_language_request(text: str) -> str | None:
     """Base code of the language ``text`` asks for by name, when the turn
-    says nothing else; None for every other turn.
-
-    With two names ("Hindi nahi, Kannada") the one that is not being turned
-    down is the one asked for."""
-    global _LANGUAGE_NAMES
-    if _LANGUAGE_NAMES is None:
-        _LANGUAGE_NAMES = _language_name_codes()
-    words = [
-        word for word in _REQUEST_SPLIT.split(unicodedata.normalize("NFC", text or "").casefold())
-        if word
-    ]
-    if not words or len(words) > _REQUEST_MAX_WORDS:
-        return None
-    named: list[tuple[int, str]] = []
-    for index, word in enumerate(words):
-        code = _LANGUAGE_NAMES.get(word)
-        if code:
-            named.append((index, code))
-        elif word not in _REQUEST_COMPANIONS:
-            return None
-    if not named:
-        return None
-    wanted = [
-        code for index, code in named
-        if not (index + 1 < len(words) and words[index + 1] in _REQUEST_NEGATIONS)
-    ]
-    return (wanted or [named[-1][1]])[-1]
+    says nothing else; None for every other turn, and for a turn that only
+    turns a language down."""
+    mention = language_mentions(text)
+    return mention.requested if mention else None
 
 
 def step_offers_language_name(brain, text: str) -> bool:
@@ -1057,8 +1118,7 @@ async def answer_unsupported_request(
     """
     from voice_runtime import closing_lifecycle, turn_guards
 
-    brain._unsupported_language_requests += 1
-    count = brain._unsupported_language_requests
+    count = _count_unsupported_request(brain)
     turn_guards.open_fixed_turn(brain, text, audio_started_at, "language_unsupported")
     await turn_guards.notify_transcript(brain, text)
     brain._recorder.add_event(
@@ -1078,6 +1138,106 @@ async def answer_unsupported_request(
     brain._unsupported_notice_spoken = False
     await _notify_unsupported(brain, language)
     turn_guards.fixed_turn_done(brain)
+
+
+# Turns answered in between after which a request for a language the bot
+# does not speak is a new one, not the same one again.
+UNSUPPORTED_REQUEST_RUN_TURNS = 2
+
+
+def _count_unsupported_request(brain) -> int:
+    """Count a request for a language the bot does not speak. Only requests
+    that follow each other add up: once the caller has gone on with the call
+    for a few turns, an earlier request is not held against them."""
+    last = getattr(brain, "_unsupported_language_turn", None)
+    if last is not None and brain._turn_counter - last > UNSUPPORTED_REQUEST_RUN_TURNS:
+        brain._unsupported_language_requests = 0
+    brain._unsupported_language_turn = brain._turn_counter
+    brain._unsupported_language_requests += 1
+    return brain._unsupported_language_requests
+
+
+def _other_language_names(brain, declined: tuple[str, ...]) -> tuple[list[str], str]:
+    """Locales the bot speaks other than ``declined``, and their names said
+    in the language of the call."""
+    kept = [locale for locale in brain._supported_languages() if _base(locale) not in declined]
+    return kept, brain._supported_language_names(without=declined)
+
+
+def _choice_line(brain, names: str) -> str:
+    """Which languages the call can go on in, asked without the apology for
+    a language that was not understood (nothing was misunderstood)."""
+    from shared.orchestration import lang as _lang
+
+    line = canned("language_unsupported", brain._conversation_language)
+    ends = _lang.sentence_terminators() + ".?!"
+    for at, char in enumerate(line):
+        if char in ends and "{languages}" in line[at + 1:]:
+            line = line[at + 1:].strip()
+            break
+    return line.replace("{languages}", names)
+
+
+async def answer_declined_language(
+    brain, text: str, mention: LanguageMention, audio_started_at: float | None,
+) -> bool:
+    """The caller turned a language down by name and asked for none ("mujhe
+    Hindi nahi aati", "I don't speak Kannada"). True when the turn was
+    answered here.
+
+    Turning down a language the call is not in changes nothing: the turn is
+    left to be answered like any other. Turning down the language the call
+    IS in means the caller cannot follow it: the call moves to the one other
+    language the bot speaks, or, with several, the caller is asked which.
+    Nothing here counts towards closing the call: a refusal is not a request
+    for a language the bot cannot speak."""
+    from voice_runtime import turn_guards
+
+    current = _base(brain._conversation_language)
+    if current not in mention.declined:
+        brain._recorder.add_event("language_declined", languages=list(mention.declined), current=current)
+        return False
+    others, names = _other_language_names(brain, mention.declined)
+    brain._recorder.add_event(
+        "language_declined", languages=list(mention.declined), current=current, others=len(others),
+    )
+    if len(others) == 1:
+        # One language is left: the call goes on in it, and this turn is
+        # answered there.
+        brain._reset_language_candidate()
+        await _move(brain, others[0], by="declined", turns=SETTLED_TURNS)
+        return False
+    turn_guards.open_fixed_turn(brain, text, audio_started_at, "language_declined")
+    await turn_guards.notify_transcript(brain, text)
+    brain._begin_reply_tracking()
+    await brain._ensure_session_setup()
+    if others:
+        await brain._say(_choice_line(brain, names))
+    else:
+        # The bot speaks this language only: said plainly, as often as asked.
+        brain._notified_unsupported_languages.discard(current)
+        brain._unsupported_notice_spoken = False
+        await _notify_unsupported(brain, current)
+    turn_guards.fixed_turn_done(brain)
+    return True
+
+
+def _as_the_caller_said(brain, code: str | None) -> tuple[str | None, bool]:
+    """``code`` (the language the turn decision read a request for) checked
+    against the caller's own words. Returns the language to act on and
+    whether the request stands at all: a model reads "I don't speak Kannada"
+    as a request for Kannada often enough."""
+    text = getattr(brain._open_turn, "text", None) or ""
+    mention = language_mentions(text) or language_mentions(text, alone=False)
+    if mention is None:
+        return code, True
+    if mention.requested:
+        clean = language_mentions(text)
+        # A turn about languages only says which one it wants itself.
+        return (mention.requested if clean is not None else code), True
+    if code in mention.declined or not code:
+        return code, False
+    return code, True
 
 
 async def follow_request(brain, decision) -> bool:
@@ -1102,7 +1262,11 @@ async def follow_request(brain, decision) -> bool:
     # decision do not tell such a turn from one that answers in free words:
     # both come without a signal and without slots.
     state.request_alone = decision.language_only
-    code = language_code(requested)
+    code, stands = _as_the_caller_said(brain, language_code(requested))
+    if not stands:
+        # The caller turned that language down; nothing was asked for.
+        brain._recorder.add_event("language_request_ignored", language=code or "other", reason="declined")
+        return False
     target = brain._match_supported(code) if code else None
     if target == brain._conversation_language:
         # Asked for, and the call is in it (by this turn's own words, by a
@@ -1116,8 +1280,7 @@ async def follow_request(brain, decision) -> bool:
         # Asked for by name: said at once, without waiting for the label of
         # a second utterance, which languages the call can continue in.
         brain._recorder.add_event("language_request_unavailable", language=code or "other")
-        brain._unsupported_language_requests += 1
-        if 1 < brain._unsupported_language_requests <= brain._unsupported_language_max_requests:
+        if 1 < _count_unsupported_request(brain) <= brain._unsupported_language_max_requests:
             # Asked again: said again. The notice is otherwise spoken once
             # per call, and the second request was met with the business
             # question alone. Bounded by the same setting that bounds the

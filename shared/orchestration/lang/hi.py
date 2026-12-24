@@ -550,6 +550,12 @@ PACK = LanguagePack(
     dnc_weak_support=_DNC_WEAK_SUPPORT,
     dnc_not_now=_DNC_NOT_NOW,
     dnc_permanent=_DNC_PERMANENT,
+    # Somebody else's words: "usne kaha dobara call mat karna". "maine kaha"
+    # is the caller's own request and still counts.
+    dnc_reported=(
+        rf"(?<!{_W})(?:usne|usney|unhone|unhonne|wo|woh|vo|voh|kisi\s+ne|"
+        rf"उसने|उन्होंने|वो|वह|किसी\s+ने)\W+(?:\w+\W+){{0,2}}?{_HU_SPEECH}(?!{_W})",
+    ),
     emergency=(
         r"""accident (?:ho|हो)""",
         r"""khudkushi""",

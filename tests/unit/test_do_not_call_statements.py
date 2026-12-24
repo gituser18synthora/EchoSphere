@@ -124,3 +124,33 @@ async def test_stop_calling_request_ends_the_call_after_playback():
         assert [frame.reason for frame in endings(brain)] == ["do_not_call_request"]
     finally:
         await cleanup(brain)
+
+
+# ── somebody else's words, quoted ────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("text", [
+    "he said do not call me again and put the phone down",
+    "She told me never call again.",
+    "the agent said stop calling me and hung up",
+    "someone was saying don't call again",
+    "usne kaha dobara call mat karna",
+    "wo bol raha tha dobara phone mat karna",
+    "उसने कहा दोबारा कॉल मत करना",
+    "उन्होंने बोला कि दोबारा कॉल मत कीजिए",
+])
+def test_a_quoted_request_is_not_the_callers_own(text):
+    assert not detect_do_not_call(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I told you do not call me again",
+    "maine kaha tha dobara call mat karna",
+    "मैंने बोला था दोबारा कॉल मत करना",
+    # A quote in one sentence and the caller's own request in the next.
+    "He said you called. Do not call me again.",
+    "wo ghar pe nahi hai. dobara call mat karna",
+    "she said you keep ringing, so stop calling me. Do not call again.",
+])
+def test_the_callers_own_request_still_counts_beside_a_quote(text):
+    assert detect_do_not_call(text)

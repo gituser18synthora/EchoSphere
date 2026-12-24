@@ -77,6 +77,7 @@ def attach(brain) -> None:
         settings, "voice_unsupported_language_max_requests", 2, int,
     )
     brain._unsupported_language_requests = 0
+    brain._unsupported_language_turn = None
     brain._unheard_opening_recovery = bool(
         getattr(settings, "voice_unheard_opening_recovery_enabled", True)
     )
@@ -275,14 +276,16 @@ async def early_turn(brain, text: str, audio_started_at: float | None) -> bool:
             return True
     else:
         brain._unfinished_prompted = False
-    asked = language_follow.named_language_request(text)
-    if (
-        asked and brain._match_supported(asked) is None
-        and not language_follow.step_offers_language_name(brain, text)
-    ):
-        await language_follow.answer_unsupported_request(brain, text, asked, audio_started_at)
-        return True
-    return False
+    mention = language_follow.language_mentions(text)
+    if mention is None or language_follow.step_offers_language_name(brain, text):
+        return False
+    if mention.requested:
+        if brain._match_supported(mention.requested) is None:
+            await language_follow.answer_unsupported_request(brain, text, mention.requested, audio_started_at)
+            return True
+        return False
+    # Languages turned down and none asked for: never a request.
+    return await language_follow.answer_declined_language(brain, text, mention, audio_started_at)
 
 
 async def automated_turn(brain, text: str, audio_started_at: float | None) -> bool:

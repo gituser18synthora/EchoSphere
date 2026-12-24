@@ -17,13 +17,13 @@ from tests.unit.test_brain_turn_taking import make_brain, transcript
 from tests.unit.test_pickup_greeting_recovery import DOWN
 from tests.unit.test_workflow_closing import cleanup
 from voice_runtime import turn_guards
-from voice_runtime.language_follow import named_language_request
+from voice_runtime.language_follow import LanguageMention, language_mentions, named_language_request
 
 
 @pytest.mark.parametrize("text,code", [
     ("हेलो, कन्नडा", "kn"), ("हेलो, कन्नडा कन्नडा कन्नडा", "kn"), ("हिंदी नहीं, कन्नडा", "kn"),
     ("Kannada please", "kn"), ("tamil mein bolo", "ta"), ("कन्नड़ में बात करो", "kn"),
-    ("मुझे हिंदी नहीं आती", "hi"), ("kannada nahi hindi", "hi"), ("English", "en"),
+    ("kannada nahi hindi", "hi"), ("English", "en"),
     ("telugu", "te"), ("தமிழ்", "ta"), ("मराठी में बोलिए", "mr"),
 ])
 def test_a_language_asked_for_by_name(text, code):
@@ -113,6 +113,125 @@ async def test_a_language_name_the_current_step_offers_is_the_answer_to_that_ste
     await say(brain, "Kannada")
     assert "language_unsupported" not in [t.route for t in brain._recorder.turns]
     assert brain._unsupported_language_requests == 0
+
+
+# ── a language turned down is not a language asked for ──────────────────────
+
+READINGS = [
+    # English puts the negation in front of the name ...
+    ("I don't speak Kannada", None, ("kn",)), ("No Kannada", None, ("kn",)),
+    ("I do not understand Hindi", None, ("hi",)), ("not Tamil", None, ("ta",)),
+    ("English, not Kannada", "en", ("kn",)), ("English not Kannada", "en", ("kn",)),
+    ("I don't know Hindi only English", "en", ("hi",)), ("Kannada no", None, ("kn",)),
+    # ... Hindi and Hinglish after it ...
+    ("Kannada nahi", None, ("kn",)), ("Kannada nahi aati", None, ("kn",)),
+    ("Mujhe Hindi nahi aati", None, ("hi",)), ("मुझे हिंदी नहीं आती", None, ("hi",)),
+    ("Hindi mein mat bolo", None, ("hi",)), ("हिंदी में मत बोलो", None, ("hi",)),
+    ("Hindi nahi, English mein bolo", "en", ("hi",)), ("English nahi, Hindi mein bolo", "hi", ("en",)),
+    ("Hindi nahi English", "en", ("hi",)), ("हिंदी नहीं, कन्नडा", "kn", ("hi",)),
+    # ... and so do the regional languages.
+    ("Tamil vendam", None, ("ta",)), ("मराठी नको", None, ("mr",)), ("हिंदी नको, मराठी", "mr", ("hi",)),
+    # A plain request, a tag that asks, and a "no" that answers something else.
+    ("Kannada please", "kn", ()), ("Hindi mein bolo na", "hi", ()),
+    ("No, Kannada mein bolo", "kn", ()), ("no Kannada please", "kn", ()), ("नहीं, कन्नड़ में बोलो", "kn", ()),
+]
+
+
+@pytest.mark.parametrize("text,requested,declined", READINGS)
+def test_requested_and_declined_languages_are_told_apart(text, requested, declined):
+    assert language_mentions(text) == LanguageMention(requested=requested, declined=declined)
+    assert named_language_request(text) == requested
+
+
+async def test_turning_languages_down_never_counts_and_never_closes(brain):
+    for text in ("I don't speak Kannada", "No Kannada", "Kannada nahi", "Kannada nahi aati", "not Tamil"):
+        await say(brain, text)
+    assert brain._unsupported_language_requests == 0
+    assert brain._close_intent is None and not brain._closing
+    kinds = brain._recorder.event_kinds()
+    assert "language_request_unavailable" not in kinds and "language_unsupported_close" not in kinds
+    assert kinds.count("language_declined") == 5
+
+
+async def test_turning_down_the_calls_own_language_moves_to_the_other_one(brain):
+    assert brain._conversation_language == "hi-IN"
+    await say(brain, "Mujhe Hindi nahi aati")
+    assert brain._conversation_language == "en-IN"
+    assert brain._unsupported_language_requests == 0 and brain._close_intent is None
+    assert ("language_detected", {"language": "en-IN", "previous": "hi-IN", "by": "declined"}) in brain._recorder.events
+
+
+async def test_with_several_other_languages_the_caller_is_asked_which():
+    instance = make_brain(language="hi-IN", languages=("hi-IN", "en-IN", "mr-IN"))
+    instance._take_decision = AsyncMock(return_value=None)
+    try:
+        await say(instance, "मुझे हिंदी नहीं आती")
+        line = said(instance)[-1]
+        assert instance._conversation_language == "hi-IN"            # nothing chosen for them
+        assert "{languages}" not in line and "हिंदी" not in line
+        # The question, without the apology for a language not understood.
+        assert not line.startswith(canned("language_unsupported", "hi")[:12])
+        assert [t.route for t in instance._recorder.turns if t.role == "user"] == ["language_declined"]
+        instance._take_decision.assert_not_awaited()
+        assert instance._unsupported_language_requests == 0 and instance._close_intent is None
+    finally:
+        await cleanup(instance)
+
+
+async def test_a_bot_of_one_language_says_so_and_stays_on_the_call():
+    instance = make_brain(language="hi-IN", languages=("hi-IN",))
+    instance._take_decision = AsyncMock(return_value=None)
+    try:
+        for text in ("Hindi nahi aati", "मुझे हिंदी नहीं आती", "I don't speak Hindi", "Hindi nahi"):
+            await say(instance, text)
+        assert instance._close_intent is None and instance._unsupported_language_requests == 0
+        assert len(said(instance)) == 4 and len(set(said(instance))) == 1
+    finally:
+        await cleanup(instance)
+
+
+@pytest.mark.parametrize("code", ["en", "hi", "te", "mr", "gu", "pa", "kn", "bn", "ur", "or", "ml", "ta"])
+def test_the_question_which_language_exists_in_every_language(code):
+    from types import SimpleNamespace
+
+    from voice_runtime.language_follow import _choice_line
+
+    whole = canned("language_unsupported", code)
+    line = _choice_line(SimpleNamespace(_conversation_language=f"{code}-IN"), "X, Y")
+    assert "X, Y" in line and "{languages}" not in line
+    assert len(line) < len(whole) and whole.replace("{languages}", "X, Y").endswith(line)
+
+
+async def test_a_decision_that_misreads_a_refusal_is_not_followed(brain):
+    """The model reads "I don't speak Kannada" as a request for Kannada
+    often enough; the caller's own words decide."""
+    from types import SimpleNamespace
+
+    from voice_runtime import language_follow
+
+    def decision(language):
+        return SimpleNamespace(language_request=language, confidence=0.9, language_only=True, response_text="")
+
+    brain._open_turn.text = "sorry I really don't speak Kannada at all okay"      # too long to be read alone
+    assert await language_follow.follow_request(brain, decision("Kannada")) is False
+    assert brain._unsupported_language_requests == 0
+    assert ("language_request_ignored", {"language": "kn", "reason": "declined"}) in brain._recorder.events
+    # "Hindi nahi, English mein bolo" read by the model as a request for Hindi.
+    brain._open_turn.text = "Hindi nahi, English mein bolo"
+    assert await language_follow.follow_request(brain, decision("Hindi")) is True
+    assert brain._conversation_language == "en-IN"
+
+
+async def test_requests_do_not_add_up_across_a_call_that_moved_on(brain):
+    await say(brain, "कन्नडा")
+    await say(brain, "kannada please")
+    assert brain._unsupported_language_requests == 2
+    brain._turn_counter += 3                              # the caller went on with the call
+    await say(brain, "kannada")
+    assert brain._unsupported_language_requests == 1 and brain._close_intent is None
+    await say(brain, "कन्नड़ में बात करो")
+    await say(brain, "hello, kannada")
+    assert brain._close_intent is not None and brain._close_intent.reason == "language_unsupported"
 
 
 # ── the same question, again and again ──────────────────────────────────────

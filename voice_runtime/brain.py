@@ -4189,13 +4189,13 @@ class ConversationBrain(FrameProcessor):
         })
         await self._speak_unsupported_language_notice(language)
 
-    def _supported_language_names(self) -> str:
+    def _supported_language_names(self, without: tuple[str, ...] = ()) -> str:
         """The bot's spoken languages, named in the conversation language."""
         current = base_language(self._conversation_language) or "en"
         codes: list[str] = []
         for locale in (self._config.languages or [self._config.language]):
             code = base_language(locale)
-            if code and code not in codes:
+            if code and code not in codes and code not in without:
                 codes.append(code)
         if current == "hi":
             names = [_LANGUAGE_NAMES_HI.get(c) or language_label(c) for c in codes]

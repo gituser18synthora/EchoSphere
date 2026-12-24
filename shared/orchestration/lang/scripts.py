@@ -175,15 +175,34 @@ PLAIN_YES_WORDS = frozenset({
 # utterance ends on it right after a yes or a no.
 AMBIGUOUS_CONTRAST_WORDS = frozenset({"par", "पर", "پر", "ਪਰ", "though", "pan", "पण", "પણ"})
 
-# Words that may stand beside a language's name in a request for it without
-# making the turn anything else ("hello, Kannada", "Tamil mein boliye").
+# Words that may stand beside a language's name in a turn about languages
+# without making the turn anything else ("hello, Kannada", "Tamil mein
+# boliye", "I don't speak Kannada", "mujhe Hindi nahi aati").
 LANGUAGE_REQUEST_COMPANIONS = frozenset({
     "hello", "helo", "hallo", "halo", "hi", "ji", "please", "plz", "in", "speak", "talk",
     "only", "language", "can", "you", "no", "not", "i", "want", "know", "dont", "don't",
+    "do", "cannot", "can't", "cant", "understand", "never", "but", "and", "or", "yes",
     "mein", "me", "main", "bolo", "boliye", "bolie", "baat", "karo", "kariye", "kijiye",
-    "nahi", "nahin", "sirf", "bhasha", "aati", "aata", "mujhe", "hume", "samajh", "hai",
+    "nahi", "nahin", "nhi", "sirf", "bhasha", "aati", "aata", "aate", "mujhe", "hume", "samajh",
+    "hai", "mat", "bolna", "bol", "sakta", "sakti", "pata", "ko", "se", "ya", "aur", "haan",
     "हेलो", "हैलो", "हलो", "जी", "में", "मे", "बोलो", "बोलिए", "बोलिये", "बात", "करो",
-    "करिए", "कीजिए", "नहीं", "नही", "सिर्फ", "भाषा", "आती", "आता", "मुझे", "हमें", "समझ",
-    "है", "प्लीज", "प्लीज़", "ओनली", "स्पीक",
+    "करिए", "कीजिए", "नहीं", "नही", "सिर्फ", "भाषा", "आती", "आता", "आते", "मुझे", "हमें", "समझ",
+    "है", "प्लीज", "प्लीज़", "ओनली", "स्पीक", "मत", "बोलना", "बोल", "सकता", "सकती", "पता",
+    "को", "से", "या", "और", "हाँ", "हां", "na", "naa", "ना",
 })
-LANGUAGE_REQUEST_NEGATIONS = frozenset({"no", "not", "nahi", "nahin", "नहीं", "नही", "dont", "don't"})
+# Clauses of a turn: a negation speaks about the language named in its own.
+CLAUSE_BREAKS = re.compile(r"[,.;:!?।॥…]+")
+# "Hindi mein bolo na": a tag asking for it, not a refusal.
+LANGUAGE_NEGATION_TAGS = frozenset({"na", "naa", "ना", "न"})
+# The plain answer word. "No Kannada" turns the language down; "No, Kannada
+# mein bolo" and "no Kannada please" ask for it.
+LANGUAGE_ANSWER_NO = frozenset({"no"})
+# Words that ask for the language named before them.
+LANGUAGE_REQUEST_ASKS = frozenset({
+    "please", "plz", "bolo", "boliye", "bolie", "karo", "kariye", "kijiye",
+    "बोलो", "बोलिए", "बोलिये", "करो", "करिए", "कीजिए", "प्लीज", "प्लीज़",
+})
+# Spellings of English negations a recognizer writes without the apostrophe.
+LANGUAGE_NEGATIONS_BEFORE_EXTRA = frozenset({"dont", "cant", "doesnt", "wont"})
+# How many words on either side of a language's name can speak about it.
+LANGUAGE_NEGATION_REACH = 4

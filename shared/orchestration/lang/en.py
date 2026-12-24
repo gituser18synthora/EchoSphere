@@ -220,6 +220,12 @@ PACK = LanguagePack(
     dnc_permanent=(
         r"""\b(?:again|ever|never|anymore|any\s+more|from\s+now\s+on|stop|quit|no\s+more)\b""",
     ),
+    # Somebody else's words: "he said do not call me again". The caller's own
+    # earlier request ("I told you not to call") is still theirs.
+    dnc_reported=(
+        r"""\b(?:he|she|they|someone|somebody|(?:the|an?|your|that|last|other)\s+(?:agent|person|man|woman|lady|guy|executive|caller))\s+"""
+        r"""(?:just\s+|had\s+|has\s+|even\s+)?(?:said|says|told\s+\w+|was\s+saying|asked\s+\w+|shouted|replied)\b""",
+    ),
     emergency=(
         r"""\bemergency\b""",
         r"""\bambulance\b""",

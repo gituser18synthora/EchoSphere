@@ -14,11 +14,12 @@ from tests.unit.test_workflow_closing import cleanup
 from voice_runtime import automated_line
 from voice_runtime.automated_line import (
     CALL_SCREENING, HOLD, REPEATED, UNREACHABLE, VOICEMAIL,
-    AutomatedLinePolicy, AutomatedLineTracker, classify, fragment_of,
+    AutomatedLinePolicy, AutomatedLineTracker, classify, fragment_of, hints, person_speaking,
 )
 
 NOTICES = [
     (VOICEMAIL, "Your call has been forwarded to voicemail."),
+    (VOICEMAIL, "Your call has been forwarded to an automated voice messaging system."),
     (VOICEMAIL, "Please record your message."),
     (VOICEMAIL, "When you have finished recording, you may hang up."),
     (VOICEMAIL, "Please leave your message after the beep."),
@@ -28,7 +29,8 @@ NOTICES = [
     (CALL_SCREENING, "Hi, if you record your name and reason for calling, I'll see if this person is available."),
     (CALL_SCREENING, "Your name and reason for calling. I'll see if this person is available."),
     (CALL_SCREENING, "Hi, if you record your name."),
-    (CALL_SCREENING, "I'll let them know you called."),
+    (CALL_SCREENING, "Enter your name and reason for calling, I'll see if the."),
+    (CALL_SCREENING, "The person you're calling is using a screening service."),
     (UNREACHABLE, "The person you're trying to reach is not available."),
     (UNREACHABLE, "The person you're calling is busy now."),
     (UNREACHABLE, "The number you have dialed is currently switched off."),
@@ -46,6 +48,35 @@ PEOPLE = [
     "it said the number is not available", "my phone is switched off most of the time",
     "he said the person you are trying to reach is not available", "नंबर गलत है",
     "can you record my complaint", "मेरा कॉल होल्ड मत कीजिए", "not interested", "",
+    # Wording an assistant uses too, said by a person: speech, every one.
+    "Can you please state your name and reason for calling?",
+    "Your call was forwarded to me. How can I help?",
+    "I'm her brother. I'll pass on your message. Please call tomorrow.",
+    "I'll let them know you called.", "I'll pass on your message.",
+    "His phone is switched off, I am his wife.", "it's going to voicemail every time",
+    "whenever I call your helpline I get the number you have dialed is busy",
+    "jab bhi call karta hoon to bolta hai dial kiya gaya number vyast hai",
+    "कृपया थोड़ी देर बाद कॉल कीजिए", "kripya thodi der baad call karein",
+    "Have you finished recording my complaint?",
+]
+# (hint kind, what was said): never enough alone.
+HINTS = [
+    (VOICEMAIL, "Your call has been forwarded."),
+    (CALL_SCREENING, "Please state your name and reason for calling."),
+    (CALL_SCREENING, "I will pass on what you said to her."),
+    (CALL_SCREENING, "I'll let them know you called."),
+    (UNREACHABLE, "Their phone is unreachable right now."),
+    (UNREACHABLE, "कृपया थोड़ी देर बाद कॉल करें"),
+]
+# A person talking to us, in the words of the three languages the wording
+# lists cover.
+LIVE = [
+    "Can you please state your name and reason for calling?",
+    "Your call was forwarded to me. How can I help?",
+    "I'm her brother. I'll pass on your message. Please call tomorrow.",
+    "This is her husband, who is calling?", "She is my mother, call back after six",
+    "main unka beta bol raha hoon, kal call karna", "kaun bol raha hai?", "haan boliye kya kaam hai",
+    "मैं उनकी बेटी बोल रही हूँ", "कौन बोल रहा है?", "शाम को कॉल कर लेना", "मुझे अभी बात नहीं करनी",
 ]
 
 
@@ -58,6 +89,58 @@ def test_notices_are_recognised_by_kind(kind, text):
 def test_people_are_not_notices(text):
     assert classify(text) is None
     assert AutomatedLineTracker().observe(text) is None
+
+
+@pytest.mark.parametrize("kind,text", HINTS)
+def test_wording_a_person_says_too_is_only_a_hint(kind, text):
+    assert classify(text) is None
+    assert [found for found, _ in hints(text)] == [kind]
+    assert AutomatedLineTracker().observe(text) is None
+
+
+@pytest.mark.parametrize("text", LIVE)
+def test_a_person_talking_to_us_is_never_a_hint(text):
+    assert person_speaking(text)
+    tracker = AutomatedLineTracker()
+    # Not alone, and not after a hint either.
+    assert tracker.observe("I will pass on what you said.") is None
+    assert tracker.observe(text) is None
+    assert tracker.person_heard
+
+
+def test_a_hint_counts_with_a_second_piece_of_evidence():
+    # two different hints in one sentence
+    assert AutomatedLineTracker().observe(
+        "Their phone is unreachable right now, I will pass on what you said to her."
+    ) == CALL_SCREENING
+    # a hint, then another one
+    tracker = AutomatedLineTracker()
+    assert tracker.observe("Their phone is unreachable right now.", now=0.0) is None
+    assert tracker.observe("I will pass on what you said to her.", now=4.0) == CALL_SCREENING
+    # a hint, then a split-off piece of a notice
+    tracker = AutomatedLineTracker()
+    assert tracker.observe("Your call has been forwarded.", now=0.0) is None
+    assert tracker.observe("To voicemail.", now=2.0) == VOICEMAIL
+    # a hint after a full notice
+    tracker = AutomatedLineTracker()
+    assert tracker.observe("The person you're trying to reach is not available.") == UNREACHABLE
+    assert tracker.observe("I'll let them know you called.") == CALL_SCREENING
+
+
+def test_a_hint_does_not_count_twice_late_or_after_a_person():
+    tracker = AutomatedLineTracker()
+    assert tracker.observe("I'll pass on your message.", now=0.0) is None
+    assert tracker.observe("I will pass on your message.", now=5.0) is None      # the same evidence again
+    late = AutomatedLineTracker()
+    assert late.observe("I'll pass on your message.", now=0.0) is None
+    assert late.observe("I'll let them know you called.", now=120.0) is None      # long after
+    person = AutomatedLineTracker()
+    assert person.observe("I'm her brother, who is this?", now=0.0) is None
+    assert person.observe("I'll pass on your message.", now=5.0) is None
+    assert person.observe("I'll let them know you called.", now=9.0) is None
+    assert person.observe("At the tone.", now=10.0) is None
+    # Wording only a machine uses still counts on that call.
+    assert person.observe("Please record your message after the tone.", now=20.0) == VOICEMAIL
 
 
 def test_split_off_pieces_count_only_after_a_full_notice():
@@ -82,6 +165,42 @@ def test_a_long_sentence_heard_three_times_word_for_word_is_a_recording():
     assert tracker.hold_seconds(now=50.0) == 30.0
     short = AutomatedLineTracker()
     assert [short.observe("haan ji boliye") for _ in range(5)] == [None] * 5
+
+
+REQUEST = "Can you please book an appointment for me tomorrow morning?"
+PLAIN = "there is a problem with the order that was delivered to my house yesterday"
+
+
+def test_a_person_repeating_a_request_is_not_a_recording():
+    # a request that shows a person talking, however often
+    tracker = AutomatedLineTracker()
+    assert [tracker.observe(REQUEST, now=float(at)) for at in range(0, 50, 10)] == [None] * 5
+    # a sentence with no such sign: other words in between make it theirs
+    tracker = AutomatedLineTracker()
+    heard = [tracker.observe(text, now=float(at)) for at, text in enumerate(
+        [PLAIN, "yes", PLAIN, "hello", PLAIN, "are you there", PLAIN])]
+    assert heard == [None] * 7
+
+
+def test_repeats_far_apart_are_not_one_loop():
+    tracker = AutomatedLineTracker()
+    assert tracker.observe(PLAIN, now=0.0) is None
+    assert tracker.observe(PLAIN, now=200.0) is None
+    assert tracker.observe(PLAIN, now=400.0) is None
+    assert tracker.observe(PLAIN, now=410.0) is None
+    assert tracker.observe(PLAIN, now=420.0) == REPEATED
+
+
+def test_a_recording_of_several_sentences_on_a_loop_is_still_found():
+    tracker = AutomatedLineTracker()
+    loop = ["thank you for calling the front desk all our lines are busy", "please wait", "your call is important to us"]
+    heard = [tracker.observe(text, now=float(at)) for at, text in enumerate(loop * 3)]
+    assert heard[:6] == [None] * 6 and heard[6] == REPEATED
+    # One pass garbled by the recognizer only delays it.
+    tracker = AutomatedLineTracker()
+    heard = [tracker.observe(text, now=float(at)) for at, text in enumerate(
+        loop + [loop[0], "pleas weight", loop[2]] + loop * 3)]
+    assert REPEATED in heard[6:] and heard[:6] == [None] * 6
 
 
 def test_a_short_sentence_said_again_and_again_is_a_person():
@@ -235,3 +354,141 @@ async def test_detection_can_be_switched_off():
         assert ends(brain) == []
     finally:
         await cleanup(brain)
+
+
+# ── a person on the line is never taken for a machine ───────────────────────
+
+
+@pytest.mark.parametrize("text", LIVE[:6])
+async def test_a_live_caller_is_answered_not_disconnected(brain, text):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, text)
+    for _ in range(150):
+        if handled:
+            break
+        await asyncio.sleep(0.02)
+    assert ends(brain) == [] and handled == [text]
+    assert "automated_line" not in (getattr(brain._recorder, "call_state", None) or {})
+
+
+@pytest.mark.parametrize("text", [
+    "Hi, if you record your name and reason for calling, I'll see if this person is available.",
+    "The person you're calling is using a screening service.",
+    "Your call has been forwarded to an automated voice messaging system.",
+    "The number you have dialed is currently switched off.",
+])
+async def test_a_real_notice_still_ends_the_call(brain, text):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, text)
+    assert handled == [] and len(ends(brain)) == 1
+
+
+async def test_two_hints_from_an_assistant_end_the_call_between_them(brain):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, "Their phone is unreachable right now.")
+    await settle()
+    assert ends(brain) == []                       # alone it is answered like speech
+    await hear(brain, "I will pass on what you said to her.")
+    assert ends(brain) == ["automated_line:call_screening"]
+
+
+# ── a request not to be called again ────────────────────────────────────────
+
+OPT_OUTS = [
+    "Do not call me again, I'll pass on your message.",
+    "Please don't call me again, his phone is switched off.",
+    "mujhe dobara call mat karna, I'll let them know you called",
+    "मुझे दोबारा कॉल मत करना",
+]
+
+
+@pytest.mark.parametrize("text", OPT_OUTS)
+async def test_an_opt_out_is_recorded_whatever_else_the_sentence_holds(brain, text):
+    from shared.orchestration.router import detect_do_not_call
+
+    assert detect_do_not_call(text)
+    await hear(brain, text, language="hi-IN")
+    assert brain._dnc and brain._recorder.disposition == "do_not_call"
+    assert brain._recorder.call_state["last_disposition"] == "do_not_call"
+    assert "automated_line" not in brain._recorder.call_state
+    assert not any(reason.startswith("automated_line") for reason in ends(brain))
+
+
+@pytest.mark.parametrize("text", [
+    "मला पुन्हा कॉल करू नका",              # Marathi
+    "என்னை மீண்டும் அழைக்க வேண்டாம்",       # Tamil
+    "నాకు మళ్ళీ కాల్ చేయవద్దు",              # Telugu
+    "ನನಗೆ ಮತ್ತೆ ಕರೆ ಮಾಡಬೇಡಿ",              # Kannada
+    "আমাকে আর ফোন করবেন না",              # Bengali
+    "મને ફરી ફોન ના કરશો",                  # Gujarati
+    "എന്നെ വീണ്ടും വിളിക്കരുത്",               # Malayalam
+    "ਮੈਨੂੰ ਦੁਬਾਰਾ ਕਾਲ ਨਾ ਕਰੋ",               # Punjabi
+])
+async def test_an_opt_out_in_a_regional_language_reaches_the_turn(text):
+    """These are decided by the model, not by a word list: what matters here
+    is that the machine filter passes them on, however often they are said."""
+    brain = make_brain(language="hi-IN", languages=("hi-IN", "en-IN"))
+    try:
+        for _ in range(4):
+            assert not await automated_line.on_segment(brain, text)
+        assert ends(brain) == [] and not automated_line.hold_in_progress(brain)
+    finally:
+        await cleanup(brain)
+
+
+async def test_an_opt_out_from_a_background_voice_is_still_held(brain):
+    """The caller gate keeps its say: the machine filter only passes the
+    sentence on, it does not record the request itself."""
+    from unittest.mock import AsyncMock
+
+    brain._apply_caller_level = AsyncMock(return_value="held")
+    await hear(brain, OPT_OUTS[0])
+    assert not brain._dnc and ends(brain) == []
+    assert brain._recorder.turns == []
+
+
+async def test_a_recording_that_holds_opt_out_words_is_not_an_opt_out(brain):
+    await hear(brain, "You have reached the voicemail of the sales desk. Do not call me again about "
+                      "offers. Please leave your message after the beep.")
+    assert not brain._dnc
+    assert ends(brain) == ["automated_line:voicemail"]
+    assert brain._recorder.disposition == "voicemail"
+
+
+@pytest.mark.parametrize("text", [
+    "he said do not call me again and put the phone down",
+    "the last agent told my wife never to call her again",
+])
+async def test_a_quoted_or_unrelated_sentence_is_not_an_opt_out(brain, text):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, text)
+    await settle()
+    assert not brain._dnc and ends(brain) == []
+
+
+async def test_an_opt_out_already_recorded_survives_a_machine_afterwards(brain):
+    brain._dnc = True
+    brain._recorder.disposition = "do_not_call"
+    brain._recorder.call_state = {"last_disposition": "do_not_call"}
+    await automated_line.close(brain, VOICEMAIL, "Please record your message.", None, source="segment")
+    assert brain._recorder.disposition == "do_not_call"
+    assert brain._recorder.call_state["last_disposition"] == "do_not_call"
+    assert brain._recorder.call_state["automated_line"] == VOICEMAIL
+    assert ends(brain) == ["automated_line:voicemail"]
+
+
+# ── a person repeating themselves ───────────────────────────────────────────
+
+
+async def test_a_repeated_request_with_talk_in_between_is_never_a_hold(brain):
+    handled, _ = stub_turn_handler(brain)
+    for text in [REQUEST, "Yes", REQUEST, "Hello", REQUEST, PLAIN, "ok", PLAIN, "hello", PLAIN]:
+        assert not await automated_line.on_segment(brain, text)
+    assert brain._automated_hold_task is None and not automated_line.hold_in_progress(brain)
+    assert "network_hold_announcement" not in brain._recorder.event_kinds()
+
+
+async def test_a_recording_on_a_loop_is_waited_through(brain):
+    line = "thank you for calling the front desk all our lines are busy"
+    assert [await automated_line.on_segment(brain, line) for _ in range(3)] == [False, False, True]
+    assert automated_line.hold_in_progress(brain) and brain._automated_hold_task is not None

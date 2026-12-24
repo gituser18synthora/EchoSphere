@@ -172,6 +172,30 @@ def _weak_do_not_call(stripped: str) -> bool:
         _DNC_WEAK_SUPPORT is not None and _DNC_WEAK_SUPPORT.search(stripped))
 
 
+_DNC_REPORTED = _lang.compile_alternation("dnc_reported")
+_DNC_CLAUSE_END = re.compile("[" + re.escape(_lang.sentence_terminators() + ".?!\n") + "]")
+
+
+def _reported_do_not_call(stripped: str) -> bool:
+    """Every stop-calling wording in ``stripped`` is somebody else's, quoted
+    ("he said do not call me again"): it follows a "he said" in the same
+    clause. A request of the caller's own anywhere else still counts."""
+    if _DNC_REPORTED is None:
+        return False
+    frames = [m.end() for m in _DNC_REPORTED.finditer(stripped)]
+    if not frames:
+        return False
+    requests = [
+        m.start() for p in (*_DNC_PATTERNS, *_DNC_WEAK) for m in p.finditer(stripped)
+    ]
+    if not requests:
+        return False
+    return all(
+        any(frame <= at and not _DNC_CLAUSE_END.search(stripped[frame:at]) for frame in frames)
+        for at in requests
+    )
+
+
 def not_now_call_request(text: str) -> bool:
     """A time restriction without a request to stop calling permanently."""
     stripped = (text or "").strip()
@@ -188,7 +212,7 @@ def detect_do_not_call(text: str) -> bool:
         any(p.search(stripped) for p in _DNC_PATTERNS) or _weak_do_not_call(stripped)
     ):
         return False
-    return not not_now_call_request(stripped)
+    return not not_now_call_request(stripped) and not _reported_do_not_call(stripped)
 
 
 _EMERGENCY = _lang.compile_alternation("emergency")
