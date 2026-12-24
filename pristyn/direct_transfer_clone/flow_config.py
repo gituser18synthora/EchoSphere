@@ -8,17 +8,80 @@ import json
 import sys
 from pathlib import Path
 
+# The opening line as the owner saved it on 2026-12-24 (greeting v18): it no
+# longer asks "Kaise hain aap?". The English variant is the owner's, untouched.
 GREETING = {
-    "hi-IN": "Hello, main Pristyn Care se bol raha hoon. Kaise hain aap?",
+    "hi-IN": "Hello, main Pristyn Care se bol raha hoon.",
     "en-IN": "Hello, I'm calling from Pristyn Care. How are you?",
 }
 
-TRANSFER_HI = "आपको आपके शहर के क्लिनिक से अभी जोड़ रहा हूँ, कृपया लाइन पर बने रहिए।"
-TRANSFER_EN = "I'm connecting you to the clinic in your city now, please stay on the line."
+# The owner's wording of 2026-12-24 ("nearest" in place of "शहर के"): the line
+# no longer promises a clinic in the patient's own city, which the bot cannot
+# know. One node speaks it, so every way into the transfer uses it.
+TRANSFER_HI = "आपको आपके nearest क्लिनिक से अभी जोड़ रहा हूँ, कृपया लाइन पर बने रहिए।"
+TRANSFER_EN = "I'm connecting you to your nearest clinic now, please stay on the line."
 INTEREST_HI = "तो क्या आप डॉक्टर से फ्री कंसल्टेशन के लिए बात करना चाहेंगे?"
 INTEREST_EN = "So, would you like to speak to the doctor for a free consultation?"
+# The reason for the call the first time it is spoken: a light "ji" and the
+# dialer's own sentence, with no generated line before it.
+CONTEXT_HI = "जी, [contextLine]"
+CONTEXT_EN = "[contextLine]"
+WHO_HI = "जी, मैं Pristyn Care से बोल रहा हूँ। [contextLine]"
+WHO_EN = "I'm calling from Pristyn Care. [contextLine]"
+# After a question about the clinic, the doctor or the place: the offer to
+# connect, as a statement that waits for the patient's okay.
+CONNECT_HI = "मैं आपको क्लिनिक टीम से कनेक्ट कर देता हूँ, ठीक है?"
+CONNECT_EN = "I'll connect you to the clinic team, is that okay?"
+# Spoken only when the opening itself has to be asked again (after a hold).
+OPENING_AGAIN_HI = "जी, आप सुन पा रहे हैं?"
+OPENING_AGAIN_EN = "Can you hear me?"
 
-SYSTEM_PROMPT = (Path(__file__).parent / "system_prompt.txt").read_text(encoding="utf-8").strip()
+# What the assistant does when the patient's first words are a question about
+# the call. The runtime answers such a question outside the flow, and nothing
+# follows that answer. "same_turn": the answer and the reason for the call in
+# one reply. "bridge": the answer and a few words on what the call is about;
+# the flow speaks the reason for the call after the patient's next word.
+BEFORE_FLOW = {
+    "same_turn": (
+        "Answer it in one short sentence and, in the same reply, say the reason for the call yourself: the "
+        "`contextLine` from the caller context, word for word and in full, as the last thing you say. Example: "
+        "\"Ji, main Pristyn Care se bol raha hoon. \" followed by the `contextLine`. When they ask why you "
+        "called, the `contextLine` is the answer: \"Ji, \" followed by the `contextLine`. Say it once and add "
+        "nothing after it. This is the only situation in which you speak the `contextLine`."
+    ),
+    "bridge": (
+        "In that situation every reply of yours, whatever was asked, ENDS with the purpose of this call, in these "
+        "words: \"aapki enquiry ke baare mein baat karni thi.\" It is a fact you state, not a question. It tells "
+        "the patient that you have more to say, and their next word starts the flow. A reply that stops before it "
+        "is wrong, because then the patient waits in silence.\n"
+        "- They ask who is calling, from where, or why: \"Ji, main Pristyn Care se bol raha hoon, aapki enquiry "
+        "ke baare mein baat karni thi.\"\n"
+        "- They ask your name or whether you are a robot: \"Ji, main Pristyn Care ka AI assistant hoon, aapki "
+        "enquiry ke baare mein baat karni thi.\"\n"
+        "- They ask something else first (the clinic, the cost): the short answer from the sections below, then "
+        "\"Aapki enquiry ke baare mein hi baat karni thi.\"\n"
+        "Stop right after those words. Do not name the treatment and never ask whether they want the "
+        "consultation or to talk to the doctor: the flow says and asks that right after the patient's next word, "
+        "and if you ask it first the patient hears it twice. Never ask what they want to talk about.\n"
+        "If their next words show that they did not follow you (\"kya?\", \"kya ho gaya?\", \"kya matlab?\", "
+        "\"kaunsi enquiry?\", \"samjha nahi\"), they are asking what this call is about. Do not ask them which "
+        "thing they mean. Name the treatment from the `contextLine` in a few words and stop: \"Ji, aapne "
+        "proctology treatment ke liye enquiry ki thi, usi ke baare mein baat karni thi.\""
+    ),
+}
+# "same_turn" was tried on 2026-12-24 as the owner had asked for it: the reason
+# for the call was then spoken a second time on the patient's next "haan",
+# because the flow starts with that word and cannot know what was said before
+# it (storage/tmp/.../calls_1224b/run_same_turn.json). "bridge" never repeats.
+BEFORE_FLOW_MODE = "bridge"
+
+
+def system_prompt(mode: str | None = None) -> str:
+    text = (Path(__file__).parent / "system_prompt.txt").read_text(encoding="utf-8").strip()
+    return text.replace("{{BEFORE_FLOW}}", BEFORE_FLOW[mode or BEFORE_FLOW_MODE])
+
+
+SYSTEM_PROMPT = system_prompt()
 
 # From workflow v21 of this bot (the edges of the old city hub): what a
 # refusal, a call-back request and a request for a person sound like. They are
@@ -34,7 +97,8 @@ NOT_INTERESTED_WORDS = "/".join([
     "मुझे इंटरेस्ट नहीं है", "नहीं चाहिए", "गलत नंबर", "कॉल न करें", "nahi dekh raha", "nahi dekh rahi",
     "nahi dekh rahe", "dekh nahi raha", "dekh nahi rahi", "dekh nahi rahe", "nahi le raha", "nahi le rahi",
     "nahi le rahe", "le nahi raha", "le nahi rahi", "nahi lena", "nahi karwana", "nahi karana",
-    "treatment nahi chahiye", "zarurat nahi", "jarurat nahi",
+    "treatment nahi chahiye", "zarurat nahi", "jarurat nahi", "rehne do", "rehne dijiye", "rehne dein",
+    "रहने दो", "रहने दीजिए", "रहने दें",
     "koi zarurat nahi", "kuch nahi chahiye", "नहीं देख रहा", "नहीं देख रही", "नहीं देख रहे",
     "देख नहीं रहा", "देख नहीं रही", "देख नहीं रहे", "नहीं ले रहा", "नहीं ले रही", "नहीं ले रहे",
     "ले नहीं रहा", "ले नहीं रही", "नहीं लेना", "नहीं करवाना", "नहीं कराना", "ट्रीटमेंट नहीं चाहिए",
@@ -97,32 +161,63 @@ END_CALLBACK = {
     }
 }
 
-# Replies to "Kaise hain aap?" that simply let the call go on. One token of
-# each conversational signal is listed so that a reply the decision model
-# labels that way (a question, "who is this?", a complaint) also goes on to
-# the acknowledgement step instead of waiting at the greeting.
-CONTINUE = "/".join([
+# First replies to the opening line that only say "I am listening": a hello, a
+# yes, "boliye", "bataiye", or "what did you say?". The reason for the call
+# follows at once, as a fixed line: no generated sentence stands before it, so
+# the patient does not wait for one. A reply nobody can read (a clipped word,
+# a wrong transcript) takes the same way through the else connection: at the
+# start of an outbound call the caller says why he is calling, he does not ask
+# the patient what the patient wants.
+LISTEN = "/".join([
     "haan", "haan ji", "ji haan", "ji", "hanji", "yes", "hello", "helo", "namaste", "namaskar",
-    "boliye", "bataiye", "bolo", "batao", "kahiye",
-    "theek hoon", "theek hun", "thik hoon", "thik hun", "main theek", "mai theek", "badhiya", "accha hoon",
-    "acha hoon", "mast", "first class", "sab theek", "sab badhiya", "fine", "good", "i am fine", "i'm fine",
-    "theek nahi", "thik nahi", "accha nahi", "acha nahi", "tabiyat", "tabiyat kharab", "not well",
-    "aap kaise", "aap batao", "aap bataiye", "aap sunao",
+    "boliye", "bataiye", "bolo", "batao", "kahiye", "haan bolo", "haan boliye", "haan batao", "haan bataiye",
+    "haan ji boliye", "haan ji bataiye", "ji boliye", "ji bataiye", "theek hai", "ok", "okay", "achha", "accha",
+    "theek hoon", "badhiya", "fine", "sun raha hoon", "sun rahi hoon",
     "हाँ", "हां", "जी", "हाँ जी", "जी हाँ", "हेलो", "हैलो", "नमस्ते", "नमस्कार", "बोलिए", "बताइए", "बोलो", "बताओ",
-    "ठीक हूँ", "ठीक हूं", "मैं ठीक", "बढ़िया", "अच्छा हूँ", "अच्छा हूं", "सब ठीक", "ठीक नहीं", "अच्छा नहीं", "तबीयत",
-    "आप कैसे", "आप बताइए", "आप सुनाइए",
-    # one token per conversational signal (question / clarify / complaint)
-    "kya", "kyun", "kahan se", "kaun", "kaun bol raha", "kisliye", "kis liye", "कौन", "क्यों", "किसलिए",
-    "samajh nahi aaya", "समझ नहीं आया", "baar baar call kyun",
+    "हाँ बोलो", "हाँ बोलिए", "हाँ बताओ", "हाँ बताइए", "हाँ जी बोलिए", "हाँ जी बताइए", "जी बोलिए", "जी बताइए",
+    "ठीक है", "अच्छा", "ठीक हूँ", "बढ़िया", "सुन रहा हूँ", "सुन रही हूँ",
+    # did not catch the opening: the reason for the call is the answer
+    "samajh nahi aaya", "समझ नहीं आया", "kya bola", "क्या बोला", "kya kaha", "क्या कहा",
 ])
 
-# A reply the decision model labels a hardship ("bimar hoon", a money worry)
-# also goes on to the acknowledgement. It is an edge of its own, placed before
-# the emergency edge: both support that label, the one whose words were said
-# wins, and when neither was said the acknowledgement does. Kept inside
-# CONTINUE, a longer everyday word ("theek nahi") outweighed "behosh" and the
-# reason for the call was read out to someone describing an emergency.
-UNWELL_WORDS = "bimar/beemar/बीमार/paise nahi hain/paise ki dikkat/abhi paise nahi/afford nahi/पैसे नहीं हैं"
+# Replies that only show the patient is on the line, with no yes word among them.
+LISTENING_ONLY = "/".join([
+    "hmm", "hm", "achha", "accha", "haan bolo", "haan boliye", "haan batao", "haan bataiye", "boliye", "bataiye",
+    "bolo", "batao", "ji boliye", "ji bataiye", "kya bola", "kya kaha", "samajh nahi aaya", "hello",
+    "हम्म", "अच्छा", "हाँ बोलो", "हाँ बोलिए", "हाँ बताओ", "हाँ बताइए", "बोलिए", "बताइए", "बोलो", "बताओ", "जी बोलिए",
+    "जी बताइए", "क्या बोला", "क्या कहा", "समझ नहीं आया", "हेलो", "हैलो",
+])
+
+# First words that ask who is calling, from where or why. Each is longer than
+# the question words of TALK, so that it wins when both stand in the reply.
+WHO = "/".join([
+    "kaun bol raha", "kaun bol rahe", "kaun bol rahi", "kaun hai", "aap kaun", "kaun sahab", "ji kaun", "kaun?",
+    "kahan se bol", "kahan se call", "kahan se phone", "kahan se baat", "kisliye", "kis liye", "kya kaam hai",
+    "kyun call", "kyun phone", "kis baare mein",
+    "कौन बोल रहा", "कौन बोल रहे", "कौन बोल रही", "कौन है", "आप कौन", "जी कौन", "कौन?", "कहाँ से बोल", "कहाँ से कॉल",
+    "कहाँ से फोन", "कहाँ से बात", "किसलिए", "किस लिए", "क्या काम है", "क्यों कॉल", "क्यों फोन", "किस बारे में",
+    "who is this", "who is calling", "who's calling", "where are you calling from", "why are you calling",
+])
+
+# First replies that deserve a sentence of their own before the reason for the
+# call: a question, an irritated remark, someone who is unwell or has a money
+# worry. The assistant words that sentence; the reason follows it. This edge
+# stands before the emergency edge: both answer the hardship label, the one
+# whose words were said wins, and when neither was said this one does.
+TALK = "/".join([
+    "kya", "kyun", "kahan",
+    "aap kaise", "aap kaise hain", "aap kaise ho", "aap batao", "aap bataiye", "aap sunao", "aap sunaiye",
+    "क्या", "क्यों", "कहाँ",
+    # longer than any plain "I am fine" word, so that a reply which also asks
+    # back is answered before the reason for the call
+    "आप कैसे", "आप कैसे हैं", "आप कैसे हो", "आप बताइए", "आप सुनाइए",
+    "baar baar call kyun", "बार बार कॉल",
+    # "theek nahi" has to stand here: it is longer than the bare "nahi" of the
+    # refusal edge, which would otherwise end the call of someone unwell.
+    "theek nahi", "thik nahi", "accha nahi", "tabiyat", "tabiyat kharab", "not well", "ठीक नहीं", "अच्छा नहीं",
+    "तबीयत", "bimar", "beemar", "बीमार", "paise nahi hain", "paise ki dikkat", "abhi paise nahi", "afford nahi",
+    "पैसे नहीं हैं",
+])
 
 REFUSAL_WORDS = "nahi/nahin/no/नहीं"
 
@@ -190,6 +285,10 @@ DETAILS_FIRST_WORDS = "/".join([
 ])
 
 EMERGENCY_PHRASES = "/".join([
+    # longer than the words for feeling unwell, so that a reply which holds
+    # both ("theek nahi hoon, behosh ho raha hoon") is the emergency
+    "behosh ho raha", "behosh ho rahi", "behosh ho rahe", "behosh ho gaya", "behosh ho gayi",
+    "chest pain ho raha", "chest mein dard ho raha", "बेहोश हो रहा", "बेहोश हो रही", "बेहोश हो रहे", "बेहोश हो गया",
     "seene mein dard", "seene me dard", "chest pain", "chhati mein dard", "saans nahi aa", "saans nahi le",
     "saans lene mein", "behosh", "khoon nahi ruk", "bahut khoon", "heart attack", "lakwa", "paralysis attack",
     "सीने में दर्द", "छाती में दर्द", "सांस नहीं आ", "साँस नहीं आ", "सांस लेने में", "साँस लेने में", "बेहोश",
@@ -198,26 +297,56 @@ EMERGENCY_PHRASES = "/".join([
 ])
 
 
-def options(yes_to: str, *, ask_to: str | None, undecided_to: str | None = None) -> list[dict]:
+# A question about the clinic, the hospital, the doctor or the place, or the
+# patient naming where they are. The clinic team holds those answers, so the
+# reply is one true sentence and the offer to connect, never an invented
+# address or name. "hospital" is a hardship in the runtime's own reading:
+# with these words the edge answers that label only when one of them was said.
+CLINIC_WORDS = "/".join([
+    "clinic kahan", "kahan hai clinic", "kahan pe hai clinic", "clinic ka address", "clinic ki location",
+    "hospital kahan", "kahan hai hospital", "centre kahan", "center kahan", "nazdeeki clinic", "paas mein clinic",
+    "address kya hai", "location kya hai", "kaun sa doctor", "kaunsa doctor", "kaun se doctor", "doctor kaun",
+    "doctor ka naam", "kaun doctor", "clinic ka time", "kitne baje",
+    "क्लिनिक कहाँ", "कहाँ है क्लिनिक", "कहाँ पे है क्लिनिक", "कहाँ पर है क्लिनिक", "क्लिनिक का एड्रेस",
+    "हॉस्पिटल कहाँ", "कहाँ है हॉस्पिटल", "सेंटर कहाँ", "नज़दीकी क्लिनिक", "पास में क्लिनिक", "एड्रेस क्या है",
+    "लोकेशन क्या है", "कौन सा डॉक्टर", "कौन से डॉक्टर", "डॉक्टर कौन", "डॉक्टर का नाम", "कौन डॉक्टर",
+    "se bol raha hoon", "se bol rahi hoon", "mein rehta hoon", "mein rehti hoon", "से बोल रहा हूँ",
+    "से बोल रही हूँ", "में रहता हूँ", "में रहती हूँ",
+    "where is the clinic", "where is the hospital", "clinic address", "which doctor", "doctor's name",
+    "nearest clinic", "i am in", "i live in",
+])
+
+
+def options(yes_to: str, *, ask_to: str | None, undecided_to: str | None = None,
+            clinic_to: str = "n_msg_clinic", listening_to: str | None = None) -> list[dict]:
     items = [
         {"id": "interested", "signal": "affirm", "to": yes_to,
-         "meaning": "wants it: says yes, agrees to talk to the doctor, wants the consultation or treatment, asks "
-                    "to be connected or to book. NOT 'haan bolo', 'bataiye', 'kya hai': those only ask the bot to speak"},
+         "meaning": "a clear yes to the question ('haan', 'ji', 'theek hai', 'kar do'), or asks to talk to the "
+                    "doctor or be connected, even with a question after. NOT 'haan bolo', 'haan kya hai', "
+                    "'achha' or a stray 'करवा'"},
         {"id": "not_interested", "signal": "refusal", "to": "n_end_polite",
          "meaning": "does not want it: says no, not interested, never enquired, already treated or treated "
-                    "elsewhere, wrong number, or asks not to be called"},
+                    "elsewhere, wrong number, asks not to be called; or someone else answered and the patient "
+                    "is not there"},
         {"id": "call_later", "to": "n_end_callback",
          "meaning": "cannot talk now: busy, driving, in a meeting, asks to be called later or another day"},
         {"id": "human", "to": yes_to,
          "meaning": "asks to speak to a person: an agent, a senior, customer care, the clinic or the doctor directly"},
+        {"id": "emergency", "to": "n_end_emergency",
+         "meaning": "describes a medical emergency happening right now: severe chest pain, cannot breathe, "
+                    "heavy bleeding, fainting or unconscious, signs of a stroke"},
+        {"id": "asks_clinic", "to": clinic_to,
+         "meaning": "without clearly agreeing, asks where the clinic or hospital is, its address, timing or "
+                    "distance, which doctor or the doctor's name; or only says which place they are in or call from"},
     ]
-    items.append({"id": "emergency", "to": "n_end_emergency",
-                  "meaning": "describes a medical emergency happening right now: severe chest pain, cannot breathe, "
-                             "heavy bleeding, fainting or unconscious, signs of a stroke"})
     if ask_to:
         items.append({"id": "asks_or_unsure", "to": ask_to,
-                      "meaning": "has not decided: asks a question (cost, medicine, doctor, clinic, who is calling, what "
-                                 "this is about, 'haan bolo kya hai'), wants details first, is hesitant or unsure"})
+                      "meaning": "has not decided: asks something else (cost, medicine, who is calling, what this is "
+                                 "about), wants details first, is hesitant, or the words are unclear or cut off"})
+    if listening_to:
+        items.append({"id": "listening", "to": listening_to,
+                      "meaning": "only shows they are on the line or did not catch it: 'hmm', 'achha', 'haan bolo', "
+                                 "'boliye', 'kya?'. No yes, no no, no question of their own"})
     if undecided_to:
         items.append({"id": "undecided", "to": undecided_to,
                       "meaning": "still cannot decide after the explanation: will think about it, cannot say now, "
@@ -227,35 +356,62 @@ def options(yes_to: str, *, ask_to: str | None, undecided_to: str | None = None)
 
 def workflow() -> dict:
     lab = {"not_interested": NOT_INTERESTED_WORDS, "callback": CALLBACK_WORDS, "agent": AGENT_WORDS}
+
+    def decision_hub(node_id: str, label: str, x: int, y: int, prompt_hi: str, prompt_en: str, *,
+                     resume: bool = False, **opts) -> dict:
+        """A question the patient decides at. ``resume``: the first time the
+        hub speaks its whole line; asked again (after a question, after speech
+        nobody could read) it only asks the short question, so the reason for
+        the call is never read out twice."""
+        config = {"prompt": prompt_hi, "responseMode": "fixed",
+                  "textByLanguage": {"hi": prompt_hi, "en": prompt_en},
+                  "answerOptions": options("n_handover_bd", **opts), "answerMaxMisses": 2}
+        if resume:
+            config["resumePrompt"] = INTEREST_HI
+            config["resumePromptByLanguage"] = {"hi": INTEREST_HI, "en": INTEREST_EN}
+        return {"id": node_id, "kind": "intent", "label": label, "x": x, "y": y, "config": config}
+
+    def worded(node_id: str, label: str, x: int, y: int) -> dict:
+        return {"id": node_id, "kind": "message", "label": label, "x": x, "y": y,
+                "config": {"respondFromContext": True}}
+
     nodes = [
         {"id": "n_start", "kind": "start", "label": "Outbound call answered", "x": 40, "y": 40,
          "config": {}},
-        {"id": "n_hub_greeting", "kind": "intent", "label": "Reply to \"Kaise hain aap?\"", "x": 300, "y": 40,
-         "config": {"prompt": "जी, कैसे हैं आप?", "responseMode": "fixed", "answersOpening": True,
+        {"id": "n_hub_greeting", "kind": "intent", "label": "First reply to the opening line", "x": 300, "y": 40,
+         "config": {"prompt": OPENING_AGAIN_HI, "responseMode": "fixed", "answersOpening": True,
                     "elseIsAnswer": True,
-                    "textByLanguage": {"hi": "जी, कैसे हैं आप?", "en": "How are you doing today?"}}},
-        {"id": "n_msg_ack", "kind": "message", "x": 560, "y": 40,
-         "label": "Acknowledge what the patient said (worded by the assistant)",
-         "config": {"respondFromContext": True}},
-        {"id": "n_hub_context", "kind": "intent", "label": "Reason for the call ({contextLine})", "x": 820, "y": 40,
-         "config": {"prompt": "[contextLine]", "responseMode": "fixed",
-                    "textByLanguage": {"hi": "[contextLine]", "en": "[contextLine]"},
-                    "answerOptions": options("n_handover_bd", ask_to="n_msg_answer"),
-                    "answerMaxMisses": 2}},
-        {"id": "n_msg_answer", "kind": "message", "x": 820, "y": 170,
-         "label": "Answer the question / reassure (worded by the assistant)",
-         "config": {"respondFromContext": True}},
-        {"id": "n_hub_interest", "kind": "intent", "label": "Interest - short question", "x": 1080, "y": 170,
-         "config": {"prompt": INTEREST_HI, "responseMode": "fixed",
-                    "textByLanguage": {"hi": INTEREST_HI, "en": INTEREST_EN},
-                    "answerOptions": options("n_handover_bd", ask_to=None, undecided_to="n_end_later"),
-                    "answerMaxMisses": 2}},
-        {"id": "n_handover_bd", "kind": "handover", "label": "Patch to answering BD", "x": 1340, "y": 40,
+                    "textByLanguage": {"hi": OPENING_AGAIN_HI, "en": OPENING_AGAIN_EN}}},
+        decision_hub("n_hub_context", "Reason for the call ({contextLine})", 820, 40, CONTEXT_HI, CONTEXT_EN,
+                     resume=True, ask_to="n_msg_answer"),
+        worded("n_msg_ack", "React to what the patient said first (worded by the assistant)", 560, 170),
+        # After a worded step the runtime speaks a hub's short question when it
+        # has one, so this hub has only the whole line, and an unclear reply
+        # here hears the reason for the call again. Letting the assistant say
+        # the reason in its own sentence was tried instead: in 8 of 9 runs it
+        # left the reason out or read the whole line with its question.
+        decision_hub("n_hub_context_ack", "Reason for the call, after the reaction", 820, 170,
+                     "[contextLine]", "[contextLine]", ask_to="n_msg_answer", listening_to="n_hub_interest"),
+        # "Who is this?" as the first words: the answer and the reason in one
+        # fixed line, no model call, and a short question when asked again.
+        # The flow gets such a reply only sometimes: the runtime mostly answers
+        # a question about the call outside a flow that has not started (an
+        # intent written to bring it here made no difference in 57 runs), and
+        # then the assistant's own short reply applies (BEFORE_FLOW).
+        decision_hub("n_hub_context_who", "Who is calling + the reason for the call", 820, 300,
+                     WHO_HI, WHO_EN, resume=True, ask_to="n_msg_answer"),
+        worded("n_msg_answer", "Answer the question / reassure (worded by the assistant)", 1080, 170),
+        decision_hub("n_hub_interest", "Interest - short question", 1340, 170, INTEREST_HI, INTEREST_EN,
+                     ask_to=None, undecided_to="n_end_later"),
+        worded("n_msg_clinic", "Clinic, doctor or place: one true sentence (worded by the assistant)", 1080, 300),
+        decision_hub("n_hub_connect", "Offer to connect to the clinic team", 1340, 300, CONNECT_HI, CONNECT_EN,
+                     ask_to="n_msg_answer", undecided_to="n_end_later"),
+        {"id": "n_handover_bd", "kind": "handover", "label": "Patch to answering BD", "x": 1600, "y": 40,
          "config": {"text": TRANSFER_HI, "queue": "pristyn_bd", "contextArgs": {"transfer_no": "bdList"},
                     "responseMode": "fixed", "textByLanguage": {"hi": TRANSFER_HI, "en": TRANSFER_EN}}},
     ]
     polite, callback = copy.deepcopy(END_POLITE), copy.deepcopy(END_CALLBACK)
-    polite.update(x=560, y=300); callback.update(x=820, y=300)
+    polite.update(x=560, y=430); callback.update(x=820, y=430)
     later_hi = "जी बिल्कुल, आप आराम से सोच लीजिए। जब भी ज़रूरत हो, आप Pristyn Care को कॉल कर सकते हैं। अपना समय देने के लिए धन्यवाद!"
     later_en = "Of course, please take your time. Whenever you need us, you can call Pristyn Care. Thank you for your time!"
     emergency_hi = ("यह इमरजेंसी हो सकती है। कृपया अभी नज़दीकी अस्पताल जाइए या एम्बुलेंस बुलाइए, इसमें देर मत कीजिए। "
@@ -263,16 +419,17 @@ def workflow() -> dict:
     emergency_en = ("This could be an emergency. Please go to the nearest hospital or call an ambulance right now, "
                     "do not wait. Take care.")
     nodes += [polite, callback, {
-        "id": "n_end_emergency", "kind": "end", "label": "End (possible emergency)", "x": 300, "y": 300,
+        "id": "n_end_emergency", "kind": "end", "label": "End (possible emergency)", "x": 300, "y": 430,
         "config": {"text": emergency_hi, "responseMode": "fixed",
                    "textByLanguage": {"hi": emergency_hi, "en": emergency_en}}}, {
-        "id": "n_end_later", "kind": "end", "label": "End (undecided after clarifying)", "x": 1080, "y": 300,
+        "id": "n_end_later", "kind": "end", "label": "End (undecided after clarifying)", "x": 1340, "y": 430,
         "config": {"text": later_hi, "responseMode": "fixed", "textByLanguage": {"hi": later_hi, "en": later_en}}}]
 
-    def hub_edges(hub: str, yes_words: bool, undecided: dict | None = None) -> list[dict]:
-        """``undecided`` sits before the emergency edge: both answer the
-        hardship label, the one whose words were said wins, and when neither
-        was said the earlier one does."""
+    def hub_edges(hub: str, yes_words: bool, before_emergency: list[dict], clinic: bool = True) -> list[dict]:
+        """``before_emergency`` holds the connections that also answer the
+        hardship label (a money worry, "hospital"): they stand before the
+        emergency edge, the one whose words were said wins, and when none was
+        said the earliest one does."""
         rows = []
         if yes_words:
             # Only phrases that state the wish in full. A bare yes word is
@@ -281,8 +438,9 @@ def workflow() -> dict:
             # of yes words would also take "achha" for a yes whenever the
             # decision model is not available.
             rows.append({"id": f"e_{hub}__yes", "from": hub, "to": "n_handover_bd", "label": INTEREST_EXPLICIT})
-        if undecided:
-            rows.append({"from": hub, **undecided})
+        rows += [{"from": hub, **edge} for edge in before_emergency]
+        if clinic:
+            rows.append({"id": f"e_{hub}__clinic", "from": hub, "to": "n_msg_clinic", "label": CLINIC_WORDS})
         rows += [
             {"id": f"e_{hub}__not_interested", "from": hub, "to": "n_end_polite",
              "label": lab["not_interested"] + ("/" + REFUSAL_WORDS)},
@@ -292,29 +450,41 @@ def workflow() -> dict:
         ]
         return rows
 
+    unsure = "/".join([UNDECIDED_WORDS, DETAILS_FIRST_WORDS, MONEY_WORRY_WORDS])
+    undecided = "/".join([UNDECIDED_WORDS, MONEY_WORRY_WORDS])
     edges = [{"id": "e_n_start__n_hub_greeting", "from": "n_start", "to": "n_hub_greeting"}]
     edges += [
-        {"id": "e_n_hub_greeting__continue", "from": "n_hub_greeting", "to": "n_msg_ack", "label": CONTINUE},
+        {"id": "e_n_hub_greeting__listen", "from": "n_hub_greeting", "to": "n_hub_context", "label": LISTEN},
         {"id": "e_n_hub_greeting__interested", "from": "n_hub_greeting", "to": "n_handover_bd",
          "label": INTEREST_PHRASES},
     ]
-    edges += hub_edges("n_hub_greeting", yes_words=False, undecided={
-        "id": "e_n_hub_greeting__unwell", "to": "n_msg_ack", "label": UNWELL_WORDS})
+    edges += hub_edges("n_hub_greeting", yes_words=False, clinic=False, before_emergency=[
+        {"id": "e_n_hub_greeting__talk", "to": "n_msg_ack", "label": TALK},
+        {"id": "e_n_hub_greeting__who", "to": "n_hub_context_who", "label": WHO}])
     edges += [
-        {"id": "e_n_hub_greeting__else", "from": "n_hub_greeting", "to": "n_msg_ack", "label": "else"},
-        {"id": "e_n_msg_ack__n_hub_context", "from": "n_msg_ack", "to": "n_hub_context"},
+        {"id": "e_n_hub_greeting__else", "from": "n_hub_greeting", "to": "n_hub_context", "label": "else"},
+        {"id": "e_n_msg_ack__n_hub_context_ack", "from": "n_msg_ack", "to": "n_hub_context_ack"},
     ]
-    edges += hub_edges("n_hub_context", yes_words=True, undecided={
-        "id": "e_n_hub_context__unsure", "to": "n_msg_answer",
-        "label": "/".join([UNDECIDED_WORDS, DETAILS_FIRST_WORDS, MONEY_WORRY_WORDS])})
+    for hub in ("n_hub_context", "n_hub_context_ack", "n_hub_context_who"):
+        extra = [{"id": f"e_{hub}__unsure", "to": "n_msg_answer", "label": unsure}]
+        if hub == "n_hub_context_ack":
+            # This hub can only ask with its whole line (see the node). A reply
+            # that only shows the patient is there goes on to the short
+            # question, so that the reason is not read out a second time.
+            extra.insert(0, {"id": f"e_{hub}__listening", "to": "n_hub_interest", "label": LISTENING_ONLY})
+        edges += hub_edges(hub, yes_words=True, before_emergency=extra)
+        edges += [{"id": f"e_{hub}__else", "from": hub, "to": "n_end_later", "label": "else"}]
+    edges += [{"id": "e_n_msg_answer__n_hub_interest", "from": "n_msg_answer", "to": "n_hub_interest"}]
+    edges += hub_edges("n_hub_interest", yes_words=True, before_emergency=[
+        {"id": "e_n_hub_interest__undecided", "to": "n_end_later", "label": undecided}])
     edges += [
-        {"id": "e_n_hub_context__else", "from": "n_hub_context", "to": "n_end_later", "label": "else"},
-        {"id": "e_n_msg_answer__n_hub_interest", "from": "n_msg_answer", "to": "n_hub_interest"},
+        {"id": "e_n_hub_interest__else", "from": "n_hub_interest", "to": "n_end_later", "label": "else"},
+        {"id": "e_n_msg_clinic__n_hub_connect", "from": "n_msg_clinic", "to": "n_hub_connect"},
     ]
-    edges += hub_edges("n_hub_interest", yes_words=True, undecided={
-        "id": "e_n_hub_interest__undecided", "to": "n_end_later",
-        "label": "/".join([UNDECIDED_WORDS, MONEY_WORRY_WORDS])})
-    edges += [{"id": "e_n_hub_interest__else", "from": "n_hub_interest", "to": "n_end_later", "label": "else"}]
+    edges += hub_edges("n_hub_connect", yes_words=True, before_emergency=[
+        {"id": "e_n_hub_connect__unsure", "to": "n_msg_answer", "label": DETAILS_FIRST_WORDS},
+        {"id": "e_n_hub_connect__undecided", "to": "n_end_later", "label": undecided}])
+    edges += [{"id": "e_n_hub_connect__else", "from": "n_hub_connect", "to": "n_end_later", "label": "else"}]
     return {"nodes": nodes, "edges": edges}
 
 
@@ -322,17 +492,22 @@ WORKFLOW_ID = "wf_5686468c8884"
 WF_ROUTE = f"workflow:{WORKFLOW_ID}"
 INTENTS = [
     {"code": "greeting_reply", "name": "Greeting reply", "category": "lead_qualification", "priority": 0,
-     "fallback_behavior": "clarify", "route": WF_ROUTE,
-     "description": "Any reply to the opening \"Kaise hain aap?\": how they are, a hello, a yes/ji, \"boliye\", "
-                    "asking how the caller is, or asking who is calling and why. This starts the call flow.",
-     "samples": ["haan", "haan ji", "ji", "ji haan", "hello", "haan boliye", "ji boliye", "boliye", "bataiye",
-                 "theek hoon", "main theek hoon", "main theek hoon aap kaise hain", "badhiya", "sab badhiya",
-                 "theek hai", "accha hoon", "theek nahi hoon", "tabiyat theek nahi hai", "aap kaise hain",
-                 "kaun bol raha hai", "aap kaun", "kahan se bol rahe hain", "kisliye call kiya", "kya kaam hai",
-                 "हाँ", "हाँ जी", "जी", "हेलो", "हाँ बोलिए", "जी बोलिए", "बोलिए", "बताइए", "ठीक हूँ", "मैं ठीक हूँ",
-                 "मैं ठीक हूँ आप कैसे हैं", "बढ़िया", "ठीक नहीं हूँ", "तबीयत ठीक नहीं है", "कौन बोल रहा है",
-                 "कहाँ से बोल रहे हैं", "किसलिए कॉल किया", "yes", "i am fine", "i'm good", "who is this",
-                 "why are you calling"]},
+     # "llm", not "clarify": with "clarify" a first reply the runtime could not
+     # read was met with its own fixed line ("... thoda aur bataiye ki aapko
+     # kya chahiye?"), which is no way to open a call the bot itself placed.
+     # The low threshold lets an unclear first word start the flow as well.
+     "fallback_behavior": "llm", "route": WF_ROUTE, "confidence_threshold": 0.2,
+     "description": "The patient's FIRST reply to the opening line \"Hello, main Pristyn Care se bol raha hoon.\", "
+                    "whatever it is: a hello, yes/ji, \"boliye\", \"bataiye\", small talk, or an unclear, cut-off or "
+                    "wrongly transcribed word or fragment. It only shows they are on the line and starts the call "
+                    "flow, which then says why Pristyn Care is calling. Never ask them to clarify such a reply.",
+     "samples": ["haan boliye", "hello", "ji bataiye", "haan", "haan ji", "ji", "ji haan", "haan bolo", "ji boliye",
+                 "boliye", "bataiye", "haan ji bataiye", "theek hai", "theek hoon", "badhiya", "namaste",
+                 "aap kaise hain", "tabiyat theek nahi hai",
+                 "हाँ बोलिए", "हेलो", "जी बताइए", "हाँ", "हाँ जी", "जी", "हाँ बोलो", "जी बोलिए", "बोलिए", "बताइए",
+                 "हाँ जी बताइए", "ठीक है", "नमस्ते", "yes", "yes tell me", "go ahead",
+                 # one-word replies the runtime's own word lists do not start a flow on
+                 "achha", "accha", "अच्छा", "ok", "okay", "hmm", "bolo", "batao", "kahiye", "haan to"]},
     # Not named "Interested" for the same reason: an archived intent holds it.
     {"code": "lead_confirm", "name": "Wants the consultation", "category": "lead_qualification", "priority": 10,
      "fallback_behavior": None, "route": WF_ROUTE,
@@ -353,7 +528,10 @@ INTENTS = [
                  "galat number", "kisi aur ka number", "call na karein", "call mat karna", "treatment ho gaya",
                  "already karwa liya", "नहीं चाहिए", "मुझे नहीं चाहिए", "इंटरेस्ट नहीं है", "मैंने एन्क्वायरी नहीं की",
                  "गलत नंबर", "कॉल न करें", "इलाज हो गया", "not interested", "wrong number", "remove my number",
-                 "i did not make any enquiry"]},
+                 "i did not make any enquiry",
+                 # a bare no, so that it reaches the flow's polite closing also when it is
+                 # the first word the flow hears (after a question asked before the flow)
+                 "nahi", "nahi nahi", "नहीं", "no"]},
     {"code": "callback_request", "name": "Call me later", "category": "lead_qualification", "priority": 10,
      "fallback_behavior": None, "route": WF_ROUTE,
      "description": "Patient cannot talk right now and asks to be called later.",
@@ -361,13 +539,39 @@ INTENTS = [
                  "gaadi chala raha hoon", "meeting mein hoon", "kal call karna", "shaam ko call karna",
                  "अभी बिज़ी हूँ", "बाद में कॉल करना", "अभी टाइम नहीं है", "मीटिंग में हूँ", "कल कॉल करना",
                  "call me later", "i am busy right now"]},
+    # Without it the model named no intent for an emergency said as the very
+    # first words: the assistant then gave the right advice, but outside the
+    # flow, and the call stayed open instead of ending on the emergency line.
+    {"code": "medical_emergency", "name": "Medical emergency now", "category": "lead_qualification",
+     "priority": 5, "fallback_behavior": None, "route": WF_ROUTE,
+     "description": "The patient describes a medical emergency happening right now: severe chest pain, cannot "
+                    "breathe, heavy bleeding that does not stop, fainting or unconscious, signs of a stroke. The "
+                    "flow tells them to get emergency care and ends the call.",
+     "samples": ["seene mein bahut dard ho raha hai", "saans nahi aa rahi hai", "behosh ho raha hoon",
+                 "khoon nahi ruk raha", "सीने में बहुत दर्द हो रहा है", "साँस नहीं आ रही है", "बेहोश हो रहा हूँ",
+                 "खून नहीं रुक रहा", "i cannot breathe", "severe chest pain"]},
+    # The runtime treats a short question it cannot place as unclear and makes
+    # the assistant ask "which thing are you asking about?", which then also
+    # swallows the patient's next "haan". Its own rule excepts "a clear request
+    # to repeat": this intent says that these words are one.
+    {"code": "say_again", "name": "Asks to say it again", "category": "lead_qualification", "priority": 15,
+     "fallback_behavior": None, "route": WF_ROUTE,
+     "description": "The patient did not hear or follow what was just said and wants it again: 'kya?', 'kya bola?', "
+                    "'kya ho gaya?', 'kya matlab?', 'phir se boliye', 'samjha nahi'. This is a clear request to "
+                    "repeat the last thing said, never an unclear question: it needs no clarification.",
+     "samples": ["kya?", "kya bola aapne", "kya ho gaya", "kya matlab", "phir se boliye", "samajh nahi aaya",
+                 "dobara boliye", "क्या?", "क्या बोला आपने", "क्या हो गया", "क्या मतलब", "फिर से बोलिए",
+                 "समझ नहीं आया", "दोबारा बोलिए", "sorry what", "say that again"]},
     {"code": "call_question", "name": "Question about the call", "category": "lead_qualification", "priority": 20,
      "fallback_behavior": None, "route": WF_ROUTE,
-     "description": "Patient asks about the consultation, cost, doctor, clinic, or where their number came from.",
+     "description": "Patient asks about the consultation, the cost, the doctor, the clinic or hospital and where it "
+                    "is, or where their number came from; or says which city or area they are in.",
      "samples": ["consultation free hai kya", "kitna kharcha hoga", "fees kitni hai", "doctor kaun hai",
-                 "clinic kahan hai", "mera number kahan se mila", "insurance chalega kya",
+                 "clinic kahan hai", "hospital kahan hai", "kaun se doctor hain", "aapka clinic kahan pe hai",
+                 "mera number kahan se mila", "insurance chalega kya",
                  "कंसल्टेशन फ्री है क्या", "कितना खर्चा होगा", "फीस कितनी है", "डॉक्टर कौन है", "क्लिनिक कहाँ है",
-                 "मेरा नंबर कहाँ से मिला", "is the consultation free", "how much does it cost"]},
+                 "हॉस्पिटल कहाँ है", "कौन से डॉक्टर हैं", "मेरा नंबर कहाँ से मिला", "is the consultation free",
+                 "how much does it cost", "where is the clinic", "which doctor"]},
 ]
 
 
@@ -394,6 +598,9 @@ def overlay() -> dict:
 
 
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_text(json.dumps(overlay(), ensure_ascii=False, indent=1), encoding="utf-8")
+    over = overlay()
+    if len(sys.argv) > 2:   # a second argument: the other way of answering before the flow has started
+        over["system_prompt"] = system_prompt(sys.argv[2])
+    Path(sys.argv[1]).write_text(json.dumps(over, ensure_ascii=False, indent=1), encoding="utf-8")
     built = workflow()
     print("nodes", len(built["nodes"]), "edges", len(built["edges"]), "->", sys.argv[1])

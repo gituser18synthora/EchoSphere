@@ -10,12 +10,15 @@ never talks to DEMO or PRODUCTION and changes no code.
 
 What it saves (``flow_config.py`` + ``system_prompt.txt`` hold the content):
 
-1. greeting: a new published version, the opening line only;
+1. greeting: the opening line only (a new published version when it differs;
+   the owner's own wording of 2026-12-24 is what ``flow_config`` holds);
 2. system prompt: a new published version;
-3. workflow: a new approved revision (greeting reply -> acknowledgement ->
-   reason for the call -> transfer or close; no city step);
-4. intents: the four intents of the old city flow are archived, five new ones
-   are created (the disabled "Talk to human" is left alone);
+3. workflow: a new approved revision (first reply -> reason for the call ->
+   transfer or close; a clinic, doctor or place question is answered and
+   followed by an offer to connect; no city step);
+4. intents: changed in place where they exist, created where they do not
+   (seven in all; the disabled "Talk to human" is left alone, and what is
+   left of the old city flow is archived);
 5. the Studio test payload: ``contextLine`` gets the wording the dialer sends
    in production, so a Studio test hears the question a real call hears.
 
@@ -127,7 +130,9 @@ def intents(c) -> None:
         elif row["code"] in wanted and _same_intent(row, wanted[row["code"]]):
             kept.add(row["code"])
             print(f"     intent {row['name']!r} is already the new one")
-        elif row["code"] in wanted and (row.get("fallbackBehavior") or None) == wanted[row["code"]].get("fallbackBehavior"):
+        elif row["code"] in wanted and (wanted[row["code"]].get("fallbackBehavior")
+                                        or not row.get("fallbackBehavior")):
+            # (The API cannot clear a fallback behaviour, only replace it.)
             # Changed in place. Archiving it would keep its name taken: a bot
             # cannot hold two intents of one name, archived or not.
             kept.add(row["code"])

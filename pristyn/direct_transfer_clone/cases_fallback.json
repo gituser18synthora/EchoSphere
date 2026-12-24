@@ -208,6 +208,47 @@
     "achha"
    ],
    "end": "open"
+  },
+  {
+   "id": "F24",
+   "title": "FB clinic question, then haan",
+   "turns": [
+    "haan bolo",
+    "clinic kahan hai",
+    "haan"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_msg_clinic"
+   ]
+  },
+  {
+   "id": "F25",
+   "title": "FB haan ji bataiye at the opening, then haan ji",
+   "turns": [
+    "हाँ जी, बताइए।",
+    "हाँ जी"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "F26",
+   "title": "FB a place alone (must not transfer)",
+   "turns": [
+    "haan bolo",
+    "main Patna mein rehta hoon"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "F27",
+   "title": "FB which doctor, then no",
+   "turns": [
+    "haan",
+    "kaun sa doctor hai",
+    "nahi chahiye"
+   ],
+   "end": "n_end_polite"
   }
  ]
 }

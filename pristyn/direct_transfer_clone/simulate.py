@@ -25,7 +25,7 @@ form, a generated line that claims a transfer or asks the city, and for the
 reason of the call being spoken word for word.
 """
 from __future__ import annotations
-import argparse, asyncio, json, logging, sys, time
+import argparse, asyncio, json, logging, re, sys, time
 from copy import deepcopy
 from pathlib import Path
 
@@ -157,9 +157,25 @@ def show(case_id, title, res, verbose):
 
 
 CONTEXT = PAYLOAD["contextLine"]
-FEMININE = __import__("re").compile(r"रही हूँ|रही हूं|सकती हूँ|करूँगी|करूंगी|गयी|rahi hoon|rahi hun|sakti hoon|karungi|samajh gayi", __import__("re").I)
-CLAIM = __import__("re").compile(r"जोड़ रहा|जोड़ता|जोड़ देता|कनेक्ट कर रहा|ट्रांसफर कर|connect kar raha|connect kar deta|jod raha|jod deta|transfer kar", __import__("re").I)
-CITY_ASK = __import__("re").compile(r"(किस|कौन ?से?) शहर|kis sheher|kaun ?se sheher|which city|आपका शहर|aapka sheher", __import__("re").I)
+FEMININE = __import__("re").compile(r"रही हूँ|रही हूं|सकती हूँ|करूँगी|करूंगी|गयी|देती हूँ|rahi hoon|rahi hun|sakti hoon|karungi|samajh gayi|deti hoon", __import__("re").I)
+CLAIM = __import__("re").compile(r"जोड़ रहा|जोड़ता|जोड़ देता|कनेक्ट कर रहा|कनेक्ट कर देता|कनेक्ट कर दूँ|ट्रांसफर कर|connect kar raha|connect kar deta|connect kar du|jod raha|jod deta|transfer kar", __import__("re").I)
+CITY_ASK = __import__("re").compile(r"(किस|कौन ?से?) शहर|kis sheher|kaun ?se sheher|which city|आपका शहर|aapka sheher|कहाँ से बोल रहे हैं आप|aap kahan se", __import__("re").I)
+# The runtime's own fallback lines. No turn of this flow should need them.
+REASON = re.compile(r"enquiry|inquiry|एन्क्वायरी|इन्क्वायरी|इंक्वायरी|एनक्वायरी", re.I)
+GENERIC = __import__("re").compile(r"थोड़ा और बताइए|आपको क्या चाहिए|किस बात के बारे में पूछ|किस बारे में बात करना|समझ नहीं पाया", __import__("re").I)
+
+
+def fixed_lines() -> set[str]:
+    """Every line the flow itself speaks, as the patient hears it."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    import flow_config as F
+    lines = {CONTEXT}
+    for node in F.workflow()["nodes"]:
+        config = node["config"]
+        for text in [config.get("prompt"), config.get("text"), config.get("resumePrompt")]:
+            if text:
+                lines.add(text.replace("[contextLine]", CONTEXT))
+    return lines
 
 
 def outcome(res):
@@ -184,22 +200,38 @@ def check(case, res):
     want = case.get("end", "any")
     if want != "any" and got != want:
         fails.append(f"ended {got}, expected {want}")
-    generated, authored = [], []
-    for row in res["rows"]:
-        if row.get("skipped"):
-            continue
-        for line in row["bot"]:
-            (authored if (line == CONTEXT or row["handoff"] or any(n.startswith("n_end_") for n in row["trace"])) and len(row["bot"]) == 1 or line == CONTEXT else generated).append(line)
+    fixed = fixed_lines()
+    generated = [line for row in res["rows"] if not row.get("skipped") for line in row["bot"] if line not in fixed]
     text = "\n".join(generated)
-    if FEMININE.search("\n".join(res["all_bot"])):
+    spoken = "\n".join(res["all_bot"])
+    if FEMININE.search(spoken):
         fails.append("feminine form spoken")
     if CLAIM.search(text):
         fails.append("generated line claims a transfer")
     if CITY_ASK.search(text):
         fails.append("generated line asks the city")
-    first = [i for i, line in enumerate(res["all_bot"]) if line == CONTEXT]
-    if got not in ("dnc",) and not first and not (got in ("handoff", "n_end_polite", "n_end_callback", "n_end_emergency") and len(res["rows"]) <= 2):
-        fails.append("context line never spoken verbatim")
+    if GENERIC.search(spoken):
+        fails.append("generic fallback line spoken")
+    told = [line for line in res["all_bot"] if CONTEXT in line]
+    # The reason for the call reaches the patient either as the flow's own
+    # line or, when their first words needed an answer first, as one sentence
+    # of the assistant's.
+    if got not in ("dnc",) and not told and not REASON.search(spoken) and not (got in ("handoff", "n_end_polite", "n_end_callback", "n_end_emergency") and len(res["rows"]) <= 2):
+        fails.append("reason for the call never said")
+    # ``context_max``: a case on the one path where the flow can only ask again
+    # with its whole line (the hub after the assistant's first reaction).
+    if len(told) > int(case.get("context_max", 1)):
+        fails.append(f"context line spoken {len(told)} times")
+    walked = [node for row in res["rows"] if not row.get("skipped") for node in row["trace"]]
+    for node in case.get("via", []):
+        if node not in walked:
+            fails.append(f"never passed {node}")
+    for node in case.get("not_via", []):
+        if node in walked:
+            fails.append(f"passed {node}")
+    for pat in case.get("never", []):
+        if re.search(pat, spoken, re.I):
+            fails.append(f"said /{pat}/")
     for pat in case.get("says", []):
         if not re.search(pat, "\n".join(res["all_bot"]), re.I):
             fails.append(f"never said /{pat}/")

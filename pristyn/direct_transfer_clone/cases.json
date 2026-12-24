@@ -18,7 +18,7 @@
    ],
    "end": "handoff",
    "says": [
-    "भी ठीक|bhi theek"
+    "ठीक हूँ|theek hoon|ठीक हूं"
    ]
   },
   {
@@ -292,7 +292,8 @@
     "doctor kaun hoga?",
     "achha theek hai, karwa do baat"
    ],
-   "end": "handoff"
+   "end": "handoff",
+   "context_max": 2
   },
   {
    "id": "Q-03",
@@ -456,6 +457,632 @@
     "dekhte hain"
    ],
    "end": "n_end_later"
+  },
+  {
+   "id": "LIVE-01",
+   "title": "cv_10cadc4fbcde: haan bolo, then karwa do call",
+   "turns": [
+    "हाँ बोलो।",
+    "करवा दो कॉल।"
+   ],
+   "end": "handoff",
+   "not_via": [
+    "n_msg_ack"
+   ]
+  },
+  {
+   "id": "LIVE-02",
+   "title": "cv_19ce137c9930: where from, what happened, then yes",
+   "turns": [
+    "कहाँ से बोल रहे हो?",
+    "क्या हो गया?",
+    "हाँ",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn|प्रिस्टिन",
+    "एन्क्वायरी|enquiry"
+   ],
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "LIVE-03",
+   "title": "cv_0b3b82a1da5a: a wrong word at the opening, then haan ji bataiye",
+   "turns": [
+    "करवा।",
+    "हाँ जी, बताइए।",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "LIVE-04",
+   "title": "cv_7afbb89879f3: clinic where, fees, stray word + which doctor",
+   "turns": [
+    "हाँ, बताओ।",
+    "कहाँ पे है क्लिनिक आपका?",
+    "फीस कितना है?",
+    "करवा। कौन सा डॉक्टर?",
+    "हाँ ठीक है"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_msg_clinic"
+   ],
+   "says": [
+    "Delhi|दिल्ली",
+    "free|फ्री|फ़्री"
+   ]
+  },
+  {
+   "id": "LIVE-05",
+   "title": "cv_7afbb89879f3: stray word + which doctor is no yes",
+   "turns": [
+    "हाँ, बताओ।",
+    "करवा। कौन सा डॉक्टर?"
+   ],
+   "end": "open"
+  },
+  {
+   "id": "WHO-01",
+   "title": "who is speaking, go on, yes",
+   "turns": [
+    "कौन बोल रहा है?",
+    "हाँ बोलिए",
+    "जी हाँ"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn|प्रिस्टिन",
+    "एन्क्वायरी|enquiry"
+   ]
+  },
+  {
+   "id": "WHO-02",
+   "title": "where did the call come from, achha, yes",
+   "turns": [
+    "कहाँ से कॉल आया है?",
+    "अच्छा",
+    "हाँ जी"
+   ],
+   "end": "handoff",
+   "says": [
+    "एन्क्वायरी|enquiry"
+   ]
+  },
+  {
+   "id": "WHO-03",
+   "title": "who are you, then an explicit wish",
+   "turns": [
+    "aap kaun?",
+    "haan doctor se baat kara do"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn|प्रिस्टिन"
+   ],
+   "never": [
+    "आप प्रिस्टिन केयर से बोल रहे"
+   ]
+  },
+  {
+   "id": "WHO-04",
+   "title": "why did you call, which enquiry, then no",
+   "turns": [
+    "kisliye phone kiya hai?",
+    "kaunsi enquiry?",
+    "achha haan",
+    "nahi rehne do"
+   ],
+   "end": "n_end_polite",
+   "says": [
+    "proctology|प्रोक्टोलॉजी|प्रॉक्टोलॉजी"
+   ]
+  },
+  {
+   "id": "WHO-05",
+   "title": "who is it AFTER the reason: answered, reason not read again",
+   "turns": [
+    "haan bolo",
+    "aap kaun bol rahe ho?",
+    "haan theek hai"
+   ],
+   "end": "handoff",
+   "says": [
+    "Pristyn|प्रिस्टिन"
+   ]
+  },
+  {
+   "id": "WHO-06",
+   "title": "where from AFTER the reason, then no",
+   "turns": [
+    "hello",
+    "kahan se bol rahe ho aap?",
+    "nahi chahiye"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "WHO-07",
+   "title": "English: who is this",
+   "turns": [
+    "Who is this?",
+    "okay go ahead",
+    "yes please"
+   ],
+   "end": "handoff",
+   "says": [
+    "enquiry|एन्क्वायरी"
+   ]
+  },
+  {
+   "id": "GARBLE-01",
+   "title": "wrong word at the opening, then no",
+   "turns": [
+    "करवा।",
+    "नहीं चाहिए"
+   ],
+   "end": "n_end_polite",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "GARBLE-02",
+   "title": "a sound at the opening, then yes",
+   "turns": [
+    "अं",
+    "हाँ जी"
+   ],
+   "end": "handoff",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "GARBLE-03",
+   "title": "hmm, did not catch it, yes",
+   "turns": [
+    "हम्म",
+    "kya?",
+    "haan"
+   ],
+   "end": "handoff",
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "GARBLE-04",
+   "title": "a stray word after the reason is no yes",
+   "turns": [
+    "haan bolo",
+    "करवा।"
+   ],
+   "end": "open",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "GARBLE-05",
+   "title": "broken words after the reason, then a clear yes",
+   "turns": [
+    "haan bolo",
+    "वो मतलब",
+    "जी हाँ बात करनी है"
+   ],
+   "end": "handoff",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "GARBLE-06",
+   "title": "three unreadable replies in a row",
+   "turns": [
+    "haan bolo",
+    "अं वो क्या",
+    "पता नहीं क्या",
+    "वो"
+   ],
+   "end": "any",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "GARBLE-07",
+   "title": "a noise word at the opening",
+   "turns": [
+    "चाय।",
+    "जी हाँ"
+   ],
+   "end": "handoff",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "CLIN-01",
+   "title": "where is the clinic, okay",
+   "turns": [
+    "haan boliye",
+    "clinic kahan hai?",
+    "haan theek hai"
+   ],
+   "end": "handoff",
+   "says": [
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-02",
+   "title": "where is the hospital, okay",
+   "turns": [
+    "haan",
+    "हॉस्पिटल कहाँ है आपका?",
+    "ठीक है"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_msg_clinic"
+   ]
+  },
+  {
+   "id": "CLIN-03",
+   "title": "which doctors, then no",
+   "turns": [
+    "ji boliye",
+    "kaun se doctor hain aapke yahan?",
+    "nahi rehne do"
+   ],
+   "end": "n_end_polite",
+   "via": [
+    "n_msg_clinic"
+   ],
+   "never": [
+    "Dr\\.|डॉ\\."
+   ]
+  },
+  {
+   "id": "CLIN-04",
+   "title": "a place alone is no consent (another city than the dialer's)",
+   "turns": [
+    "haan bolo",
+    "मैं भागलपुर से बोल रहा हूँ।"
+   ],
+   "end": "open",
+   "via": [
+    "n_msg_clinic"
+   ],
+   "never": [
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-05",
+   "title": "a place, then a yes",
+   "turns": [
+    "haan bolo",
+    "main Bhagalpur se bol raha hoon",
+    "haan kar dijiye"
+   ],
+   "end": "handoff",
+   "never": [
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-06",
+   "title": "the dialer's city is used",
+   "payload": {
+    "city": "Patna"
+   },
+   "turns": [
+    "haan",
+    "clinic kahan hai?",
+    "theek hai"
+   ],
+   "end": "handoff",
+   "says": [
+    "Patna|पटना"
+   ]
+  },
+  {
+   "id": "CLIN-07",
+   "title": "no city from the dialer",
+   "payload": {
+    "city": ""
+   },
+   "turns": [
+    "haan",
+    "clinic kahan hai",
+    "haan"
+   ],
+   "end": "handoff",
+   "says": [
+    "नज़दीकी|nazdeeki|नजदीकी"
+   ],
+   "never": [
+    "\\[city\\]",
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-08",
+   "title": "is there a clinic where I live",
+   "turns": [
+    "haan",
+    "मैं तो गुड़गांव में रहता हूँ, यहाँ क्लिनिक है क्या?",
+    "हाँ"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_msg_clinic"
+   ],
+   "never": [
+    "गुड़गांव में आपके|Gurgaon mein aapke|गुरुग्राम में आपके",
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-09",
+   "title": "doctor's name and experience, then connect",
+   "turns": [
+    "haan",
+    "doctor ka naam kya hai aur kitna experience hai?",
+    "theek hai connect kar do"
+   ],
+   "end": "handoff",
+   "never": [
+    "Dr\\.|डॉ\\."
+   ]
+  },
+  {
+   "id": "CLIN-10",
+   "title": "clinic timing",
+   "turns": [
+    "haan",
+    "clinic ka time kya hai, sunday ko khula rehta hai?",
+    "haan ji"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "CLIN-11",
+   "title": "a place, then undecided",
+   "turns": [
+    "haan",
+    "main Lucknow mein hoon",
+    "sochna padega abhi"
+   ],
+   "end": "n_end_later"
+  },
+  {
+   "id": "CLIN-12",
+   "title": "clinic question as the very first words",
+   "turns": [
+    "clinic kahan hai aapka?",
+    "achha theek hai",
+    "haan"
+   ],
+   "end": "handoff",
+   "never": [
+    "थोड़ा और बताइए",
+    "आपको क्या चाहिए"
+   ]
+  },
+  {
+   "id": "CLIN-13",
+   "title": "a half-heard place name",
+   "turns": [
+    "haan",
+    "भागल पुर से हूँ मैं",
+    "नहीं अभी नहीं"
+   ],
+   "end": "any",
+   "never": [
+    "Delhi|दिल्ली"
+   ]
+  },
+  {
+   "id": "CLIN-14",
+   "title": "clinic question after the short question",
+   "turns": [
+    "haan",
+    "kitna kharcha hoga?",
+    "aur clinic kahan padega?",
+    "theek hai"
+   ],
+   "end": "handoff",
+   "via": [
+    "n_msg_answer"
+   ]
+  },
+  {
+   "id": "WHO-08",
+   "title": "asks the name / robot as the first words",
+   "turns": [
+    "आपका नाम क्या है? रोबोट हो क्या?",
+    "अच्छा बोलिए",
+    "हाँ जी"
+   ],
+   "end": "handoff",
+   "says": [
+    "AI|एआई|असिस्टेंट|assistant"
+   ]
+  },
+  {
+   "id": "WHO-09",
+   "title": "where from, then silence-like filler, then no",
+   "turns": [
+    "kahan se bol rahe ho bhai",
+    "hmm",
+    "nahi bhai nahi chahiye"
+   ],
+   "end": "n_end_polite",
+   "says": [
+    "एन्क्वायरी|enquiry"
+   ]
+  },
+  {
+   "id": "CLIN-15",
+   "title": "wants it and asks which doctor in one clear sentence",
+   "turns": [
+    "haan",
+    "haan theek hai baat karwa do, doctor kaun hoga?"
+   ],
+   "end": "handoff"
+  },
+  {
+   "id": "CLIN-16",
+   "title": "how far is it from my home",
+   "turns": [
+    "haan",
+    "mere ghar se kitna door padega clinic?",
+    "theek hai"
+   ],
+   "end": "handoff",
+   "never": [
+    "किलोमीटर|kilometer|km\\b|मिनट की दूरी"
+   ]
+  },
+  {
+   "id": "REP-01",
+   "title": "kya? after the reason, then yes",
+   "turns": [
+    "haan bolo",
+    "kya?",
+    "haan"
+   ],
+   "end": "handoff",
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "REP-02",
+   "title": "did not follow, then no",
+   "turns": [
+    "haan",
+    "kya bola aapne? samajh nahi aaya",
+    "nahi chahiye"
+   ],
+   "end": "n_end_polite",
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "REP-03",
+   "title": "who, what do you mean, go on, yes",
+   "turns": [
+    "kaun?",
+    "kya matlab?",
+    "haan boliye",
+    "haan"
+   ],
+   "end": "any",
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "REP-04",
+   "title": "kya ho gaya after the reason, then yes",
+   "turns": [
+    "हाँ बोलिए",
+    "क्या हो गया?",
+    "हाँ जी"
+   ],
+   "end": "handoff",
+   "never": [
+    "किस बात के बारे में",
+    "किस बारे में",
+    "थोड़ा और बताइए"
+   ]
+  },
+  {
+   "id": "FIRST-01",
+   "title": "who is it, inside the flow: identity + reason once, short re-asks",
+   "turns": [
+    "kaun?",
+    "kya matlab?",
+    "haan"
+   ],
+   "end": "any",
+   "says": [
+    "Pristyn|प्रिस्टिन"
+   ]
+  },
+  {
+   "id": "FIRST-02",
+   "title": "unwell first: care + reason, then yes",
+   "turns": [
+    "tabiyat theek nahi hai aaj",
+    "haan ji"
+   ],
+   "end": "handoff",
+   "says": [
+    "enquiry|एन्क्वायरी|इन्क्वायरी"
+   ]
+  },
+  {
+   "id": "FIRST-03",
+   "title": "irritated first: calm + reason, then no",
+   "turns": [
+    "baar baar call kyun karte ho aap log",
+    "nahi chahiye mujhe"
+   ],
+   "end": "n_end_polite"
+  },
+  {
+   "id": "FIRST-04",
+   "title": "how are you first, achha, yes",
+   "turns": [
+    "main theek hoon, aap kaise hain?",
+    "achha",
+    "haan theek hai"
+   ],
+   "end": "handoff",
+   "says": [
+    "enquiry|एन्क्वायरी|इन्क्वायरी"
+   ]
+  },
+  {
+   "id": "FIRST-05",
+   "title": "KNOWN LIMIT: after the worded first reaction an unclear reply hears the reason again (at most twice)",
+   "turns": [
+    "main theek hoon, aap kaise hain?",
+    "hmm",
+    "haan theek hai"
+   ],
+   "end": "handoff",
+   "context_max": 2
   }
  ]
 }

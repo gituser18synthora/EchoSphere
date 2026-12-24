@@ -3,8 +3,10 @@
 engine with no model: the structure, and what the word lists alone decide
 when the decision model gives no answer.
 
-Greeting -> acknowledgement -> reason for the call -> transfer or close. No
-city step. A bare yes to "Kaise hain aap?" is never consent to a transfer.
+Opening line (asks nothing) -> reason for the call -> transfer or close. No
+city step. A first reply only says the patient is on the line, whatever its
+words; a question about the clinic, the doctor or a place is answered and
+followed by an offer to connect, never by a transfer.
 Nothing here touches a database or a model."""
 from __future__ import annotations
 
@@ -22,13 +24,18 @@ from shared.orchestration.workflow_engine import build_definition_graph
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLDER = ROOT / "pristyn/direct_transfer_clone"
-REASON = "[contextLine]"                 # the dialer's sentence, spoken word for word
-TRANSFER = "आपको आपके शहर के क्लिनिक से अभी जोड़ रहा हूँ, कृपया लाइन पर बने रहिए।"
+REASON = "जी, [contextLine]"            # the dialer's sentence, spoken word for word
+REASON_AFTER_A_REACTION = "[contextLine]"
+REASON_AFTER_WHO = "जी, मैं Pristyn Care से बोल रहा हूँ। [contextLine]"
+SHORT_QUESTION = "तो क्या आप डॉक्टर से फ्री कंसल्टेशन के लिए बात करना चाहेंगे?"
+OFFER = "मैं आपको क्लिनिक टीम से कनेक्ट कर देता हूँ, ठीक है?"
+TRANSFER = "आपको आपके nearest क्लिनिक से अभी जोड़ रहा हूँ, कृपया लाइन पर बने रहिए।"
 POLITE_END = "अपना समय देने के लिए धन्यवाद। जब भी ज़रूरत हो"
 CALL_LATER = "बाद में कॉल कर लेंगे"
 THINK_IT_OVER = "आराम से सोच लीजिए"
 EMERGENCY = "नज़दीकी अस्पताल"
 FEMININE = re.compile(r"रही हूँ|रही हूं|सकती हूँ|करूँगी|rahi hoon|rahi hun|sakti h|karungi", re.I)
+HUBS = ("n_hub_context", "n_hub_context_ack", "n_hub_context_who", "n_hub_interest", "n_hub_connect")
 
 
 def _config():
@@ -76,25 +83,44 @@ def _node(definition, node_id):
 
 # ── the opening and the prompt ──────────────────────────────────────────────
 
-def test_the_greeting_is_the_opening_line_alone():
-    assert flow.GREETING["hi-IN"] == "Hello, main Pristyn Care se bol raha hoon. Kaise hain aap?"
+def test_the_greeting_is_the_owners_opening_line_and_asks_nothing():
+    assert flow.GREETING["hi-IN"] == "Hello, main Pristyn Care se bol raha hoon."
     for text in flow.GREETING.values():
         assert "contextLine" not in text and "{" not in text and "[" not in text
+    assert "?" not in flow.GREETING["hi-IN"]
 
 
 def test_the_bot_speaks_as_a_man_everywhere(definition):
-    """The configured voices are male: the greeting, every authored line and
-    the prompt's own examples keep one gender."""
-    authored = json.dumps(definition, ensure_ascii=False) + " ".join(flow.GREETING.values())
+    """The configured voices are male: the greeting, every line a step speaks
+    and the prompt's own examples keep one gender. (The words a patient may
+    say, on the connections, are of either gender.)"""
+    authored = json.dumps([node["config"] for node in definition["nodes"]], ensure_ascii=False)
+    authored += " ".join(flow.GREETING.values())
     assert not FEMININE.search(authored)
     assert "masculine" in flow.SYSTEM_PROMPT and "female" not in flow.SYSTEM_PROMPT.lower()
 
 
 def test_the_prompt_leaves_the_flows_lines_to_the_flow():
     prompt = flow.SYSTEM_PROMPT
-    assert "Never ask which city" in prompt
+    assert "{{" not in prompt                        # the placeholder was filled
     assert "Never say you are connecting or transferring" in prompt
-    assert len(prompt) < 12000
+    assert "A place they mention is not a yes" in prompt
+    assert len(prompt) < 16000
+
+
+def test_the_prompt_never_teaches_the_line_the_owner_objected_to():
+    """Each of these is named in the prompt once, as a line never to say."""
+    prompt = flow.SYSTEM_PROMPT
+    for line in ("thoda aur bataiye ki aapko kya chahiye", "aap kis baat ke baare mein pooch rahe hain"):
+        assert prompt.count(line) == 1 and f'never "{line}"' in prompt.replace("Never say", "never")
+    for variant in ("Sorry, ek baar phir se bataiyega?", "Ji, aapki baat theek se sunai nahi di.",
+                    "Ji, kya keh rahe the aap?", "Sorry, thoda detail mein bataiyega?"):
+        assert variant in prompt
+
+
+def test_the_reply_before_the_flow_has_started_is_the_one_that_was_tested():
+    assert flow.BEFORE_FLOW_MODE == "bridge"
+    assert "aapki enquiry ke baare mein baat karni thi" in flow.SYSTEM_PROMPT
 
 
 # ── structure ───────────────────────────────────────────────────────────────
@@ -124,6 +150,12 @@ def test_every_answer_option_leads_where_a_drawn_connection_also_leads(definitio
             assert option["to"] in ids and option["to"] in drawn, (node["id"], option["id"])
 
 
+def test_option_meanings_fit_the_limit(definition):
+    for node in definition["nodes"]:
+        for option in node["config"].get("answerOptions", []):
+            assert len(option["meaning"]) <= 200, (node["id"], option["id"])
+
+
 def test_the_words_of_someone_undecided_carry_no_yes_and_no_no():
     from shared.orchestration.workflow_engine import classify_user_signal
 
@@ -131,22 +163,53 @@ def test_the_words_of_someone_undecided_carry_no_yes_and_no_no():
         assert classify_user_signal(token) is None, token
 
 
-def test_the_reason_for_the_call_is_the_dialers_sentence_and_nothing_else(definition):
-    hub = _node(definition, "n_hub_context")["config"]
-    assert hub["prompt"] == REASON and set(hub["textByLanguage"].values()) == {REASON}
-    assert hub["responseMode"] == "fixed"
+def test_the_reason_for_the_call_is_the_dialers_sentence(definition):
+    for hub, line in (("n_hub_context", REASON), ("n_hub_context_ack", REASON_AFTER_A_REACTION),
+                      ("n_hub_context_who", REASON_AFTER_WHO)):
+        config = _node(definition, hub)["config"]
+        assert config["prompt"] == line and config["responseMode"] == "fixed"
+        assert config["prompt"].count("[contextLine]") == 1
 
 
-def test_the_transfer_is_the_one_the_bot_already_had(definition):
+def test_asked_again_the_reason_is_only_the_short_question(definition):
+    """A hub that speaks its own line first asks only the short question when
+    it has to ask again. The hub after the assistant's reaction cannot have
+    one: the runtime would then speak the short question in place of the
+    reason, and the patient would never hear why they were called."""
+    for hub in ("n_hub_context", "n_hub_context_who"):
+        config = _node(definition, hub)["config"]
+        assert config["resumePrompt"] == SHORT_QUESTION == flow.INTEREST_HI
+        assert config["resumePromptByLanguage"]["hi"] == SHORT_QUESTION
+    for hub in ("n_hub_context_ack", "n_hub_interest", "n_hub_connect"):
+        assert "resumePrompt" not in _node(definition, hub)["config"]
+    reached_after_the_assistant = {edge["to"] for edge in definition["edges"]
+                                   if _node(definition, edge["from"])["config"].get("respondFromContext")}
+    assert reached_after_the_assistant == {"n_hub_context_ack", "n_hub_interest", "n_hub_connect"}
+
+
+def test_the_opening_step_reads_every_first_reply_as_an_answer(definition):
+    config = _node(definition, "n_hub_greeting")["config"]
+    assert config["answersOpening"] is True and config["elseIsAnswer"] is True
+    assert "answerOptions" not in config
+    other = next(edge for edge in definition["edges"] if edge["id"] == "e_n_hub_greeting__else")
+    assert other["to"] == "n_hub_context"
+
+
+def test_the_transfer_line_is_the_owners_and_one_step_speaks_it(definition):
+    """Wording of 2026-12-24: "nearest" in place of "शहर के". The transfer
+    itself is the one the bot already had."""
     config = _node(definition, "n_handover_bd")["config"]
-    assert config["text"] == TRANSFER
+    assert config["text"] == TRANSFER == config["textByLanguage"]["hi"]
+    assert "nearest clinic" in config["textByLanguage"]["en"]
     assert config["queue"] == "pristyn_bd" and config["contextArgs"] == {"transfer_no": "bdList"}
+    assert [node["id"] for node in definition["nodes"] if node["kind"] == "handover"] == ["n_handover_bd"]
+    assert "शहर के क्लिनिक" not in json.dumps(definition, ensure_ascii=False) + flow.SYSTEM_PROMPT
 
 
 def test_only_a_stated_wish_is_a_literal_yes(definition):
     """The yes edges hold whole phrases. A bare yes word in them would make
     "achha" a yes whenever the decision model is not there to read it."""
-    for hub in ("n_hub_context", "n_hub_interest"):
+    for hub in HUBS:
         label = next(edge["label"] for edge in definition["edges"] if edge["id"] == f"e_{hub}__yes")
         tokens = {token.casefold() for token in label.split("/")}
         assert not tokens & {"haan", "ji", "yes", "ok", "theek hai", "achha", "हाँ", "जी", "ठीक है", "अच्छा"}
@@ -156,7 +219,8 @@ def test_every_connection_answers_only_the_labels_it_is_meant_for(definition):
     """An edge answers a label of the decision model when one of its words is
     read as that label by the runtime. "ilaaj" is read as a hardship, so a yes
     edge that held "ilaaj karwana" also answered a money worry: with no other
-    word to go by, that caller would have been transferred."""
+    word to go by, that caller would have been transferred. The runtime also
+    reads "hospital" as a hardship, which is why the clinic edge may answer it."""
     from shared.orchestration.workflow_engine import classify_user_signal
 
     allowed = {
@@ -166,7 +230,11 @@ def test_every_connection_answers_only_the_labels_it_is_meant_for(definition):
         "n_end_emergency": {"hardship"},
         "n_end_later": {"hardship"},
         "n_msg_answer": {"hardship"},
-        "n_msg_ack": {"affirm", "question", "clarify", "complaint", "hardship"},
+        "n_msg_clinic": {"question", "hardship"},
+        "n_msg_ack": {"question", "complaint", "hardship"},
+        "n_hub_context": {"affirm", "clarify"},
+        "n_hub_context_who": {"question"},
+        "n_hub_interest": {"affirm", "clarify"},
     }
     for edge in definition["edges"]:
         label = edge.get("label") or ""
@@ -176,27 +244,65 @@ def test_every_connection_answers_only_the_labels_it_is_meant_for(definition):
         assert answers <= allowed[edge["to"]], (edge["id"], answers)
 
 
-def test_at_every_question_the_undecided_connection_comes_before_the_emergency_one(definition):
-    for hub, first in (("n_hub_greeting", "unwell"), ("n_hub_context", "unsure"), ("n_hub_interest", "undecided")):
+def test_at_every_question_the_gentler_connection_comes_before_the_emergency_one(definition):
+    for hub, first in (("n_hub_greeting", "talk"), ("n_hub_context", "unsure"), ("n_hub_context_ack", "unsure"),
+                       ("n_hub_context_who", "unsure"), ("n_hub_interest", "undecided"),
+                       ("n_hub_connect", "undecided")):
         order = [edge["id"] for edge in definition["edges"] if edge["from"] == hub]
         assert order.index(f"e_{hub}__{first}") < order.index(f"e_{hub}__emergency")
 
 
-def test_option_meanings_fit_the_limit(definition):
-    for node in definition["nodes"]:
-        for option in node["config"].get("answerOptions", []):
-            assert len(option["meaning"]) <= 200, option["id"]
+def test_a_question_about_the_clinic_never_leads_straight_to_the_transfer(definition):
+    for hub in HUBS:
+        edge = next(edge for edge in definition["edges"] if edge["id"] == f"e_{hub}__clinic")
+        assert edge["to"] == "n_msg_clinic"
+        option = next(o for o in _node(definition, hub)["config"]["answerOptions"] if o["id"] == "asks_clinic")
+        assert option["to"] == "n_msg_clinic" and "signal" not in option
+    assert [edge["to"] for edge in definition["edges"] if edge["from"] == "n_msg_clinic"] == ["n_hub_connect"]
+    assert _node(definition, "n_hub_connect")["config"]["prompt"] == OFFER
 
 
-# ── the call, read by the word lists alone ──────────────────────────────────
+# ── the first reply, read by the word lists alone ───────────────────────────
 
-@pytest.mark.parametrize("first", ["haan", "haan ji", "ji", "hello", "haan boliye", "theek hoon", "main theek hoon",
-                                   "theek nahi hoon", "हाँ जी", "बोलिए", "ठीक हूँ", "kaun bol raha hai",
-                                   "yes", "i am fine"])
-def test_any_reply_to_the_greeting_moves_on_to_the_reason_and_transfers_nobody(graph, first):
+@pytest.mark.parametrize("first", ["haan", "haan ji", "ji", "hello", "haan boliye", "haan bolo", "theek hoon",
+                                   "main theek hoon", "हाँ जी", "हाँ जी, बताइए।", "बोलिए", "ठीक हूँ", "yes",
+                                   "i am fine", "kya bola"])
+def test_a_first_reply_hears_the_reason_at_once_and_is_never_a_yes(graph, first):
     (turn,) = call(graph, first)
     assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context"
-    assert turn["reply"] == REASON and turn["off_script"] is True      # the assistant words the acknowledgement
+    assert turn["reply"] == REASON and turn["off_script"] is False        # no model call before the reason
+    assert not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("first", ["करवा।", "करवा", "अं", "hmm", "चाय", "वो मतलब", "xyz"])
+def test_a_first_reply_nobody_can_read_hears_the_reason_too(graph, first):
+    """cv_0b3b82a1da5a: "हाँ जी, बताइए" reached the bot as "करवा।" and was met
+    with a request to explain what the patient wanted."""
+    (turn,) = call(graph, first)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["reply"] == REASON
+    assert "else_answer" in [row["action"] for row in turn["audit"]] and not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("first", ["kaun bol raha hai", "कौन बोल रहा है?", "कहाँ से बोल रहे हो?",
+                                   "kahan se call aaya hai", "kisliye phone kiya", "aap kaun", "kaun?",
+                                   "who is this"])
+@pytest.mark.parametrize("signal", [None, "question"])
+def test_who_is_calling_is_answered_with_the_reason_in_one_fixed_line(graph, first, signal):
+    """cv_19ce137c9930, when the reply reaches the flow."""
+    (turn,) = call(graph, first, signal=signal)
+    assert turn["awaiting"] == "n_hub_context_who" and turn["reply"] == REASON_AFTER_WHO
+    assert turn["off_script"] is False and not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("first, signal", [("clinic kahan hai", "question"), ("consultation free hai kya", "question"),
+                                           ("aap kaise hain", "question"), ("मैं ठीक हूँ, आप कैसे हैं?", "question"),
+                                           ("baar baar call kyun karte ho", "complaint"),
+                                           ("tabiyat theek nahi hai aaj", "hardship"), ("bimar hoon thoda", "hardship"),
+                                           ("paise nahi hain aajkal", "hardship")])
+def test_a_first_reply_that_needs_an_answer_gets_one_before_the_reason(graph, first, signal):
+    (turn,) = call(graph, first, signal=signal)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context_ack"
+    assert turn["reply"] == REASON_AFTER_A_REACTION and turn["off_script"] is True   # the assistant words it
     assert not turn.get("handoff_queue")
 
 
@@ -225,53 +331,81 @@ def test_an_emergency_the_model_calls_a_hardship_never_hears_the_reason_for_the_
     assert turn["status"] == "done" and EMERGENCY in turn["reply"]
 
 
-@pytest.mark.parametrize("first", ["tabiyat theek nahi hai aaj", "bimar hoon thoda", "bukhar hai do din se",
-                                   "paise nahi hain aajkal"])
-def test_feeling_unwell_is_no_emergency_and_goes_on_to_the_acknowledgement(graph, first):
-    (turn,) = call(graph, first, signal="hardship")
-    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["reply"] == REASON
+# ── at the reason for the call ──────────────────────────────────────────────
+
+@pytest.mark.parametrize("answer", ["haan", "haan ji", "ji", "ji haan", "bilkul", "हाँ", "जी हाँ", "yes",
+                                    "haan chahiye", "theek hai karwa dijiye", "mujhe doctor se baat karni hai",
+                                    "करवा दो कॉल।", "ऑपरेशन करवाना है",
+                                    "haan theek hai baat karwa do, doctor kaun hoga?"])
+def test_a_yes_to_the_reason_is_transferred_with_no_further_question(graph, answer):
+    _, turn = call(graph, "haan bolo", answer)
+    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER and turn["handoff_queue"] == "pristyn_bd"
+
+
+@pytest.mark.parametrize("answer", ["haan boliye", "hello", "hmm", "ji boliye", "बोलिए"])
+def test_a_reaction_hears_only_the_short_question_again(graph, answer):
+    """The reason for the call is not read out a second time."""
+    _, turn = call(graph, "haan bolo", answer)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context"
+    assert turn["reply"] == SHORT_QUESTION and "reaction_not_answer" in [row["action"] for row in turn["audit"]]
+
+
+@pytest.mark.parametrize("answer", ["करवा।", "करवा", "achha", "अच्छा", "theek hai", "kitna kharcha hoga?"])
+def test_what_is_not_an_answer_goes_to_the_assistant_and_transfers_nobody(graph, answer):
+    """A single stray word ("करवा", heard twice in the test calls where the
+    patient said something else) is never a yes."""
+    _, turn = call(graph, "haan bolo", answer)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["off_script"] is True
+    assert not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("answer", ["clinic kahan hai?", "क्लिनिक कहाँ है?", "कहाँ पे है क्लिनिक आपका?",
+                                    "हॉस्पिटल कहाँ है?", "kaun se doctor hain", "कौन से डॉक्टर हैं?",
+                                    "करवा। कौन सा डॉक्टर?", "main Bhagalpur se bol raha hoon",
+                                    "मैं भागलपुर से बोल रहा हूँ"])
+@pytest.mark.parametrize("signal", [None, "question", "hardship"])
+def test_a_clinic_doctor_or_place_reply_is_answered_and_offered_a_connection(graph, answer, signal):
+    """cv_7afbb89879f3: "करवा। कौन सा डॉक्टर?" was transferred with no answer.
+    A question, or a place alone, is not consent."""
+    _, turn = call(graph, "haan bolo", answer, signal=signal)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_connect"
+    assert turn["reply"] == OFFER and turn["off_script"] is True and not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("then, status, said", [("haan", "handoff", TRANSFER), ("haan ji", "handoff", TRANSFER),
+                                                 ("haan kar dijiye", "handoff", TRANSFER),
+                                                 ("nahi rehne do", "done", POLITE_END),
+                                                 ("nahi chahiye", "done", POLITE_END),
+                                                 ("sochna padega", "done", THINK_IT_OVER)])
+def test_after_the_offer_to_connect_the_patient_decides(graph, then, status, said):
+    *_, turn = call(graph, "haan bolo", "clinic kahan hai?", then)
+    assert turn["status"] == status and said in turn["reply"]
+
+
+@pytest.mark.parametrize("then", ["main Patna mein hoon", "pehle bataiye kharcha", "doctor kaun hai"])
+def test_after_the_offer_a_place_or_another_question_still_transfers_nobody(graph, then):
+    *_, turn = call(graph, "haan bolo", "clinic kahan hai?", then)
+    assert turn["status"] == "collecting" and not turn.get("handoff_queue")
 
 
 @pytest.mark.parametrize("answer", ["paise nahi hain abhi", "abhi thodi tangi chal rahi hai", "naukri chali gayi hai"])
 def test_a_hardship_at_the_reason_is_reassured_and_never_transferred(graph, answer):
-    _, turn = call(graph, "theek hoon", answer, signal="hardship")
+    _, turn = call(graph, "haan bolo", answer, signal="hardship")
     assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_interest" and not turn.get("handoff_queue")
 
 
 @pytest.mark.parametrize("answer", ["papa ko saans nahi aa rahi, behosh ho rahe hain", "seene mein dard ho raha hai"])
 def test_an_emergency_at_the_reason_closes_with_the_emergency_line(graph, answer):
-    _, turn = call(graph, "theek hoon", answer, signal="hardship")
+    _, turn = call(graph, "haan bolo", answer, signal="hardship")
     assert turn["status"] == "done" and EMERGENCY in turn["reply"]
-
-
-@pytest.mark.parametrize("answer", ["haan", "haan ji", "ji", "ji haan", "bilkul", "हाँ", "जी हाँ", "yes",
-                                    "haan chahiye", "theek hai karwa dijiye", "mujhe doctor se baat karni hai",
-                                    "ऑपरेशन करवाना है"])
-def test_a_yes_to_the_reason_is_transferred_with_no_further_question(graph, answer):
-    _, turn = call(graph, "theek hoon", answer)
-    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER and turn["handoff_queue"] == "pristyn_bd"
-
-
-@pytest.mark.parametrize("answer", ["haan boliye", "hello", "hmm", "ji boliye", "बोलिए"])
-def test_a_reaction_is_asked_again_and_never_transferred(graph, answer):
-    _, turn = call(graph, "theek hoon", answer)
-    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["reply"] == REASON
-    assert "reaction_not_answer" in [row["action"] for row in turn["audit"]]
-
-
-@pytest.mark.parametrize("answer", ["achha", "अच्छा", "theek hai", "kitna kharcha hoga?", "doctor kaun hoga?"])
-def test_what_is_not_an_answer_goes_to_the_assistant_and_transfers_nobody(graph, answer):
-    _, turn = call(graph, "theek hoon", answer)
-    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["off_script"] is True
-    assert not turn.get("handoff_queue")
 
 
 @pytest.mark.parametrize("answer", ["woh to dekhna padega ghar par poochh ke", "pata nahi, sochna padega",
                                     "पता नहीं", "pehle bataiye kya hai", "not sure"])
 def test_someone_undecided_is_reassured_and_asked_the_short_question(graph, answer):
-    _, turn = call(graph, "theek hoon", answer)
+    _, turn = call(graph, "haan bolo", answer)
     assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_interest"
-    assert turn["reply"] == flow.INTEREST_HI and turn["off_script"] is True   # the assistant words the reassurance
+    assert turn["reply"] == SHORT_QUESTION and turn["off_script"] is True   # the assistant words the reassurance
     assert not turn.get("handoff_queue")
 
 
@@ -279,7 +413,7 @@ def test_someone_undecided_is_reassured_and_asked_the_short_question(graph, answ
                                                  ("abhi kuch keh nahi sakta", "done", THINK_IT_OVER),
                                                  ("pata nahi", "done", THINK_IT_OVER)])
 def test_after_the_reassurance_a_yes_transfers_and_a_second_maybe_closes(graph, then, status, said):
-    *_, turn = call(graph, "theek hoon", "sochna padega", then)
+    *_, turn = call(graph, "haan bolo", "sochna padega", then)
     assert turn["status"] == status and said in turn["reply"]
 
 
@@ -288,25 +422,58 @@ def test_after_the_reassurance_a_yes_transfers_and_a_second_maybe_closes(graph, 
                                             ("abhi meeting mein hoon, shaam ko call karna", CALL_LATER),
                                             ("saans nahi aa rahi", EMERGENCY)])
 def test_the_reason_can_end_the_call(graph, answer, ending):
-    _, turn = call(graph, "theek hoon", answer)
+    _, turn = call(graph, "haan bolo", answer)
     assert turn["status"] == "done" and ending in turn["reply"]
 
 
 def test_two_replies_that_decide_nothing_close_without_pressure(graph):
-    turns = call(graph, "theek hoon", "achha", "accha ji")
+    turns = call(graph, "haan bolo", "achha", "accha ji")
     assert turns[-1]["status"] == "done" and THINK_IT_OVER in turns[-1]["reply"]
     assert not any(turn.get("handoff_queue") for turn in turns)
+
+
+# ── after "who is calling" and after the assistant's reaction ───────────────
+
+@pytest.mark.parametrize("then, status, said", [("haan", "handoff", TRANSFER), ("nahi chahiye", "done", POLITE_END)])
+@pytest.mark.parametrize("first", ["kaun bol raha hai", "aap kaise hain"])
+def test_the_other_two_ways_into_the_reason_decide_the_same(graph, first, then, status, said):
+    *_, turn = call(graph, first, then)
+    assert turn["status"] == status and said in turn["reply"]
+
+
+def test_after_who_is_calling_a_reaction_hears_only_the_short_question(graph):
+    _, turn = call(graph, "kaun bol raha hai", "hmm")
+    assert turn["awaiting"] == "n_hub_context_who" and turn["reply"] == SHORT_QUESTION
+
+
+@pytest.mark.parametrize("then", ["achha", "अच्छा", "accha"])
+def test_after_the_assistants_reaction_an_achha_goes_on_to_the_short_question(graph, then):
+    """This hub can only ask again with the whole reason; an "achha" moves on
+    to the short question instead. (The engine itself asks again on "hmm" or
+    "boliye", with the whole line: the one known repeat that is left.)"""
+    first, turn = call(graph, "aap kaise hain", then)
+    assert first["awaiting"] == "n_hub_context_ack"
+    assert turn["awaiting"] == "n_hub_interest" and turn["reply"] == SHORT_QUESTION
+    assert not turn.get("handoff_queue")
 
 
 # ── the intents ─────────────────────────────────────────────────────────────
 
 def test_every_intent_enters_the_flow_and_one_alone_carries_the_bare_yes():
     assert all(item["route"] == f"workflow:{flow.WORKFLOW_ID}" for item in flow.INTENTS)
-    assert len({item["name"] for item in flow.INTENTS}) == len({item["code"] for item in flow.INTENTS}) == 5
+    names = {item["name"] for item in flow.INTENTS}
+    assert len(names) == len({item["code"] for item in flow.INTENTS}) == 7
+    assert {"Medical emergency now", "Asks to say it again"} <= names
     bare_yes = [item["name"] for item in flow.INTENTS if {"haan", "ji"} & set(item["samples"])]
     assert bare_yes == ["Greeting reply"]
-    assert not [item["name"] for item in flow.INTENTS if "city" in json.dumps(item).casefold()]
     # The intents archived from the old flow keep their names; a new intent of
     # the same name is refused by the bot (HTTP 409).
-    assert not {item["name"] for item in flow.INTENTS} & {
-        "Lead enquiry confirm", "Not interested", "City reply", "Treatment enquiry", "Interested"}
+    assert not names & {"Lead enquiry confirm", "Not interested", "City reply", "Treatment enquiry", "Interested"}
+
+
+def test_an_unreadable_first_reply_is_never_met_with_the_runtimes_fixed_line():
+    """With "clarify" the runtime answers a first reply it cannot place with
+    "... thoda aur bataiye ki aapko kya chahiye?"."""
+    opening = next(item for item in flow.INTENTS if item["name"] == "Greeting reply")
+    assert opening["fallback_behavior"] == "llm" and opening["confidence_threshold"] <= 0.25
+    assert not [item["name"] for item in flow.INTENTS if item["fallback_behavior"] == "clarify"]
