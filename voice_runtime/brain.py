@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import automated_line, closing_lifecycle, hub_context, language_follow, overlap_speech, reread_check, turn_guards, turn_recovery
+from voice_runtime import automated_line, closing_lifecycle, hub_context, language_follow, opening_question, overlap_speech, reread_check, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -6053,10 +6053,10 @@ class ConversationBrain(FrameProcessor):
         target, contract = None, False
         try:
             if hasattr(engine, "flow_declarations"):
-                declared = await engine.flow_declarations(
+                declared = opening_question.learned(self, name, await engine.flow_declarations(
                     tenant_id=self._config.tenant_id, bot_id=self._config.bot_id,
                     workflow_name=name, pinned_versions=pins,
-                ) or {}
+                ) or {})
                 target, contract = declared.get("doNotCallNode"), bool(declared.get("answerContract"))
             else:
                 target = await engine.call_control_target(
@@ -8978,7 +8978,7 @@ class ConversationBrain(FrameProcessor):
                     confidence=classification.confidence,
                     reason="context_question_in_workflow", signal="question",
                 )
-            return RouteDecision(
+            return opening_question.route(self, classification) or RouteDecision(
                 kind=RouteKind.CHAT, confidence=classification.confidence,
                 reason="context_question", signal="question",
             )
@@ -9462,7 +9462,7 @@ class ConversationBrain(FrameProcessor):
                 heard_nodes=list(self._heard_nodes),
                 llm=self._llm, history=self._history,
                 **({"pause_for_context": True} if (
-                    classification is not None and classification.context_question
+                    opening_question.pauses(decision, classification)
                 ) or language_follow.pauses_workflow(self, answer_option or call_control or signal) else {}),
                 **({"extraction_ahead": extraction_ahead} if extraction_ahead is not None else {}),
             )

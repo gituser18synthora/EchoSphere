@@ -809,6 +809,26 @@ def _hub_answering_the_opening(start: str | None, nodes_by_id: dict, edges_from:
     return None
 
 
+def _opening_questions_enter(definition: dict | None) -> bool:
+    """The flow's first hub answers the call's opening line (``answersOpening``)
+    and its author also said ``answersOpeningQuestions``: a question about the
+    call asked as the first reply ("who is this?", "where are you calling
+    from?") is to be read by that hub's edges, like any other first reply,
+    instead of being answered before the flow has started. Absent or anything
+    but True: False, and nothing changes for the flow."""
+    nodes = [n for n in (definition or {}).get("nodes") or [] if isinstance(n, dict)]
+    start = next((n for n in nodes if n.get("kind") == "start"), None) or next(iter(nodes), None)
+    if start is None:
+        return False
+    nodes_by_id = {str(n.get("id")): n for n in nodes}
+    edges_from: dict[str, list[dict]] = {}
+    for edge in (definition or {}).get("edges") or []:
+        if isinstance(edge, dict):
+            edges_from.setdefault(str(edge.get("from")), []).append(edge)
+    hub = _hub_answering_the_opening(str(start.get("id")), nodes_by_id, edges_from)
+    return hub is not None and _node_config(nodes_by_id[hub]).get("answersOpeningQuestions") is True
+
+
 def _guard_max_rejects(guard: dict) -> int:
     try:
         return max(0, min(int(guard.get("maxRejects", 2)), 5))
@@ -3963,7 +3983,10 @@ class WorkflowEngine:
         its first turn: ``doNotCallNode`` (see :meth:`call_control_target`)
         and ``answerContract`` — True when the flow uses the answer contract
         (``closingFollowups`` on its start node, or ``answerOptions`` on a
-        question). {} when it is not a saved definition. Reads only."""
+        question), and ``openingQuestions`` — True when its first hub asked
+        for questions about the call that come as the first reply (see
+        :func:`_opening_questions_enter`). {} when it is not a saved
+        definition. Reads only."""
         try:
             definition = await to_thread_abandonable(
                 load_workflow_definition, tenant_id, bot_id, workflow_name,
@@ -3984,6 +4007,9 @@ class WorkflowEngine:
                 and _node_config(node).get("answerOptions")
                 for node in definition.get("nodes") or [] if node.get("kind") == "intent"
             ),
+            # Present only for a flow that asked for it: what every other
+            # flow declares is exactly what it declared before.
+            **({"openingQuestions": True} if _opening_questions_enter(definition) else {}),
         }
 
     async def rollback_last_turn(self, *, session_id: str, workflow_name: str,
