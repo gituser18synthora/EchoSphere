@@ -74,7 +74,7 @@ end
 -- How long the agent's phone may ring, as EchoSphere sent it with the
 -- transfer ("ring_timeout_seconds", whole seconds). Only a plain number in a
 -- sane range is used; anything else leaves the dialplan's own timeout alone.
-local RING_TIMEOUT_MIN, RING_TIMEOUT_MAX = 5, 120
+local RING_TIMEOUT_MIN, RING_TIMEOUT_MAX = 5, 180  -- the range the workflow engine sends
 
 local function requested_ring_timeout(event_body)
   local raw = tostring(event_body or ""):match('"ring_timeout_seconds"%s*:%s*"?(%d+)"?')

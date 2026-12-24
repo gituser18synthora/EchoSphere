@@ -8,132 +8,171 @@ local workspace (branch `turn-ownership-audio-quality`); a setting marked
 Every item is a bot or tenant setting. None of it is in the shared runtime,
 and no other bot is affected by it.
 
-Apply order when approved: deploy the code, test on DEMO with test calls,
-then production, one item at a time, each as a new workflow version / release
-so that a rollback is "publish the previous release".
+**The proposal is executable.** `pristyn/call_review_config.py` holds every
+value below and builds the proposed workflow from an exported one:
+
+```
+env/bin/python pristyn/call_review_config.py EXPORTED_WORKFLOW.json -o PROPOSED.json
+```
+
+It reads a file and writes a file; it connects to nothing. The same code is
+run by `tests/unit/test_call_review_workflow_config.py` on a sanitized copy of
+the live workflow structure (`tests/fixtures/workflows/city_confirmation_flow.json`),
+through the workflow engine, as whole calls. What those tests prove is the
+workflow's behaviour for given caller words. What they cannot prove is listed
+under "Not verified" in each section: speech recognition, the decision model
+and the telephony side are not part of them.
+
+Apply order when approved: deploy the code, save the proposed workflow on DEMO
+as a new version, test with calls, then production, each as a new workflow
+version / release so that a rollback is "publish the previous release".
 
 ---
 
-## 1. Opening greeting (issue: 10.4 s median, target 4 to 5 s)
+## 1. Opening: short greeting, treatment named only after the person is confirmed (needs the new code)
 
-Today (greeting prompt `pr_02e043b2240c`, version 14):
+Today (greeting prompt, version 14) the greeting says who is calling and then
+speaks the dialer's `contextLine`, a full sentence that names the treatment
+category, before anyone has said who picked up. It is the long part of the
+greeting (10.4 s median) and it is health information given to whoever
+answers the phone.
 
-```
-hi-IN: Namaskar मैं , Pristyn Care से Priya बोल रही हूँ। {contextLine}
-en-IN: I'm calling from Pristyn Care. You were looking into treatment for [contextLine].
-```
-
-`contextLine` is supplied per lead by the dialer and is a full sentence that
-names the treatment category and asks for a consultation. It is the long part
-of the greeting, and it is spoken before anyone has said who picked up.
-
-### Option A (recommended): short greeting, context moves to the first step
-
-Greeting (about 4 s at the current pace):
+### Greeting
 
 ```
-hi-IN: नमस्कार, मैं Pristyn Care से Priya बोल रही हूँ। क्या अभी एक मिनट बात हो सकती है?
-en-IN: Hello, this is Priya calling from Pristyn Care. Is this a good time for a minute?
+hi-IN: नमस्कार, मैं Pristyn Care से Priya बोल रही हूँ। क्या आपने हमारे यहाँ enquiry की थी?
+en-IN: Hello, this is Priya from Pristyn Care. Did you recently make an enquiry with us?
 ```
 
-Workflow: one new intent hub between `n_start` and `n_hub_city_confirm`:
+It names the caller and asks the one question that decides whether the right
+person is on the line. No treatment, no category.
 
-```json
-{
-  "id": "n_hub_context",
-  "kind": "intent",
-  "label": "Reason for the call",
-  "config": {
-    "prompt": "[contextLine]",
-    "responseMode": "fixed",
-    "textByLanguage": { "hi": "[contextLine]", "en": "[contextLine]" }
-  }
-}
-```
-
-Edges of `n_hub_context` (reuse the existing label sets, unchanged):
-
-| label set                                   | to                   |
-|---------------------------------------------|----------------------|
-| yes words (the yes part of today's confirm edge) | `n_hub_city_confirm` |
-| "not interested / wrong number" set         | `n_end_polite`       |
-| "call back / busy" set                      | `n_end_callback`     |
-| "agent / human" set                         | `n_handover_bd`      |
-| `else`                                      | `n_hub_city_confirm` |
-
-The edge `n_start -> n_hub_city_confirm` becomes `n_start -> n_hub_context`.
-The answer to the greeting's own question ("is this a good time?") is read by
-`n_hub_context`: a yes speaks the context line, a no or "busy" takes the
-callback ending, which is what the caller asked for.
-
-What changes for the caller: who is calling and a yes/no question in 4 s; the
-treatment is named only after they agree to talk.
-
-Not verified: `alsoCapture greeting_answered` and `n_cond_city_asked` on
-`n_hub_city_confirm` were built for today's one-step opening. They must be
-re-tested on DEMO with this extra step (a bare "nahi" at the greeting, a bare
-"nahi" at the context line, and a bare "nahi" at the city question must each
-reach the ending they reach today).
-
-### Option B: keep the flow, shorten what the dialer sends
-
-No workflow change. The dialer sends a shorter `contextLine`, for example:
+When the dialer also sends the lead's name (a dialer change, section 5):
 
 ```
-Aapne <treatment> ke liye enquiry ki thi. Kya abhi baat ho sakti hai?
+hi-IN: नमस्कार, मैं Pristyn Care से Priya बोल रही हूँ। क्या मेरी बात [customerName] जी से हो रही है?
+en-IN: Hello, this is Priya from Pristyn Care. Am I speaking with [customerName]?
 ```
 
-Greeting about 6 s. This is a dialer (external) change.
+With a name in the question the platform's identity confirmation applies
+(Studio, Runtime context, "Identity confirmation": standard or strict). That
+is the stronger check and the recommended end state; the first form is what
+can be done with the variables the dialer sends today.
 
-### Either way
+### Workflow: two new steps before the city question
 
-Pace is a voice setting (`tts_settings.pace`, 1.0 now). Raising it shortens
-every line of the call, not only the greeting; it is not proposed here.
+`n_start -> n_hub_identity -> n_hub_context -> n_hub_city_confirm`
+
+`n_hub_identity` carries the new option `answersOpening: true`: the greeting
+asks its question, so the first reply of the call is read by this hub's own
+edges.
+
+| reply to the greeting                                   | goes to              |
+|---------------------------------------------------------|----------------------|
+| a yes ("haan", "ji haan", "ki thi", "yes")              | `n_hub_context`      |
+| "haan boliye", "boliye", "kaun?" (permission to talk, a question back) | `n_hub_identity` again: the question is asked once more in its plain form |
+| a no, "galat number", someone else ("main unka bhai bol raha hoon") | `n_end_polite` |
+| the bot's existing "not interested" phrases             | `n_end_polite`       |
+| the bot's existing "busy / call later" phrases          | `n_end_callback`     |
+| anything else                                           | no edge: the conversation answers, the hub keeps waiting |
+
+There is deliberately **no else edge**: `n_hub_context` is reachable only
+through the yes edge. Permission to talk is not treated as confirmation.
+
+`n_hub_context` speaks `[contextLine]` and reads the answer: yes or anything
+unclear goes on to the city question, "not interested" and "busy" end as they
+do today, a request for a person is transferred.
+
+Cost: one more exchange on every call (greeting, yes, reason, yes, city).
+
+### Not verified
+
+- The engine tests feed the caller's words as text. On a call the first reply
+  reaches the workflow through the router; a reply that the router sends to
+  the conversation model instead ("who is this?") is answered by the model,
+  which has `contextLine` in its context. Add to the bot's instructions:
+  "Until the caller has confirmed the enquiry, do not name the treatment or
+  its category." A prompt rule is not a guarantee; the platform has no switch
+  that withholds a context value until a step is passed. This is reported as
+  open, not solved.
+- "Did you make an enquiry with us?" confirms the enquirer, not a named
+  person. A relative who knows of the enquiry can say yes.
+- Greeting length in seconds (checklist item 8).
 
 ---
 
-## 2. City questions: no transfer on a reply that is not a place (needs the new code)
+## 2. City questions: a reply is the city only when it names a place (needs the new code)
 
 Today every city hub has `elseIsAnswer: true` with `else -> n_handover_bd`:
 any reply that matches no label is stored as the city and transferred
-("I really don't know", "करवाना है", a sentence about something else).
+("करवाना है", "Call me tomorrow", "I am busy").
 
 Add to the `config` of `n_hub_city_confirm`, `n_hub_city_ask` and
 `n_hub_city_reason`:
 
 ```json
 "elseAnswerGuard": {
+  "expects": "place",
   "maxWords": 4,
   "notValues": [
-    "karwana hai", "karvana hai", "karwana", "करवाना है", "करवाना",
-    "treatment", "ट्रीटमेंट", "ilaj", "ilaaj", "इलाज", "consultation",
-    "doctor", "डॉक्टर", "appointment", "hello", "हेलो", "हैलो", "kya", "क्या"
+    "karwana",
+    "karvana",
+    "करवाना",
+    "treatment",
+    "ट्रीटमेंट",
+    "ilaj",
+    "ilaaj",
+    "इलाज",
+    "consultation",
+    "doctor",
+    "डॉक्टर",
+    "appointment",
+    "hello",
+    "हेलो",
+    "हैलो"
   ],
   "rejectReplyByLanguage": {
     "hi": "जी, कृपया सिर्फ़ अपने शहर का नाम बताइए।",
     "en": "Please tell me just the name of your city."
   },
   "maxRejects": 2,
-  "fallbackTo": "n_end_no_city"
+  "fallbackTo": "n_end_no_city",
+  "routes": {
+    "callback": "n_end_callback",
+    "busy": "n_end_callback"
+  }
 }
 ```
 
-and one edge per hub so that `fallbackTo` has a path (the label is never
-matched by a caller; it only makes the node reachable):
+and one edge per hub that lacks it, so that `fallbackTo` has a path (the
+label is never matched by a caller; it only makes the node reachable):
 
 ```json
 { "from": "n_hub_city_confirm", "to": "n_end_no_city", "label": "city not given" }
 { "from": "n_hub_city_ask",     "to": "n_end_no_city", "label": "city not given" }
 ```
 
-(`n_hub_city_reason` already has an edge to `n_end_no_city`.)
+What `expects: place` does (shared code, `shared/orchestration/lang/place_answers.py`):
 
-Result: a short unlisted place ("Meerut") is still the answer and still goes
-to the clinic team. "I don't know", a long sentence or a listed non-place word
-is asked again with the fixed line, twice, and then gets the existing
-"our team will contact you" ending. It is never transferred.
+| the caller says                                  | result                                  |
+|--------------------------------------------------|-----------------------------------------|
+| "Meerut", "Old Westbrook"                        | recorded, transferred                   |
+| "I am from New Delhi", "Main Greater Noida se bol raha hoon", "Mera ghar Navi Mumbai mein hai" | the place is recorded (not the sentence), transferred |
+| "Nahi, Delhi se nahi Jaipur se"                  | Jaipur recorded, transferred            |
+| "Call me tomorrow", "Main abhi busy hoon"        | `routes`: the callback ending           |
+| "I cannot hear you", "Aapki awaaz nahi aa rahi"  | the question again; never transferred   |
+| "Karwana hai", "Mujhe nahi pata", a sentence with no place | "please tell me just the name of your city", twice, then `n_end_no_city` |
+| "Delhi ya Noida"                                 | asked again (two places claimed)        |
 
-The words in `notValues` are the bot owner's to edit.
+A place is read from where it stands in the sentence or from a reply that is
+nothing but a name. There is no list of cities: a town the flow never listed
+is still accepted. `notValues` holds this bot's own words that are never a
+city and is the owner's to edit.
+
+Limits, stated plainly: the word lists are English, Hindi and Hinglish. A
+reply in another script is accepted only as a bare name of at most three
+words. An everyday word that is on no list could still be read as a place
+when it is said alone ("Hmm, okay" is covered; a rare word may not be).
 
 ---
 
@@ -190,7 +229,12 @@ Add to the `config` of `n_handover_bd`:
 
 The transfer message then carries `"ring_timeout_seconds": "25"` beside
 `transfer_no`. The bot's media socket is closed 10 ms after the transfer
-message, so only the switch can apply it. See section 5.
+message, so only the switch can apply it. The local switch script
+(`free_sweetch/voicebot_event_monitor.lua`) now puts the value on the
+caller's channel as `call_timeout` before the transfer and leaves it in
+`voicebot_transfer_ring_timeout`; whether the live dialplan honours either is
+for the telephony owner to confirm (section 5). A field in a message does not
+prove that a phone stops ringing.
 
 ---
 
@@ -219,8 +263,8 @@ For the telephony owner to review. Nothing was changed on the switch.
 4. **Event socket coverage.** 3 transfers had no confirmed outcome in the ring
    window. Check that the event socket the voice runtime connects to is on the
    switch that carries the call (two switches are in use).
-5. **Dialer.** Shorter `contextLine` if Option B of section 1 is chosen.
-   Capacity: 177 transfer requests met 69 answers; agent staffing against
+5. **Dialer.** Send the lead's name (`customerName`) so that the greeting
+   can confirm the person by name (section 1). Capacity: 177 transfer requests met 69 answers; agent staffing against
    dialing pace is a dialer setting.
 
 ---
@@ -288,6 +332,6 @@ No improvement is claimed until these are measured on real calls.
   Studio, which unpublishes the bot).
 - Platform behaviour: set the "off" value of section 6 in the environment and
   restart the voice services, or run the previous commit.
-- Local workspace: `git revert <commit>` for the commits of this work, or
-  `git reset --hard 7a63e12a` to return to the state before it (this also
-  discards any other uncommitted work in the tree).
+- Local workspace: `git revert <commit>` for the commits of this work, newest
+  first. Do not reset the branch: the workspace is shared and other work is
+  committed on it.

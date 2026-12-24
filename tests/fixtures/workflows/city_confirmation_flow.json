@@ -1,0 +1,264 @@
+{
+ "_about": "Structure of a live outbound lead-qualification workflow (three city hubs, each with else -> handover), with brand, queue and dialer names replaced. No call data.",
+ "id": "wf_city_confirmation_fixture",
+ "name": "City confirmation (fixture)",
+ "nodes": [
+  {
+   "id": "n_start",
+   "kind": "start",
+   "label": "Outbound call answered",
+   "config": {}
+  },
+  {
+   "id": "n_hub_city_confirm",
+   "kind": "intent",
+   "label": "City — confirm from payload",
+   "config": {
+    "prompt": "जी, क्या आप [city] से बात कर रहे हैं?",
+    "alsoCapture": [
+     {
+      "entity": {
+       "synonymPatterns": {
+        "yes": [
+         "\\S"
+        ]
+       }
+      },
+      "variable": "greeting_answered"
+     }
+    ],
+    "elseIsAnswer": true,
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "जी, क्या आप [city] से बात कर रहे हैं?",
+     "en": "Are you speaking from [city]?"
+    },
+    "captureVariable": "patient_city",
+    "correctionCaptureVariable": "patient_city"
+   }
+  },
+  {
+   "id": "n_hub_city_ask",
+   "kind": "intent",
+   "label": "City — open ask (script 1.1.1.2)",
+   "config": {
+    "prompt": "अच्छा, आप किस शहर से बात कर रहे हैं?",
+    "elseIsAnswer": true,
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "अच्छा, आप किस शहर से बात कर रहे हैं?",
+     "en": "Okay, which city are you speaking from?"
+    },
+    "captureVariable": "patient_city"
+   }
+  },
+  {
+   "id": "n_hub_city_reason",
+   "kind": "intent",
+   "label": "City — ask with reason (script 1.1.1.2.2)",
+   "config": {
+    "prompt": "जी, कृपया अपने शहर का नाम बताइए, ताकि हम आपको नज़दीकी केंद्र से जोड़ सकें।",
+    "elseIsAnswer": true,
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "जी, कृपया अपने शहर का नाम बताइए, ताकि हम आपको नज़दीकी केंद्र से जोड़ सकें।",
+     "en": "Could you please tell me your city, so that we can connect you to the nearest centre?"
+    },
+    "captureVariable": "patient_city"
+   }
+  },
+  {
+   "id": "n_handover_bd",
+   "kind": "handover",
+   "label": "Patch to answering BD",
+   "config": {
+    "text": "मैं आपको आपके शहर के केंद्र से अभी जोड़ रही हूँ, कृपया लाइन पर बने रहिए।",
+    "queue": "city_desk",
+    "contextArgs": {
+     "transfer_no": "deskList"
+    },
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "मैं आपको आपके शहर के केंद्र से अभी जोड़ रही हूँ, कृपया लाइन पर बने रहिए।",
+     "en": "I am connecting you to the centre in your city now, please stay on the line."
+    }
+   }
+  },
+  {
+   "id": "n_end_polite",
+   "kind": "end",
+   "label": "End (not interested)",
+   "config": {
+    "text": "जी, कोई बात नहीं। अपना समय देने के लिए धन्यवाद।",
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "जी, कोई बात नहीं। अपना समय देने के लिए धन्यवाद।",
+     "en": "No problem at all. Thank you for your time."
+    }
+   }
+  },
+  {
+   "id": "n_end_no_city",
+   "kind": "end",
+   "label": "End (no city given)",
+   "config": {
+    "text": "जी, कोई बात नहीं। हमारी टीम जल्द ही आपसे संपर्क करेगी।",
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "जी, कोई बात नहीं। हमारी टीम जल्द ही आपसे संपर्क करेगी।",
+     "en": "No problem. Our team will get in touch with you soon."
+    }
+   }
+  },
+  {
+   "id": "n_end_callback",
+   "kind": "end",
+   "label": "End (patient asked for a callback)",
+   "config": {
+    "text": "जी, कोई बात नहीं। हम आपको बाद में कॉल कर लेंगे।",
+    "responseMode": "fixed",
+    "textByLanguage": {
+     "hi": "जी, कोई बात नहीं। हम आपको बाद में कॉल कर लेंगे।",
+     "en": "No problem. We will call you back later."
+    }
+   }
+  },
+  {
+   "id": "n_cond_city_asked",
+   "kind": "condition",
+   "label": "Was the city question asked? (no = caller refused the greeting)",
+   "config": {
+    "operator": "exists",
+    "variable": "greeting_answered"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "e_n_start__n_hub_city_confirm",
+   "from": "n_start",
+   "to": "n_hub_city_confirm",
+   "label": ""
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_api_bd_dial__3166",
+   "from": "n_hub_city_confirm",
+   "to": "n_handover_bd",
+   "label": "haan/ji haan/haan ji/ji/bilkul/sahi hai/sahi/right/yes/correct/theek hai/wahi/wahin/हाँ/हां/जी हाँ/बिल्कुल/सही है/ठीक है/वहीं/Delhi/New Delhi/Gurgaon/Gurugram/Noida/Faridabad/Ghaziabad/Mumbai/Bombay/Thane/Navi Mumbai/Pune/Bangalore/Bengaluru/Hyderabad/Chennai/Kolkata/Ahmedabad/Surat/Jaipur/Lucknow/Kanpur/Indore/Bhopal/Nagpur/Patna/Chandigarh/Ludhiana/Kochi/Coimbatore/Visakhapatnam/Bhubaneswar/South Delhi/Dwarka/Rohini/Andheri/Borivali/Hadapsar/Whitefield/Salt Lake/दिल्ली/मुंबई/पुणे/बंगलौर/हैदराबाद/चेन्नई/कोलकाता/नोएडा/गुड़गांव/अहमदाबाद/जयपुर/लखनऊ/इंदौर/भोपाल/से हूँ/से हूं/में हूँ/में हूं/में रहता हूँ/में रहता हूं/में रहती हूँ/में रहती हूं/से बात कर रहा/से बात कर रही/से बोल रहा/से बोल रही/se hun/se hoon/mein hun/mein hoon/mein rehta hun/mein rehti hun/se baat kar raha/se baat kar rahi/se bol raha/se bol rahi/i am from/i'm from/i live in"
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_end_polite__7140",
+   "from": "n_hub_city_confirm",
+   "to": "n_end_polite",
+   "label": "maine enquiry nahi ki/mujhe interest nahi hai/interest nahi/nahi chahiye/mujhe nahi chahiye/galat number/kisi aur ka number/abhi nahi/call na karein/remove my number/not interested/wrong number/मैंने एन्क्वायरी नहीं की/मुझे इंटरेस्ट नहीं है/नहीं चाहिए/गलत नंबर/कॉल न करें/nahi dekh raha/nahi dekh rahi/nahi dekh rahe/dekh nahi raha/dekh nahi rahi/dekh nahi rahe/nahi le raha/nahi le rahi/nahi le rahe/le nahi raha/le nahi rahi/nahi lena/nahi karwana/nahi karana/treatment nahi chahiye/ilaj nahi chahiye/ilaaj nahi chahiye/zarurat nahi/jarurat nahi/koi zarurat nahi/kuch nahi chahiye/नहीं देख रहा/नहीं देख रही/नहीं देख रहे/देख नहीं रहा/देख नहीं रही/देख नहीं रहे/नहीं ले रहा/नहीं ले रही/नहीं ले रहे/ले नहीं रहा/ले नहीं रही/नहीं लेना/नहीं करवाना/नहीं कराना/ट्रीटमेंट नहीं चाहिए/इलाज नहीं चाहिए/ज़रूरत नहीं/जरूरत नहीं/कोई ज़रूरत नहीं/कुछ नहीं चाहिए/अभी नहीं/बात नहीं करनी/बात नहीं करना/नहीं करनी/नहीं करना/baat nahi karni/baat nahi karna/nahi karni/nahi karna/not looking/don't want/do not want/no need/no thanks/इंटरेस्ट नहीं/इंटरेस्टेड नहीं/interested nahi/एन्क्वायरी नहीं की/इन्क्वायरी नहीं/इंक्वायरी नहीं/enquiry nahi/inquiry nahi/काम हो गया/हो गया अपना काम/हो गया मेरा काम/इलाज हो गया/ट्रीटमेंट हो गया/ऑपरेशन हो गया/करवा लिया/करा लिया/ठीक हो गया/सही हो गया/kaam ho gaya/ilaj ho gaya/ilaaj ho gaya/treatment ho gaya/operation ho gaya/karwa liya/kara liya/theek ho gaya/thik ho gaya/सॉर्ट आउट हो गया/सॉल्व हो गया/सॉर्ट हो गया/प्रॉब्लम खत्म/sort out ho gaya/solve ho gaya/sorted out/got treated/already treated/नंबर हटा/नाम हटा/नाम निकाल/नंबर निकाल/number hata/naam hata/फोन मत कर/फ़ोन मत कर/कॉल मत कर/phone mat kar/call mat kar"
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_hub_city_ask__4806",
+   "from": "n_hub_city_confirm",
+   "to": "n_cond_city_asked",
+   "label": "nahi/nahin/galat/galat hai/main wahan se nahi hun/aisa nahi hai/no/wrong/not from there/main kyun bataun/aapko kyun bataun/batana zaroori hai/aapko isse kya/नहीं/गलत/मैं वहां से नहीं हूं/मैं क्यों बताऊं/आपको क्यों बताऊं/बताना ज़रूरी है/से नहीं हूँ/से नहीं हूं/में नहीं हूँ/में नहीं हूं/में नहीं रहता/में नहीं रहती/में नहीं रहते/से नहीं बोल/से बात नहीं/वहाँ नहीं हूँ/वहां नहीं हूं/वहाँ का नहीं/वहां का नहीं/se nahi hun/se nahi hoon/se nahin hun/mein nahi hun/mein nahi hoon/mein nahin hun/mein nahi rehta/mein nahi rehti/mein nahi rahta/se baat nahi/wahan ka nahi/i am not in/i'm not in/i am not from/i'm not from/बताऊं/बताऊँ/बटाऊं/बटाऊँ/batau/bataun/bataaun"
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_api_bd_dial__2751",
+   "from": "n_hub_city_confirm",
+   "to": "n_handover_bd",
+   "label": "agent/customer care/supervisor/manager/human/representative/insaan se/aadmi se/एजेंट/कस्टमर केयर/इंसान से/आदमी से/सुपरवाइज़र/मैनेजर"
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_end_callback__6370",
+   "from": "n_hub_city_confirm",
+   "to": "n_end_callback",
+   "label": "call back/call me later/baad mein call karo/baad mein/busy/meeting/kal call karna/shaam ko call karna/time chahiye/बाद में/व्यस्त/मीटिंग/कल कॉल करना/शाम को कॉल करना/समय चाहिए/अभी फ्री नहीं/अभी टाइम नहीं/अभी समय नहीं/अभी बात नहीं कर सकता/अभी बात नहीं कर सकती/अभी बात नहीं हो सकती/abhi free nahi/abhi time nahi/abhi baat nahi kar sakta/abhi baat nahi kar sakti/abhi baat nahi ho sakti"
+  },
+  {
+   "id": "e_n_hub_city_confirm__n_api_bd_dial__7923",
+   "from": "n_hub_city_confirm",
+   "to": "n_handover_bd",
+   "label": "else"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_api_bd_dial__1758",
+   "from": "n_hub_city_ask",
+   "to": "n_handover_bd",
+   "label": "Delhi/New Delhi/Gurgaon/Gurugram/Noida/Faridabad/Ghaziabad/Mumbai/Bombay/Thane/Navi Mumbai/Pune/Bangalore/Bengaluru/Hyderabad/Chennai/Kolkata/Ahmedabad/Surat/Jaipur/Lucknow/Kanpur/Indore/Bhopal/Nagpur/Patna/Chandigarh/Ludhiana/Kochi/Coimbatore/Visakhapatnam/Bhubaneswar/South Delhi/Dwarka/Rohini/Andheri/Borivali/Hadapsar/Whitefield/Salt Lake/दिल्ली/मुंबई/पुणे/बंगलौर/हैदराबाद/चेन्नई/कोलकाता/नोएडा/गुड़गांव/अहमदाबाद/जयपुर/लखनऊ/इंदौर/भोपाल/से हूँ/से हूं/में हूँ/में हूं/में रहता हूँ/में रहता हूं/में रहती हूँ/में रहती हूं/से बात कर रहा/से बात कर रही/से बोल रहा/से बोल रही/se hun/se hoon/mein hun/mein hoon/mein rehta hun/mein rehti hun/se baat kar raha/se baat kar rahi/se bol raha/se bol rahi/i am from/i'm from/i live in"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_hub_city_reason__8990",
+   "from": "n_hub_city_ask",
+   "to": "n_hub_city_reason",
+   "label": "nahi bataunga/nahi bataungi/nahi batana/nahi bata sakta/main kyun bataun/aapko kyun bataun/batana zaroori hai/aapko isse kya/rehne do/chhodo/nahi/nahin/no/none of your business/aap sun nahi rahe/baar baar/wahi baat/नहीं बताऊंगा/नहीं बताना/मैं क्यों बताऊं/रहने दो/नहीं/बार बार/वही बात/से नहीं हूँ/से नहीं हूं/में नहीं हूँ/में नहीं हूं/में नहीं रहता/में नहीं रहती/में नहीं रहते/से नहीं बोल/से बात नहीं/वहाँ नहीं हूँ/वहां नहीं हूं/वहाँ का नहीं/वहां का नहीं/se nahi hun/se nahi hoon/se nahin hun/mein nahi hun/mein nahi hoon/mein nahin hun/mein nahi rehta/mein nahi rehti/mein nahi rahta/se baat nahi/wahan ka nahi/i am not in/i'm not in/i am not from/i'm not from/बताऊं/बताऊँ/बटाऊं/बटाऊँ/batau/bataun/bataaun"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_api_bd_dial__6379",
+   "from": "n_hub_city_ask",
+   "to": "n_handover_bd",
+   "label": "agent/customer care/supervisor/manager/human/representative/insaan se/aadmi se/एजेंट/कस्टमर केयर/इंसान से/आदमी से/सुपरवाइज़र/मैनेजर"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_end_callback__5031",
+   "from": "n_hub_city_ask",
+   "to": "n_end_callback",
+   "label": "call back/call me later/baad mein call karo/baad mein/busy/meeting/kal call karna/shaam ko call karna/time chahiye/बाद में/व्यस्त/मीटिंग/कल कॉल करना/शाम को कॉल करना/समय चाहिए/अभी फ्री नहीं/अभी टाइम नहीं/अभी समय नहीं/अभी बात नहीं कर सकता/अभी बात नहीं कर सकती/अभी बात नहीं हो सकती/abhi free nahi/abhi time nahi/abhi baat nahi kar sakta/abhi baat nahi kar sakti/abhi baat nahi ho sakti"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_end_polite__nint",
+   "from": "n_hub_city_ask",
+   "to": "n_end_polite",
+   "label": "maine enquiry nahi ki/mujhe interest nahi hai/interest nahi/nahi chahiye/mujhe nahi chahiye/galat number/kisi aur ka number/abhi nahi/call na karein/remove my number/not interested/wrong number/मैंने एन्क्वायरी नहीं की/मुझे इंटरेस्ट नहीं है/नहीं चाहिए/गलत नंबर/कॉल न करें/nahi dekh raha/nahi dekh rahi/nahi dekh rahe/dekh nahi raha/dekh nahi rahi/dekh nahi rahe/nahi le raha/nahi le rahi/nahi le rahe/le nahi raha/le nahi rahi/nahi lena/nahi karwana/nahi karana/treatment nahi chahiye/ilaj nahi chahiye/ilaaj nahi chahiye/zarurat nahi/jarurat nahi/koi zarurat nahi/kuch nahi chahiye/नहीं देख रहा/नहीं देख रही/नहीं देख रहे/देख नहीं रहा/देख नहीं रही/देख नहीं रहे/नहीं ले रहा/नहीं ले रही/नहीं ले रहे/ले नहीं रहा/ले नहीं रही/नहीं लेना/नहीं करवाना/नहीं कराना/ट्रीटमेंट नहीं चाहिए/इलाज नहीं चाहिए/ज़रूरत नहीं/जरूरत नहीं/कोई ज़रूरत नहीं/कुछ नहीं चाहिए/अभी नहीं/बात नहीं करनी/बात नहीं करना/नहीं करनी/नहीं करना/baat nahi karni/baat nahi karna/nahi karni/nahi karna/not looking/don't want/do not want/no need/no thanks/इंटरेस्ट नहीं/इंटरेस्टेड नहीं/interested nahi/एन्क्वायरी नहीं की/इन्क्वायरी नहीं/इंक्वायरी नहीं/enquiry nahi/inquiry nahi/काम हो गया/हो गया अपना काम/हो गया मेरा काम/इलाज हो गया/ट्रीटमेंट हो गया/ऑपरेशन हो गया/करवा लिया/करा लिया/ठीक हो गया/सही हो गया/kaam ho gaya/ilaj ho gaya/ilaaj ho gaya/treatment ho gaya/operation ho gaya/karwa liya/kara liya/theek ho gaya/thik ho gaya/सॉर्ट आउट हो गया/सॉल्व हो गया/सॉर्ट हो गया/प्रॉब्लम खत्म/sort out ho gaya/solve ho gaya/sorted out/got treated/already treated/नंबर हटा/नाम हटा/नाम निकाल/नंबर निकाल/number hata/naam hata/फोन मत कर/फ़ोन मत कर/कॉल मत कर/phone mat kar/call mat kar"
+  },
+  {
+   "id": "e_n_hub_city_ask__n_api_bd_dial__6584",
+   "from": "n_hub_city_ask",
+   "to": "n_handover_bd",
+   "label": "else"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_api_bd_dial__2386",
+   "from": "n_hub_city_reason",
+   "to": "n_handover_bd",
+   "label": "Delhi/New Delhi/Gurgaon/Gurugram/Noida/Faridabad/Ghaziabad/Mumbai/Bombay/Thane/Navi Mumbai/Pune/Bangalore/Bengaluru/Hyderabad/Chennai/Kolkata/Ahmedabad/Surat/Jaipur/Lucknow/Kanpur/Indore/Bhopal/Nagpur/Patna/Chandigarh/Ludhiana/Kochi/Coimbatore/Visakhapatnam/Bhubaneswar/South Delhi/Dwarka/Rohini/Andheri/Borivali/Hadapsar/Whitefield/Salt Lake/दिल्ली/मुंबई/पुणे/बंगलौर/हैदराबाद/चेन्नई/कोलकाता/नोएडा/गुड़गांव/अहमदाबाद/जयपुर/लखनऊ/इंदौर/भोपाल/से हूँ/से हूं/में हूँ/में हूं/में रहता हूँ/में रहता हूं/में रहती हूँ/में रहती हूं/से बात कर रहा/से बात कर रही/से बोल रहा/से बोल रही/se hun/se hoon/mein hun/mein hoon/mein rehta hun/mein rehti hun/se baat kar raha/se baat kar rahi/se bol raha/se bol rahi/i am from/i'm from/i live in"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_end_no_city__4215",
+   "from": "n_hub_city_reason",
+   "to": "n_end_no_city",
+   "label": "nahi bataunga/nahi bataungi/nahi batana/nahi bata sakta/main kyun bataun/aapko kyun bataun/batana zaroori hai/aapko isse kya/rehne do/chhodo/nahi/nahin/no/none of your business/aap sun nahi rahe/baar baar/wahi baat/नहीं बताऊंगा/नहीं बताना/मैं क्यों बताऊं/रहने दो/नहीं/बार बार/वही बात/से नहीं हूँ/से नहीं हूं/में नहीं हूँ/में नहीं हूं/में नहीं रहता/में नहीं रहती/में नहीं रहते/से नहीं बोल/से बात नहीं/वहाँ नहीं हूँ/वहां नहीं हूं/वहाँ का नहीं/वहां का नहीं/se nahi hun/se nahi hoon/se nahin hun/mein nahi hun/mein nahi hoon/mein nahin hun/mein nahi rehta/mein nahi rehti/mein nahi rahta/se baat nahi/wahan ka nahi/i am not in/i'm not in/i am not from/i'm not from/बताऊं/बताऊँ/बटाऊं/बटाऊँ/batau/bataun/bataaun"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_api_bd_dial__9784",
+   "from": "n_hub_city_reason",
+   "to": "n_handover_bd",
+   "label": "agent/customer care/supervisor/manager/human/representative/insaan se/aadmi se/एजेंट/कस्टमर केयर/इंसान से/आदमी से/सुपरवाइज़र/मैनेजर"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_end_callback__6725",
+   "from": "n_hub_city_reason",
+   "to": "n_end_callback",
+   "label": "call back/call me later/baad mein call karo/baad mein/busy/meeting/kal call karna/shaam ko call karna/time chahiye/बाद में/व्यस्त/मीटिंग/कल कॉल करना/शाम को कॉल करना/समय चाहिए/अभी फ्री नहीं/अभी टाइम नहीं/अभी समय नहीं/अभी बात नहीं कर सकता/अभी बात नहीं कर सकती/अभी बात नहीं हो सकती/abhi free nahi/abhi time nahi/abhi baat nahi kar sakta/abhi baat nahi kar sakti/abhi baat nahi ho sakti"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_end_polite__nint",
+   "from": "n_hub_city_reason",
+   "to": "n_end_polite",
+   "label": "maine enquiry nahi ki/mujhe interest nahi hai/interest nahi/nahi chahiye/mujhe nahi chahiye/galat number/kisi aur ka number/abhi nahi/call na karein/remove my number/not interested/wrong number/मैंने एन्क्वायरी नहीं की/मुझे इंटरेस्ट नहीं है/नहीं चाहिए/गलत नंबर/कॉल न करें/nahi dekh raha/nahi dekh rahi/nahi dekh rahe/dekh nahi raha/dekh nahi rahi/dekh nahi rahe/nahi le raha/nahi le rahi/nahi le rahe/le nahi raha/le nahi rahi/nahi lena/nahi karwana/nahi karana/treatment nahi chahiye/ilaj nahi chahiye/ilaaj nahi chahiye/zarurat nahi/jarurat nahi/koi zarurat nahi/kuch nahi chahiye/नहीं देख रहा/नहीं देख रही/नहीं देख रहे/देख नहीं रहा/देख नहीं रही/देख नहीं रहे/नहीं ले रहा/नहीं ले रही/नहीं ले रहे/ले नहीं रहा/ले नहीं रही/नहीं लेना/नहीं करवाना/नहीं कराना/ट्रीटमेंट नहीं चाहिए/इलाज नहीं चाहिए/ज़रूरत नहीं/जरूरत नहीं/कोई ज़रूरत नहीं/कुछ नहीं चाहिए/अभी नहीं/बात नहीं करनी/बात नहीं करना/नहीं करनी/नहीं करना/baat nahi karni/baat nahi karna/nahi karni/nahi karna/not looking/don't want/do not want/no need/no thanks/इंटरेस्ट नहीं/इंटरेस्टेड नहीं/interested nahi/एन्क्वायरी नहीं की/इन्क्वायरी नहीं/इंक्वायरी नहीं/enquiry nahi/inquiry nahi/काम हो गया/हो गया अपना काम/हो गया मेरा काम/इलाज हो गया/ट्रीटमेंट हो गया/ऑपरेशन हो गया/करवा लिया/करा लिया/ठीक हो गया/सही हो गया/kaam ho gaya/ilaj ho gaya/ilaaj ho gaya/treatment ho gaya/operation ho gaya/karwa liya/kara liya/theek ho gaya/thik ho gaya/सॉर्ट आउट हो गया/सॉल्व हो गया/सॉर्ट हो गया/प्रॉब्लम खत्म/sort out ho gaya/solve ho gaya/sorted out/got treated/already treated/नंबर हटा/नाम हटा/नाम निकाल/नंबर निकाल/number hata/naam hata/फोन मत कर/फ़ोन मत कर/कॉल मत कर/phone mat kar/call mat kar"
+  },
+  {
+   "id": "e_n_hub_city_reason__n_api_bd_dial__5044",
+   "from": "n_hub_city_reason",
+   "to": "n_handover_bd",
+   "label": "else"
+  },
+  {
+   "id": "e_n_cond_city_asked__true",
+   "from": "n_cond_city_asked",
+   "to": "n_hub_city_ask",
+   "label": "true"
+  },
+  {
+   "id": "e_n_cond_city_asked__false",
+   "from": "n_cond_city_asked",
+   "to": "n_end_polite",
+   "label": "false"
+  }
+ ]
+}

@@ -670,13 +670,26 @@ def _capture_max_retries(config: dict) -> int:
 # this step: each of those was recorded as the city and, where the else edge
 # leads to a handover, transferred to a person (production 2026-12-23).
 # A hub opts in with ``elseAnswerGuard: true`` or a mapping:
-#   maxWords        longest reply that can be a value (default 6)
+#   expects         "place": the reply must NAME a place. The place is read
+#                   from the sentence ("I am from New Delhi" -> New Delhi,
+#                   "Delhi se nahi, Jaipur se" -> Jaipur) and only that is
+#                   recorded; a reply that names none is not an answer
+#                   (shared.orchestration.lang.place_answers)
+#   maxWords        longest reply that can be a value (default 6); with
+#                   ``expects`` the longest value (default 3)
 #   notValues       words or phrases that are not a value at this step
 #   rejectReply / rejectReplyByLanguage   the fixed re-ask for such a reply
 #   maxRejects      how many times that re-ask is spoken (default 2)
 #   fallbackTo      the node taken after that (one of the hub's own edges)
-# A hub without the option behaves exactly as before.
+#   routes          {reason: node}: where a reply said INSTEAD of an answer
+#                   goes ("callback", "busy", "refusal", "cannot_hear"); the
+#                   node must be the target of one of the hub's own edges
+# Whatever the options, a request to be called another time, "I am busy",
+# "I cannot hear you" and a refusal to say are never the value and never
+# take the else edge. A hub without the option behaves exactly as before.
 _GUARD_DEFAULT_MAX_WORDS = 6
+_GUARD_EXPECTS_PLACE = "place"
+_NON_ANSWER_REASONS = frozenset({"callback", "busy", "refusal", "cannot_hear"})
 
 
 def _else_answer_guard(config: dict) -> dict | None:
@@ -690,29 +703,109 @@ def _guard_words(text: str) -> list[str]:
     return _lang.spoken_words(text)
 
 
-def _else_answer_rejected(config: dict, text: str) -> str | None:
-    """Why ``text`` is not a value for this hub's else edge, or None."""
-    guard = _else_answer_guard(config)
-    if guard is None:
-        return None
-    from shared.orchestration.unfinished import unsure_only
+def _guard_expects_place(guard: dict) -> bool:
+    return str(guard.get("expects") or "").strip().lower() == _GUARD_EXPECTS_PLACE
 
-    words = _guard_words(text)
-    if not words:
-        return "empty"
-    if unsure_only(text):
-        return "unsure"
+
+def _guard_limit(guard: dict, default: int) -> int:
     try:
-        limit = int(guard.get("maxWords", _GUARD_DEFAULT_MAX_WORDS))
+        return int(guard.get("maxWords", default))
     except (TypeError, ValueError):
-        limit = _GUARD_DEFAULT_MAX_WORDS
-    if limit > 0 and len(words) > limit:
-        return "too_long"
-    spoken = " " + " ".join(words) + " "
+        return default
+
+
+def _guard_not_a_value(guard: dict, text: str) -> bool:
+    spoken = " " + " ".join(_guard_words(text)) + " "
     for entry in guard.get("notValues") or ():
         phrase = " ".join(_guard_words(str(entry)))
         if phrase and f" {phrase} " in spoken:
-            return "not_a_value"
+            return True
+    return False
+
+
+def _else_answer_reading(config: dict, text: str) -> tuple[str, str | None]:
+    """``(value, reason)``: the value this hub's else edge records for
+    ``text``, or why ``text`` is not one. A hub without the guard records
+    the words as they were said."""
+    guard = _else_answer_guard(config)
+    if guard is None:
+        return text, None
+    from shared.orchestration.lang import place_answers
+    from shared.orchestration.unfinished import unsure_only
+
+    if not _guard_words(text):
+        return "", "empty"
+    if unsure_only(text):
+        return "", "unsure"
+    instead = place_answers.non_answer(text)
+    if instead:
+        return "", instead
+    if _guard_expects_place(guard):
+        limit = _guard_limit(guard, place_answers.DEFAULT_MAX_PLACE_WORDS)
+        reading = place_answers.read_place(
+            text, max_words=limit if limit > 0 else place_answers.DEFAULT_MAX_PLACE_WORDS)
+        if not reading.value:
+            return "", reading.reason
+        if _guard_not_a_value(guard, reading.value):
+            return "", "not_a_value"
+        return reading.value, None
+    limit = _guard_limit(guard, _GUARD_DEFAULT_MAX_WORDS)
+    if limit > 0 and len(_guard_words(text)) > limit:
+        return "", "too_long"
+    if _guard_not_a_value(guard, text):
+        return "", "not_a_value"
+    return text, None
+
+
+def _else_answer_rejected(config: dict, text: str) -> str | None:
+    """Why ``text`` is not a value for this hub's else edge, or None."""
+    return _else_answer_reading(config, text)[1]
+
+
+def _guard_route(guard: dict, reason: str, out_edges: list[dict]) -> dict | None:
+    """The hub's own edge to the node authored for ``reason``, if any."""
+    routes = guard.get("routes")
+    target = str(routes.get(reason) or "").strip() if isinstance(routes, dict) else ""
+    if not target:
+        return None
+    return next((edge for edge in out_edges if str(edge.get("to")) == target), None)
+
+
+def _capture_named_place(node: dict, text: str, slots: dict, audit: list, node_id: str,
+                         why: str, chosen: dict, else_edge: dict | None) -> None:
+    """A hub that expects a place records the place the caller named also
+    when one of its listed edges took the reply ("Nahi, Delhi se nahi Jaipur
+    se" on an edge that lists Jaipur): the else edge is not the only way a
+    place is said. Only on the way the else edge leads, so that a request for
+    a callback or a person records nothing."""
+    config = _node_config(node)
+    guard = _else_answer_guard(config)
+    capture = str(config.get("captureVariable") or "").strip()
+    if guard is None or not capture or not _guard_expects_place(guard) or why.startswith("else_answer"):
+        return
+    if else_edge is None or str(chosen.get("to")) != str(else_edge.get("to")):
+        return
+    from shared.orchestration.lang import place_answers
+
+    if place_answers.non_answer(text):
+        return
+    reading = place_answers.read_place(
+        text, max_words=_guard_limit(guard, place_answers.DEFAULT_MAX_PLACE_WORDS) or 0)
+    if reading.value and not _guard_not_a_value(guard, reading.value):
+        slots[capture] = reading.value
+        audit.append({"action": "place_captured", "node": node_id, "variable": capture,
+                      "target": str(chosen.get("to"))})
+
+
+def _hub_answering_the_opening(start: str | None, nodes_by_id: dict, edges_from: dict) -> str | None:
+    """The intent hub directly after the start node, when its author said
+    that the call's opening line asks its question (``answersOpening``)."""
+    edges = edges_from.get(start, []) if start else []
+    if len(edges) != 1:
+        return None
+    hub = nodes_by_id.get(str(edges[0].get("to")))
+    if hub and hub.get("kind") == "intent" and _node_config(hub).get("answersOpening") is True:
+        return str(hub.get("id"))
     return None
 
 
@@ -1897,6 +1990,15 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         if current not in nodes_by_id:
             current = str(start_node.get("id")) if start_node else None
             awaiting = None
+            # ``answersOpening`` on the first hub: the call's opening line
+            # asked this hub's question, so the reply that starts the flow is
+            # its answer and is read by the hub's own edges, exactly as if
+            # the hub had asked. (Without it a first reply only takes an edge
+            # that names its signal, and the hub's prompt is spoken next.)
+            opened = _hub_answering_the_opening(current, nodes_by_id, edges_from) if text else None
+            if opened is not None:
+                audit.append({"action": "opening_answer", "node": opened})
+                current = awaiting = opened
 
         # A call-control request this flow answers itself (``doNotCallNode``):
         # wherever the flow stands — before its first step, at a question or
@@ -2384,17 +2486,47 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                                         # The slot stays empty.
                                         why = "off_script"
                             else:
-                                rejected = _else_answer_rejected(config, text)
-                                if rejected:
+                                value, rejected = _else_answer_reading(config, text)
+                                guard = _else_answer_guard(config) or {}
+                                routed = _guard_route(guard, rejected, out_edges) if rejected else None
+                                if routed is not None:
+                                    # Said instead of an answer, and the author
+                                    # named where that goes (a callback ending
+                                    # for "call me tomorrow").
+                                    audit.append({"action": "else_answer_routed", "node": awaiting,
+                                                  "reason": rejected,
+                                                  "target": str(routed.get("to"))})
+                                    chosen, why = routed, "else_answer_routed"
+                                elif rejected in _NON_ANSWER_REASONS:
+                                    # ... and nothing is authored for it: it is
+                                    # still no value and no reason to take the
+                                    # else edge. "I cannot hear you" gets the
+                                    # hub's own question again (bounded); the
+                                    # rest is answered by the conversation,
+                                    # and the hub keeps waiting.
+                                    attempts = node_retries.get(awaiting, 0) + 1
+                                    node_retries[awaiting] = attempts
+                                    audit.append({"action": "else_answer_rejected", "node": awaiting,
+                                                  "reason": rejected, "attempt": attempts})
+                                    again = (
+                                        _localized_node_prompt(node, lang)
+                                        if rejected == "cannot_hear"
+                                        and attempts <= _guard_max_rejects(guard) else None
+                                    )
+                                    if again:
+                                        fixed_reply = again
+                                    else:
+                                        why = "off_script"
+                                elif rejected:
                                     # The hub opted into ``elseAnswerGuard``
                                     # and these words are not a value for it
-                                    # ("I don't know", a sentence, a word the
-                                    # author listed): nothing is captured and
-                                    # the else edge is not taken. The hub asks
-                                    # again (bounded), then takes its authored
-                                    # fallback; with neither authored, the
-                                    # brain answers the words in context.
-                                    guard = _else_answer_guard(config)
+                                    # ("I don't know", a sentence that names
+                                    # no place, a word the author listed):
+                                    # nothing is captured and the else edge is
+                                    # not taken. The hub asks again (bounded),
+                                    # then takes its authored fallback; with
+                                    # neither authored, the brain answers the
+                                    # words in context.
                                     attempts = node_retries.get(awaiting, 0) + 1
                                     node_retries[awaiting] = attempts
                                     audit.append({"action": "else_answer_rejected", "node": awaiting,
@@ -2415,7 +2547,12 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                                     else:
                                         why = "off_script"
                                 else:
-                                    if capture and not str(slots.get(capture) or "").strip():
+                                    if capture and _guard_expects_place(guard):
+                                        # The place that was read is what the
+                                        # caller says now: it replaces a value
+                                        # an earlier turn left here.
+                                        slots[capture] = value
+                                    elif capture and not str(slots.get(capture) or "").strip():
                                         slots[capture] = text
                                     audit.append({"action": "else_answer", "node": awaiting,
                                                   "variable": capture or None})
@@ -2507,6 +2644,8 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                                        or o["meaning"].casefold() == matched.casefold())]
                         if len(aliases) == 1:
                             answered_option = aliases[0]
+                    _capture_named_place(node, text, slots, audit, awaiting, why, chosen,
+                                         _else_edge_of(awaiting))
                     audit.append({"action": "intent_branch", "node": awaiting,
                                   "edge": chosen.get("label") or chosen.get("id"),
                                   "matched": why, "signal": signal})
