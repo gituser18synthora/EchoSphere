@@ -396,6 +396,7 @@ def _load_row_sync(row_id: str) -> dict | None:
             "bot_id": row.bot_id,
             "final_state": dict(row.final_state or {}),
             "language": row.language,
+            "attempts": int(row.attempts or 0),
         }
     finally:
         session.close()
@@ -437,7 +438,15 @@ async def process_memory_row(row_id: str) -> bool:
             except ValueError:
                 pass
 
-        llm = build_analysis_llm(config)
+        # The first attempt asks the model the usual way. A repeated attempt
+        # asks for the answer directly: 79 of the 199 calls that failed their
+        # first attempt on 2026-12-24 failed all three, each time the same
+        # way, so the same request again is not a second chance.
+        attempt = int(row_data.get("attempts") or 1)
+        llm = (
+            build_analysis_llm(config, direct=True) if attempt > 1
+            else build_analysis_llm(config)
+        )
         timeout_seconds = get_settings().post_call_llm_timeout_seconds
         analysis, usage = await analyze_call(
             llm,
@@ -559,6 +568,7 @@ async def process_memory_row(row_id: str) -> bool:
             json.dumps({
                 "source_conversation_id": row_data["conversation_id"],
                 "error": f"{type(exc).__name__}: {exc}"[:200],
+                "attempt": int(row_data.get("attempts") or 1),
                 "verdict": verdict,
                 "summary_latency_ms": round((time.perf_counter() - started) * 1000, 1),
             }),

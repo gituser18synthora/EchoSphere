@@ -43,11 +43,19 @@ logger = logging.getLogger(__name__)
 _JSON_BLOCK = re.compile(r"\{.*\}", re.S)
 _MAX_TURN_CHARS = 300
 _MAX_TRANSCRIPT_TURNS = 60
-_MAX_TOKENS = 900
+# The provider's limit counts the model's own thinking as well as its answer.
+# Measured on 2026-12-24 (gpt-6-luna, a 24-turn call): the answer alone is
+# 700-890 tokens and the thinking 400-1,090 more. At the earlier limit of 900
+# every such call came back empty (finish "length", all 900 spent thinking),
+# so the calls with the most to summarise were the ones left without a
+# summary. The limit is a ceiling against a runaway answer, not a target: a
+# short call still stops at its own length.
+_MAX_TOKENS = 4000
 # The focused evidence request reads EVERY turn, whole (a correction early in
-# a long call, a full address), and answers with a handful of keys.
+# a long call, a full address), and answers with a handful of keys. Its answer
+# is small, its thinking is not; the same ceiling applies.
 _EVIDENCE_TURN_CHARS = 4000
-_EVIDENCE_MAX_TOKENS = 800
+_EVIDENCE_MAX_TOKENS = 4000
 _DEFAULT_TIMEOUT_SECONDS = 25.0
 
 # Event kinds worth showing the analyst (verified facts and platform
@@ -59,12 +67,17 @@ _FACT_EVENT_KINDS = (
 _MAX_FACT_EVENTS = 12
 
 
-def build_analysis_llm(config):
+def build_analysis_llm(config, *, direct: bool = False):
     """The LLM the post-call analysis runs on.
 
     Prefers the bot's configured orchestration engine (same override the
     Goal Engine uses); falls back to the conversation LLM. Deliberately free
     of any voice-runtime imports so the processor can run in any process.
+
+    ``direct`` asks the same model for its answer at the lowest reasoning
+    effort it accepts: the form a repeated attempt uses, because an attempt
+    that ran out of room or time while thinking fails the same way when it is
+    asked the same way again. Models without that option ignore it.
     """
     from shared.providers.base import ProviderConfig
     from shared.providers.factory import get_llm_provider
@@ -78,6 +91,8 @@ def build_analysis_llm(config):
     # The decision engine's service tier (e.g. "fast", billed at a premium)
     # buys per-turn latency; post-call analysis is not latency-bound.
     extra = {k: v for k, v in (chosen.get("extra") or {}).items() if k != "service_tier"}
+    if direct:
+        extra["reasoning_effort"] = "lowest"
     return get_llm_provider(ProviderConfig(
         provider=chosen.get("provider") or "openai",
         model=chosen.get("model") or "",
@@ -86,6 +101,22 @@ def build_analysis_llm(config):
                               or _DEFAULT_TIMEOUT_SECONDS),
         extra=extra,
     ))
+
+
+def _cut_off_note(result, limit: int) -> str | None:
+    """Why an answer stopped at the limit, or None when it ended by itself.
+
+    Providers name the cause differently ("length", "max_tokens",
+    "MAX_TOKENS"); the numbers say whether the room went to thinking.
+    """
+    reason = str(getattr(result, "finish_reason", "") or "").lower()
+    if reason != "length" and "max_tokens" not in reason:
+        return None
+    return "%d output tokens (%d of them thinking) at a limit of %d" % (
+        int(getattr(result, "output_tokens", 0) or 0),
+        int(getattr(result, "reasoning_tokens", 0) or 0),
+        limit,
+    )
 
 
 def _transcript_block(turns: list[dict], *, numbered: bool = False) -> str:
@@ -388,6 +419,9 @@ async def analyze_call(
         int(getattr(result, "output_tokens", 0) or 0),
     )
     raw = (getattr(result, "text", "") or "").strip()
+    cut_off = _cut_off_note(result, _MAX_TOKENS)
+    if cut_off:
+        logger.warning("post-call analysis ran out of room: %s", cut_off)
     match = _JSON_BLOCK.search(raw)
     if match is None:
         logger.warning("post-call analysis returned no JSON: %r", raw[:120])
@@ -446,6 +480,9 @@ async def extract_evidence_fields(
         int(getattr(result, "output_tokens", 0) or 0),
     )
     raw = (getattr(result, "text", "") or "").strip()
+    cut_off = _cut_off_note(result, _EVIDENCE_MAX_TOKENS)
+    if cut_off:
+        logger.warning("post-call evidence extraction ran out of room: %s", cut_off)
     match = _JSON_BLOCK.search(raw)
     if match is None:
         logger.warning("post-call evidence extraction returned no JSON: %r", raw[:120])
