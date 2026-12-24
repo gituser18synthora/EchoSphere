@@ -34,7 +34,11 @@ so the evidence is graded (``shared.orchestration.lang.notices``):
   another hint, or a split-off piece of a notice;
 * a sentence that shows a person talking to us (asking who is calling, saying
   who they are, asking for a call back, asking not to be called) is never a
-  hint, and once such a sentence has been heard no later hint counts either.
+  hint, and once such a sentence has been heard no later hint counts either;
+* once a person is on the call (such a sentence was heard, or the identity
+  question was confirmed) even wording only a machine uses does not end the
+  call the first time: it is passed on as speech, and a second ending notice
+  ends the call (:func:`spared`).
 
 A caller who REPORTS a notice ("it said the number is not available",
 "voicemail pe chala gaya tha") is speaking, not a machine. Short pieces of a
@@ -88,10 +92,16 @@ class AutomatedLineTracker:
     hold_last_at: float | None = None
     #: a sentence showed a person talking to us: hints no longer count
     person_heard: bool = False
+    #: ... and that sentence was not one an assistant says too ("please tell
+    #: me your name and reason for calling"): a person is on this call
+    person_established: bool = False
     #: sentence -> (times heard in the current run, when last heard)
     _sentences: dict[tuple[str, ...], tuple[int, float]] = field(default_factory=dict)
     #: the hint waiting for a second piece of evidence: (kind, name, when)
     _hint: tuple[str, str, float] | None = None
+    #: whole turns that read as an ending notice (counted apart from the
+    #: segments in ``seen``: one notice is one segment and one turn)
+    turn_endings: int = 0
 
     def observe(self, text: str, *, now: float | None = None, person: bool = False) -> str | None:
         """Judge one recognised segment (or a whole merged turn).
@@ -106,6 +116,8 @@ class AutomatedLineTracker:
         if kind is None:
             if person or person_speaking(text):
                 self.person_heard = True
+                if person or not hints(text):
+                    self.person_established = True
                 self._hint = None
                 self._sentences.clear()
                 return None
@@ -171,6 +183,10 @@ class AutomatedLineTracker:
                 self.hold_started_at = now
             self.hold_last_at = now
 
+    def ending_notices(self) -> int:
+        """How many separate ending notices the call has heard."""
+        return max(sum(self.seen.get(kind, 0) for kind in ENDING_KINDS), self.turn_endings)
+
     def caller_spoke(self) -> None:
         """A person was heard: the run of hold notices is over."""
         self.hold_started_at = None
@@ -233,6 +249,50 @@ async def _hold_limit(brain, wait: float) -> None:
     await close(brain, HOLD, "", None, source="hold_limit")
 
 
+def opening_rule_reads(brain, text: str) -> bool:
+    """The opening's own answering-machine rule (older than this module)
+    ends a call on these words when they are the first thing heard and
+    reach it as a turn. A segment is read here first, with the kind of
+    machine it is; a turn that reaches the old rule is left to it."""
+    return (
+        not brain._workflow_ever_routed and brain._active_workflow is None
+        and not brain._identity.confirmed and brain._answering_machine_prompt(text)
+    )
+
+
+#: With a person established on the call, this many ending notices end it.
+NOTICES_TO_END_A_CONVERSATION = 2
+
+
+def person_on_call(brain) -> bool:
+    """Whether this call has shown a person talking to us: a sentence only a
+    person says to a caller was heard, or the identity question was
+    confirmed. (A flow that advanced is not such a sign: a screening
+    assistant's "hello" and "yes" advance a flow too, production 2026-12-23.)"""
+    tracker = brain._automated_line
+    identity = getattr(brain, "_identity", None)
+    return bool((tracker is not None and tracker.person_established) or getattr(identity, "confirmed", False))
+
+
+def spared(brain, kind: str, text: str, *, source: str) -> bool:
+    """Whether an ending notice is left unanswered-as-a-machine for now.
+
+    Before anybody has spoken, wording only a machine uses ends the call at
+    once. Once a person is on the call the same words are far more likely a
+    recording near the phone, a second line or a misheard sentence, and a
+    wrong ending costs a conversation: the first such notice is passed on as
+    speech, and the call ends when a second one follows."""
+    tracker = brain._automated_line
+    if tracker is None or not person_on_call(brain):
+        return False
+    if tracker.ending_notices() >= NOTICES_TO_END_A_CONVERSATION:
+        return False
+    brain._recorder.add_event(
+        "automated_line_spared", notice=kind, reason="person_on_call", source=source, text=text[:120],
+    )
+    return True
+
+
 async def on_segment(brain, text: str, *, rejected: bool = False, kind: str | None = None) -> bool:
     """Take one recognised segment. True when it was an automated notice and
     is dealt with: it must not be buffered, answered or counted as the caller.
@@ -256,7 +316,7 @@ async def on_segment(brain, text: str, *, rejected: bool = False, kind: str | No
             _cancel_hold_limit(brain)
         return False
     if kind in ENDING_KINDS:
-        if rejected:
+        if rejected or spared(brain, kind, text, source="segment"):
             return False
         await close(brain, kind, text, None, source="segment")
         return True
@@ -345,5 +405,6 @@ def hold_in_progress(brain) -> bool:
 __all__ = [
     "AutomatedLinePolicy", "AutomatedLineTracker", "CALL_SCREENING", "DISPOSITIONS",
     "ENDING_KINDS", "HOLD", "REPEATED", "UNREACHABLE", "VOICEMAIL", "classify",
-    "fragment_of", "hints", "hold_in_progress", "merged_turn_kind", "on_segment", "person_speaking",
+    "fragment_of", "hints", "hold_in_progress", "merged_turn_kind", "on_segment", "person_on_call",
+    "person_speaking", "spared",
 ]

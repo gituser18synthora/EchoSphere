@@ -292,15 +292,15 @@ async def automated_turn(brain, text: str, audio_started_at: float | None) -> bo
     """True when the whole turn is a machine's notice the recognizer
     delivered in pieces: judged as the one turn it is, at any point of the
     call."""
-    if (
-        not brain._workflow_ever_routed and brain._active_workflow is None
-        and not brain._identity.confirmed and brain._answering_machine_prompt(text)
-    ):
+    if automated_line.opening_rule_reads(brain, text):
         # The opening's own answering-machine rule reads this turn (same
         # ending, recorded as before).
         return False
     notice = automated_line.merged_turn_kind(brain, text)
     if notice in automated_line.ENDING_KINDS:
+        brain._automated_line.turn_endings += 1
+        if automated_line.spared(brain, notice, text, source="turn"):
+            return False        # a person is on this call: answered as speech
         await automated_line.close(brain, notice, text, audio_started_at, source="turn")
         return True
     if notice is not None and await automated_line.on_segment(brain, text, kind=notice):

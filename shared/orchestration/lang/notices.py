@@ -187,6 +187,17 @@ _PERSON_SPEAKING = re.compile(
     re.IGNORECASE,
 )
 
+# What an assistant says of itself ("Hi, I am an AI assistant", "recording
+# this call for the person you are trying to reach"): never a person talking
+# to us, whatever else the sentence holds.
+_MACHINE_SELF = re.compile(
+    r"\b(?:ai|a\.i\.|automated|virtual|digital|voice|call)\s+(?:assistant|attendant|agent|service|system)\b"
+    r"|\bassistant\s+(?:for|of)\b|\bscreening\b|\brecording\s+this\s+call\b"
+    r"|\bthis\s+call\s+(?:is|may\s+be|will\s+be)\s+(?:being\s+)?recorded\b"
+    r"|\bthe\s+person\s+you(?:'re|\s+are)\s+(?:calling|trying\s+to\s+reach)\b",
+    re.IGNORECASE,
+)
+
 # Pieces a recognizer splits off a notice. They are ordinary words on their
 # own and count only after a full notice of that kind in the same call.
 _FRAGMENTS: tuple[tuple[str, re.Pattern], ...] = (
@@ -261,7 +272,9 @@ def person_speaking(text: str) -> bool:
     """``text`` shows a person talking to us: asking who is calling, saying
     who they are, asking to be called later."""
     lowered = _norm(text)
-    return bool(lowered) and bool(_PERSON_SPEAKING.search(lowered))
+    if not lowered or _MACHINE_SELF.search(lowered):
+        return False
+    return bool(_PERSON_SPEAKING.search(lowered))
 
 
 def fragment_of(text: str) -> str | None:

@@ -492,3 +492,103 @@ async def test_a_recording_on_a_loop_is_waited_through(brain):
     line = "thank you for calling the front desk all our lines are busy"
     assert [await automated_line.on_segment(brain, line) for _ in range(3)] == [False, False, True]
     assert automated_line.hold_in_progress(brain) and brain._automated_hold_task is not None
+
+
+# ── a notice in the middle of a conversation ────────────────────────────────
+#
+# The detector that existed before 2026-12-23 read a machine only at the
+# opening of a call (golden cases machine_after_verified_identity,
+# machine_in_active_workflow, machine_after_workflow). The first version of
+# this module ended any call on one such sentence, also after a person had
+# confirmed who they are. A wrong ending costs a conversation; answering a
+# recording once more costs seconds.
+
+NOTICE = "Please leave a message after the beep."
+ANOTHER = "The person you are calling is not available. Please record your message after the tone."
+
+
+async def _wait_for(handled, count=1):
+    for _ in range(150):
+        if len(handled) >= count:
+            return
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.parametrize("said", [
+    "I want to book a room for tomorrow.", "मुझे कमरा बुक करना है", "Who is this? Why are you calling me?",
+    "haan main hi bol raha hoon", "Call me tomorrow evening, I am in a meeting.",
+])
+async def test_one_notice_does_not_end_a_call_a_person_is_on(brain, said):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, said)
+    await _wait_for(handled)
+    await hear(brain, NOTICE)
+    await _wait_for(handled, 2)
+    assert ends(brain) == [] and handled == [said, NOTICE]      # answered as speech
+    spared = [data for name, data in brain._recorder.events if name == "automated_line_spared"]
+    assert spared and spared[0]["notice"] == VOICEMAIL and spared[0]["reason"] == "person_on_call"
+    assert "automated_line" not in (getattr(brain._recorder, "call_state", None) or {})
+
+
+async def test_a_second_notice_ends_it(brain):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, "I want to book a room for tomorrow.")
+    await _wait_for(handled)
+    await hear(brain, NOTICE)
+    await _wait_for(handled, 2)
+    assert ends(brain) == []
+    await hear(brain, ANOTHER)
+    assert ends(brain) == ["automated_line:voicemail"]
+    assert brain._recorder.disposition == "voicemail"
+
+
+async def test_a_confirmed_identity_is_a_person_on_the_call(brain):
+    handled, _ = stub_turn_handler(brain)
+    brain._identity.confirmed = True
+    await hear(brain, NOTICE)
+    await _wait_for(handled)
+    assert ends(brain) == [] and handled == [NOTICE]
+
+
+@pytest.mark.parametrize("opening", [
+    "Hello.", "हाँ जी।", "Hi.", "No, thank you.",                       # what a machine's first sounds are read as
+    "Hi. I am an AI assistant.", "I'm an AI assistant.",              # an assistant saying what it is
+    "Please tell me your name and reason for calling.",               # a question an assistant asks too
+    "This call is being recorded for the person you are trying to reach.",
+])
+async def test_what_a_machine_says_first_does_not_make_it_a_person(brain, opening):
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, opening)
+    await settle()
+    await hear(brain, NOTICE)
+    assert len(ends(brain)) == 1, brain._recorder.events
+    assert not brain._automated_line.person_established
+
+
+def test_an_assistant_describing_itself_is_not_a_person_speaking():
+    for text in ("Hi, I am an AI assistant.", "I'm a virtual assistant for the person you are calling.",
+                 "I am recording this call for him.", "This is a call screening service, tell me your name."):
+        assert not person_speaking(text), text
+    for text in ("I am his assistant, tell me.", "I'm her brother.", "Tell me, who is this?"):
+        assert person_speaking(text), text
+
+
+def test_a_person_is_established_only_by_words_an_assistant_does_not_say():
+    tracker = AutomatedLineTracker()
+    tracker.observe("Can you please state your name and reason for calling?")
+    assert tracker.person_heard and not tracker.person_established      # a hint too: not proof of a person
+    tracker.observe("I want to book a room for tomorrow.")
+    assert tracker.person_established
+    assert tracker.observe(NOTICE) == VOICEMAIL and tracker.ending_notices() == 1
+    assert tracker.observe(ANOTHER) == VOICEMAIL and tracker.ending_notices() == 2
+
+
+async def test_a_turn_and_its_segment_are_one_notice_not_two(brain):
+    """The same words reach the tracker as a segment and again as the turn
+    they make: that is one notice, and a person on the call keeps the call."""
+    handled, _ = stub_turn_handler(brain)
+    await hear(brain, "I want to book a room for tomorrow.")
+    await _wait_for(handled)
+    await hear(brain, NOTICE)
+    await _wait_for(handled, 2)
+    assert brain._automated_line.ending_notices() == 1 and ends(brain) == []
