@@ -12,7 +12,7 @@ tenant at the SQL-query level. Sensitive actions are written to the audit log.
 Embeddings are never returned.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
@@ -25,6 +25,7 @@ from backend.core.pagination import PageParams, page_params
 from backend.core.responses import ok, paginated
 from shared.db.mysql import get_db
 from shared.errors import ApiError
+from shared.ist import ist_day_bounds_aware, parse_instant
 from shared.knowledge.review import ChunkFilters, DocumentFilters, get_review_service
 from shared.knowledge.service import get_knowledge_service
 from shared.models import User
@@ -41,12 +42,22 @@ def _review_tenant(user: User) -> str | None:
     return None if is_super_admin(user) else user.tenant_id
 
 
-def _parse_dt(value: str | None) -> datetime | None:
+def _parse_dt(value: str | None, *, end: bool = False) -> datetime | None:
+    """A range bound as an aware instant (the columns are ``timestamptz``).
+
+    A bare ``YYYY-MM-DD`` is an India day; as the upper bound it reaches to
+    that day's last microsecond (the query compares with ``<=``). A date-time
+    without an offset is UTC.
+    """
     if not value:
         return None
+    raw = value.strip()
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
+        if len(raw) == 10:
+            start, before = ist_day_bounds_aware(date.fromisoformat(raw))
+            return before - timedelta(microseconds=1) if end else start
+        return parse_instant(raw)
+    except (ValueError, OverflowError) as exc:
         raise ApiError(f"Invalid date: {value}", status_code=422) from exc
 
 
@@ -100,7 +111,7 @@ async def review_documents(
         ingestion_status=ingestion_status,
         language=language,
         uploaded_from=_parse_dt(uploaded_from),
-        uploaded_to=_parse_dt(uploaded_to),
+        uploaded_to=_parse_dt(uploaded_to, end=True),
         failed_only=failed_only,
         include_archived=include_archived,
         search=params.search,
@@ -255,7 +266,7 @@ async def review_chunks(
         page_number=page_number,
         section=section,
         created_from=_parse_dt(created_from),
-        created_to=_parse_dt(created_to),
+        created_to=_parse_dt(created_to, end=True),
         min_tokens=min_tokens,
         max_tokens=max_tokens,
         has_keywords=has_keywords,

@@ -5,6 +5,11 @@ range, so the filter has to hold in SQL: a day boundary must include the calls
 that happened at its very edges and exclude the ones just outside it, whether
 the client spells the bound as a day or as an instant.
 
+A day is a calendar day in India: 10 June runs from 18:30 UTC on the 9th up
+to, not including, 18:30 UTC on the 10th. (Until 2026-12-24 a bare day was a
+UTC day, so "10 June" started at 05:30 in the morning for everyone using the
+product.) The product's own pages send bare days.
+
 All rows are uniquely suffixed and deleted in teardown; existing data is never
 mutated.
 """
@@ -28,14 +33,17 @@ _SUFFIX = uuid.uuid4().hex[:8]
 TENANT = "tn-001"
 BOT = "bot-101"
 
-# Two calls on the same day at its first and last second, plus neighbours a day
-# either side: enough to catch an exclusive boundary or an off-by-one day.
+# Stored as UTC. Two calls on the same India day at its first and last second,
+# the seconds just outside it, and one call that is still "the 10th" on the UTC
+# calendar but the 11th in India: enough to catch an inclusive end, an
+# off-by-one day and a day counted on the wrong clock.
 CALLS = {
-    f"cv_range_{_SUFFIX}_before": datetime(2026, 6, 9, 23, 59, 59),
-    f"cv_range_{_SUFFIX}_open": datetime(2026, 6, 10, 0, 0, 0),
-    f"cv_range_{_SUFFIX}_close": datetime(2026, 6, 10, 23, 59, 59),
-    f"cv_range_{_SUFFIX}_next": datetime(2026, 6, 11, 0, 0, 0),
-    f"cv_range_{_SUFFIX}_after": datetime(2026, 6, 12, 12, 0, 0),
+    f"cv_range_{_SUFFIX}_before": datetime(2026, 6, 9, 18, 29, 59),    # 09 Jun 11:59:59 PM IST
+    f"cv_range_{_SUFFIX}_open": datetime(2026, 6, 9, 18, 30, 0),       # 10 Jun 12:00:00 AM IST
+    f"cv_range_{_SUFFIX}_close": datetime(2026, 6, 10, 18, 29, 59),    # 10 Jun 11:59:59 PM IST
+    f"cv_range_{_SUFFIX}_next": datetime(2026, 6, 10, 18, 30, 0),      # 11 Jun 12:00:00 AM IST
+    f"cv_range_{_SUFFIX}_utcday": datetime(2026, 6, 10, 23, 59, 59),   # 11 Jun 05:29:59 AM IST
+    f"cv_range_{_SUFFIX}_after": datetime(2026, 6, 12, 12, 0, 0),      # 12 Jun 05:30:00 PM IST
 }
 DURATIONS = {name: 30 + index * 15 for index, name in enumerate(CALLS)}
 # One call that never connected: duration 0 must serialize a null per-minute
@@ -116,31 +124,53 @@ def test_multi_day_range_is_inclusive_of_the_last_day(client, tenant_admin):
         f"cv_range_{_SUFFIX}_open",
         f"cv_range_{_SUFFIX}_close",
         f"cv_range_{_SUFFIX}_next",
+        f"cv_range_{_SUFFIX}_utcday",
     }
+
+
+def test_a_day_is_the_india_day_not_the_utc_day(client, tenant_admin):
+    """23:59:59 UTC on the 10th is 05:29:59 on the 11th in India."""
+    tenth = _ids(client, tenant_admin, dateFrom="2026-06-10", dateTo="2026-06-10")
+    eleventh = _ids(client, tenant_admin, dateFrom="2026-06-11", dateTo="2026-06-11")
+    assert f"cv_range_{_SUFFIX}_utcday" not in tenth
+    assert eleventh == {f"cv_range_{_SUFFIX}_next", f"cv_range_{_SUFFIX}_utcday"}
+    # 18:29:59 UTC on the 9th is still the 9th in India; one second later is the 10th.
+    assert _ids(client, tenant_admin, dateFrom="2026-06-09", dateTo="2026-06-09") == {
+        f"cv_range_{_SUFFIX}_before"}
 
 
 def test_open_ended_bounds(client, tenant_admin):
     assert _ids(client, tenant_admin, dateFrom="2026-06-11") == {
         f"cv_range_{_SUFFIX}_next",
+        f"cv_range_{_SUFFIX}_utcday",
         f"cv_range_{_SUFFIX}_after",
     }
     assert _ids(client, tenant_admin, dateTo="2026-06-09") == {f"cv_range_{_SUFFIX}_before"}
 
 
-def test_instant_bounds_select_the_sending_timezone_s_day(client, tenant_admin):
-    """What the UI actually sends: local day boundaries as UTC instants.
+def test_instant_bounds_are_used_as_given(client, tenant_admin):
+    """Integrations may send exact instants; the offset is honoured and the
+    upper instant is included.
 
-    For a viewer at +05:30 the 10th starts at 18:30 UTC on the 9th, so the call
-    stored at 2026-06-09 23:59:59 UTC belongs to their 10th — the row set has to
-    follow the offset rather than the calendar date in the string.
+    India's 10th spelled as instants selects the same calls as the bare day,
+    and the UTC calendar day spelled as instants selects the UTC day.
     """
     assert _ids(
         client, tenant_admin,
         dateFrom="2026-06-10T00:00:00+05:30",
         dateTo="2026-06-10T23:59:59.999+05:30",
     ) == {
-        f"cv_range_{_SUFFIX}_before",
         f"cv_range_{_SUFFIX}_open",
+        f"cv_range_{_SUFFIX}_close",
+    }
+    assert _ids(
+        client, tenant_admin,
+        dateFrom="2026-06-10T00:00:00Z",
+        dateTo="2026-06-10T23:59:59Z",
+    ) == {
+        f"cv_range_{_SUFFIX}_close",
+        f"cv_range_{_SUFFIX}_next",
+        f"cv_range_{_SUFFIX}_utcday",
     }
 
 
@@ -154,7 +184,8 @@ def test_duration_is_served_from_the_stored_call_length(client, tenant_admin):
     rows = {item["id"]: item for item in response.json()["data"]}
     for row_id, expected in DURATIONS.items():
         assert rows[row_id]["durationSec"] == expected
-        # startedAt is labelled UTC so the client can place it in local time.
+        # startedAt is a machine-readable instant with an explicit zone; the
+        # page turns it into India time.
         assert rows[row_id]["startedAt"].endswith("Z")
         # The per-minute rate is derived by the backend from the stored total
         # and this same duration; zero-length calls get null, never a rate.
@@ -174,6 +205,7 @@ def test_other_filters_still_compose_with_a_range(client, tenant_admin):
         f"cv_range_{_SUFFIX}_open",
         f"cv_range_{_SUFFIX}_close",
         f"cv_range_{_SUFFIX}_next",
+        f"cv_range_{_SUFFIX}_utcday",
     }
     assert _ids(
         client, tenant_admin, dateFrom="2026-06-10", dateTo="2026-06-11", flagged="true",
@@ -206,6 +238,10 @@ def test_export_applies_the_same_range(client, tenant_admin):
     assert f"cv_range_{_SUFFIX}_open" in body
     assert f"cv_range_{_SUFFIX}_close" in body
     assert f"cv_range_{_SUFFIX}_next" not in body
+    assert f"cv_range_{_SUFFIX}_utcday" not in body
+    # The download prints India time and says so in the heading.
+    assert "Started At (IST)" in body.splitlines()[0]
+    assert "10-06-2026 12:00:00 AM" in body and "10-06-2026 11:59:59 PM" in body
 
     assert client.get(
         f"{API}/exports/conversations",

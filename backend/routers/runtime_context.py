@@ -32,6 +32,7 @@ from shared.customer_context import phone_tail
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import iso_utc
 from shared.orchestration.identity_confirmation import IDENTITY_CONFIRMATION_MODES
 from shared.models import (
     ApiConnection,
@@ -124,7 +125,7 @@ def _serialize_record(row: RuntimeContextRecord, fields: list | None) -> dict:
         "phoneMasked": (f"XXXXXX{tail[-4:]}" if tail else None),
         "data": _masked_record_data(row.data, fields),
         "callState": row.call_state or {},
-        "updatedAt": row.updated_at.isoformat() + "Z" if row.updated_at else None,
+        "updatedAt": iso_utc(row.updated_at),
     }
 
 

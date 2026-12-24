@@ -1,18 +1,27 @@
 """Shared date-range query filtering for list endpoints and exports.
 
 Timestamps are stored as naive UTC (see ``backend.serializers.iso``, which
-labels them ``Z``), so a range bound has to arrive as an *instant* to select the
-same rows the client renders. The UI therefore sends the viewer's local day
-boundaries already converted to UTC; a bare ``YYYY-MM-DD`` is also accepted for
-direct API/curl use and is read as that whole day in UTC.
+labels them ``Z``). A range bound arrives in one of two forms:
 
-Both bounds are inclusive: ``dateFrom=2026-08-10&dateTo=2026-08-10`` returns
-every call that happened on the 10th.
+* a bare ``YYYY-MM-DD``: that whole calendar day **in India time** (see
+  ``shared.ist``), the same day every dashboard, report and export counts in.
+  ``dateFrom=2026-12-24&dateTo=2026-12-24`` is every call from
+  ``2026-12-23T18:30:00Z`` up to, not including, ``2026-12-24T18:30:00Z``.
+  The product's own pages send this form.
+* an ISO-8601 instant, for integrations that need an exact time. An offset is
+  honoured; a value without one is UTC. An upper bound given as an instant
+  includes that instant, as it always has.
+
+``parse_date_range`` returns ``(start, before)``: ``start`` is inclusive and
+``before`` is EXCLUSIVE, so a caller writes ``column >= start`` and
+``column < before`` and a day never loses its last second or borrows the next
+day's first.
 """
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from shared.errors import ApiError
+from shared.ist import ist_day_bounds
 from shared.reporting_day import reporting_today
 
 _HINT = "Use YYYY-MM-DD or an ISO-8601 timestamp."
@@ -60,9 +69,10 @@ def parse_range_bound(
 ) -> datetime | None:
     """One range bound as a naive-UTC datetime, or None when unset.
 
-    A date-only value expands to the start of that day, or to its last
-    microsecond when ``end_of_day`` — so an upper bound spelled as a date
-    covers the whole day instead of cutting it off at midnight.
+    A date-only value is an India day: its first instant, or with
+    ``end_of_day`` the first instant of the NEXT day, which is the exclusive
+    end of the range. An instant given as an upper bound is included, so its
+    exclusive end is one microsecond later.
     """
     if value is None:
         return None
@@ -71,25 +81,31 @@ def parse_range_bound(
         return None
 
     try:
-        parsed_date = date.fromisoformat(raw)
+        parsed_date = date.fromisoformat(raw) if len(raw) == 10 else None
     except ValueError:
         parsed_date = None
     if parsed_date is not None:
-        return datetime.combine(parsed_date, time.max if end_of_day else time.min)
+        try:
+            start, before = ist_day_bounds(parsed_date)
+        except OverflowError:
+            raise ApiError(
+                f"'{value}' is not a valid date.", 422, errors=[{"field": field, "message": _HINT}]
+            ) from None
+        return before if end_of_day else start
 
     try:
         # `fromisoformat` only learned to read a trailing Z in 3.11; normalising
         # keeps this working on either interpreter.
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00").replace("z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed + timedelta(microseconds=1) if end_of_day else parsed
+    except (ValueError, OverflowError):
         raise ApiError(
             f"'{value}' is not a valid date.",
             422,
             errors=[{"field": field, "message": _HINT}],
         ) from None
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
-    return parsed
 
 
 def parse_date_range(
@@ -99,13 +115,17 @@ def parse_date_range(
     from_field: str = "dateFrom",
     to_field: str = "dateTo",
 ) -> tuple[datetime | None, datetime | None]:
-    """Validated ``(start, end)`` bounds, both inclusive and naive UTC."""
+    """Validated ``(start, before)`` bounds, naive UTC.
+
+    ``start`` is inclusive, ``before`` is exclusive. Bare dates are India
+    days and both named days are covered completely.
+    """
     start = parse_range_bound(date_from, field=from_field)
-    end = parse_range_bound(date_to, field=to_field, end_of_day=True)
-    if start is not None and end is not None and start > end:
+    before = parse_range_bound(date_to, field=to_field, end_of_day=True)
+    if start is not None and before is not None and start >= before:
         raise ApiError(
             "The start of the date range is after its end.",
             422,
             errors=[{"field": from_field, "message": f"Must be on or before {to_field}."}],
         )
-    return start, end
+    return start, before

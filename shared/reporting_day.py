@@ -4,29 +4,27 @@ Timestamps are stored as naive UTC, but "today's calls" has to mean midnight to
 midnight in India. The daily rollups (``usage_records.date``) are written under
 this day and every dashboard, report and billing total reads the same one, so
 the result never depends on the timezone of the server's clock.
+
+The rules themselves live in ``shared.ist`` (the platform's one place for
+India time); these names are kept for the code that already reads them.
 """
 
-from datetime import date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime
 
-REPORTING_ZONE = ZoneInfo("Asia/Kolkata")
+from shared.ist import IST, ist_day, ist_day_bounds, ist_today
+
+REPORTING_ZONE = IST
 
 
 def reporting_day(instant: datetime) -> date:
     """The reporting day an instant falls on; a naive datetime is UTC."""
-    if instant.tzinfo is None:
-        instant = instant.replace(tzinfo=timezone.utc)
-    return instant.astimezone(REPORTING_ZONE).date()
+    return ist_day(instant)
 
 
 def reporting_today() -> date:
-    return reporting_day(datetime.now(timezone.utc))
+    return ist_today()
 
 
 def reporting_day_bounds(first: date, last: date) -> tuple[datetime, datetime]:
     """Naive-UTC ``[start, end)`` instants covering both days completely."""
-    def midnight(day: date) -> datetime:
-        local = datetime.combine(day, time.min, tzinfo=REPORTING_ZONE)
-        return local.astimezone(timezone.utc).replace(tzinfo=None)
-
-    return midnight(first), midnight(last + timedelta(days=1))
+    return ist_day_bounds(first, last)

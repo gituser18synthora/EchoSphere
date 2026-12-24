@@ -15,6 +15,7 @@ from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 from shared.compliance.policy import CompliancePolicySnapshot
+from shared.ist import IST_NAME
 
 
 @dataclass(frozen=True)
@@ -68,7 +69,7 @@ def check_calling_window(
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     try:
-        local = now.astimezone(ZoneInfo(policy.timezone or "UTC"))
+        local = now.astimezone(ZoneInfo(policy.timezone or IST_NAME))
     except Exception:  # noqa: BLE001 — unknown zone: fail CLOSED for a
         # window-restricted policy; a typo must not silently allow 3 a.m. calls.
         return CallWindowDecision(

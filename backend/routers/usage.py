@@ -29,14 +29,29 @@ from shared.billing.currency import active_display_currencies
 from shared.db.mysql import get_db
 from shared.models import Tenant, UsageEvent, User
 from shared.models.billing_models import BASE_CURRENCY, USAGE_CAPABILITIES
+from shared.ist import IST_NAME, last_days
 from shared.reporting_day import reporting_day_bounds
 
 router = APIRouter(tags=["Usage"])
 
 
 def _window(days: int) -> tuple[datetime, datetime]:
-    end = datetime.utcnow()
-    return end - timedelta(days=days), end
+    """Naive-UTC ``[start, before)`` of the last ``days`` India days, today
+    included: the same calendar days the analytics pages count, not a rolling
+    stretch of 24-hour blocks ending at this second."""
+    return reporting_day_bounds(*last_days(days))
+
+
+def _period(start: datetime, before: datetime, days: int) -> dict:
+    # Events are stored in whole seconds: ``end`` is the last one covered
+    # (kept for clients that read it); ``before`` is the exclusive bound.
+    return {
+        "start": start.isoformat() + "Z",
+        "end": (before - timedelta(seconds=1)).isoformat() + "Z",
+        "before": before.isoformat() + "Z",
+        "days": days,
+        "timeZone": IST_NAME,
+    }
 
 
 _QUANTITY_COLUMNS = (
@@ -91,20 +106,15 @@ def usage_summary(
     db: Session = Depends(get_db),
 ):
     tid = resolve_tenant_id(user, tenant_id)
-    if date_from is None and date_to is None:
-        start, end = _window(days)
-    else:
-        # Whole days, the same ones the analytics KPIs and exports cover.
-        first, last = resolve_day_window(days, date_from, date_to)
-        start, before = reporting_day_bounds(first, last)
-        # Events are stored in whole seconds, so this is the last one of the day.
-        end = before - timedelta(seconds=1)
-        days = (last - first).days + 1
+    # Whole India days, the same ones the analytics KPIs and exports cover.
+    first, last = resolve_day_window(days, date_from, date_to)
+    start, before = reporting_day_bounds(first, last)
+    days = (last - first).days + 1
 
     filters = [
         UsageEvent.tenant_id == tid,
         UsageEvent.occurred_at >= start,
-        UsageEvent.occurred_at <= end,
+        UsageEvent.occurred_at < before,
     ]
     if bot_id:
         filters.append(UsageEvent.bot_id == bot_id)
@@ -139,7 +149,7 @@ def usage_summary(
 
     return ok({
         "tenantId": tid,
-        "period": {"start": start.isoformat() + "Z", "end": end.isoformat() + "Z", "days": days},
+        "period": _period(start, before, days),
         "baseCurrency": BASE_CURRENCY,
         "totalCostUsd": float(total_usd),
         "totalCostConverted": _converted(db, total_usd),
@@ -165,8 +175,8 @@ def platform_usage(
     user: User = Depends(require_super_admin),
     db: Session = Depends(get_db),
 ):
-    start, end = _window(days)
-    filters = [UsageEvent.occurred_at >= start, UsageEvent.occurred_at <= end]
+    start, before = _window(days)
+    filters = [UsageEvent.occurred_at >= start, UsageEvent.occurred_at < before]
     if capability:
         filters.append(UsageEvent.capability == capability)
     if tenant_id:
@@ -199,7 +209,7 @@ def platform_usage(
     total_usd = sum(Decimal(str(row.cost_usd)) for row in by_capability) or Decimal(0)
 
     return ok({
-        "period": {"start": start.isoformat() + "Z", "end": end.isoformat() + "Z", "days": days},
+        "period": _period(start, before, days),
         "baseCurrency": BASE_CURRENCY,
         "totalCostUsd": float(total_usd),
         "totalCostConverted": _converted(db, total_usd),

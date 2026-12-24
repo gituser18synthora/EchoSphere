@@ -36,6 +36,7 @@ from shared.customer_context import phone_tail
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import normalize_body_instant
 from shared.models import CustomerCollectionContext, User, VoiceBot
 from shared.models.collections_models import PAYMENT_STATUSES
 
@@ -293,6 +294,12 @@ def update_call_state(
         raise ApiError(400, "no call-state fields provided")
     if updates.get("callback_requested") and "callback_requested_at" not in updates:
         updates["callback_requested_at"] = datetime.utcnow()
+    elif updates.get("callback_requested_at") is not None:
+        # "Call back at 16:00" is India time unless the value names its own
+        # zone; the column holds the UTC instant.
+        updates["callback_requested_at"] = normalize_body_instant(
+            updates["callback_requested_at"], naive="ist"
+        )
     for key, value in updates.items():
         setattr(row, key, value)
     row.updated_by = user.id

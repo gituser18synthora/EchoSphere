@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 import re
 
+from shared.ist import ist_log_stamp, pin_log_clock_to_ist
+
 # Provider API keys: Sarvam sk_…, OpenAI sk-…, ElevenLabs sk_… . Long
 # tails only, so ordinary words like "sk_test" in prose are untouched.
 _KEY_PATTERNS = [
@@ -60,6 +62,8 @@ def install_log_redaction() -> None:
     replaced with a redacting stderr sink using an equivalent format, so
     pipecat's log lines keep their shape in journald.
     """
+    # One clock for every log line, whatever zone the server runs in.
+    pin_log_clock_to_ist()
     root = logging.getLogger()
     for handler in root.handlers:
         if not any(isinstance(f, SecretRedactionFilter) for f in handler.filters):
@@ -77,15 +81,17 @@ def install_log_redaction() -> None:
         def _redacting_sink(message) -> None:
             sys.stderr.write(redact_secrets(str(message)))
 
+        def _line(record) -> str:
+            # Same shape as loguru's default; the clock is India time on
+            # every server instead of the process's own zone.
+            record["extra"]["ist_time"] = ist_log_stamp(record["time"])
+            return (
+                "{extra[ist_time]} | {level: <8} | "
+                "{name}:{function}:{line} - {message}\n{exception}"
+            )
+
         loguru_logger.remove()
-        loguru_logger.add(
-            _redacting_sink,
-            level="DEBUG",
-            format=(
-                "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | "
-                "{name}:{function}:{line} - {message}"
-            ),
-        )
+        loguru_logger.add(_redacting_sink, level="DEBUG", format=_line)
         install_log_redaction._loguru_done = True  # type: ignore[attr-defined]
     except ImportError:
         pass

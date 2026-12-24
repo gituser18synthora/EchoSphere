@@ -22,6 +22,7 @@ from backend.core.responses import ok
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import IST_NAME, iso_utc
 from shared.models import CompliancePolicy, ComplianceWording, Tenant, User
 
 router = APIRouter(tags=["Compliance"])
@@ -62,8 +63,8 @@ def serialize_policy(p: CompliancePolicy) -> dict:
              "version": w.version, "text": w.text, "exact": bool(w.exact)}
             for w in (p.wordings or [])
         ],
-        "createdAt": p.created_at.isoformat() + "Z" if p.created_at else None,
-        "updatedAt": p.updated_at.isoformat() + "Z" if p.updated_at else None,
+        "createdAt": iso_utc(p.created_at),
+        "updatedAt": iso_utc(p.updated_at),
     }
 
 
@@ -98,7 +99,7 @@ class PolicyRequest(BaseModel):
     regulator: str | None = Field(default=None, max_length=40)
     effective_date: date | None = Field(default=None, alias="effectiveDate")
     applies_to: dict | None = Field(default=None, alias="appliesTo")
-    timezone_name: str = Field(default="UTC", alias="timezone", max_length=64)
+    timezone_name: str = Field(default=IST_NAME, alias="timezone", max_length=64)
     calling_windows: list | None = Field(default=None, alias="callingWindows")
     contact_limits: dict | None = Field(default=None, alias="contactLimits")
     prohibited_conduct: list | None = Field(default=None, alias="prohibitedConduct")

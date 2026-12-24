@@ -39,6 +39,7 @@ from shared.config import get_settings
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import iso_utc
 from shared.models import (
     ChannelConfig,
     KnowledgeSource,
@@ -827,7 +828,7 @@ async def test_channel(
     assert_bot_operational(bot, action="test a channel connection")
     row = _load_configured_channel(db, bot, channel_type)
     result = await _run_channel_test(db, bot, row)
-    row.last_test = {"at": datetime.now(timezone.utc).isoformat() + "Z",
+    row.last_test = {"at": iso_utc(datetime.now(timezone.utc)),
                      "ok": result["ok"], "message": result["message"],
                      "checks": result["checks"]}
     if result["ok"]:

@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, select
 
 from backend.core.security import create_access_token
 from backend.main import app
+from backend.reports.exporter import column_header
 from backend.reports.operational import (
     CONVERSATIONS_EXPORT,
     INVOICES_EXPORT,
@@ -114,7 +115,7 @@ def assert_xlsx(response, definition, expected_data_rows: int | None = None):
     workbook = load_workbook(io.BytesIO(response.content))
     sheet = workbook.active
     assert [cell.value for cell in sheet[1]] == [
-        column.header for column in definition.columns
+        column_header(column) for column in definition.columns
     ]
     assert all(cell.font.bold for cell in sheet[1])
     assert sheet.freeze_panes == "A2"
@@ -140,7 +141,7 @@ def test_platform_operational_exports_support_csv_and_formatted_xlsx(
     assert csv_response.headers["content-type"].startswith("text/csv")
     assert csv_response.headers["content-disposition"].endswith('.csv"')
     assert csv_rows(csv_response)[0] == [
-        column.header for column in definition.columns
+        column_header(column) for column in definition.columns
     ]
 
     xlsx_response = client.get(
@@ -245,7 +246,7 @@ def test_empty_operational_exports_are_valid_csv_and_xlsx(
         headers=super_admin,
     )
     assert csv_rows(csv_response) == [
-        [column.header for column in definition.columns]
+        [column_header(column) for column in definition.columns]
     ]
     xlsx_response = client.get(
         f"{API}/exports/{export_type}",
@@ -379,7 +380,7 @@ def test_conversation_export_filters_and_enforces_tenant_scope(
     assert response.status_code == 200, response.text
     rows = csv_rows(response)
     assert rows[0] == [
-        column.header for column in CONVERSATIONS_EXPORT.columns
+        column_header(column) for column in CONVERSATIONS_EXPORT.columns
     ]
     assert len(rows) == expected_flagged + 1
     assert all(row[14] == "Yes" for row in rows[1:])
@@ -462,7 +463,7 @@ def test_conversation_export_crosses_default_pagination_and_empty_is_valid(
             headers=tenant_admin,
         )
         assert csv_rows(empty_csv) == [
-            [column.header for column in CONVERSATIONS_EXPORT.columns]
+            [column_header(column) for column in CONVERSATIONS_EXPORT.columns]
         ]
         empty_xlsx = client.get(
             f"{API}/exports/conversations",
@@ -517,7 +518,7 @@ def test_transcript_export_csv_xlsx_and_tenant_isolation(
     )
     assert csv_response.status_code == 200, csv_response.text
     assert csv_rows(csv_response)[0] == [
-        column.header for column in TRANSCRIPT_EXPORT.columns
+        column_header(column) for column in TRANSCRIPT_EXPORT.columns
     ]
     xlsx_response = client.get(
         f"{API}/conversations/{own_conversation.id}/transcript/export?format=xlsx",

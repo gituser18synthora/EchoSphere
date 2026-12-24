@@ -35,12 +35,21 @@ class TestTimeContextSection:
         # The grounding rule that anchors relative dates.
         assert "tomorrow" in section and "yesterday" in section
 
-    def test_invalid_or_missing_timezone_falls_back_to_utc(self):
-        fixed = datetime(2026, 8, 24, 9, 30, tzinfo=timezone.utc)
-        for tz in (None, "", "Mars/Olympus"):
+    def test_invalid_or_missing_timezone_is_india_time(self):
+        """Until 2026-12-24 a tenant without a zone got the UTC clock: after
+        18:30 UTC the bot named yesterday's date as today's."""
+        fixed = datetime(2026, 8, 24, 20, 0, tzinfo=timezone.utc)
+        for tz in (None, "", "   ", "Mars/Olympus"):
             section = time_context_section(tz, now=fixed)
-            assert "UTC" in section
-            assert "2026-08-24" in section
+            assert "Asia/Kolkata, UTC+05:30" in section
+            assert "Today's date is 2026-08-25." in section       # 01:30 on the 25th in India
+            assert "Tuesday" in section and "1:30 AM" in section
+
+    def test_a_tenant_that_chose_another_zone_keeps_it(self):
+        fixed = datetime(2026, 8, 24, 20, 0, tzinfo=timezone.utc)
+        section = time_context_section("America/New_York", now=fixed)
+        assert "America/New_York, UTC-04:00" in section and "2026-08-24" in section
+        assert "(UTC, UTC+00:00)" in time_context_section("UTC", now=fixed)
 
     def test_date_crosses_midnight_in_local_zone(self):
         # 20:00 UTC on the 24th is already the 25th in Kolkata.

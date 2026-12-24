@@ -294,7 +294,7 @@ class TestConversationDocumentDownload:
         caller_at = self._clock(_RUNTIME_TURNS[1]["ts"], "Asia/Kolkata")
         assert f"[{bot_at}] Bot: Namaskar! Main Aditya bol raha hoon." in text
         assert f"[{caller_at}] Caller: haan boliye, sun raha hoon" in text
-        assert "29 Jul 2026, 03:45:00 PM" in text  # row started_at is UTC 10:15
+        assert "29-07-2026 03:45:00 PM" in text  # row started_at is UTC 10:15
         assert "Times are shown in IST (UTC+05:30)." in text
 
     def test_pdf_downloads_with_every_turn(self, client, tenant_a_admin, seed_and_cleanup):
@@ -312,14 +312,17 @@ class TestConversationDocumentDownload:
         assert "Times are shown in IST (UTC+05:30)." in text
         assert self._clock(_RUNTIME_TURNS[0]["ts"], "Asia/Kolkata") in text
 
-    def test_unknown_timezone_falls_back_to_labelled_utc(self, client, tenant_a_admin,
-                                                         seed_and_cleanup):
+    @pytest.mark.parametrize("zone", ["Mars/Olympus_Mons", "UTC", "America/New_York", ""])
+    def test_the_document_is_india_time_whatever_zone_is_asked_for(self, client, tenant_a_admin,
+                                                                    seed_and_cleanup, zone):
+        """Until 2026-12-24 the document followed the browser's zone (and fell
+        back to UTC), so one call was printed with different clock times."""
         response = self._download(client, tenant_a_admin, seed_and_cleanup["linked"],
-                                  "format=txt&tz=Mars/Olympus_Mons")
+                                  f"format=txt&tz={zone}")
         assert response.status_code == 200, response.text
         text = response.content.decode("utf-8-sig")
-        assert "Times are shown in UTC." in text
-        assert "29 Jul 2026, 10:15:00 AM" in text
+        assert "Times are shown in IST (UTC+05:30)." in text
+        assert "29-07-2026 03:45:00 PM" in text
 
     def test_unsupported_format_is_rejected(self, client, tenant_a_admin, seed_and_cleanup):
         response = self._download(client, tenant_a_admin, seed_and_cleanup["linked"],

@@ -28,10 +28,12 @@ from starlette.responses import JSONResponse
 
 from shared.config import get_settings
 from shared.errors import ApiError, NotFoundError
+from shared.ist import pin_log_clock_to_ist
 from backend.core.security import decode_access_token
 from shared.knowledge.schemas import RetrievalRequest
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s — %(message)s")
+pin_log_clock_to_ist()
 logger = logging.getLogger("backend.mcp")
 
 # Per-request authenticated identity (set by middleware, read by tools).

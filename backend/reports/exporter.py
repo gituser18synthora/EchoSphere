@@ -12,6 +12,14 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from backend.reports.registry import ReportColumn, ReportData
+from shared.ist import (
+    EXCEL_DATE_FORMAT,
+    EXCEL_DATETIME_FORMAT,
+    IST_LABEL,
+    format_ist,
+    format_ist_date,
+    to_ist,
+)
 
 CSV_CONTENT_TYPE = "text/csv; charset=utf-8"
 XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -38,13 +46,21 @@ def safe_filename(name: str) -> str:
     return cleaned or "report"
 
 
+def column_header(column: ReportColumn) -> str:
+    """The heading of a column; a date-time column says which clock it shows."""
+    if column.kind == "datetime" and IST_LABEL not in column.header:
+        return f"{column.header} ({IST_LABEL})"
+    return column.header
+
+
 def _csv_value(value):
     if value is None:
         return ""
     if isinstance(value, datetime):
-        return value.isoformat(timespec="seconds")
+        # Stored instants are UTC; people read India time (the heading says so).
+        return format_ist(value, label=False)
     if isinstance(value, date):
-        return value.isoformat()
+        return format_ist_date(value)
     if isinstance(value, str):
         return safe_text(value)
     if isinstance(value, Decimal):
@@ -57,7 +73,7 @@ def render_csv(report: ReportData) -> bytes:
 
     output = io.StringIO(newline="")
     writer = csv.writer(output, quoting=csv.QUOTE_MINIMAL, lineterminator="\r\n")
-    writer.writerow([column.header for column in report.definition.columns])
+    writer.writerow([column_header(column) for column in report.definition.columns])
     for row in report.rows:
         writer.writerow(
             [_csv_value(row.get(column.key)) for column in report.definition.columns]
@@ -68,6 +84,11 @@ def render_csv(report: ReportData) -> bytes:
 def _xlsx_value(value):
     if value is None:
         return None
+    if isinstance(value, datetime):
+        # A spreadsheet cell has no zone: it holds India's wall clock, and
+        # the heading says so. It stays a real date-time, so it sorts and
+        # filters as one.
+        return to_ist(value).replace(tzinfo=None)
     if isinstance(value, str):
         return safe_text(value)
     if isinstance(value, Decimal):
@@ -77,8 +98,8 @@ def _xlsx_value(value):
 
 def _number_format(column: ReportColumn) -> str:
     return {
-        "date": "yyyy-mm-dd",
-        "datetime": "yyyy-mm-dd hh:mm:ss",
+        "date": EXCEL_DATE_FORMAT,
+        "datetime": EXCEL_DATETIME_FORMAT,
         "integer": "0",
         "decimal": "0.00",
         "percentage": "0.0%",
@@ -91,7 +112,7 @@ def render_xlsx(report: ReportData) -> bytes:
     sheet = workbook.active
     sheet.title = safe_worksheet_name(report.definition.worksheet_name)
 
-    headers = [column.header for column in report.definition.columns]
+    headers = [column_header(column) for column in report.definition.columns]
     sheet.append(headers)
     for cell in sheet[1]:
         cell.font = Font(bold=True)
@@ -108,7 +129,7 @@ def render_xlsx(report: ReportData) -> bytes:
 
     for index, column in enumerate(report.definition.columns, start=1):
         letter = get_column_letter(index)
-        observed = len(column.header)
+        observed = len(column_header(column))
         for cell in sheet[letter][1:]:
             if cell.value is not None:
                 observed = max(observed, len(str(cell.value)))

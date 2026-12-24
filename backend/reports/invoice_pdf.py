@@ -9,6 +9,8 @@ from decimal import Decimal
 
 import fitz
 
+from shared.ist import format_ist_date
+
 
 def _pdf_text(value: object) -> str:
     # The built-in Helvetica font is Latin-1. Replacing unsupported glyphs
@@ -37,7 +39,7 @@ def render_invoice_pdf(
             ("Billing period", period),
             ("Amount", f"${float(amount):,.2f}"),
             ("Status", status.replace("_", " ").title()),
-            ("Issued date", issued_at.isoformat() if issued_at else "Not specified"),
+            ("Issued date", format_ist_date(issued_at) if issued_at else "Not specified"),
         )
         y = 148
         for label, value in lines:

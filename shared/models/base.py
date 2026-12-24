@@ -5,6 +5,8 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, ForeignKey, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from shared.db.types import DbClockDateTime
+
 ID_LEN = 40
 
 
@@ -13,11 +15,18 @@ class Base(DeclarativeBase):
 
 
 class TimestampMixin:
+    """Row times kept by MySQL itself (``NOW()``).
+
+    The column holds the database's wall clock, India time; Python reads and
+    compares it as naive UTC like every other date-time. See
+    ``shared.db.types.DbClockDateTime``.
+    """
+
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), nullable=False
+        DbClockDateTime, server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
+        DbClockDateTime, server_default=func.now(), onupdate=func.now(), nullable=False
     )
 
 

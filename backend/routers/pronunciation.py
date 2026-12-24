@@ -33,6 +33,7 @@ from shared.config import get_settings
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import iso_utc
 from shared.models import PronunciationDictionary, User
 from shared.providers.languages import (
     SARVAM_SUPPORTED_LOCALES,
@@ -75,8 +76,8 @@ def _serialize(row: PronunciationDictionary) -> dict:
         "name": row.name,
         "description": row.description,
         "languageWordCounts": row.language_word_counts or {},
-        "createdAt": row.created_at.isoformat() if row.created_at else None,
-        "updatedAt": row.updated_at.isoformat() if row.updated_at else None,
+        "createdAt": iso_utc(row.created_at),
+        "updatedAt": iso_utc(row.updated_at),
     }
 
 

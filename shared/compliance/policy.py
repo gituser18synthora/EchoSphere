@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from shared.db.mysql import get_sessionmaker
 from shared.ids import new_id
+from shared.ist import IST_NAME, ist_today
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ class CompliancePolicySnapshot:
     name: str = ""
     regulator: str = ""
     jurisdiction: str = ""
-    timezone: str = "UTC"
+    timezone: str = IST_NAME
     applies_to: dict = field(default_factory=dict)
     calling_windows: tuple = ()
     contact_limits: dict = field(default_factory=dict)
@@ -80,7 +81,8 @@ def load_active_policies_sync(
     if own_session:
         session = get_sessionmaker()()
     try:
-        today = today or date.today()
+        # A policy takes effect on its India day, whatever the server's clock is.
+        today = today or ist_today()
         rows = session.scalars(
             select(CompliancePolicy).where(
                 CompliancePolicy.tenant_id == tenant_id,
@@ -99,7 +101,7 @@ def load_active_policies_sync(
                 name=row.name,
                 regulator=row.regulator or "",
                 jurisdiction=row.jurisdiction or "",
-                timezone=row.timezone or "UTC",
+                timezone=row.timezone or IST_NAME,
                 applies_to=dict(row.applies_to or {}),
                 calling_windows=tuple(row.calling_windows or ()),
                 contact_limits=dict(row.contact_limits or {}),

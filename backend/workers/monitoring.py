@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from backend.core.monitoring import claim_collection, persist_collection
 from backend.core.service_health import probe_services
 from shared.config import get_settings
+from shared.ist import pin_log_clock_to_ist
 
 logger = logging.getLogger(__name__)
 
@@ -86,4 +87,5 @@ async def _main():
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
+    pin_log_clock_to_ist()
     asyncio.run(_main())

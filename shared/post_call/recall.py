@@ -22,6 +22,7 @@ from datetime import datetime
 from sqlalchemy import or_, select
 
 from shared.customer_context import phone_tail
+from shared.ist import format_ist
 from shared.db.mysql import get_sessionmaker
 from shared.models import ConversationMemory
 from shared.post_call.schema import PostCallAnalysis
@@ -65,7 +66,7 @@ class PreviousCallMemory:
         """
         analysis = self.analysis
         lines = ["\n\n# Previous conversation memory (context — NOT current truth)"]
-        when = self.started_at.strftime("%Y-%m-%d %H:%M UTC") if self.started_at else "recently"
+        when = format_ist(self.started_at, seconds=False) if self.started_at else "recently"
         lines.append(f"- This caller spoke with this service before ({when}).")
         if self.call_outcome:
             lines.append(f"- Last call outcome: {self.call_outcome}")

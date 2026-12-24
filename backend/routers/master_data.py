@@ -17,6 +17,7 @@ from backend.core.audit import record_audit
 from backend.core.deps import get_current_user, require_permission
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import iso_utc, normalize_body_instant, parse_instant
 from backend.core.pagination import PageParams, page_params
 from backend.core.responses import ok, paginated
 from shared.db.mysql import get_db
@@ -627,8 +628,9 @@ def _parse_effective_from(payload: dict, errors: list[dict]) -> None:
     value = payload["effective_from"]
     if isinstance(value, str):
         try:
-            value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-            value = value.replace(tzinfo=None)
+            # "From 24 July, 00:00" is India time unless the value names its
+            # own zone; the column holds the UTC instant.
+            value = parse_instant(value, naive="ist")
         except ValueError:
             errors.append({
                 "field": "effectiveFrom",
@@ -638,6 +640,7 @@ def _parse_effective_from(payload: dict, errors: list[dict]) -> None:
     if not isinstance(value, datetime):
         errors.append({"field": "effectiveFrom", "message": "Must be a date/time."})
         return
+    value = normalize_body_instant(value, naive="ist")
     if value.year < 2000:
         errors.append({"field": "effectiveFrom", "message": "Effective date is too far in the past."})
         return
@@ -1578,7 +1581,7 @@ def master_audit(
         {
             "id": a.id, "actor": a.actor_name or "System", "action": a.action,
             "previousValue": a.previous_value, "newValue": a.new_value,
-            "time": a.created_at.isoformat() + "Z",
+            "time": iso_utc(a.created_at),
         }
         for a in rows
     ])

@@ -110,7 +110,10 @@ class Scene:
         def configured_brain(config, **fixture):
             if opts.get("decision_provider"):
                 fixture["llm"] = self.providers
-            return runtime.ConversationBrain(config=replace(config, **opts.get("config", {})),
+            # Recorded when a configuration that names no zone meant UTC: the
+            # zone is named so the same clock replays (India time is the
+            # default now, see tests/unit/test_time_context.py).
+            return runtime.ConversationBrain(config=replace(config, **{"timezone": "UTC", **opts.get("config", {})}),
                                              **constructor, **fixture)
 
         with patch("tests.unit.test_held_segment_guard.ConversationBrain", configured_brain):

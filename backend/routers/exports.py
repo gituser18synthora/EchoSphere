@@ -2,7 +2,6 @@
 
 import io
 from dataclasses import replace
-from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -49,6 +48,7 @@ from backend.reports.operational import (
 from backend.routers.conversations import _ai_summary
 from shared.db.mysql import get_db
 from shared.errors import ApiError, ForbiddenError, NotFoundError
+from shared.ist import ist_file_stamp
 from shared.models import ConversationSession, Invoice, Plan, Tenant, User, VoiceBot
 
 router = APIRouter(tags=["Exports"])
@@ -273,7 +273,7 @@ def export_operational_data(
             )
             if bot is None:
                 raise NotFoundError("VoiceBot")
-        started_from, started_to = parse_date_range(date_from, date_to)
+        started_from, started_before = parse_date_range(date_from, date_to)
         report = _without_cost_columns(
             build_conversations_export(
                 db,
@@ -284,7 +284,7 @@ def export_operational_data(
                 contained=contained,
                 flagged=flagged,
                 started_from=started_from,
-                started_to=started_to,
+                started_before=started_before,
             ),
             user,
         )
@@ -299,7 +299,7 @@ def export_operational_data(
             }
         )
 
-    today = date.today().isoformat()
+    today = ist_file_stamp()
     record_audit(
         db,
         user=user,
@@ -332,8 +332,8 @@ async def export_conversation_transcript(
     tz: str | None = Query(
         None,
         max_length=64,
-        description="IANA timezone for the clock times in pdf/txt documents "
-        "(the viewer's own); UTC when absent or unknown.",
+        description="Accepted for older clients and ignored: the clock times "
+        "in pdf/txt documents are India time (IST) for every viewer.",
     ),
     user: User = Depends(require_permission("conversations.view")),
     db: Session = Depends(get_db),
@@ -398,10 +398,10 @@ async def export_conversation_transcript(
         return _file_response(
             report,
             export_format,
-            f"echosphere-transcript-{conversation.id}-{date.today().isoformat()}",
+            f"echosphere-transcript-{conversation.id}-{ist_file_stamp()}",
         )
     filename = (
-        safe_filename(f"echosphere-conversation-{conversation.id}-{date.today().isoformat()}")
+        safe_filename(f"echosphere-conversation-{conversation.id}-{ist_file_stamp()}")
         + f".{export_format}"
     )
     return StreamingResponse(
@@ -446,7 +446,7 @@ def download_invoice_pdf(
     )
     filename = (
         safe_filename(
-            f"echosphere-invoice-{invoice.id}-{date.today().isoformat()}"
+            f"echosphere-invoice-{invoice.id}-{ist_file_stamp()}"
         )
         + ".pdf"
     )

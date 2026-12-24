@@ -47,7 +47,9 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
+
+from shared.ist import ist_today
 
 from shared.customer_context import (
     CustomerContextSnapshot,
@@ -1162,8 +1164,9 @@ def _days_overdue_from(due_date: str | None) -> int | None:
         parsed = datetime.fromisoformat(str(due_date).strip().replace("Z", "+00:00"))
     except ValueError:
         return None
-    today = datetime.now(timezone.utc).date()
-    return max(0, (today - parsed.date()).days)
+    # A due date is a calendar day in India: at 01:00 IST on the 25th a
+    # payment due on the 24th is one day overdue (the UTC date is still the 24th).
+    return max(0, (ist_today() - parsed.date()).days)
 
 
 def _offers_from_map(offers) -> list[str]:

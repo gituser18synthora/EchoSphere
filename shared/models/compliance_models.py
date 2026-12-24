@@ -17,6 +17,8 @@ runtime records which version a call actually spoke.
 
 from datetime import date, datetime
 
+from shared.ist import IST_NAME
+
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -69,7 +71,7 @@ class CompliancePolicy(Base, TimestampMixin, AuditByMixin, SoftDeleteMixin):
     #  "directions": ["outbound"], "assume_direction": "outbound"}
     applies_to: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # IANA zone the calling windows are evaluated in (e.g. Asia/Kolkata).
-    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default=IST_NAME, nullable=False)
     # [{"days": [0..6 Monday-first], "start": "08:00", "end": "19:00"}]
     calling_windows: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # {"per_day": 3} — accepted-call attempts per caller per policy-tz day.

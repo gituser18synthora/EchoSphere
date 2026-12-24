@@ -27,6 +27,25 @@ TEST_REPORT = ReportDefinition(
 )
 
 
+HEADERS = ["Name", "Note", "Date", "Created (IST)", "Count", "Amount", "Rate", "Phone"]
+
+
+def test_an_instant_late_in_the_utc_day_is_printed_on_the_next_india_day():
+    report = ReportData(TEST_REPORT, [{"created": datetime(2026, 12, 31, 18, 30, 0)}])
+    rows = list(csv.reader(io.StringIO(render_csv(report).decode("utf-8-sig"))))
+    assert rows[1][3] == "01-01-2027 12:00:00 AM"
+    sheet = load_workbook(io.BytesIO(render_xlsx(report))).active
+    assert sheet["D2"].value == datetime(2027, 1, 1, 0, 0, 0)
+
+
+def test_a_heading_that_already_names_the_clock_is_left_alone():
+    from backend.reports.exporter import column_header
+
+    assert column_header(ReportColumn("at", "Started At (IST)", "datetime")) == "Started At (IST)"
+    assert column_header(ReportColumn("at", "Started At", "datetime")) == "Started At (IST)"
+    assert column_header(ReportColumn("day", "Date", "date")) == "Date"
+
+
 def _report() -> ReportData:
     return ReportData(
         TEST_REPORT,
@@ -50,11 +69,13 @@ def test_csv_utf8_headers_escaping_types_and_formula_safety():
     assert content.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
 
-    assert rows[0] == [column.header for column in TEST_REPORT.columns]
+    # A date-time column says which clock it shows: India time.
+    assert rows[0] == HEADERS
     assert rows[1][0].startswith("'=")
     assert rows[1][1] == "नमस्ते, \"quoted\"\nsecond line"
-    assert rows[1][2] == "2026-07-24"
-    assert rows[1][3] == "2026-07-24T09:30:45"
+    assert rows[1][2] == "24-07-2026"
+    # Stored 09:30:45 UTC is 03:00:45 PM in India.
+    assert rows[1][3] == "24-07-2026 03:00:45 PM"
     assert rows[1][4] == "-7"  # numeric negatives are not treated as formulas
     assert rows[1][7] == "'+919876543210"
 
@@ -67,14 +88,16 @@ def test_xlsx_headers_freeze_filter_widths_types_and_formula_safety():
     assert len(sheet.title) <= 31
     assert sheet.freeze_panes == "A2"
     assert sheet.auto_filter.ref == "A1:H2"
-    assert [cell.value for cell in sheet[1]] == [
-        column.header for column in TEST_REPORT.columns
-    ]
+    assert [cell.value for cell in sheet[1]] == HEADERS
     assert all(cell.font.bold for cell in sheet[1])
     assert sheet["A2"].value.startswith("'=")
     assert sheet["B2"].value == "नमस्ते, \"quoted\"\nsecond line"
     assert sheet["C2"].is_date
+    assert sheet["C2"].number_format == "dd-mm-yyyy"
     assert sheet["D2"].is_date
+    # A real date-time cell holding India's wall clock, so it sorts and filters.
+    assert sheet["D2"].value == datetime(2026, 7, 24, 15, 0, 45)
+    assert sheet["D2"].number_format == "dd-mm-yyyy hh:mm:ss AM/PM"
     assert sheet["E2"].data_type == "n"
     assert sheet["F2"].data_type == "n"
     assert sheet["G2"].data_type == "n"
@@ -89,7 +112,7 @@ def test_empty_csv_and_xlsx_remain_valid_with_headers():
     report = ReportData(TEST_REPORT, [])
 
     rows = list(csv.reader(io.StringIO(render_csv(report).decode("utf-8-sig"))))
-    assert rows == [[column.header for column in TEST_REPORT.columns]]
+    assert rows == [HEADERS]
 
     workbook = load_workbook(io.BytesIO(render_xlsx(report)))
     sheet = workbook.active

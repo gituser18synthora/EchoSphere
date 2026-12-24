@@ -640,7 +640,7 @@ class TestNormalizedSummary:
         assert payload["structuredFields"]["appointment_time"] == "17:00"
         assert payload["structuredFieldLabels"]["appointment_date"] == "Pickup date"
         assert payload["structuredFieldLabels"]["appointment_time"] == "Pickup time"
-        assert payload["structuredFieldDisplay"] == {"appointment_date": "20 Oct 2026",
+        assert payload["structuredFieldDisplay"] == {"appointment_date": "20-10-2026",
                                                      "appointment_time": "05:00 PM IST"}
         assert list(payload["structuredFields"]) == [f["name"] for f in SETUP["SUMMARY_FIELDS"]]
         window = dict(fields, appointment_time="evening")
@@ -803,7 +803,7 @@ class TestNormalizedCallback:
         _, result = await _run(engine, monkeypatch, V14, turns, "cb-display")
         fields = derive_structured_fields(NORMALIZED_POLICY, _snapshot(result["slots"]))
         assert display_structured_fields(SETUP["SUMMARY_FIELDS"], fields) == \
-            {"callback_date": "23 Oct 2026", "callback_time": "10:00 AM IST"}
+            {"callback_date": "23-10-2026", "callback_time": "10:00 AM IST"}
         row = SimpleNamespace(status="completed", call_outcome=None, summary="", memory={"structured_fields": fields},
                               next_best_action=None, next_action=None, follow_up_required=False,
                               follow_up_at=None, confidence=None, generated_at=None, error=None)
@@ -812,7 +812,7 @@ class TestNormalizedCallback:
         assert payload["structuredFields"]["callback_time"] == "10:00"
         assert payload["structuredFieldLabels"]["callback_date"] == "Callback day"
         assert payload["structuredFieldLabels"]["callback_time"] == "Callback time"
-        assert payload["structuredFieldDisplay"] == {"callback_date": "23 Oct 2026", "callback_time": "10:00 AM IST"}
+        assert payload["structuredFieldDisplay"] == {"callback_date": "23-10-2026", "callback_time": "10:00 AM IST"}
 
     async def test_stage_7_on_the_same_call_reports_the_words(self, engine, monkeypatch):
         """What DEMO LIVE showed on cv_4e3a74e34ead: the stage-7 workflow has

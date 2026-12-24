@@ -99,7 +99,7 @@ def test_serializer_adds_display_forms_for_normalized_date_time_fields():
     stored = {"appointment_date": "2026-10-20", "appointment_time": "17:00", "note": "2026-10-20"}
     payload = serialize_conversation_memory(_memory_row(memory={"structured_fields": stored}), DATE_SPECS)
     assert payload["structuredFields"] == stored                       # values stay machine-readable
-    assert payload["structuredFieldDisplay"] == {"appointment_date": "20 Oct 2026",
+    assert payload["structuredFieldDisplay"] == {"appointment_date": "20-10-2026",
                                                  "appointment_time": "05:00 PM IST"}
 
 

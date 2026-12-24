@@ -316,7 +316,8 @@ def test_usage_summary_and_export_cover_the_same_days(analytics_tenant):
         assert export.status_code == 200, export.text
         assert f"{yesterday}-to-{yesterday}" in export.headers["content-disposition"]
         rows = export.text.strip().splitlines()
-        assert len(rows) == 2 and str(yesterday) in rows[1]
+        # The one day asked for, printed as DD-MM-YYYY like every date in a download.
+        assert len(rows) == 2 and rows[1].startswith(f"{yesterday:%d-%m-%Y},")
     finally:
         session.rollback()
         session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))

@@ -17,11 +17,12 @@ from __future__ import annotations
 import html
 import io
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import fitz
 
+from shared.ist import IST, format_ist_date
 from shared.models import ConversationSession
 from shared.post_call.dispositions import STRUCTURED_DISPOSITION_FIELD
 
@@ -36,21 +37,6 @@ _NOWRAP_LABEL_CHARS = 28
 # The Transcript heading moves to a new page when less than this is left
 # under it, instead of sitting alone at the bottom of the page.
 _HEADING_KEEP_PT = 72
-# Chrome's Intl API reports CLDR ids, which keep old IANA names ("Asia/Calcutta"
-# for every viewer in India). Newer system tzdata ships those only in the
-# optional tzdata-legacy package, so without this map India fell back to UTC.
-_LEGACY_ZONES = {
-    "Asia/Calcutta": "Asia/Kolkata",
-    "Asia/Katmandu": "Asia/Kathmandu",
-    "Asia/Saigon": "Asia/Ho_Chi_Minh",
-    "Asia/Rangoon": "Asia/Yangon",
-    "Europe/Kiev": "Europe/Kyiv",
-    "America/Godthab": "America/Nuuk",
-    "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
-    "America/Indianapolis": "America/Indiana/Indianapolis",
-    "Atlantic/Faeroe": "Atlantic/Faroe",
-    "Pacific/Enderbury": "Pacific/Kanton",
-}
 
 
 @dataclass(frozen=True)
@@ -81,17 +67,17 @@ class ConversationDocument:
 
 # ── building ─────────────────────────────────────────────────────────────────
 
-def resolve_viewer_zone(name: str | None) -> ZoneInfo:
-    """The downloading viewer's IANA zone; UTC when absent or unknown (the
-    document then says so rather than guessing)."""
-    for key in (name, _LEGACY_ZONES.get(name or "")):
-        if not key:
-            continue
-        try:
-            return ZoneInfo(key)
-        except Exception:  # noqa: BLE001 — client input; malformed keys raise ValueError/OSError too
-            continue
-    return ZoneInfo("UTC")
+def resolve_viewer_zone(name: str | None = None) -> ZoneInfo:
+    """The zone the document's times are printed in: India time.
+
+    The page used to send the browser's zone (``tz``), so the same call could
+    be printed with different clock times by two people. The parameter is
+    still accepted, so old pages and integrations keep working, and it no
+    longer changes anything: the document says "Times are shown in IST
+    (UTC+05:30)" for everyone.
+    """
+    del name
+    return IST
 
 
 def _utc(value: datetime) -> datetime:
@@ -110,8 +96,17 @@ def _instant(value: object) -> datetime | None:
     return None
 
 
+def _day(value: object) -> str:
+    """A stored ``YYYY-MM-DD`` day as DD-MM-YYYY; anything else as it is."""
+    try:
+        return format_ist_date(date.fromisoformat(str(value)[:10]))
+    except ValueError:
+        return str(value)
+
+
 def _date_time(value: datetime) -> str:
-    return f"{value.day} {value:%b %Y}, {value:%I:%M:%S %p}"
+    # DD-MM-YYYY hh:mm:ss AM/PM; the zone is printed once ("Times are shown in …").
+    return f"{value:%d-%m-%Y} {value:%I:%M:%S %p}"
 
 
 def _duration(seconds: int | float | None) -> str:
@@ -191,7 +186,7 @@ def _summary_parts(
         if c.get("amount"):
             line += " — " + " ".join(p for p in (c.get("currency"), _amount(c["amount"])) if p)
         if c.get("dueDate"):
-            line += f" (due {c['dueDate']})"
+            line += f" (due {_day(c['dueDate'])})"
         if c.get("status"):
             line += f" · {c['status']}"
         commitments.append(line)

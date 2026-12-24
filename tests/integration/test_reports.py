@@ -2,7 +2,7 @@
 
 import csv
 import io
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +11,7 @@ from sqlalchemy import delete, func, select
 
 from backend.core.security import create_access_token
 from backend.main import app
+from backend.reports.exporter import column_header
 from backend.reports.registry import REPORT_REGISTRY
 from shared.reporting_day import reporting_today
 from shared.db.mysql import get_sessionmaker
@@ -86,7 +87,7 @@ def test_every_registered_report_supports_csv(client, super_admin, report_type):
     assert response.headers["content-disposition"].endswith('.csv"')
     rows = _csv_rows(response)
     assert rows[0] == [
-        column.header for column in REPORT_REGISTRY[report_type].columns
+        column_header(column) for column in REPORT_REGISTRY[report_type].columns
     ]
 
 
@@ -108,7 +109,7 @@ def test_every_registered_report_supports_formatted_xlsx(
     assert sheet.freeze_panes == "A2"
     assert all(cell.font.bold for cell in sheet[1])
     assert [cell.value for cell in sheet[1]] == [
-        column.header for column in REPORT_REGISTRY[report_type].columns
+        column_header(column) for column in REPORT_REGISTRY[report_type].columns
     ]
     assert len(sheet.title) <= 31
     assert not any(character in sheet.title for character in ":\\/?*[]")
@@ -203,7 +204,11 @@ def test_full_90_day_dataset_crosses_default_pagination_without_truncation(
     assert response.status_code == 200
     rows = _csv_rows(response)
     assert len(rows) == 91  # one header + every day, not a default 50-row page
-    assert rows[1][0] < rows[-1][0]  # deterministic oldest-to-newest order
+    # Deterministic oldest-to-newest order, every day once. The Date column is
+    # DD-MM-YYYY (India days), so it is compared as dates, not as text.
+    days = [datetime.strptime(row[0], "%d-%m-%Y").date() for row in rows[1:]]
+    assert days == sorted(days) and len(set(days)) == 90
+    assert days[-1] - days[0] == timedelta(days=89)
 
 
 def test_export_creates_sanitized_audit_record(client, super_admin):

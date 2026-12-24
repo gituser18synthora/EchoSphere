@@ -41,6 +41,7 @@ from datetime import date, datetime
 
 from shared.orchestration.goal_engine import BotGoalPolicy, SummaryFieldSpec
 from shared.orchestration.workflow_corrections import contested_slots
+from shared.ist import IST_LABEL, format_ist_date
 from shared.orchestration.time_context import resolve_zone
 from shared.orchestration.visit_datetime import PERIOD_WORDS
 
@@ -154,9 +155,10 @@ def _validate_value(spec: SummaryFieldSpec, value) -> str | None:
 
 def display_value(field_type, value, timezone=None) -> str | None:
     """The human-readable form of a normalized ``date`` / ``time`` value:
-    "20 Oct 2026"; "05:00 PM IST" (zone abbreviation from ``timezone``, none
-    without one); "Evening (time window)". None for other types, an unset
-    field, or a value that is not in the normalized shape."""
+    "20-10-2026" (the platform's DD-MM-YYYY); "05:00 PM IST" (the zone
+    abbreviation of ``timezone``, India time when the field names none);
+    "Evening (time window)". None for other types, an unset field, or a value
+    that is not in the normalized shape."""
     if value is None:
         return None
     kind = str(field_type or "").strip().lower()
@@ -164,8 +166,7 @@ def display_value(field_type, value, timezone=None) -> str | None:
         iso = normalize_date_value(value)
         if not iso:
             return None
-        d = date.fromisoformat(iso)
-        return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
+        return format_ist_date(date.fromisoformat(iso))
     if kind == "time":
         text = normalize_time_value(value)
         if not text:
@@ -175,9 +176,8 @@ def display_value(field_type, value, timezone=None) -> str | None:
         hour, minute = (int(part) for part in text.split(":"))
         clock = f"{hour % 12 or 12:02d}:{minute:02d} {'AM' if hour < 12 else 'PM'}"
         zone = str(timezone or "").strip()
-        if not zone:
-            return clock
-        return f"{clock} {datetime.now(resolve_zone(zone)).tzname() or zone}"
+        # A time said on a call is a time in India unless the field says otherwise.
+        return f"{clock} {datetime.now(resolve_zone(zone)).tzname() or zone or IST_LABEL}"
     return None
 
 

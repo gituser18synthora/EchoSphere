@@ -16,6 +16,7 @@ action).
 
 from datetime import date, datetime, time, timezone
 
+from shared.ist import format_ist_date, ist_day, schedule_instant
 from shared.post_call.schema import (
     PLATFORM_NEXT_ACTIONS,
     NextBestAction,
@@ -23,9 +24,9 @@ from shared.post_call.schema import (
 )
 from shared.orchestration.workflow_corrections import correction_from_state
 
-# Default follow-up moment on a commitment's promised day. Stored in UTC;
-# 04:30 UTC = 10:00 IST, mid-morning for the platform's calling base.
-_FOLLOW_UP_UTC_TIME = time(4, 30)
+# Default follow-up moment on a commitment's promised day: 10:00 India time,
+# mid-morning for the platform's calling base (stored as the UTC instant).
+_FOLLOW_UP_IST_TIME = time(10, 0)
 
 # Platform disposition values the runtime itself produces (see
 # SessionRecorder.disposition / CollectionCallPolicy.disposition and the
@@ -57,8 +58,9 @@ def _commitment_follow_up(analysis: PostCallAnalysis, now: datetime):
         return None, None, False
     earliest = min(open_dated, key=lambda c: c.due_date)
     due: date = earliest.due_date
-    recommended = datetime.combine(due, _FOLLOW_UP_UTC_TIME, tzinfo=timezone.utc)
-    overdue = due < now.date()
+    recommended = schedule_instant(due, _FOLLOW_UP_IST_TIME)
+    # A promised day is a calendar day in India, not on the UTC clock.
+    overdue = due < ist_day(now)
     return earliest, (now if overdue else recommended), overdue
 
 
@@ -157,7 +159,7 @@ def decide_next_best_action(
         if overdue:
             return rules(
                 "retry_commitment",
-                f"The committed date ({commitment.due_date.isoformat()}) has "
+                f"The committed date ({format_ist_date(commitment.due_date)}) has "
                 "already passed without confirmation.",
                 priority="high",
                 recommended_at=recommended_at,

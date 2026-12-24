@@ -9,6 +9,7 @@ import re
 from datetime import date, datetime
 
 from shared.orchestration.behavior import resolve_behavior
+from shared.ist import tenant_zone_name
 from shared.post_call.dispositions import effective_disposition
 from shared.post_call.structured import display_structured_fields
 from shared.models import (
@@ -1084,7 +1085,9 @@ def serialize_tenant_settings(s: TenantSetting) -> dict:
     return {
         "tenantId": s.tenant_id,
         "displayName": s.display_name,
-        "timezone": s.timezone,
+        # The zone the tenant works in (shared.ist.tenant_zone_name): a row
+        # that still holds the old default reads as India time.
+        "timezone": tenant_zone_name(s.timezone),
         "defaultLanguages": s.default_languages or [],
         "branding": s.branding or {},
         "businessHours": s.business_hours or {},

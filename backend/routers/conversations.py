@@ -35,6 +35,7 @@ from backend.core.transcripts import (
 )
 from shared.errors import NotFoundError
 from shared.ids import new_id
+from shared.ist import normalize_body_instant
 from shared.models.billing_models import BASE_CURRENCY
 from backend.core.pagination import PageParams, apply_sort, page_params
 from backend.core.responses import ok, paginated
@@ -84,7 +85,7 @@ def list_conversations(
     db: Session = Depends(get_db),
 ):
     tid = resolve_tenant_id(user, tenant_id)
-    started_from, started_to = parse_date_range(date_from, date_to)
+    started_from, started_before = parse_date_range(date_from, date_to)
     stmt = select(ConversationSession).where(
         ConversationSession.tenant_id == tid, ConversationSession.is_deleted.is_(False)
     )
@@ -100,8 +101,8 @@ def list_conversations(
     # are therefore outside any range.
     if started_from is not None:
         stmt = stmt.where(ConversationSession.started_at >= started_from)
-    if started_to is not None:
-        stmt = stmt.where(ConversationSession.started_at <= started_to)
+    if started_before is not None:
+        stmt = stmt.where(ConversationSession.started_at < started_before)
     if params.search and params.search.strip():
         stmt = stmt.where(conversation_search_clause(tid, params.search))
     # Tab counts for the review page: how many calls in this scope (bot, dates,
@@ -415,7 +416,8 @@ async def create_conversation(
         bot_id=bot.id,
         channel=body.channel,
         caller_masked=body.caller_masked,
-        started_at=body.started_at or now,
+        # An offset is converted, never dropped; a value without one is UTC.
+        started_at=normalize_body_instant(body.started_at) or now,
         duration_sec=body.duration_sec,
         sentiment=body.sentiment,
         intents=body.intents,

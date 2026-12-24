@@ -278,7 +278,7 @@ def build_conversations_export(
     contained: bool | None = None,
     flagged: bool | None = None,
     started_from: datetime | None = None,
-    started_to: datetime | None = None,
+    started_before: datetime | None = None,
 ) -> ReportData:
     stmt = (
         select(ConversationSession, VoiceBot.name)
@@ -301,8 +301,8 @@ def build_conversations_export(
     # taken from a date-filtered page contains exactly the rows on screen.
     if started_from is not None:
         stmt = stmt.where(ConversationSession.started_at >= started_from)
-    if started_to is not None:
-        stmt = stmt.where(ConversationSession.started_at <= started_to)
+    if started_before is not None:
+        stmt = stmt.where(ConversationSession.started_at < started_before)
     if search and search.strip():
         # The list endpoint's own search, so the export holds the rows on screen.
         stmt = stmt.where(conversation_search_clause(tenant_id, search))

@@ -42,6 +42,7 @@ from backend.core.audit import record_audit
 from backend.core.bot_lifecycle import is_archived
 from backend.core.deps import assert_tenant_access, get_current_user, require_permission
 from backend.core.responses import ok
+from shared.ist import ist_now
 from shared.config import get_settings
 from shared.db.mysql import get_db
 from shared.db.redis import get_redis
@@ -159,7 +160,8 @@ def _configured_defaults(settings) -> tuple[dict[str, str], list[str]]:
 
 
 def _new_lead_id() -> str:
-    return f"test-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
+    # People read this id in the Real Call tab: the stamp is India time.
+    return f"test-{ist_now():%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
 
 
 def _base_params(

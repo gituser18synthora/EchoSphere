@@ -4,7 +4,8 @@ A voice bot has no inherent sense of "now": questions involving today,
 tomorrow, next Monday or an upcoming booking date hallucinate unless the
 prompt carries the actual current date and time. This module renders that
 fact as a system-prompt section, computed at GENERATION time (never cached
-per call) in the tenant's configured timezone.
+per call) in the tenant's configured timezone, India time when the tenant
+has none (the platform default, see ``shared.ist``).
 
 Enabled per bot via ``llm_settings.time_context_enabled`` — existing bots
 are untouched until a tenant opts in. Nothing here is domain-specific: the
@@ -16,15 +17,18 @@ import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+from shared.ist import zone_or_ist
+
 TIME_CONTEXT_SETTING = "time_context_enabled"
 
 
 def resolve_zone(timezone_name: str | None) -> ZoneInfo:
-    """The tenant's IANA timezone; UTC when unset or invalid (fail open)."""
-    try:
-        return ZoneInfo(timezone_name or "UTC")
-    except Exception:  # noqa: BLE001 — a config typo must not kill the call
-        return ZoneInfo("UTC")
+    """The named IANA timezone; India time when unset or invalid.
+
+    A config typo must not kill the call, and must not move "today" to
+    another country's day either.
+    """
+    return zone_or_ist(timezone_name)
 
 
 def time_context_section(

@@ -75,29 +75,29 @@ def _pdf_text(pdf: fitz.Document) -> str:
 
 
 class TestBuild:
-    def test_times_render_in_the_viewers_timezone(self):
+    def test_times_render_in_india_time(self):
         document = _document()
-        assert ("Started", "29 Jul 2026, 03:45:00 PM") in document.details
+        assert ("Started", "29-07-2026 03:45:00 PM") in document.details
         assert document.time_zone == "IST (UTC+05:30)"
         assert [turn.at for turn in document.turns[:2]] == ["03:45:01 PM", "03:45:04 PM"]
-        assert document.generated_at == "28 Sep 2026, 05:40:00 PM"
+        assert document.generated_at == "28-09-2026 05:40:00 PM"
 
-    def test_missing_or_unknown_zone_is_labelled_utc(self):
-        document = _document(zone=resolve_viewer_zone("Not/AZone"))
-        assert document.time_zone == "UTC"
-        assert ("Started", "29 Jul 2026, 10:15:00 AM") in document.details
-
-    @pytest.mark.parametrize("zone, label", [
-        ("Asia/Calcutta", "IST (UTC+05:30)"),  # what Chrome reports for India
-        ("America/New_York", "EDT (UTC-04:00)"),  # DST as of the call, not today
-        ("Asia/Dubai", "UTC+04:00"),  # tzdata abbreviation is just "+04"
+    @pytest.mark.parametrize("name", [
+        None, "", "Not/AZone", "Asia/Calcutta", "America/New_York", "Asia/Dubai", "UTC",
+        "Asia", "../../etc/passwd", "UTC\x00", "x" * 64,
     ])
-    def test_zone_label_is_abbreviation_and_offset(self, zone, label):
-        assert _document(zone=resolve_viewer_zone(zone)).time_zone == label
+    def test_the_document_is_india_time_whatever_zone_the_page_sends(self, name):
+        """The page used to send the browser's zone, so one call could be
+        printed with different clock times. The parameter is still accepted
+        and no longer changes the document."""
+        assert resolve_viewer_zone(name).key == "Asia/Kolkata"
+        document = _document(zone=resolve_viewer_zone(name))
+        assert document.time_zone == "IST (UTC+05:30)"
+        assert ("Started", "29-07-2026 03:45:00 PM") in document.details
 
-    @pytest.mark.parametrize("name", [None, "", "Asia", "../../etc/passwd", "UTC\x00", "x" * 64])
-    def test_malformed_zone_names_fall_back_to_utc(self, name):
-        assert resolve_viewer_zone(name).key == "UTC"
+    def test_a_call_late_in_the_utc_day_is_dated_the_next_india_day(self):
+        document = _document(conversation=_conversation(started_at=datetime(2026, 12, 31, 18, 30, 0)))
+        assert ("Started", "01-01-2027 12:00:00 AM") in document.details
 
     def test_speakers_follow_the_channel_and_blank_turns_are_dropped(self):
         voice = _document()
@@ -137,7 +137,7 @@ class TestBuild:
             ("Next best action", "Schedule callback (high priority) — Confirm the payment"),
         ]
         assert document.summary_lists == [
-            ("Customer commitments", ["Pay EMI — INR 1,00,000 (due 2026-08-01) · open"]),
+            ("Customer commitments", ["Pay EMI — INR 1,00,000 (due 01-08-2026) · open"]),
             ("Pending", ["Refund status", "Order id last4"]),
             ("Important facts", ["Customer is travelling"]),
         ]
@@ -182,7 +182,7 @@ class TestPdf:
         pdf = fitz.open("pdf", render_conversation_pdf(_document()))
         text = _pdf_text(pdf)
         for expected in ("Conversation transcript", "cv_doc000001", "Zepto MDND Support",
-                         "29 Jul 2026, 03:45:00 PM", "AI summary", "Reached customer location",
+                         "29-07-2026 03:45:00 PM", "AI summary", "Reached customer location",
                          "Transcript", "Main Aditya bol raha hoon.", "03:45:04 PM",
                          "Line one", "Line two", f"Page 1 of {pdf.page_count}"):
             assert expected in text, expected
@@ -230,7 +230,7 @@ class TestStructuredDisplay:
         summary = {**SUMMARY,
                    "structuredFields": {"appointment_date": "2026-10-20", "appointment_time": None},
                    "structuredFieldLabels": {"appointment_date": "Pickup date", "appointment_time": "Pickup time"},
-                   "structuredFieldDisplay": {"appointment_date": "20 Oct 2026"}}
+                   "structuredFieldDisplay": {"appointment_date": "20-10-2026"}}
         _, facts, _ = _summary_parts(summary)
-        assert ("Pickup date", "20 Oct 2026") in facts
+        assert ("Pickup date", "20-10-2026") in facts
         assert ("Pickup time", "Not determined") in facts

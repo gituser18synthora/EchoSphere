@@ -336,7 +336,7 @@ async def test_worker_persists_fields_and_evidence_and_api_exposes_them(monkeypa
     assert payload["structuredFieldLabels"]["already_picked_up"] == "Already Picked Up"
     assert payload["structuredFieldLabels"]["appointment_booked"] == "Pickup Visit Booked"
     assert payload["structuredFieldSources"]["already_picked_up"] == "analysis"
-    assert payload["structuredFieldDisplay"]["appointment_date"] == "30 Oct 2026"
+    assert payload["structuredFieldDisplay"]["appointment_date"] == "30-10-2026"
     assert list(got) == [f["name"] for f in FIELDS]
     assert "structured_fields" in json.loads(json.dumps(row.memory))
 

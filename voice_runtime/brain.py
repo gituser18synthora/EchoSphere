@@ -96,6 +96,7 @@ from shared.guardrails import (
     GuardrailEngine,
     guardrail_reply,
 )
+from shared.ist import epoch_seconds as _parse_expiry
 from shared.knowledge.schemas import RetrievalRequest
 from shared.knowledge.security import sanitize_for_context
 from shared.orchestration import visit_calendar
@@ -375,20 +376,6 @@ _HOLD_FORCE_RELEASE_CHARS = 250
 # across the release boundary is still caught without rescanning the whole
 # reply on every token (block patterns are phrase-level, far shorter).
 _GUARD_TAIL_CHARS = 120
-
-
-def _parse_expiry(value) -> float | None:
-    """Tool-supplied waiver expiry → epoch seconds (float, ISO 8601 or None)."""
-    if value is None:
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        pass
-    try:
-        return datetime.fromisoformat(str(value)).timestamp()
-    except ValueError:
-        return None
 
 
 def _as_float(value) -> float | None:
@@ -10298,11 +10285,11 @@ class ConversationBrain(FrameProcessor):
         """Fresh current date/time section for THIS generation (config-gated).
 
         Never cached: the clock moves during a call. Timezone comes from the
-        tenant's configuration (ResolvedBotConfig.timezone, default UTC).
+        tenant's configuration (ResolvedBotConfig.timezone, default India time).
         """
         if not self._time_context_enabled:
             return ""
-        return time_context_section(getattr(self._config, "timezone", "UTC"))
+        return time_context_section(getattr(self._config, "timezone", None))
 
     def _placeholder_values(self) -> dict[str, str]:
         """Customer/runtime values plus system-selected voice placeholders."""

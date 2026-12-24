@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.audit import _sanitize, record_audit
 from backend.core.date_filters import parse_date_range
+from shared.db.types import db_clock_as_utc
 from backend.core.deps import (
     get_current_user,
     is_super_admin,
@@ -109,7 +110,9 @@ def list_alerts(
         lower, upper = parse_date_range(date_from, date_to)
     except (ValueError, OverflowError):
         raise ApiError("Use a valid date or ISO-8601 timestamp.", 422) from None
-    occurred = func.coalesce(PlatformAlert.occurred_at, PlatformAlert.created_at)
+    # occurred_at is UTC; created_at is the database's own clock (India time,
+    # see shared.db.types), so it is brought to UTC before the two are mixed.
+    occurred = func.coalesce(PlatformAlert.occurred_at, db_clock_as_utc(PlatformAlert.created_at))
     if severity:
         stmt = stmt.where(PlatformAlert.severity == severity)
     if scope:
@@ -121,7 +124,7 @@ def list_alerts(
     if lower:
         stmt = stmt.where(occurred >= lower)
     if upper:
-        stmt = stmt.where(occurred <= upper)
+        stmt = stmt.where(occurred < upper)
     counts = None
     if paginated:
         # Keep the other status totals useful while viewing a selected status.

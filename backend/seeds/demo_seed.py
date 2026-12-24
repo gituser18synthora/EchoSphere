@@ -13,6 +13,7 @@ from pymongo import MongoClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from shared.ist import IST_NAME, ist_today
 from shared.config import get_settings
 from shared.ids import new_id
 from backend.core.security import hash_password
@@ -293,7 +294,7 @@ def run_demo_seed(db: Session | None = None, days: int = 90) -> dict:
             raise RuntimeError("Base seed must run before the demo seed.")
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        today = date.today()
+        today = ist_today()
 
         # Tenants + subscriptions + invoices + settings
         for (tid, name, domain, industry, region, plan_code, status, health,
@@ -319,7 +320,7 @@ def run_demo_seed(db: Session | None = None, days: int = 90) -> dict:
             if db.scalar(select(TenantSetting).where(TenantSetting.tenant_id == tid)) is None:
                 db.add(TenantSetting(
                     id=f"tset-{tid}", tenant_id=tid, display_name=name,
-                    timezone="America/New_York" if region and region.startswith("US") else "UTC",
+                    timezone="America/New_York" if region and region.startswith("US") else IST_NAME,
                     default_languages=["en-US"],
                 ))
 

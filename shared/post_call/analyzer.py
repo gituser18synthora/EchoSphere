@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 
 from shared.orchestration.goal_engine import BotGoalPolicy
 from shared.orchestration.workflow_corrections import correction_from_state
+from shared.ist import as_utc
 from shared.orchestration.time_context import resolve_zone
 from shared.post_call.nba import allowed_next_actions, decide_next_best_action
 from shared.post_call.schema import (
@@ -172,16 +173,16 @@ def _expand_turn_references(raw, turns: list[dict]) -> dict[str, str]:
 
 
 def _local_reference(policy: BotGoalPolicy, reference: datetime) -> datetime:
-    """The call moment in the configured locale when an evidence-backed date
-    field names a timezone — a delayed worker's UTC day would otherwise shift
-    'kal' by one; other bots keep the reference as given."""
+    """The call moment on the clock the caller lives by: the zone an
+    evidence-backed date field names, India time otherwise. On the UTC clock
+    a call at 02:00 IST belongs to the previous day and 'kal' resolves one
+    day early."""
     local_date_spec = next((
         spec for spec in policy.summary_fields
         if spec.evidence_required and spec.type == "date" and spec.timezone
     ), None)
-    if local_date_spec is None:
-        return reference
-    return reference.astimezone(resolve_zone(local_date_spec.timezone))
+    zone = resolve_zone(local_date_spec.timezone if local_date_spec else None)
+    return as_utc(reference).astimezone(zone)
 
 
 def _fact_events_block(events: list[dict]) -> str:
@@ -399,7 +400,7 @@ async def analyze_call(
     analysis = parse_analysis(parsed)
     if analysis is None:
         return None, usage
-    analysis.resolve_dates(reference=reference)
+    analysis.resolve_dates(reference=_local_reference(policy, reference))
     return analysis, usage
 
 

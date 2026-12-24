@@ -16,6 +16,7 @@ from sqlalchemy import text as sa_text
 
 from backend.core.security import create_access_token
 from backend.main import app
+from backend.reports.exporter import column_header
 from backend.reports.operational import CONVERSATIONS_EXPORT
 from shared.db.mysql import get_engine, get_sessionmaker
 
@@ -142,7 +143,7 @@ def test_csv_export_appends_the_disposition_column(client, tenant_admin):
     )
     assert response.status_code == 200, response.text
     rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig"))))
-    headers = [column.header for column in CONVERSATIONS_EXPORT.columns]
+    headers = [column_header(column) for column in CONVERSATIONS_EXPORT.columns]
     assert rows[0] == headers
     # Appended, so positional readers are unaffected; the transfer outcome
     # was appended after it for the same reason.

@@ -17,6 +17,7 @@ from backend.core.deps import (
 )
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import normalize_body_instant
 from backend.core.responses import ok
 from shared.db.mysql import get_db
 from shared.models import Release, TestScenario, User, VoiceBot, Workflow
@@ -149,7 +150,9 @@ def create_release(
     row = Release(
         id=new_id("rel"), tenant_id=bot.tenant_id, bot_id=bot.id, version=body.version,
         stage="review", notes=body.notes, requested_by=user.name,
-        scheduled_for=body.scheduled_for, checklist=_build_checklist(db, bot),
+        # A time a person schedules is India time unless it names its own zone.
+        scheduled_for=normalize_body_instant(body.scheduled_for, naive="ist"),
+        checklist=_build_checklist(db, bot),
         diff=body.diff, created_by=user.id,
     )
     db.add(row)

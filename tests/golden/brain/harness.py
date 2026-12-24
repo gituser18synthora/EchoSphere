@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 from functools import wraps
@@ -50,6 +50,7 @@ EVENTS = frozenset((
     "guardrail_blocked_turn",
 ))
 FROZEN_NOW = datetime(2026, 12, 1, 6, 30, tzinfo=timezone.utc)
+RECORDED_ZONE = "UTC"      # the zone the recordings were made in (see replay_case)
 
 
 class _FrozenDateTime(datetime):
@@ -217,6 +218,11 @@ async def replay_case(case):
         brain._router = TurnRouter(intents=intents, has_knowledge_bases=True)
         brain._knowledge = _KnowledgeStub()
         brain._time_context_enabled = True
+        # The recordings were made when a configuration that names no zone
+        # meant UTC. The zone is named here so they replay the same clock;
+        # what a configuration without a zone means now (India time) is
+        # covered by tests/unit/test_time_context.py and test_ist_time.py.
+        brain._config = replace(brain._config, timezone=RECORDED_ZONE)
         brain._active_workflow = "wf-x" if case["active"] else None
         brain._workflow_ever_routed = case["active"]
         question, shape = _PENDING[case["pending"]]

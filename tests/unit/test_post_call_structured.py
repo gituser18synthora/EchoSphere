@@ -250,7 +250,7 @@ class TestDateTimeFields:
         assert (fields["appointment_date"], fields["appointment_time"]) == ("2026-10-20", "17:00")
 
     def test_spoken_or_malformed_values_are_not_determined(self):
-        for bad_date, bad_time in [("कल", "शाम 5 बजे"), ("2026-02-31", "24:00"), ("20 Oct 2026", "5 PM"),
+        for bad_date, bad_time in [("कल", "शाम 5 बजे"), ("2026-02-31", "24:00"), ("20-10-2026", "5 PM"),
                                    ("2026-10-20T17:00", "7:05"), ("", "")]:
             fields = derive_structured_fields(_date_policy(), {**BOOKED, "visit_date_iso": bad_date,
                                                                "visit_time_24h": bad_time})
@@ -278,11 +278,11 @@ class TestDateTimeFields:
         assert fields["appointment_time"] == "evening" and sources["appointment_time"] == "workflow"
 
     def test_display_forms(self):
-        assert display_value("date", "2026-10-20") == "20 Oct 2026"
-        assert display_value("date", "2026-01-05") == "5 Jan 2026"
+        assert display_value("date", "2026-10-20") == "20-10-2026"
+        assert display_value("date", "2026-01-05") == "05-01-2026"
         assert display_value("time", "17:00", "Asia/Kolkata") == "05:00 PM IST"
         assert display_value("time", "00:05", "Asia/Kolkata") == "12:05 AM IST"
-        assert display_value("time", "12:30") == "12:30 PM"
+        assert display_value("time", "12:30") == "12:30 PM IST"      # no zone on the field: India time
         assert display_value("time", "evening", "Asia/Kolkata") == "Evening (time window)"
         assert display_value("date", "कल") is None and display_value("time", "5 PM") is None
         assert display_value("text", "2026-10-20") is None and display_value("date", None) is None
@@ -291,7 +291,7 @@ class TestDateTimeFields:
         fields = {"appointment_booked": "Yes", "appointment_date": "2026-10-20",
                   "appointment_time": "17:00", "note": "2026-10-20"}
         assert display_structured_fields(DATE_FIELDS, fields) == {
-            "appointment_date": "20 Oct 2026", "appointment_time": "05:00 PM IST"}
+            "appointment_date": "20-10-2026", "appointment_time": "05:00 PM IST"}
         assert display_structured_fields(DATE_FIELDS, {"appointment_time": "morning"}) == {
             "appointment_time": "Morning (time window)"}
         assert display_structured_fields(DATE_FIELDS, {"appointment_date": None}) == {}

@@ -31,6 +31,7 @@ from backend.core.bot_lifecycle import assert_bot_operational
 from backend.core.deps import assert_tenant_access, get_current_user, require_permission
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import iso_utc, ist_today, tenant_zone_name
 from backend.core.responses import ok
 from shared.db.mysql import get_db
 from shared.models import (
@@ -171,7 +172,7 @@ def run_suite(
     ).all()
     if not rows:
         raise NotFoundError("Test scenario")
-    now = datetime.now(timezone.utc).isoformat() + "Z"
+    now = iso_utc(datetime.now(timezone.utc))
     passed = 0
     for s in rows:
         prev = s.last_run or {}
@@ -352,9 +353,9 @@ def _testing_customer_context(
 def _tenant_timezone(db: Session, tenant_id: str) -> str:
     from shared.models import TenantSetting
 
-    return db.scalar(
+    return tenant_zone_name(db.scalar(
         select(TenantSetting.timezone).where(TenantSetting.tenant_id == tenant_id)
-    ) or "UTC"
+    ))
 
 
 def _bot_time_context_enabled(db: Session, bot: VoiceBot) -> bool:
@@ -441,8 +442,7 @@ def _testing_system_prompt(
         try:
             overdue_days = max(
                 0,
-                (datetime.now(timezone.utc).date()
-                 - datetime.fromisoformat(str(due_date)).date()).days,
+                (ist_today() - datetime.fromisoformat(str(due_date)).date()).days,
             )
             context_values["days_overdue"] = overdue_days
             context_values["days_overdue_in_words"] = (

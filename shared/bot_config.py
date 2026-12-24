@@ -17,6 +17,7 @@ from sqlalchemy import or_, select
 
 from shared.config import get_settings
 from shared.errors import NotFoundError, ProviderNotAvailableError
+from shared.ist import IST_NAME, tenant_zone_name
 from shared.db.mysql import get_sessionmaker
 from shared.db.redis import get_redis
 from shared.models import (
@@ -578,9 +579,9 @@ class ResolvedBotConfig:
     silence_timeout: int = 12
     max_call_duration: int = 3600
     # Tenant-configured IANA timezone (tenant_settings.timezone). Grounds the
-    # optional per-turn current date/time context; cached snapshots written
-    # before this field existed resolve to UTC.
-    timezone: str = "UTC"
+    # optional per-turn current date/time context; a tenant without one, and a
+    # cached snapshot written before this field existed, is India time.
+    timezone: str = IST_NAME
     audio_settings: dict = field(default_factory=dict)
     # Languages the bot is configured for (bot_languages), and per-language
     # voice-configuration problems found at resolution time ({locale: message}).
@@ -1069,9 +1070,7 @@ def _load_config_sync(bot_id: str, require_published: bool) -> ResolvedBotConfig
         )
         stt_settings_effective = dict((vbs.stt_settings if vbs else None) or {})
         stt_settings_effective[AUTO_DETECT_KEY] = auto_detect.enabled
-        tenant_timezone = (
-            tenant_settings_row[1] if tenant_settings_row else None
-        ) or "UTC"
+        tenant_timezone = tenant_zone_name(tenant_settings_row[1] if tenant_settings_row else None)
         stored_turn_profile = tenant_settings_row[2] if tenant_settings_row else None
         tenant_turn_detection = resolve_tenant_turn_detection(stored_turn_profile)
         human_speech, human_speech_sources = resolve_human_speech_with_sources(

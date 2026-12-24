@@ -907,7 +907,10 @@ class KnowledgeReviewService:
 
 
 def _iso(value: datetime | None) -> str | None:
-    return value.isoformat() if value else None
+    """ISO-8601 with an explicit zone; a value without one is UTC."""
+    if not value:
+        return None
+    return value.isoformat() + ("Z" if value.tzinfo is None else "")
 
 
 def _neighbor(row) -> dict | None:

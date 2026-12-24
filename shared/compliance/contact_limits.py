@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from shared.compliance.policy import CompliancePolicySnapshot
+from shared.ist import IST_NAME, ist_day
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,9 @@ async def check_and_count_contact(
         return True, 0
     now = now or datetime.now(timezone.utc)
     try:
-        local_day = now.astimezone(ZoneInfo(policy.timezone or "UTC")).date()
+        local_day = now.astimezone(ZoneInfo(policy.timezone or IST_NAME)).date()
     except Exception:  # noqa: BLE001 — bad zone already blocks via the window check
-        local_day = now.date()
+        local_day = ist_day(now)
     key = f"ccl:{tenant_id}:{_caller_digest(caller)}:{local_day.isoformat()}"
     try:
         from shared.db.redis import get_redis

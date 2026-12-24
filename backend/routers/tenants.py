@@ -19,6 +19,7 @@ from backend.core.deps import (
 )
 from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
+from shared.ist import IST_NAME, is_zone_name, chosen_zone_name, tenant_zone_name
 from backend.core.api_keys import (
     latest_api_key,
     provision_api_key,
@@ -764,6 +765,26 @@ class TenantSettingsRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+def _checked_timezone(name: str) -> str:
+    """A tenant's time zone as a name the runtime can use.
+
+    Blank means "the platform's own": India time. A name this system does
+    not know is refused here instead of being stored and then silently read
+    as another zone on every call.
+    """
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return IST_NAME
+    if not is_zone_name(cleaned):
+        raise ApiError(
+            f"Unknown time zone '{cleaned}'.", 422,
+            errors=[{"field": "timezone", "message": "Use an IANA name such as Asia/Kolkata."}],
+        )
+    # "UTC" asked for by name is a choice; it is stored under the name that
+    # is not the old column default (shared.ist.tenant_zone_name).
+    return chosen_zone_name(cleaned)
+
+
 def _get_or_create_settings(db: Session, tenant_id: str, user: User) -> TenantSetting:
     s = db.scalar(select(TenantSetting).where(TenantSetting.tenant_id == tenant_id))
     if s is None:
@@ -903,7 +924,7 @@ def get_tenant_profile(
         "contactPhone": t.contact_phone or "",
         "address": t.address or "",
         "country": t.country or "",
-        "timezone": s.timezone,
+        "timezone": tenant_zone_name(s.timezone),
         "defaultLanguages": s.default_languages or [],
         "branding": branding,
         "supportEmail": branding.get("supportEmail", ""),
@@ -967,7 +988,7 @@ def update_tenant_profile(
     if body.display_name is not None:
         s.display_name = body.display_name.strip() or s.display_name
     if body.timezone is not None:
-        s.timezone = body.timezone
+        s.timezone = _checked_timezone(body.timezone)
     if body.default_languages is not None:
         languages, invalid = validate_language_assignment(
             db, body.default_languages, existing=s.default_languages
@@ -1044,7 +1065,7 @@ def update_tenant_settings(
     ):
         val = getattr(body, field)
         if val is not None:
-            setattr(s, field, val)
+            setattr(s, field, _checked_timezone(val) if field == "timezone" else val)
     s.updated_by = user.id
     record_audit(
         db, user=user, action="Updated tenant settings", entity_type="tenant_settings",

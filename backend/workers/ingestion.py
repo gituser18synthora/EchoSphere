@@ -10,12 +10,14 @@ import logging
 import signal
 
 from shared.config import get_settings
+from shared.ist import pin_log_clock_to_ist
 from shared.knowledge.ingestion.pipeline import IngestionPipeline
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s — %(message)s",
 )
+pin_log_clock_to_ist()
 logger = logging.getLogger("backend.workers.ingestion")
 
 _CONCURRENCY = 2

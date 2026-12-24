@@ -2,6 +2,8 @@
 
 from datetime import date, datetime
 
+from shared.ist import IST_NAME
+
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -189,7 +191,8 @@ class TenantSetting(Base, TimestampMixin, AuditByMixin):
         String(ID_LEN), ForeignKey("tenants.id"), unique=True, nullable=False
     )
     display_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    timezone: Mapped[str] = mapped_column(String(64), default="UTC", nullable=False)
+    # IANA zone of the tenant's clock; India time unless the tenant chooses another.
+    timezone: Mapped[str] = mapped_column(String(64), default=IST_NAME, nullable=False)
     default_languages: Mapped[list | None] = mapped_column(JSON, nullable=True)
     branding: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     business_hours: Mapped[dict | None] = mapped_column(JSON, nullable=True)

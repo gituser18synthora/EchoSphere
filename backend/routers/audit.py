@@ -3,7 +3,7 @@ import csv
 import io
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
@@ -17,6 +17,7 @@ from backend.core.responses import ok, paginated
 from backend.serializers import serialize_audit
 from shared.db.mysql import get_db
 from shared.errors import ApiError, NotFoundError
+from shared.ist import format_ist, ist_day_bounds
 from shared.models import AuditLog, Tenant, User
 
 router = APIRouter(tags=["Audit"])
@@ -28,14 +29,15 @@ def _date_bound(value: str | None, *, end: bool = False):
         return None
     try:
         if len(value) == 10:
-            result = datetime.combine(date.fromisoformat(value), datetime.min.time())
-            return result + timedelta(days=1) if end else result
+            # A bare date is an India day; the upper bound is exclusive.
+            start, before = ist_day_bounds(date.fromisoformat(value))
+            return before if end else start
         result = datetime.fromisoformat(value.replace("Z", "+00:00"))
         if result.tzinfo is None:
             raise ValueError("A timezone is required")
         return result.astimezone(timezone.utc).replace(tzinfo=None)
     except (ValueError, OverflowError):
-        raise ApiError("Use a valid UTC date or a timestamp with a timezone.", 422) from None
+        raise ApiError("Use a valid date (YYYY-MM-DD, India time) or a timestamp with a timezone.", 422) from None
 
 
 def audit_filters(
@@ -114,10 +116,10 @@ def export_audit(request: Request, filters: dict = Depends(audit_filters),
     names = _names(db, rows)
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(["Time (UTC)", "Actor", "Role", "Action", "Target", "Organization", "IP", "Before", "After"])
+    writer.writerow(["Time (IST)", "Actor", "Role", "Action", "Target", "Organization", "IP", "Before", "After"])
     for row in rows:
         item = serialize_audit(row, tenant_name=names.get(row.tenant_id))
-        writer.writerow([_csv_cell(v) for v in (item["time"], item["actor"], item["actorRole"], item["action"],
+        writer.writerow([_csv_cell(v) for v in (format_ist(row.created_at, label=False), item["actor"], item["actorRole"], item["action"],
             item["target"], item["tenant"] or "Platform", item["ip"],
             json.dumps(_sanitize(row.previous_value), ensure_ascii=False), json.dumps(_sanitize(row.new_value), ensure_ascii=False))])
     recorded_filters = {key: (value.isoformat() if isinstance(value, datetime) else value)

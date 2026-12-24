@@ -16,6 +16,7 @@ from backend.core.deps import (
     require_tenant_member,
 )
 from shared.errors import ApiError, NotFoundError
+from shared.ist import iso_utc
 from backend.core.responses import ok
 from shared.db.mysql import get_db
 from shared.knowledge.schemas import RetrievalRequest
@@ -290,8 +291,8 @@ async def knowledge_detail(
         "quality": source.quality,
         "usage30d": source.usage_30d,
         "lastSync": source.last_sync_at.isoformat() + "Z" if source.last_sync_at else None,
-        "createdAt": source.created_at.isoformat() + "Z" if source.created_at else None,
-        "updatedAt": source.updated_at.isoformat() + "Z" if source.updated_at else None,
+        "createdAt": iso_utc(source.created_at),
+        "updatedAt": iso_utc(source.updated_at),
         "createdBy": creator.name if creator else source.created_by,
         "stats": {
             "documentCount": len(docs),
