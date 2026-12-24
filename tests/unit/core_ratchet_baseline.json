@@ -116,7 +116,7 @@
     "tenant_literals": 0
   },
   "shared/orchestration/voice_identity.py": {
-    "indic_literals": 116,
+    "indic_literals": 108,
     "tenant_literals": 0
   },
   "shared/orchestration/workflow_corrections.py": {

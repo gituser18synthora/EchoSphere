@@ -8,6 +8,23 @@ REACTION_WORDS = {"namaste": "namaste", "yes": "haan"}
 # Postpositions that may follow a day or time in a short answer.
 DATETIME_PARTICLES = frozenset({"ko", "को"})
 
+# ── the speaker's own gender, at the end of a clause ────────────────────────
+# The speaker's own completed action, closing its clause: "मैं आपकी बात समझ
+# नहीं पाया।" / "… नहीं पाई।" A form inside the clause agrees with its noun and
+# is left alone. Read by shared.orchestration.voice_identity with the bot
+# voice's gender: (pattern, the form that gender says).
+_CLAUSE_END = r"(?=\s*(?:[।.!?,]|$))"
+CLAUSE_FINAL_GENDER_FORMS = {
+    "male": (
+        (rf"(?<!\w)(?:पाई|पायी){_CLAUSE_END}", "पाया"),
+        (rf"(?<!\w)सकी{_CLAUSE_END}", "सका"),
+    ),
+    "female": (
+        (rf"(?<!\w)पाया{_CLAUSE_END}", "पाई"),
+        (rf"(?<!\w)सका{_CLAUSE_END}", "सकी"),
+    ),
+}
+
 # ── "do not call me again" ──────────────────────────────────────────────────
 # A request to STOP CALLING: the phone/call as the direct object of a negative
 # imperative of "to call" ("कॉल मत करो", "दोबारा फ़ोन ना करें", "मत करना कॉल",

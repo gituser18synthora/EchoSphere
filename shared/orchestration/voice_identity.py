@@ -20,6 +20,8 @@ selected catalog voice also changes forms such as ``raha/rahi``.
 from dataclasses import dataclass
 import re
 
+from shared.orchestration.lang.hi import CLAUSE_FINAL_GENDER_FORMS
+
 
 @dataclass(frozen=True)
 class VoiceIdentity:
@@ -247,8 +249,7 @@ _DEVANAGARI_FORMS = {
         (r"(?<!\w)समझती(?=\s*(?:हूँ|हूं)(?!\w))", "समझता"),
         (r"(?<!\w)रखती(?=\s*(?:हूँ|हूं)(?!\w))", "रखता"),
         (r"([\u0900-\u097f]+)ूँगी(?!\w)", r"\1ूँगा"),
-        (r"(?<!\w)(?:पाई|पायी)(?=\s*(?:[।.!?,]|$))", "पाया"),
-        (r"(?<!\w)सकी(?=\s*(?:[।.!?,]|$))", "सका"),
+        *CLAUSE_FINAL_GENDER_FORMS["male"],
     ),
     "female": (
         (r"(?<!\w)रहा(?=\s*(?:हूँ|हूं)(?!\w))", "रही"),
@@ -273,10 +274,7 @@ _DEVANAGARI_FORMS = {
         (r"(?<!\w)समझता(?=\s*(?:हूँ|हूं)(?!\w))", "समझती"),
         (r"(?<!\w)रखता(?=\s*(?:हूँ|हूं)(?!\w))", "रखती"),
         (r"([\u0900-\u097f]+)ूँगा(?!\w)", r"\1ूँगी"),
-        # The speaker's own completed action, closing its clause: "मैं आपकी
-        # बात समझ नहीं पाया।" A form inside the clause agrees with its noun.
-        (r"(?<!\w)पाया(?=\s*(?:[।.!?,]|$))", "पाई"),
-        (r"(?<!\w)सका(?=\s*(?:[।.!?,]|$))", "सकी"),
+        *CLAUSE_FINAL_GENDER_FORMS["female"],
     ),
 }
 
