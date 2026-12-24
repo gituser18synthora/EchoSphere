@@ -6,7 +6,8 @@ import { CardSkeleton, ErrorState, KpiCard } from "@/components/ui";
 import { ChartCard, Donut, HBarList, Legend, LineChart, fmtNum } from "@/components/charts";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
-import { DateRangePicker, keyOf, rangeLabel } from "@/components/DateRangePicker";
+import { DateRangePicker, rangeLabel } from "@/components/DateRangePicker";
+import { istToday } from "@/services/istTime";
 import { ReportExportControls } from "@/components/ReportExportControls";
 import { CurrencySelect, useDisplayCurrency } from "@/components/CurrencyDisplay";
 import { isCostLabel } from "@/services/money";
@@ -48,7 +49,8 @@ export default function Analytics() {
   );
   const money = useDisplayCurrency(showCosts);
 
-  const today = keyOf(new Date());
+  // India's today: the API reads the bare days this page sends as India days.
+  const today = istToday();
   const { dateFrom, dateTo } = typeof range === "number" ? { dateFrom: "", dateTo: "" } : range;
   const isToday = dateFrom === today && dateTo === today;
   const periodLabel = typeof range === "number" ? `last ${range} days` : rangeLabel(dateFrom, dateTo);

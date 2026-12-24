@@ -8,6 +8,7 @@ import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
 import { flags } from "@/services/flags";
 import { openRelease, suggestedVersion } from "@/services/releaseVersion";
+import { formatIstDate, formatIstDateTime } from "@/services/istTime";
 
 const stages = ["draft", "review", "approved", "published"] as const;
 
@@ -241,7 +242,7 @@ export default function PublishTab({ bot }: { bot: VoiceBot }) {
             <span className="icon-tile good"><Icon name="rocket" size={16} /></span>
             <div>
               <span className="t-strong">Live: {published.version}</span>
-              <div className="t-micro">Published {published.publishedAt ? new Date(published.publishedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : ""} · approved by {published.approvedBy}</div>
+              <div className="t-micro">Published {published.publishedAt ? formatIstDateTime(published.publishedAt) : ""} · approved by {published.approvedBy}</div>
             </div>
           </div>
           <Button variant="danger-ghost" icon="undo" onClick={() => setRollbackOpen(true)}>Roll back</Button>
@@ -258,7 +259,7 @@ export default function PublishTab({ bot }: { bot: VoiceBot }) {
               icon: r.stage === "published" ? "rocket" : r.stage === "rolled_back" ? "undo" : r.stage === "review" ? "eye" : "clock",
               tone: r.stage === "published" ? "good" : r.stage === "rolled_back" ? "critical" : "brand",
               title: <span className="row gap-8">{r.version}<StatusChip status={r.stage} /></span>,
-              meta: `${r.requestedBy}${r.approvedBy ? ` · approved by ${r.approvedBy}` : ""}${r.publishedAt ? ` · ${new Date(r.publishedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""}`,
+              meta: `${r.requestedBy}${r.approvedBy ? ` · approved by ${r.approvedBy}` : ""}${r.publishedAt ? ` · ${formatIstDate(r.publishedAt)}` : ""}`,
               body: r.notes,
             }))}
           />

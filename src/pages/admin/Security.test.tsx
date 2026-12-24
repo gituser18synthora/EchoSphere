@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import Security from "./Security";
@@ -48,6 +48,27 @@ describe("Security management", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(screen.getByRole("button", { name: "Export filtered CSV" }));
     expect(api.downloadAuditExport).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }));
+  });
+
+  it("shows audit times in India time under an IST column, and filters by India days (was UTC)", async () => {
+    const user = userEvent.setup(); render(<Security />);
+    await user.click(screen.getByRole("tab", { name: "Audit Logs" }));
+    await screen.findByText("Changed voice");
+    // 2026-11-13T10:00:00Z is 15:30 the same day in India, on every device.
+    expect(screen.getByRole("columnheader", { name: "Time (IST)" })).toBeInTheDocument();
+    expect(screen.getByText("13-11-2026 03:30:00 PM IST")).toBeInTheDocument();
+    expect(screen.queryByText(/UTC/)).not.toBeInTheDocument();
+
+    // The day filters are India days, sent as bare YYYY-MM-DD.
+    fireEvent.change(screen.getByLabelText("From date (IST)"), { target: { value: "2026-11-13" } });
+    fireEvent.change(screen.getByLabelText("To date (IST)"), { target: { value: "2026-11-14" } });
+    await waitFor(() => expect(api.listAuditPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dateFrom: "2026-11-13", dateTo: "2026-11-14", page: 1 }),
+    ));
+
+    await user.click(await screen.findByText("Changed voice"));
+    const dialog = await screen.findByRole("dialog", { name: "Audit event" });
+    expect(within(dialog).getByText("Changed voice · 13-11-2026 03:30:00 PM IST")).toBeInTheDocument();
   });
 
   it("requires a review before applying an existing tenant permission", async () => {

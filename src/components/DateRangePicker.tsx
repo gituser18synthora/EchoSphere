@@ -1,57 +1,73 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
+import {
+  IST_LABEL, formatDayKey, istPresetRange, istToday, shiftDayKey,
+  type DayKey, type DayPreset, type Instant,
+} from "@/services/istTime";
 
 /* Compact date-range filter: one select-shaped trigger opening a calendar
    popover. The popover is portalled to document.body and positioned fixed —
    the same pattern as MenuButton — so no table header, sticky bar or
    overflow-clipping card can hide it, and it repositions on scroll/resize.
 
-   Values are local `YYYY-MM-DD` strings ("" = unbounded); interpreting those
-   days as instants for the API stays with the caller. */
+   Values are India calendar days as `YYYY-MM-DD` keys ("" = unbounded).
+   "Today", the presets and the month the calendar opens on come from India
+   time (services/istTime), never from the device's own zone; the grid is
+   plain day-key arithmetic, so it reads the same on every device. */
 
-const pad2 = (n: number) => String(n).padStart(2, "0");
-/** A day as the local `YYYY-MM-DD` key this picker reads and emits. */
-export const keyOf = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const dateOf = (key: string): Date | null => {
-  const [y, m, d] = key.split("-").map(Number);
-  return y && m && d ? new Date(y, m - 1, d) : null;
-};
 const DOW = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
 
+/** `{ y, m (0–11), d }` of a day key, or null when it is not one. */
+function partsOf(key: string): { y: number; m: number; d: number } | null {
+  if (!formatDayKey(key, "")) return null;
+  const [y, m, d] = key.split("-").map(Number);
+  return { y, m: m - 1, d };
+}
+const firstOfMonth = (y: number, m: number): DayKey =>
+  `${y}-${String(m + 1).padStart(2, "0")}-01`;
+/** 0 = Sunday. A day key's weekday is the same in every zone. */
+const weekdayOf = (key: DayKey) => {
+  const p = partsOf(key)!;
+  return new Date(Date.UTC(p.y, p.m, p.d)).getUTCDay();
+};
+
+/** `24-07-2026`, `20-07-2026 – 24-07-2026`, `From …`, `Until …`. */
 export function rangeLabel(from: string, to: string, emptyLabel = "All dates"): string {
-  const a = dateOf(from);
-  const b = dateOf(to);
+  const a = formatDayKey(from, "");
+  const b = formatDayKey(to, "");
   if (!a && !b) return emptyLabel;
-  const day = (d: Date, withYear: boolean) =>
-    d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
-  if (a && b) {
-    if (from === to) return day(a, true);
-    return `${day(a, a.getFullYear() !== b.getFullYear())} – ${day(b, true)}`;
-  }
-  return a ? `From ${day(a, true)}` : `Until ${day(b!, true)}`;
+  if (a && b) return from === to ? a : `${a} – ${b}`;
+  return a ? `From ${a}` : `Until ${b}`;
 }
 
-function presets(today: Date): { label: string; from: string; to: string }[] {
-  const shift = (days: number) => {
-    const d = new Date(today);
-    d.setDate(d.getDate() - days);
-    return keyOf(d);
-  };
-  const now = keyOf(today);
-  return [
-    { label: "Today", from: now, to: now },
-    { label: "Yesterday", from: shift(1), to: shift(1) },
-    { label: "Last 7 days", from: shift(6), to: now },
-    { label: "Last 30 days", from: shift(29), to: now },
-    { label: "This month", from: keyOf(new Date(today.getFullYear(), today.getMonth(), 1)), to: now },
-  ];
+const PRESETS: { label: string; preset: DayPreset }[] = [
+  { label: "Today", preset: "today" },
+  { label: "Yesterday", preset: "yesterday" },
+  { label: "Last 7 days", preset: "last7" },
+  { label: "Last 30 days", preset: "last30" },
+  { label: "This month", preset: "thisMonth" },
+];
+
+/** The preset buttons as India days, both ends included. */
+export function presets(now: Instant = new Date()): { label: string; from: string; to: string }[] {
+  return PRESETS.map(({ label, preset }) => ({ label, ...istPresetRange(preset, now) }));
 }
+
+/** The month a calendar opens on: the chosen range's, else India's current month. */
+const seedMonth = (from: string, to: string) => {
+  const seed = partsOf(from) ?? partsOf(to) ?? partsOf(istToday())!;
+  return { y: seed.y, m: seed.m };
+};
 
 export function DateRangePicker({ from, to, max, onChange, label = "Filter by date range", emptyLabel }: {
   from: string;
   to: string;
-  /** Latest selectable day (local `YYYY-MM-DD`), typically today. */
+  /** Latest selectable India day (`YYYY-MM-DD`), typically `istToday()`. */
   max?: string;
   onChange: (from: string, to: string) => void;
   label?: string;
@@ -63,10 +79,7 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
   // First click of an in-progress range; committed via onChange on the second.
   const [pending, setPending] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
-  const [month, setMonth] = useState<{ y: number; m: number }>(() => {
-    const seed = dateOf(from) ?? dateOf(to) ?? new Date();
-    return { y: seed.getFullYear(), m: seed.getMonth() };
-  });
+  const [month, setMonth] = useState<{ y: number; m: number }>(() => seedMonth(from, to));
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
 
@@ -77,8 +90,7 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
     setHovered(null);
   };
   const openAtCurrent = () => {
-    const seed = dateOf(from) ?? dateOf(to) ?? new Date();
-    setMonth({ y: seed.getFullYear(), m: seed.getMonth() });
+    setMonth(seedMonth(from, to));
     setOpen(true);
   };
 
@@ -156,15 +168,12 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
   };
 
   /* 6 fixed weeks so the popover never changes height while browsing. */
-  const first = new Date(month.y, month.m, 1);
-  const start = new Date(month.y, month.m, 1 - first.getDay());
-  const cells = Array.from({ length: 42 }, (_, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return d;
-  });
-  const monthTitle = first.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-  const nextDisabled = max ? keyOf(new Date(month.y, month.m + 1, 1)) > max : false;
+  const first = firstOfMonth(month.y, month.m);
+  const start = shiftDayKey(first, -weekdayOf(first));
+  const cells = Array.from({ length: 42 }, (_, i) => shiftDayKey(start, i));
+  const monthTitle = `${MONTH_NAMES[month.m]} ${month.y}`;
+  const nextMonth = month.m === 11 ? firstOfMonth(month.y + 1, 0) : firstOfMonth(month.y, month.m + 1);
+  const nextDisabled = max ? nextMonth > max : false;
 
   // While picking, preview the span between the first click and the hovered
   // day; otherwise show the committed range.
@@ -203,7 +212,7 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
           }}
         >
           <div className="drp-presets">
-            {presets(new Date()).map((p) => (
+            {presets().map((p) => (
               <button key={p.label} type="button" className="drp-preset" onClick={() => apply(p.from, p.to)}>
                 {p.label}
               </button>
@@ -223,8 +232,8 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
             </div>
             <div className="drp-grid" onMouseLeave={() => setHovered(null)}>
               {DOW.map((d) => <span key={d} className="drp-dow" aria-hidden="true">{d}</span>)}
-              {cells.map((d) => {
-                const key = keyOf(d);
+              {cells.map((key) => {
+                const day = partsOf(key)!;
                 const disabled = Boolean(max && key > max);
                 const inRange = active && key >= lo && key <= hi;
                 const isEdge = key === lo || key === hi || key === pending;
@@ -232,20 +241,20 @@ export function DateRangePicker({ from, to, max, onChange, label = "Filter by da
                   <button
                     key={key}
                     type="button"
-                    className={`drp-day${d.getMonth() !== month.m ? " outside" : ""}${inRange ? " in-range" : ""}${isEdge ? " edge" : ""}`}
+                    className={`drp-day${day.m !== month.m ? " outside" : ""}${inRange ? " in-range" : ""}${isEdge ? " edge" : ""}`}
                     disabled={disabled}
-                    aria-label={d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}
+                    aria-label={`${day.d} ${MONTH_NAMES[day.m]} ${day.y}`}
                     aria-pressed={isEdge}
                     onClick={() => pickDay(key)}
                     onMouseEnter={() => setHovered(key)}
                   >
-                    {d.getDate()}
+                    {day.d}
                   </button>
                 );
               })}
             </div>
             <div className="drp-foot">
-              <span>{pending ? "Now pick the end day" : "Pick a start day"}</span>
+              <span>{pending ? "Now pick the end day" : "Pick a start day"} · India days ({IST_LABEL})</span>
               {(from || to || pending) && (
                 <button type="button" className="drp-clear" onClick={() => apply("", "")}>
                   Clear dates

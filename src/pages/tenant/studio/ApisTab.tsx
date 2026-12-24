@@ -19,6 +19,7 @@ import {
 import { DataTable } from "@/components/DataTable";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { formatIstDateTime } from "@/services/istTime";
 
 const methodColor: Record<string, string> = { GET: "info", POST: "good", PUT: "warning", PATCH: "warning", DELETE: "critical" };
 const METHODS: ApiConnection["method"][] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -247,7 +248,7 @@ export default function ApisTab({ bot }: { bot: VoiceBot }) {
               render: (a) => (
                 <div className="col gap-2">
                   <StatusChip status={a.status} />
-                  {a.lastTestedAt && <span className="t-micro">{new Date(a.lastTestedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span>}
+                  {a.lastTestedAt && <span className="t-micro">{formatIstDateTime(a.lastTestedAt)}</span>}
                 </div>
               ),
             },
@@ -494,7 +495,7 @@ function ApiBuilderDrawer({ botId, conn, intents, workflows, canManage, canTest,
         {error && <Callout tone="critical" title="Could not save">{error}</Callout>}
 
         {conn?.status === "failing" && (
-          <Callout tone="critical" title={conn.lastTestedAt ? `Failing — last tested ${new Date(conn.lastTestedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}` : "Failing"}>
+          <Callout tone="critical" title={conn.lastTestedAt ? `Failing — last tested ${formatIstDateTime(conn.lastTestedAt)}` : "Failing"}>
             Calls to this endpoint are failing. Escalations on this bot are elevated. Check the upstream service, then re-test below.
           </Callout>
         )}
@@ -1321,7 +1322,7 @@ function ContextRecordsTable({ botId, canManage, managePermTitle }: {
                   <td><span className="t-strong">{r.customerRef || "—"}</span></td>
                   <td><span className="mono" style={{ fontSize: 12 }}>{r.phoneMasked ?? "—"}</span></td>
                   <td className="num t-num">{Object.keys(r.data).length}</td>
-                  <td className="t-sub">{r.updatedAt ? new Date(r.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"}</td>
+                  <td className="t-sub">{r.updatedAt ? formatIstDateTime(r.updatedAt) : "—"}</td>
                   <td>
                     <div className="row gap-4" style={{ justifyContent: "flex-end" }}>
                       <Button size="sm" variant="ghost" icon="edit" disabled={!canManage} title={managePermTitle} onClick={() => setEditing(r)}>Edit</Button>

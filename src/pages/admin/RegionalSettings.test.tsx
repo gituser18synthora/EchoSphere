@@ -5,7 +5,7 @@
    The shared MasterPanel pagination behavior is exercised in
    PlatformConfig.test.tsx (single implementation for all tabs). */
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -223,6 +223,53 @@ describe("RegionalSettings — Exchange Rates", () => {
     expect(createMaster.mock.calls[0][1]).toMatchObject({
       baseCode: "USD", targetCode: "INR", rate: 86.5,
     });
+  });
+
+  it("shows Effective From in India time: 2026-07-20T00:00:00Z is 20-07-2026 05:30:00 AM IST", async () => {
+    renderPage("/admin/regional-settings/exchange-rates");
+    expect(await screen.findByText("20-07-2026 05:30:00 AM IST")).toBeInTheDocument();
+  });
+
+  it("reads a typed Effective from as India time and sends the instant with Z", async () => {
+    const user = userEvent.setup();
+    renderPage("/admin/regional-settings/exchange-rates");
+    await user.click(await screen.findByRole("button", { name: /add exchange rate/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Add exchange rate" });
+    // The field says which clock it is on.
+    expect(within(dialog).getByText(/India time \(IST\)/)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText("Exchange rate"), "86.50");
+    // 07:30 on 24 Dec in India is 02:00 UTC — on every device.
+    fireEvent.change(screen.getByLabelText("Effective from (IST)"), { target: { value: "2026-12-24T07:30" } });
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(createMaster).toHaveBeenCalledTimes(1));
+    expect(createMaster.mock.calls[0][1]).toMatchObject({ effectiveFrom: "2026-12-24T02:00:00.000Z" });
+  });
+
+  it("round-trips a stored Effective from through the India-time field unchanged", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.updateMaster).mockResolvedValue({ id: "fxr_1" } as never);
+    renderPage("/admin/regional-settings/exchange-rates");
+    await screen.findByText("86.5");
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await screen.findByRole("dialog", { name: "Edit exchange rate" });
+
+    // 2026-07-20T00:00:00Z is shown as India's wall clock, 05:30 that morning…
+    const field = screen.getByLabelText("Effective from (IST)");
+    expect(field).toHaveValue("2026-07-20T05:30");
+    // …and saving it untouched sends back the very same instant.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(api.updateMaster).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.updateMaster).mock.calls[0][2]).toMatchObject({ effectiveFrom: "2026-07-20T00:00:00.000Z" });
+
+    // A day that changes across midnight: 00:15 on 24 Dec in India is 18:45 UTC on the 23rd.
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByRole("dialog", { name: "Edit exchange rate" });
+    fireEvent.change(screen.getByLabelText("Effective from (IST)"), { target: { value: "2026-12-24T00:15" } });
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(api.updateMaster).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.updateMaster).mock.calls[1][2]).toMatchObject({ effectiveFrom: "2026-12-23T18:45:00.000Z" });
   });
 
   it("shows field-level validation errors from the API on the rate field", async () => {

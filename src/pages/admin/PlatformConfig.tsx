@@ -30,6 +30,7 @@ import {
 } from "@/components/ProviderModelSelect";
 import { ParamFields, reconcileSettings, schemaDefaults } from "@/components/ProviderParams";
 import { DataTable, type Column } from "@/components/DataTable";
+import { formatIstDateTime, isoToIstInput, istInputToIso } from "@/services/istTime";
 
 /* ---------- Generic row & field descriptors ---------- */
 
@@ -473,7 +474,7 @@ const ALL_SPECS: TypeSpec[] = [
       { key: "rate", header: "Rate", align: "right", sortValue: (r) => Number(r.rate ?? 0),
         render: (r) => <span className="t-num">{Number(r.rate ?? 0).toLocaleString(undefined, { maximumFractionDigits: 6 })}</span> },
       { key: "effectiveFrom", header: "Effective From", sortValue: (r) => String(r.effectiveFrom ?? ""),
-        render: (r) => <span className="t-micro">{r.effectiveFrom ? new Date(String(r.effectiveFrom)).toLocaleString() : "—"}</span> },
+        render: (r) => <span className="t-micro">{formatIstDateTime(r.effectiveFrom == null ? "" : String(r.effectiveFrom))}</span> },
       statusCol, orderCol,
     ],
     fields: [
@@ -483,8 +484,8 @@ const ALL_SPECS: TypeSpec[] = [
         requiredOnCreate: true, section: "Pair", defaultValue: "INR" },
       num("rate", "Exchange rate", { required: true, step: 0.0001, section: "Rate",
         hint: "1 unit of the base currency in the target currency, e.g. 86.50." }),
-      { key: "effectiveFrom", label: "Effective from", type: "datetime", section: "Rate",
-        hint: "UTC. Leave empty to take effect immediately." },
+      { key: "effectiveFrom", label: "Effective from (IST)", type: "datetime", section: "Rate",
+        hint: "India time (IST). Leave empty to take effect immediately." },
       num("sortOrder", "Order", { section: "Presentation" }),
     ],
   },
@@ -531,8 +532,8 @@ const ALL_SPECS: TypeSpec[] = [
         hint: "Optional platform selling price per unit charged to tenants. Leave empty for cost-only tracking." }),
       { key: "currencyCode", label: "Price currency", type: "currency", section: "Billing unit",
         hint: "The provider's native price currency (Sarvam quotes INR). Non-USD prices convert to USD through the configured exchange rate when usage is costed." },
-      { key: "effectiveFrom", label: "Effective from", type: "datetime", section: "Billing unit",
-        hint: "UTC. Leave empty to take effect immediately." },
+      { key: "effectiveFrom", label: "Effective from (IST)", type: "datetime", section: "Billing unit",
+        hint: "India time (IST). Leave empty to take effect immediately." },
       num("sortOrder", "Order", { section: "Presentation" }),
     ],
   },
@@ -572,8 +573,9 @@ function buildFormFromRow(spec: TypeSpec, row: Row): Record<string, unknown> {
     const value = row[f.key];
     form[f.key] = f.type === "toggle" ? Boolean(value)
       : f.type === "currency" ? String(value ?? DEFAULT_CURRENCY)
-      // datetime-local inputs take "YYYY-MM-DDTHH:mm".
-      : f.type === "datetime" ? String(value ?? "").slice(0, 16)
+      // datetime-local inputs take "YYYY-MM-DDTHH:mm": the stored instant
+      // as India wall-clock time.
+      : f.type === "datetime" ? isoToIstInput(value == null ? "" : String(value))
       : value ?? "";
   }
   return form;
@@ -722,6 +724,8 @@ function MasterEditor({ spec, row, form, onChange, onReset, onClose, onSaved }: 
         if (row && f.createOnly) continue;
         let value = form[f.key];
         if (f.type === "number") value = value === "" || value === null ? undefined : Number(value);
+        // What was typed is India time; the API gets the instant (ISO, "Z").
+        if (f.type === "datetime" && value) value = istInputToIso(String(value)) ?? value;
         // Provider/model and explicitly clearable fields submit on edit so an
         // emptied value clears the stored column instead of being skipped.
         const clearable = f.type === "provider" || f.type === "model" || f.type === "voice" || Boolean(f.clearable);
@@ -1262,7 +1266,7 @@ function AuditDrawer({ spec, row, onClose }: { spec: TypeSpec; row: Row; onClose
                   <div className="t-strong" style={{ fontSize: 13 }}>{e.action}</div>
                   <div className="t-micro">{e.actor}</div>
                 </div>
-                <div className="t-micro">{new Date(e.time).toLocaleString()}</div>
+                <div className="t-micro">{formatIstDateTime(e.time)}</div>
               </div>
             ))}
           </div>

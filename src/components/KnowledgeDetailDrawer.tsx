@@ -4,6 +4,7 @@ import { Callout, Drawer, ErrorState, StatusChip } from "@/components/ui";
 import { Icon, type IconName } from "@/components/Icon";
 import { fmtNum } from "@/components/charts";
 import type { DocumentStatus } from "@/types/domain";
+import { formatIstDateTime } from "@/services/istTime";
 
 /* Read-only Knowledge Base inspection drawer, shared by the admin Knowledge
    page and the tenant detail Knowledge tab. Details are always fetched fresh
@@ -12,8 +13,6 @@ import type { DocumentStatus } from "@/types/domain";
 
 const typeIcon: Record<string, IconName> = { document: "file", url: "link", faq: "message", connector: "plug" };
 
-const fmtDate = (iso: string | null | undefined): string =>
-  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 
 function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -94,9 +93,9 @@ export function KnowledgeDetailDrawer({ sourceId, onClose }: {
               <DetailRow label="Embedded chunks" value={fmtNum(d.stats.embeddedChunks)} />
               <DetailRow label="Embedding models" value={d.stats.embeddingModels.join(", ") || "—"} />
               <DetailRow label="Retrieval hits (30d)" value={fmtNum(d.usage30d)} />
-              <DetailRow label="Last sync" value={fmtDate(d.lastSync)} />
-              <DetailRow label="Created" value={fmtDate(d.createdAt)} />
-              <DetailRow label="Updated" value={fmtDate(d.updatedAt)} />
+              <DetailRow label="Last sync" value={formatIstDateTime(d.lastSync)} />
+              <DetailRow label="Created" value={formatIstDateTime(d.createdAt)} />
+              <DetailRow label="Updated" value={formatIstDateTime(d.updatedAt)} />
             </div>
           </div>
 

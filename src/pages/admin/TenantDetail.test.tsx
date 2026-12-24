@@ -17,6 +17,8 @@ vi.mock("@/services/api", () => ({
   listSubscriptions: vi.fn(),
   listTeam: vi.fn(),
   resetUserPassword: vi.fn(),
+  // The Overview tab's API token card loads this on mount.
+  getTenantApiToken: vi.fn(),
 }));
 vi.mock("@/state/AppContext", () => ({
   useApp: () => ({ toast: vi.fn(), hasPermission: () => false }),
@@ -48,6 +50,29 @@ describe("TenantDetail — assigned languages", () => {
       ],
     } as never);
     vi.mocked(api.updateTenant).mockResolvedValue(TENANT as never);
+    vi.mocked(api.getTenantApiToken).mockResolvedValue({ configured: false } as never);
+  });
+
+  it("shows the tenant's dates in India time: customer since, token created and last used", async () => {
+    // 18:30 UTC on 23 Dec is midnight on the 24th in India, on every device.
+    vi.mocked(api.getTenant).mockResolvedValue({ ...TENANT, createdAt: "2026-12-23T18:30:00Z" } as never);
+    vi.mocked(api.getTenantApiToken).mockResolvedValue({
+      configured: true, status: "active", prefix: "es_live_ab",
+      createdAt: "2026-12-23T18:30:00Z", lastUsedAt: null,
+    } as never);
+    render(
+      <MemoryRouter initialEntries={["/admin/tenants/tn-voice"]}>
+        <Routes><Route path="/admin/tenants/:tenantId" element={<TenantDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/customer since 24-12-2026/)).toBeInTheDocument();
+    const created = (await screen.findByText("Created")).closest(".row-between") as HTMLElement;
+    expect(within(created).getByText("24-12-2026 12:00:00 AM IST")).toBeInTheDocument();
+    // Never used: the empty mark, not "Invalid Date".
+    const lastUsed = screen.getByText("Last used").closest(".row-between") as HTMLElement;
+    expect(within(lastUsed).getByText("—")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Invalid Date/);
   });
 
   it("lets a Super Admin edit the onboarding language assignment", async () => {

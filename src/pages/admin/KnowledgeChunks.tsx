@@ -19,6 +19,7 @@ import type {
   ChunkWarnings, ReviewChunk, ReviewChunkDetail, ReviewDocument,
   ReviewDocumentDetail, ReviewFacets, RetrievalTestResult,
 } from "@/types/domain";
+import { formatIstDateTime } from "@/services/istTime";
 
 const PAGE_SIZES = [25, 50, 100, 200];
 
@@ -39,8 +40,6 @@ const fmtBytes = (n: number): string => {
   const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`;
 };
-const fmtDate = (iso: string | null): string =>
-  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "—";
 
 const WARNING_META: { key: keyof ChunkWarnings; label: string; icon: IconName; tone: string }[] = [
   { key: "flaggedForReview", label: "Flagged", icon: "star", tone: "chip-warning" },
@@ -290,7 +289,7 @@ function DocumentsPanel({
       key: "uploadedAt", header: "Uploaded",
       render: (d) => (
         <div className="col" style={{ gap: 2 }}>
-          <span className="t-body">{fmtDate(d.uploadedAt)}</span>
+          <span className="t-body">{formatIstDateTime(d.uploadedAt)}</span>
           {d.uploadedByName && <span className="t-micro t-sub">{d.uploadedByName}</span>}
         </div>
       ),
@@ -847,8 +846,8 @@ function DocumentDetailDrawer({
     ["Language", d.language ?? "—"],
     ["Uploaded by", d.uploadedByName ?? d.uploadedBy ?? "—"],
     // Temporarily hidden from the detail view (API still returns it):
-    // ["Uploaded at", fmtDate(d.uploadedAt)],
-    ["Processing completed", fmtDate(d.processingCompletedAt)],
+    // ["Uploaded at", formatIstDateTime(d.uploadedAt)],
+    ["Processing completed", formatIstDateTime(d.processingCompletedAt)],
   ] : [];
 
   return (
@@ -974,8 +973,8 @@ function ChunkDetailDrawer({
             <Meta label="Chunk type" value={d.chunkType ?? "—"} />
             <Meta label="Embedding model" value={d.embeddingModel ?? "—"} />
             <Meta label="Vector dimension" value={d.embeddingDimension ? `${d.embeddingDimension}d` : "—"} />
-            <Meta label="Created" value={fmtDate(d.createdAt)} />
-            <Meta label="Updated" value={fmtDate(d.updatedAt)} />
+            <Meta label="Created" value={formatIstDateTime(d.createdAt)} />
+            <Meta label="Updated" value={formatIstDateTime(d.updatedAt)} />
           </div>
           {d.keywords.length > 0 && (
             <div className="col gap-4">

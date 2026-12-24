@@ -44,7 +44,7 @@ describe("KnowledgeHub — search sources", () => {
     expect(document.querySelector(".skeleton, .card-skeleton, [class*=skeleton]")).toBeTruthy();
   });
 
-  it("renders source cards with name, file, type, KB id, chunk count, status and dates", async () => {
+  it("renders source cards with name, file, type, KB id, chunk count, status and India-time dates", async () => {
     listKnowledge.mockResolvedValue([source({})]);
     renderHub();
     const card = (await screen.findByRole("button", { name: "Open Handbook" }));
@@ -55,8 +55,28 @@ describe("KnowledgeHub — search sources", () => {
     expect(c.getByText("ks_1")).toBeInTheDocument();
     expect(c.getByText(/12 chunks/)).toBeInTheDocument();
     expect(c.getByText("indexed")).toBeInTheDocument();
-    expect(c.getByText(/Created Jul 1, 2026/)).toBeInTheDocument();
-    expect(c.getByText(/synced Jul 20, 2026/)).toBeInTheDocument();
+    // India calendar days, DD-MM-YYYY, the same on every device.
+    expect(c.getByText("Created 01-07-2026")).toBeInTheDocument();
+    expect(c.getByText("synced 20-07-2026")).toBeInTheDocument();
+  });
+
+  it("dates a source by the India day, not the device's: 2026-12-23T18:30:00Z is 24-12-2026", async () => {
+    listKnowledge.mockResolvedValue([source({
+      createdAt: "2026-12-23T18:30:00Z", lastSync: "2026-12-23T18:29:59Z",
+    })]);
+    renderHub();
+    const c = within(await screen.findByRole("button", { name: "Open Handbook" }));
+    expect(c.getByText("Created 24-12-2026")).toBeInTheDocument();
+    expect(c.getByText("synced 23-12-2026")).toBeInTheDocument();
+  });
+
+  it("shows 'never synced' and the empty mark, never 'Invalid Date', when a source has no dates", async () => {
+    listKnowledge.mockResolvedValue([source({ createdAt: "", lastSync: "—" })]);
+    renderHub();
+    const card = await screen.findByRole("button", { name: "Open Handbook" });
+    expect(within(card).getByText("Created —")).toBeInTheDocument();
+    expect(within(card).getByText("never synced")).toBeInTheDocument();
+    expect(card.textContent).not.toMatch(/Invalid Date/);
   });
 
   it("never renders duplicate source entries", async () => {

@@ -1,4 +1,5 @@
 import { downloadFile } from "@/services/fileDownload";
+import { IST_TIME_ZONE } from "@/services/istTime";
 
 export type StructuredExportFormat = "csv" | "xlsx";
 /** csv/xlsx are per-turn analytics tables; pdf/txt are the readable
@@ -15,7 +16,8 @@ export interface OperationalExportFilters {
   sentiment?: string;
   contained?: boolean;
   flagged?: boolean;
-  /** Inclusive `startedAt` bounds as ISO-8601 instants (conversations only). */
+  /** India calendar days as bare `YYYY-MM-DD`, both included (conversations
+      only): the API reads each as that whole India day. */
   dateFrom?: string;
   dateTo?: string;
 }
@@ -30,16 +32,6 @@ const TRANSCRIPT_MIME_BY_FORMAT: Record<TranscriptExportFormat, string> = {
   pdf: "application/pdf",
   txt: "text/plain",
 };
-
-/** The viewer's IANA timezone, so a downloaded document prints the same clock
-    times as the page it came from (the server has no other way to know). */
-function viewerTimeZone(): string | undefined {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function appendFilters(
   params: URLSearchParams,
@@ -72,9 +64,9 @@ export async function downloadConversationTranscript(
 ): Promise<string> {
   const params = new URLSearchParams({ format });
   const isDocument = format === "pdf" || format === "txt";
-  // Only the readable documents print clock times.
-  const timeZone = isDocument ? viewerTimeZone() : undefined;
-  if (timeZone) params.set("tz", timeZone);
+  // Only the readable documents print clock times, and they print India
+  // time whatever zone the device is in: the same clock the page shows.
+  if (isDocument) params.set("tz", IST_TIME_ZONE);
   const mime = TRANSCRIPT_MIME_BY_FORMAT[format];
   return downloadFile({
     url: `/api/v1/conversations/${encodeURIComponent(conversationId)}/transcript/export?${params}`,

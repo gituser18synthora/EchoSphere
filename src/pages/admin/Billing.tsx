@@ -10,6 +10,7 @@ import {
   downloadInvoicePdf,
   downloadOperationalExport,
 } from "@/services/exportDownload";
+import { formatIstDate } from "@/services/istTime";
 
 export default function Billing() {
   const q = useAsync(listInvoices, []);
@@ -117,7 +118,7 @@ export default function Billing() {
             { key: "period", header: "Period" },
             { key: "amount", header: "Amount", align: "right", sortValue: (i) => i.amount, render: (i) => <span className="t-num">${i.amount.toLocaleString()}</span> },
             { key: "status", header: "Status", sortValue: (i) => i.status, render: (i) => <StatusChip status={i.status} /> },
-            { key: "issued", header: "Issued", render: (i) => <span className="t-sub">{new Date(i.issuedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span> },
+            { key: "issued", header: "Issued", render: (i) => <span className="t-sub">{formatIstDate(i.issuedAt)}</span> },
             {
               key: "act", header: "", width: 120,
               render: (i) => (

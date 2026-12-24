@@ -9,18 +9,17 @@ import {
   validateHumanSpeechOverrides,
 } from "@/components/HumanSpeechSettings";
 import { useApp } from "@/state/AppContext";
+import { IST_TIME_ZONE, formatDayKey } from "@/services/istTime";
 
-const TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Europe/Berlin"];
+/* India time first: it is the product's own clock and the selection shown
+   when nothing has been stored yet. */
+const TIMEZONES = [IST_TIME_ZONE, "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Europe/Berlin"];
 const ACCENTS = ["#6a5af9", "#2a78d6", "#1baf7a", "#eb6834"];
 const OPEN_TIMES = ["7:00 AM", "8:00 AM", "9:00 AM", "10:00 AM"];
 const CLOSE_TIMES = ["1:00 PM", "5:00 PM", "6:00 PM", "8:00 PM"];
 
 const withOption = (opts: string[], value: string) => (value && !opts.includes(value) ? [value, ...opts] : opts);
 
-const fmtHolidayDate = (d: string) => {
-  const t = new Date(d);
-  return Number.isNaN(t.getTime()) ? d : t.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-};
 
 export default function Settings() {
   const { toast } = useApp();
@@ -34,7 +33,7 @@ export default function Settings() {
 
   useEffect(() => {
     if (q.data) {
-      setForm(q.data);
+      setForm({ ...q.data, timezone: q.data.timezone || IST_TIME_ZONE });
       setDirty(false);
     }
   }, [q.data]);
@@ -182,7 +181,7 @@ export default function Settings() {
                 <div key={`${h.name}-${h.date}`} className="row-between card-pad-sm" style={{ border: "1px solid var(--hairline)", borderRadius: 10 }}>
                   <span className="row gap-8"><Icon name="calendar" size={14} style={{ color: "var(--ink-3)" }} /><span className="t-strong" style={{ fontSize: 13 }}>{h.name}</span></span>
                   <span className="row gap-8">
-                    <span className="t-sub t-num">{fmtHolidayDate(h.date)}</span>
+                    <span className="t-sub t-num">{formatDayKey(h.date, h.date)}</span>
                     <button className="btn-icon" aria-label={`Remove ${h.name}`} onClick={() => patch({ holidays: form.holidays.filter((x) => x !== h) })}>
                       <Icon name="x" size={12} />
                     </button>
@@ -231,8 +230,11 @@ const PROFILE_FIELDS = [
 ] as const;
 type ProfileForm = Pick<TenantProfile, (typeof PROFILE_FIELDS)[number]>;
 
-const pickProfileForm = (p: TenantProfile): ProfileForm =>
-  PROFILE_FIELDS.reduce((acc, k) => ({ ...acc, [k]: p[k] ?? "" }), {} as ProfileForm);
+const pickProfileForm = (p: TenantProfile): ProfileForm => {
+  const form = PROFILE_FIELDS.reduce((acc, k) => ({ ...acc, [k]: p[k] ?? "" }), {} as ProfileForm);
+  // Nothing stored yet: India time is the selection shown (and saved).
+  return { ...form, timezone: form.timezone || IST_TIME_ZONE };
+};
 
 function OrganizationProfileTab() {
   const { toast, hasPermission } = useApp();

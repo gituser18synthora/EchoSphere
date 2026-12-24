@@ -104,6 +104,18 @@ describe("Monitoring — Platform Health", () => {
 
 
 describe("Monitoring operations", () => {
+  it("shows alert times in India time: 2026-11-13T10:00:00Z is 13-11-2026 03:30:00 PM IST", async () => {
+    getPlatformHealth.mockResolvedValue(METRICS);
+    listAlertsPage.mockResolvedValue(page([alert]));
+    render(<Monitoring />);
+    await userEvent.click(screen.getByRole("tab", { name: /Alerts/ }));
+    await screen.findByText(alert.title);
+    expect(screen.getByText(/Gateway · 13-11-2026 03:30:00 PM IST · scope: telephony/)).toBeInTheDocument();
+    // "Last checked" is the client's own clock reading, shown on India's clock too.
+    expect(screen.getByText(/Alerts last checked: \d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2} (AM|PM) IST/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Invalid Date/);
+  });
+
   it("shows alert failures with retry instead of a healthy empty state", async () => {
     listAlertsPage.mockRejectedValue(new Error("Alerts service unavailable"));
     render(<Monitoring />);

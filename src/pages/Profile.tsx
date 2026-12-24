@@ -8,20 +8,13 @@ import { useAsync } from "@/hooks/useAsync";
 import { changeMyPassword, listLanguages, me, updateMyProfile } from "@/services/api";
 import { setToken } from "@/services/http";
 import { Avatar, Button, Callout, Field, PasswordInput, StatusChip, Tabs } from "@/components/ui";
+import { formatIstDateTime } from "@/services/istTime";
 
 const TIMEZONES = [
   "UTC", "Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Europe/London",
   "Europe/Berlin", "America/New_York", "America/Chicago", "America/Los_Angeles",
 ];
 
-function fmtDate(value?: string | null): string {
-  if (!value) return "—";
-  try {
-    return new Date(value).toLocaleString();
-  } catch {
-    return value;
-  }
-}
 
 export default function Profile() {
   const { user, updateSessionUser, toast } = useApp();
@@ -247,11 +240,11 @@ export default function Profile() {
             <div className="t-strong">Recent sign-in activity</div>
             <div className="row" style={{ justifyContent: "space-between" }}>
               <span className="t-sub">Last sign-in</span>
-              <span>{fmtDate(info?.lastLoginAt)}</span>
+              <span>{formatIstDateTime(info?.lastLoginAt)}</span>
             </div>
             <div className="row" style={{ justifyContent: "space-between" }}>
               <span className="t-sub">Password last changed</span>
-              <span>{fmtDate(info?.passwordChangedAt)}</span>
+              <span>{formatIstDateTime(info?.passwordChangedAt)}</span>
             </div>
           </div>
         </div>

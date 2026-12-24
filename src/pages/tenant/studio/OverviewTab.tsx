@@ -10,6 +10,7 @@ import {
   setBotGuardrailProfile, updateBot,
 } from "@/services/api";
 import { useApp } from "@/state/AppContext";
+import { formatIstDate, formatIstDateTime } from "@/services/istTime";
 
 const tabIcons: Record<string, "play" | "edit" | "refresh" | "mic" | "target" | "workflow" | "phone"> = {
   testing: "play", prompts: "edit", knowledge: "refresh", voice: "mic",
@@ -41,7 +42,7 @@ export default function OverviewTab({ bot, onUpdated }: { bot: VoiceBot; onUpdat
             <Meta icon="user" label="Owner" value={bot.owner} />
             <Meta icon="globe" label="Languages" value={bot.languages.join(", ")} onEdit={() => setEditLangs(true)} />
             <Meta icon="target" label="Use case" value={bot.useCase} />
-            <Meta icon="clock" label="Updated" value={new Date(bot.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })} />
+            <Meta icon="clock" label="Updated" value={formatIstDate(bot.updatedAt)} />
           </div>
         </div>
 
@@ -69,7 +70,7 @@ export default function OverviewTab({ bot, onUpdated }: { bot: VoiceBot; onUpdat
                     : "edit" as const,
                   tone: a.action.toLowerCase().includes("publish") ? "good" as const : "brand" as const,
                   title: <>{a.action} — <b>{a.target}</b></>,
-                  meta: `${a.actor} · ${new Date(a.time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`,
+                  meta: `${a.actor} · ${formatIstDateTime(a.time)}`,
                 }))}
               />
             )}

@@ -6,12 +6,12 @@ import { useApp } from "@/state/AppContext";
 import * as api from "@/services/api";
 import type { AuditEvent, AuditFilters } from "@/types/domain";
 import { Paging } from "@/components/Paging";
+import { formatIstDateTime } from "@/services/istTime";
 const initial: AuditFilters = { page: 1, pageSize: 25 };
-const time = (value: string) => `${new Date(value).toLocaleString(undefined, { timeZone: "UTC" })} UTC`;
 
 function EventDetail({ event, onClose }: { event: AuditEvent; onClose: () => void }) {
   const q = useAsync(() => api.getAuditEvent(event.id), [event.id]);
-  return <Modal open title="Audit event" sub={`${event.action} · ${time(event.time)}`} wide onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
+  return <Modal open title="Audit event" sub={`${event.action} · ${formatIstDateTime(event.time)}`} wide onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
     {q.loading && <p role="status">Loading event details…</p>}
     {q.error && <ErrorState message={q.error} onRetry={q.reload} />}
     {q.data && !q.loading && <div className="col gap-12"><dl>
@@ -49,13 +49,13 @@ export default function AuditLogPanel() {
         <Field label="Organization"><select className="select" value={filters.tenantId ?? ""} onChange={(e) => change("tenantId", e.target.value)} disabled={tenants.loading}>
           <option value="">All organizations and platform</option><option value="__platform__">Platform only</option>{(tenants.data ?? []).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field>
         <Field label="Resource type"><input className="input" placeholder="For example, user" value={filters.entityType ?? ""} onChange={(e) => change("entityType", e.target.value)} /></Field>
-        <Field label="From date (UTC)"><input className="input" type="date" value={filters.dateFrom ?? ""} onChange={(e) => change("dateFrom", e.target.value)} /></Field>
-        <Field label="To date (UTC)" error={datesInvalid ? "Choose a date on or after From date." : undefined}><input className="input" type="date" value={filters.dateTo ?? ""} onChange={(e) => change("dateTo", e.target.value)} /></Field>
+        <Field label="From date (IST)"><input className="input" type="date" value={filters.dateFrom ?? ""} onChange={(e) => change("dateFrom", e.target.value)} /></Field>
+        <Field label="To date (IST)" error={datesInvalid ? "Choose a date on or after From date." : undefined}><input className="input" type="date" value={filters.dateTo ?? ""} onChange={(e) => change("dateTo", e.target.value)} /></Field>
       </div><Button variant="ghost" onClick={() => setFilters({ ...initial })}>Clear filters</Button>
       {tenants.error && <ErrorState message={tenants.error} onRetry={tenants.reload} />}
     </div>
     <div className="card"><DataTable<AuditEvent> rows={q.data?.items ?? null} loading={q.loading} error={q.error} onRetry={q.reload} onRowClick={setSelected} empty={{ title: "No audit events match these filters" }} columns={[
-      { key: "time", header: "Time (UTC)", render: (row) => time(row.time) },
+      { key: "time", header: "Time (IST)", render: (row) => <span className="nowrap">{formatIstDateTime(row.time)}</span> },
       { key: "actor", header: "Actor", render: (row) => <div>{row.actor}<div className="t-micro">{row.actorRole.replaceAll("_", " ")}</div></div> },
       { key: "action", header: "Action" }, { key: "target", header: "Target" },
       { key: "tenant", header: "Organization", render: (row) => row.tenant ?? "Platform" }, { key: "ip", header: "IP" },

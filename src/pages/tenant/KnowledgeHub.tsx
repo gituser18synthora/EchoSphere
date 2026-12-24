@@ -9,16 +9,12 @@ import { RetrievalTester } from "@/components/RetrievalTester";
 import { fmtNum } from "@/components/charts";
 import { useApp } from "@/state/AppContext";
 import type { KnowledgeSource } from "@/types/domain";
+import { formatIstDate } from "@/services/istTime";
 
 const typeIcon: Record<string, IconName> = { document: "file", url: "link", faq: "message", connector: "plug" };
 
 const VIEW_KEY = "echosphere.knowledgeView";
 
-function fmtDate(iso?: string | null): string {
-  if (!iso || iso === "—") return "—";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "—" : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-}
 
 export default function KnowledgeHub() {
   const q = useAsync(() => listKnowledge(), []);
@@ -165,7 +161,7 @@ export default function KnowledgeHub() {
                 ) : <span className="t-micro">—</span>,
               },
               { key: "usage", header: "Hits (30d)", align: "right", sortValue: (k) => k.usage30d, render: (k) => <span className="t-num">{fmtNum(k.usage30d)}</span> },
-              { key: "created", header: "Created", sortValue: (k) => k.createdAt ?? "", render: (k) => <span className="t-sub">{fmtDate(k.createdAt)}</span> },
+              { key: "created", header: "Created", sortValue: (k) => k.createdAt ?? "", render: (k) => <span className="t-sub">{formatIstDate(k.createdAt)}</span> },
               {
                 key: "act", header: "", width: 110,
                 render: (k) => (k.status === "stale" || k.status === "failed") ? (
@@ -279,8 +275,8 @@ function SourceCards({ loading, error, onRetry, rows, botName, onOpen, onResync 
             {k.sizeKb > 0 && <span className="t-num">{fmtNum(k.sizeKb)} KB</span>}
           </div>
           <div className="row-between t-micro" style={{ borderTop: "1px solid var(--hairline)", paddingTop: 8 }}>
-            <span>Created {fmtDate(k.createdAt)}</span>
-            <span>{k.lastSync === "—" ? "never synced" : `synced ${fmtDate(k.lastSync)}`}</span>
+            <span>Created {formatIstDate(k.createdAt)}</span>
+            <span>{k.lastSync === "—" ? "never synced" : `synced ${formatIstDate(k.lastSync)}`}</span>
           </div>
           {(k.status === "stale" || k.status === "failed") && (
             <Button size="sm" icon="refresh" style={{ alignSelf: "flex-start" }}

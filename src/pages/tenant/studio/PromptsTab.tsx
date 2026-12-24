@@ -14,6 +14,7 @@ import {
 } from "@/components/ui";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { formatIstDate, formatIstDateTime } from "@/services/istTime";
 
 /* ---------- Shared helpers ---------- */
 
@@ -100,10 +101,6 @@ function detectVariables(text: string): string[] {
 }
 
 const errMsg = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
-const fmtDate = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—";
-const fmtDateTime = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—";
 
 const preStyle: CSSProperties = {
   margin: 0, padding: 12, background: "var(--surface-2)", borderRadius: 10,
@@ -260,7 +257,7 @@ export default function PromptsTab({ bot }: { bot: VoiceBot }) {
                       </span>
                     )}
                   </span>
-                  {latest && <span>Updated {fmtDate(latest.editedAt)} by {latest.editedBy}</span>}
+                  {latest && <span>Updated {formatIstDate(latest.editedAt)} by {latest.editedBy}</span>}
                 </div>
               </div>
             );
@@ -584,10 +581,10 @@ function PromptDrawer({ prompt, languages, perms, onClose, onUpdated, onOpenTest
 
   const lifecycleMeta: string[] = [];
   if (prompt.approvedBy) {
-    lifecycleMeta.push(`Approved by ${prompt.approvedBy}${prompt.approvedAt ? ` on ${fmtDateTime(prompt.approvedAt)}` : ""}`);
+    lifecycleMeta.push(`Approved by ${prompt.approvedBy}${prompt.approvedAt ? ` on ${formatIstDateTime(prompt.approvedAt)}` : ""}`);
   }
   if (prompt.publishedAt) {
-    lifecycleMeta.push(`Published ${fmtDateTime(prompt.publishedAt)}${prompt.publishedVersion != null ? ` (v${prompt.publishedVersion})` : ""}`);
+    lifecycleMeta.push(`Published ${formatIstDateTime(prompt.publishedAt)}${prompt.publishedVersion != null ? ` (v${prompt.publishedVersion})` : ""}`);
   }
 
   return (
@@ -1326,7 +1323,7 @@ function VersionHistory({ prompt, isSystem, perms, busy, dirty, onRollback, onRe
         <div className="col gap-6 card-pad-sm" style={{ background: "var(--surface-2)", borderRadius: 10 }}>
           <div className="row-between gap-8">
             <span className="t-micro t-strong">
-              v{viewed.version} · {viewed.editedBy} · {fmtDate(viewed.editedAt)}{viewed.note ? ` · ${viewed.note}` : ""}
+              v{viewed.version} · {viewed.editedBy} · {formatIstDate(viewed.editedAt)}{viewed.note ? ` · ${viewed.note}` : ""}
             </span>
             <button className="btn-icon" onClick={() => setViewVer(null)} aria-label="Close version preview">
               <Icon name="x" size={13} />
@@ -1357,7 +1354,7 @@ function VersionHistory({ prompt, isSystem, perms, busy, dirty, onRollback, onRe
               )}
             </span>
             <div className="t-micro">
-              {v.editedBy} · {fmtDate(v.editedAt)}{v.note ? ` · ${v.note}` : ""}
+              {v.editedBy} · {formatIstDate(v.editedAt)}{v.note ? ` · ${v.note}` : ""}
             </div>
           </div>
           <span className="row gap-4 wrap">

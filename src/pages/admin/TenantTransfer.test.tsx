@@ -26,6 +26,8 @@ vi.mock("@/services/api", () => ({
   listSubscriptions: vi.fn(),
   listTeam: vi.fn(),
   resetUserPassword: vi.fn(),
+  // The Overview tab's API token card loads this on mount.
+  getTenantApiToken: vi.fn(),
   listTenants: vi.fn(),
   simulateAction: vi.fn(),
   exportTenantPackage: vi.fn(),
@@ -85,6 +87,7 @@ describe("TenantDetail — Export Tenant JSON", () => {
     vi.mocked(api.getTenant).mockResolvedValue(TENANT as never);
     vi.mocked(api.getTenantAnalytics).mockResolvedValue({ callsSeries: [] } as never);
     vi.mocked(api.exportTenantPackage).mockResolvedValue(PACKAGE as never);
+    vi.mocked(api.getTenantApiToken).mockResolvedValue({ configured: false } as never);
   });
 
   it("downloads the complete package as tenant_<id>.json", async () => {

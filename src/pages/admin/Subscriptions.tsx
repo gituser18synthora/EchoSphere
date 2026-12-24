@@ -7,6 +7,7 @@ import { Progress, StatusChip } from "@/components/ui";
 import { ExportControls } from "@/components/ExportControls";
 import { fmtNum } from "@/components/charts";
 import { downloadOperationalExport } from "@/services/exportDownload";
+import { formatIstDate } from "@/services/istTime";
 
 export default function Subscriptions() {
   const q = useAsync(listSubscriptions, []);
@@ -118,7 +119,7 @@ export default function Subscriptions() {
               },
             },
             { key: "mrr", header: "MRR", align: "right", sortValue: (s) => s.mrr, render: (s) => <span className="t-num">${fmtNum(s.mrr)}</span> },
-            { key: "renews", header: "Renews", render: (s) => <span className="t-sub">{new Date(s.renewsAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span> },
+            { key: "renews", header: "Renews", render: (s) => <span className="t-sub">{formatIstDate(s.renewsAt)}</span> },
           ]}
         />
       </div>

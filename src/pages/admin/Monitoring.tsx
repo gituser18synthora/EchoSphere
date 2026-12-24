@@ -5,6 +5,7 @@ import { Sparkline } from "@/components/charts";
 import { useApp } from "@/state/AppContext";
 import type { HealthMetric, PlatformAlert } from "@/types/domain";
 import { Paging } from "@/components/Paging";
+import { formatIstDateTime } from "@/services/istTime";
 
 const POLL_MS = 30_000;
 const STALE_MS = 90_000;
@@ -18,7 +19,6 @@ type Filters = { status?: PlatformAlert["status"]; severity?: PlatformAlert["sev
 const initialFilters: Filters = { page: 1, pageSize: 25 };
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "The request failed. Please try again.";
 const alertLevel = (value: string): HealthMetric["status"] => ["good", "warning", "serious", "critical", "neutral"].includes(value) ? value as HealthMetric["status"] : "neutral";
-const time = (value: string | number) => new Date(value).toLocaleString();
 
 /** Keep a successful snapshot while refreshing; an older request cannot replace a newer one. */
 function useMonitoringQuery<T>(load: () => Promise<T>, dependencies: unknown[] = []) {
@@ -77,9 +77,9 @@ function AlertDetails({ id, onClose, onChanged }: { id: string; onClose: () => v
     {query.error && <ErrorState message={query.error} onRetry={() => void query.reload()} />}
     {alert && <div className="col gap-12">
       <div className="row gap-12 wrap"><Health level={alertLevel(alert.severity)} label={String(alert.severity) === "info" ? "Info" : undefined} /><StatusChip status={alert.status} /><span className="t-sub">{alert.source} · {alert.scope}</span></div>
-      <dl><dt>Occurred</dt><dd>{time(alert.time)}</dd>
-        {alert.acknowledgedAt && <><dt>Acknowledged</dt><dd>{time(alert.acknowledgedAt)} · {alert.acknowledgedByName ?? alert.acknowledgedBy ?? "Recorded actor"}</dd></>}
-        {alert.resolvedAt && <><dt>Resolved</dt><dd>{time(alert.resolvedAt)} · {alert.resolvedByName ?? alert.resolvedBy ?? "System"}</dd></>}
+      <dl><dt>Occurred</dt><dd>{formatIstDateTime(alert.time)}</dd>
+        {alert.acknowledgedAt && <><dt>Acknowledged</dt><dd>{formatIstDateTime(alert.acknowledgedAt)} · {alert.acknowledgedByName ?? alert.acknowledgedBy ?? "Recorded actor"}</dd></>}
+        {alert.resolvedAt && <><dt>Resolved</dt><dd>{formatIstDateTime(alert.resolvedAt)} · {alert.resolvedByName ?? alert.resolvedBy ?? "System"}</dd></>}
       </dl>
       {user?.role === "super_admin" && <div className="col gap-8">
         <Field label="Action note" hint="Optional context saved with the next status change."><textarea className="input" aria-label="Action note" rows={3} maxLength={2000} value={note} disabled={saving} onChange={(event) => setNote(event.target.value)} /></Field>
@@ -92,7 +92,7 @@ function AlertDetails({ id, onClose, onChanged }: { id: string; onClose: () => v
       {error && <p role="alert" className="field-error">{error}</p>}
       <strong>Recorded history</strong>
       {alert.history.length ? <ol className="col gap-12">{alert.history.map((entry) => <li key={entry.id} className="card card-pad col gap-8">
-        <div className="row-between gap-12 wrap"><strong>{entry.action}</strong><time>{time(entry.time)}</time></div>
+        <div className="row-between gap-12 wrap"><strong>{entry.action}</strong><time>{formatIstDateTime(entry.time)}</time></div>
         <span className="t-sub">{entry.actor}</span>{entry.note && <p>{entry.note}</p>}
         <details><summary>Recorded changes</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify({ before: entry.previousValue, after: entry.newValue }, null, 2)}</pre></details>
       </li>)}</ol> : <p className="t-sub">No recorded changes yet.</p>}
@@ -111,18 +111,18 @@ function RecordedHistory({ metric, now }: { metric: HealthMetric; now: number })
   const color = (status: HealthMetric["status"]) => `var(--${status === "neutral" ? "status-neutral" : `viz-${status}`})`;
   return <div className="col gap-8">
     <span className="t-micro">Recorded availability · {metric.sampleCount ?? points.length} samples{metric.uptimePercent != null ? ` · ${metric.uptimePercent.toFixed(1)}% of ${metric.knownSampleCount == null ? "rated checks" : `${metric.knownSampleCount} rated check${metric.knownSampleCount === 1 ? "" : "s"}`} healthy${metric.unknownSampleCount == null ? "" : `; ${metric.unknownSampleCount} unrated`}` : ""}</span>
-    <span className="t-micro">History last collected: {time(collectedAt)}</span>
+    <span className="t-micro">History last collected: {formatIstDateTime(collectedAt)}</span>
     {collectorStale && <span className="field-error" role="status">History collection is stale. Live checks may be newer than the recorded history.</span>}
     <svg width="100%" height={18} viewBox="0 0 1000 18" preserveAspectRatio="none" role="img" aria-label={`${metric.name} recorded health history`}>
       {points.map((point, index) => <rect key={`${point.time}-${index}`} x={Math.min(995, Math.max(0, (Date.parse(point.time) - start) / (end - start) * 995))} y={0} width={5} height={18} rx={1} fill={color(point.status)}>
-        <title>{`${time(point.time)} · ${point.status}${point.latencyMs != null ? ` · ${point.latencyMs} ms` : ""}`}</title>
+        <title>{`${formatIstDateTime(point.time)} · ${point.status}${point.latencyMs != null ? ` · ${point.latencyMs} ms` : ""}`}</title>
       </rect>)}
     </svg>
-    <div className="row-between t-micro"><span>{time(start)}</span><span>{time(end)}</span></div>
+    <div className="row-between t-micro"><span>{formatIstDateTime(start)}</span><span>{formatIstDateTime(end)}</span></div>
     <details className="t-micro"><summary>View recorded checks</summary>
       <p>Marks show recorded checks. Gaps contain no observations. Historical summaries retain the worst state in each time bucket.</p>
       <div style={{ maxHeight: 240, overflow: "auto" }}><table style={{ width: "100%", textAlign: "left" }}><thead><tr><th>Time</th><th>Health</th><th>Response</th></tr></thead>
-        <tbody>{points.map((point, index) => <tr key={`${point.time}-${index}`}><td>{time(point.time)}</td><td>{point.status}</td><td>{point.latencyMs == null ? "—" : `${point.latencyMs} ms`}</td></tr>)}</tbody>
+        <tbody>{points.map((point, index) => <tr key={`${point.time}-${index}`}><td>{formatIstDateTime(point.time)}</td><td>{point.status}</td><td>{point.latencyMs == null ? "—" : `${point.latencyMs} ms`}</td></tr>)}</tbody>
       </table></div>
     </details>
   </div>;
@@ -130,7 +130,7 @@ function RecordedHistory({ metric, now }: { metric: HealthMetric; now: number })
 
 function CheckTime({ label, checkedAt, now, failed }: { label: string; checkedAt: number | null; now: number; failed: boolean }) {
   const stale = checkedAt !== null && now - checkedAt > STALE_MS;
-  return <span className="row gap-8 wrap"><span>{label}: {checkedAt ? time(checkedAt) : "No successful check yet"}</span>
+  return <span className="row gap-8 wrap"><span>{label}: {checkedAt ? formatIstDateTime(checkedAt) : "No successful check yet"}</span>
     {(stale || failed) && <StatusChip status="stale" label={failed ? "Refresh failed" : "Data is stale"} />}</span>;
 }
 
@@ -215,7 +215,7 @@ export default function Monitoring() {
             color={metric.status === "critical" ? "var(--viz-critical)" : metric.status === "warning" ? "var(--viz-warning)" : "var(--series-2)"} /></span>}
         </div>
         {metric.detail && <span className="t-micro" style={{ overflowWrap: "anywhere" }}>{metric.detail}</span>}
-        {metric.checkedAt && <span className="t-micro">Checked: {time(metric.checkedAt)}</span>}
+        {metric.checkedAt && <span className="t-micro">Checked: {formatIstDateTime(metric.checkedAt)}</span>}
         {metric.historyError && <span className="field-error" role="status">History unavailable: {metric.historyError}</span>}
         {metric.observations && Object.keys(metric.observations).length > 0 && <dl className="t-micro">{Object.entries(metric.observations).filter(([, value]) => value != null).map(([key, value]) => <div className="row-between gap-12" key={key}>
           <dt>{key.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase())}</dt><dd>{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd>
@@ -258,7 +258,7 @@ export default function Monitoring() {
               <div className="row gap-12 wrap" style={{ alignItems: "flex-start" }}>
                 <span className={`health-dot ${alertLevel(alert.severity)}`} style={{ marginTop: 5 }} />
                 <div className="grow"><div style={{ fontSize: 13, fontWeight: 600 }}>{alert.title}</div>
-                  <div className="t-micro mt-4">{alert.source} · {time(alert.time)} · scope: {alert.scope}</div>
+                  <div className="t-micro mt-4">{alert.source} · {formatIstDateTime(alert.time)} · scope: {alert.scope}</div>
                 </div><Health level={alertLevel(alert.severity)} label={String(alert.severity) === "info" ? "Info" : undefined} /><StatusChip status={alert.status} />
                 <Button size="sm" variant="ghost" onClick={() => setSelectedAlert(alert.id)}>View details</Button>
                 {canManageAlerts && <div className="row gap-8 wrap" aria-label={`Actions for ${alert.title}`}>

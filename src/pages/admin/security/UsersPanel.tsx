@@ -7,6 +7,7 @@ import * as api from "@/services/api";
 import { passwordPolicyError, PASSWORD_POLICY_HINT } from "@/services/password";
 import type { RoleInfo, SecurityUserFilters, TeamMember, Tenant } from "@/types/domain";
 import { Paging } from "@/components/Paging";
+import { formatIstDateTime } from "@/services/istTime";
 const message = (e: unknown) => e instanceof Error ? e.message : "Could not complete the action.";
 
 function UserEditor({ member, roles, tenants, onClose, onSaved, onSecret }: {
@@ -144,7 +145,7 @@ export default function UsersPanel() {
       { key: "organization", header: "Organization", render: (m) => m.tenantName ?? (m.tenantId ? "Organization" : "Platform") },
       { key: "role", header: "Role" }, { key: "status", header: "Status", render: (m) => <StatusChip status={m.status} /> },
       { key: "mfa", header: "MFA setting", render: (m) => m.mfa ? "Enabled" : "Pending" },
-      { key: "lastLoginAt", header: "Last login", render: (m) => m.lastLoginAt ? new Date(m.lastLoginAt).toLocaleString() : "Never" },
+      { key: "lastLoginAt", header: "Last login", render: (m) => formatIstDateTime(m.lastLoginAt, { empty: "Never" }) },
       { key: "actions", header: "Actions", render: (m) => <MenuButton label={`Actions for ${m.name}`} actions={[
         { label: "Edit user / role", onClick: () => setEditor({ member: m }), disabled: !catalogs.data },
         { label: "Reset password", onClick: () => setReset(m), disabled: m.id === user?.id },

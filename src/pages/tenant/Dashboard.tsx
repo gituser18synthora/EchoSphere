@@ -6,6 +6,7 @@ import { ChartCard, Donut, LineChart, Legend } from "@/components/charts";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
 import { isCostLabel } from "@/services/money";
+import { formatIstDateTime, istParts } from "@/services/istTime";
 
 export default function TenantDashboard() {
   const navigate = useNavigate();
@@ -23,7 +24,8 @@ export default function TenantDashboard() {
   const liveBots = (botsQ.data ?? []).filter((b) => b.status === "published");
   const needsAttention = (botsQ.data ?? []).filter((b) => b.health === "warning" || b.health === "serious" || b.health === "critical");
 
-  const hour = new Date().getHours();
+  // The greeting follows India's clock, like every other time on the page.
+  const hour = istParts(new Date())!.hour;
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   const firstName = user?.name?.split(" ")[0] ?? "";
 
@@ -131,7 +133,7 @@ export default function TenantDashboard() {
             <tbody>
               {(convQ.data ?? []).filter((c) => !c.contained).slice(0, 3).map((c) => (
                 <tr key={c.id} className="row-click" onClick={() => navigate("/t/conversations")}>
-                  <td className="t-num t-sub">{new Date(c.startedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</td>
+                  <td className="t-num t-sub nowrap">{formatIstDateTime(c.startedAt)}</td>
                   <td className="t-strong">{c.bot}</td>
                   <td><code style={{ fontSize: 12 }}>{c.intents[0]}</code></td>
                   <td className="t-sub" style={{ maxWidth: 340 }}>{c.escalationReason}</td>

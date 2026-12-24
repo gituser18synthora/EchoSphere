@@ -13,14 +13,14 @@ import { Icon, type IconName } from "@/components/Icon";
 import { fmtNum } from "@/components/charts";
 import { useApp } from "@/state/AppContext";
 import { flags } from "@/services/flags";
+import { formatIstDate, formatIstDateTime, toInstant } from "@/services/istTime";
 
 const typeIcon: Record<string, IconName> = { document: "file", url: "link", faq: "message", connector: "plug" };
 
 function daysSince(iso: string): number | null {
-  if (!iso || iso === "—") return null;
-  const d = new Date(iso).getTime();
-  if (Number.isNaN(d)) return null;
-  return Math.max(0, Math.round((Date.now() - d) / 86400000));
+  // Elapsed time, not calendar days: the same on every device.
+  const at = toInstant(iso);
+  return at ? Math.max(0, Math.round((Date.now() - at.getTime()) / 86400000)) : null;
 }
 
 const NO_UPLOAD_PERMISSION = "You don't have permission to upload documents";
@@ -129,7 +129,7 @@ export default function KnowledgeTab({ bot }: { bot: VoiceBot }) {
             { key: "usage", header: "Hits (30d)", align: "right", sortValue: (s) => s.usage30d, render: (s) => <span className="t-num">{fmtNum(s.usage30d)}</span> },
             {
               key: "sync", header: "Last sync", sortValue: (s) => s.lastSync,
-              render: (s) => <span className="t-sub">{s.lastSync === "—" ? "—" : new Date(s.lastSync).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>,
+              render: (s) => <span className="t-sub">{formatIstDate(s.lastSync)}</span>,
             },
             {
               key: "act", header: "", width: 110,
@@ -204,7 +204,7 @@ export default function KnowledgeTab({ bot }: { bot: VoiceBot }) {
                 <Row k="Scope" v={preview.scope} />
                 <Row k="Size" v={preview.sizeKb ? `${fmtNum(preview.sizeKb)} KB` : "—"} />
                 <Row k="Indexed chunks" v={preview.chunks ? fmtNum(preview.chunks) : "—"} />
-                <Row k="Last sync" v={preview.lastSync === "—" ? "never" : new Date(preview.lastSync).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} />
+                <Row k="Last sync" v={formatIstDateTime(preview.lastSync, { empty: "never" })} />
               </div>
             </div>
             <div>

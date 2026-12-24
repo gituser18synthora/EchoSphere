@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Analytics from "@/pages/tenant/Analytics";
 import * as api from "@/services/api";
 import * as reportApi from "@/services/reportDownload";
@@ -138,15 +138,20 @@ describe("Tenant Analytics usage & cost", () => {
   });
 });
 
-describe("Tenant Analytics date filter", () => {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const key = (daysAgo: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() - daysAgo);
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  };
+describe("Tenant Analytics date filter (India days, whatever the device zone)", () => {
+  /* 19:00 UTC on 23 Dec: still the 23rd in UTC and in New York, already 00:30
+     on the 24th in India. "Today" and "Yesterday" are India's days — the days
+     the API buckets by — so the expected keys are fixed, not read from the
+     machine's own calendar. Only the clock is faked; timers keep running. */
+  const NOW = "2026-12-23T19:00:00Z";
+  const INDIA_TODAY = "2026-12-24";
+  const INDIA_YESTERDAY = "2026-12-23";
+
+  afterEach(() => { vi.useRealTimers(); });
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(NOW));
     vi.clearAllMocks();
     vi.mocked(api.getTenantAnalytics).mockResolvedValue(TENANT_ANALYTICS as never);
     vi.mocked(api.getUsageSummary).mockResolvedValue(USAGE_SUMMARY as never);
@@ -154,14 +159,14 @@ describe("Tenant Analytics date filter", () => {
     vi.mocked(reportApi.downloadReport).mockResolvedValue("tenant-report.csv");
   });
 
-  it("Today limits the KPIs, the cost card and the download to today", async () => {
+  it("Today limits the KPIs, the cost card and the download to India's today (2026-12-24 at 2026-12-23T19:00Z)", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Analytics /></MemoryRouter>);
     await screen.findByText("Calls & containment");
     expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30);
 
     await user.click(screen.getByRole("button", { name: "Today" }));
-    const today = { dateFrom: key(0), dateTo: key(0) };
+    const today = { dateFrom: INDIA_TODAY, dateTo: INDIA_TODAY };
     await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(today));
     expect(api.getUsageSummary).toHaveBeenLastCalledWith(today);
     expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
@@ -169,9 +174,11 @@ describe("Tenant Analytics date filter", () => {
 
     await user.click(screen.getByRole("button", { name: "Download" }));
     expect(reportApi.downloadReport).toHaveBeenCalledWith("usage", "csv", today);
+    // The period is named as the India day, DD-MM-YYYY.
+    expect(screen.getByText(/Current period · 24-12-2026/)).toBeInTheDocument();
   });
 
-  it("picks a date range from the calendar and clears back to 30 days", async () => {
+  it("picks India's yesterday from the calendar presets and clears back to 30 days", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Analytics /></MemoryRouter>);
     await screen.findByText("Calls & containment");
@@ -179,7 +186,7 @@ describe("Tenant Analytics date filter", () => {
     await user.click(screen.getByRole("button", { name: "Filter by date range" }));
     await user.click(screen.getByRole("button", { name: "Yesterday" }));
     await waitFor(() => expect(api.getTenantAnalytics)
-      .toHaveBeenLastCalledWith({ dateFrom: key(1), dateTo: key(1) }));
+      .toHaveBeenLastCalledWith({ dateFrom: INDIA_YESTERDAY, dateTo: INDIA_YESTERDAY }));
 
     await user.click(screen.getByRole("button", { name: "Filter by date range" }));
     await user.click(screen.getByRole("button", { name: "Clear dates" }));

@@ -9,6 +9,7 @@ import { DataTable } from "@/components/DataTable";
 import { PASSWORD_POLICY_HINT, passwordPolicyError } from "@/services/password";
 import type { TeamMember } from "@/types/domain";
 import { useApp } from "@/state/AppContext";
+import { formatIstDateTime } from "@/services/istTime";
 
 const prettyPermission = (code: string) => {
   const [subject, ...rest] = code.split(".");
@@ -161,7 +162,7 @@ export default function Team() {
             { key: "role", header: "Role", sortValue: (m) => m.role, render: (m) => <span className="tag">{m.role}</span> },
             { key: "status", header: "Status", render: (m) => <StatusChip status={m.status} /> },
             { key: "bots", header: "Bots owned", align: "right", sortValue: (m) => m.botsOwned, render: (m) => <span className="t-num">{m.botsOwned}</span> },
-            { key: "last", header: "Last active", render: (m) => <span className="t-sub">{m.lastActive === "—" ? "—" : new Date(m.lastActive).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span> },
+            { key: "last", header: "Last active", render: (m) => <span className="t-sub">{formatIstDateTime(m.lastActive)}</span> },
             {
               key: "act", header: "", width: 48,
               render: (m) => {

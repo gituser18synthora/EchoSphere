@@ -74,12 +74,11 @@ const RECORDING = {
   sizeBytes: 2400000,
 };
 
-/* Mirrors the page's formatter so the expectations hold in whatever timezone
-   the test machine is in — the assertion is "rendered in local time", not a
-   hardcoded clock reading. */
-const fmtDateTime = (d: Date) =>
-  `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${
-    d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
+/* CONVERSATION.startedAt (2026-07-24T10:00:00Z) on India's clock. The page
+   shows India time on every device, so the expectation is a fixed string: it
+   must hold under TZ=UTC, America/New_York, Asia/Dubai and Asia/Kolkata
+   alike (`pnpm test:zones`), not mirror the machine's own zone. */
+const STARTED_IST = "24-07-2026 03:30:00 PM IST";
 
 async function openDrawer(user: ReturnType<typeof userEvent.setup>) {
   render(<MemoryRouter><Conversations /></MemoryRouter>);
@@ -198,10 +197,10 @@ describe("Tenant conversation review", () => {
     expect(within(dialog).getByText("cv-001")).toBeInTheDocument();
   });
 
-  it("shows the call date and hides the QA score column", async () => {
+  it("shows the call date in India time (DD-MM-YYYY) and hides the QA score column", async () => {
     render(<MemoryRouter><Conversations /></MemoryRouter>);
 
-    expect(await screen.findByText(/24 Jul 2026/)).toBeInTheDocument();
+    expect(await screen.findByText(STARTED_IST)).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: /QA score/i })).not.toBeInTheDocument();
   });
 
@@ -227,10 +226,10 @@ describe("Tenant conversation review", () => {
     expect(headers[at + 1]).toMatch(/^Cost \(USD\)/);
     expect(headers.filter((h) => h === "Date / Time & Duration")).toHaveLength(1);
 
-    // "24 Jul 2026, 03:30 PM" on the first line (viewer's timezone, from the
-    // call's own startedAt), the labelled duration on the second — same cell.
-    const started = new Date(CONVERSATION.startedAt);
-    const dateTime = screen.getByText(fmtDateTime(started));
+    // "24-07-2026 03:30:00 PM IST" on the first line (India time, from the
+    // call's own startedAt — not the device's zone), the labelled duration on
+    // the second — same cell.
+    const dateTime = screen.getByText(STARTED_IST);
     const duration = screen.getByText("1m 15s");
     expect(dateTime.closest("td")).toBe(duration.closest("td"));
     expect(screen.getByText(/^Duration:/)).toBeInTheDocument();
@@ -354,7 +353,66 @@ describe("Tenant conversation review", () => {
     return dialog;
   }
 
-  it("filters by date range through the API, in the viewer's timezone", async () => {
+  it("shows an instant late on the UTC evening under the next India day: 2026-12-23T18:30:00Z is 24-12-2026 12:00:00 AM IST", async () => {
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([
+      { ...CONVERSATION, id: "cv-midnight", startedAt: "2026-12-23T18:30:00Z" },
+      { ...CONVERSATION, id: "cv-before", startedAt: "2026-12-23T18:29:59Z" },
+    ]));
+    render(<MemoryRouter><Conversations /></MemoryRouter>);
+
+    // The first instant of India's 24 December, and the last of its 23rd.
+    const midnight = await screen.findByText("24-12-2026 12:00:00 AM IST");
+    expect(midnight.closest("time")).toHaveAttribute("datetime", "2026-12-23T18:30:00Z");
+    expect(screen.getByText("23-12-2026 11:59:59 PM IST")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Invalid Date/);
+  });
+
+  it("shows the empty mark, never 'Invalid Date', for a call without a start time", async () => {
+    vi.mocked(api.listConversationsPage).mockResolvedValue(pageOf([{ ...CONVERSATION, startedAt: "" }]));
+    render(<MemoryRouter><Conversations /></MemoryRouter>);
+
+    const duration = await screen.findByText("1m 15s");
+    expect(within(duration.closest("td")!).getByText("—")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Invalid Date/);
+  });
+
+  it("filters 'Today' as India's day: at 2026-12-23T19:00:00Z it sends dateFrom = dateTo = 2026-12-24", async () => {
+    // 19:00 UTC on the 23rd is still the 23rd in UTC and New York, and already
+    // 00:30 on the 24th in India. Only the clock is faked, so timers still run.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-23T19:00:00Z"));
+    try {
+      const user = userEvent.setup();
+      render(<MemoryRouter><Conversations /></MemoryRouter>);
+      await screen.findByText("1m 15s");
+
+      await user.click(screen.getByRole("button", { name: "Filter by date range" }));
+      const dialog = await screen.findByRole("dialog", { name: "Choose date range" });
+      // The calendar opens on India's month and allows India's today, not later.
+      expect(within(dialog).getByText("December 2026")).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "24 December 2026" })).toBeEnabled();
+      expect(within(dialog).getByRole("button", { name: "25 December 2026" })).toBeDisabled();
+      await user.click(within(dialog).getByRole("button", { name: "Today" }));
+
+      await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
+        dateFrom: "2026-12-24",
+        dateTo: "2026-12-24",
+      })));
+      expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("24-12-2026");
+
+      // The export asks for the same India day.
+      await user.click(screen.getByRole("button", { name: "Export" }));
+      expect(exportApi.downloadOperationalExport).toHaveBeenCalledWith(
+        "conversations",
+        expect.any(String),
+        expect.objectContaining({ dateFrom: "2026-12-24", dateTo: "2026-12-24" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("filters by date range through the API as India calendar days (bare YYYY-MM-DD), not the device's local instants", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Conversations /></MemoryRouter>);
     await screen.findByText("1m 15s");
@@ -364,14 +422,15 @@ describe("Tenant conversation review", () => {
     await user.click(within(dialog).getByRole("button", { name: "20 July 2026" }));
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
 
-    // The picked local days are sent as instants, so the range selects exactly
-    // the calls the page displays under those dates.
+    // The picked India days are sent as they are, both ends included: the API
+    // reads a bare day as that whole India day, so the range selects exactly
+    // the calls the page displays under those dates on every device.
     await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
-      dateFrom: new Date(2026, 6, 20, 0, 0, 0, 0).toISOString(),
-      dateTo: new Date(2026, 6, 24, 23, 59, 59, 999).toISOString(),
+      dateFrom: "2026-07-20",
+      dateTo: "2026-07-24",
     })));
     // The trigger echoes the committed range and the popover is gone.
-    expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("20 Jul – 24 Jul 2026");
+    expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("20-07-2026 – 24-07-2026");
     expect(screen.queryByRole("dialog", { name: "Choose date range" })).not.toBeInTheDocument();
 
     // The same window travels with the export.
@@ -379,10 +438,7 @@ describe("Tenant conversation review", () => {
     expect(exportApi.downloadOperationalExport).toHaveBeenCalledWith(
       "conversations",
       expect.any(String),
-      expect.objectContaining({
-        dateFrom: new Date(2026, 6, 20, 0, 0, 0, 0).toISOString(),
-        dateTo: new Date(2026, 6, 24, 23, 59, 59, 999).toISOString(),
-      }),
+      expect.objectContaining({ dateFrom: "2026-07-20", dateTo: "2026-07-24" }),
     );
 
     // Clearing goes back to an unbounded window.
@@ -395,7 +451,7 @@ describe("Tenant conversation review", () => {
     expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("All dates");
   });
 
-  it("supports single-day ranges and never sends an inverted one", async () => {
+  it("supports single-day ranges (one India day, both ends equal) and never sends an inverted one", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Conversations /></MemoryRouter>);
     await screen.findByText("1m 15s");
@@ -406,9 +462,10 @@ describe("Tenant conversation review", () => {
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
     await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(expect.objectContaining({
-      dateFrom: new Date(2026, 6, 24, 0, 0, 0, 0).toISOString(),
-      dateTo: new Date(2026, 6, 24, 23, 59, 59, 999).toISOString(),
+      dateFrom: "2026-07-24",
+      dateTo: "2026-07-24",
     })));
+    expect(screen.getByRole("button", { name: "Filter by date range" })).toHaveTextContent("24-07-2026");
 
     // Picking the earlier day second swaps the ends instead of asking the API
     // for a range it would reject with a 422 (blanking the table).
@@ -417,12 +474,15 @@ describe("Tenant conversation review", () => {
     await user.click(within(dialog).getByRole("button", { name: "24 July 2026" }));
     await user.click(within(dialog).getByRole("button", { name: "20 July 2026" }));
     await waitFor(() => expect(api.listConversationsPage).toHaveBeenLastCalledWith(
-      expect.objectContaining({ dateFrom: new Date(2026, 6, 20, 0, 0, 0, 0).toISOString() }),
+      expect.objectContaining({ dateFrom: "2026-07-20", dateTo: "2026-07-24" }),
     ));
 
+    // Every request carries bare India days in order (a single day has both
+    // ends equal: the ends are inclusive days now, not first/last instants).
     for (const call of vi.mocked(api.listConversationsPage).mock.calls) {
       const { dateFrom: start, dateTo: end } = call[0] ?? {};
-      if (start && end) expect(new Date(start).getTime()).toBeLessThan(new Date(end).getTime());
+      for (const day of [start, end]) if (day) expect(day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      if (start && end) expect(start <= end).toBe(true);
     }
     expect(screen.getByRole("table")).toBeInTheDocument();
   });
@@ -545,11 +605,15 @@ describe("Tenant conversation review", () => {
     expect(dialog.querySelectorAll(".conversation-turn.user")).toHaveLength(1);
     expect(within(dialog).getByText("billing_dispute", { selector: "code" })).toBeInTheDocument();
     expect(within(dialog).getByText(/640ms/)).toBeInTheDocument();
-    // Stored transcript uses the same in-bubble MM:SS.xx clock as Testing.
+    // Stored transcript uses the same in-bubble MM:SS.xx clock as Testing:
+    // minute and second of India's wall clock (10:00:02Z is 15:30:02 IST, so
+    // the minute is 30 on every device, not the UTC minute 00).
     const times = [...dialog.querySelectorAll(".transcript-bubble time")];
-    expect(times.map((time) => time.textContent)).toEqual([
-      expect.stringMatching(/^\d{2}:\d{2}\.\d{2}$/),
-      expect.stringMatching(/^\d{2}:\d{2}\.\d{2}$/),
+    expect(times.map((time) => time.textContent)).toEqual(["30:02.00", "30:09.00"]);
+    // Hovering gives the whole India date and time, not the raw UTC string.
+    expect(times.map((time) => time.getAttribute("title"))).toEqual([
+      "24-07-2026 03:30:02 PM IST",
+      "24-07-2026 03:30:09 PM IST",
     ]);
     expect(times.every((time) => time.closest(".transcript-bubble"))).toBe(true);
   });
@@ -909,6 +973,10 @@ describe("AI call summary display", () => {
     expect(within(dialog).getByText("promise to pay")).toBeInTheDocument();
     expect(within(dialog).getByText("follow up on commitment")).toBeInTheDocument();
     expect(within(dialog).getByText(/pay two thousand on Monday/)).toBeInTheDocument();
+    // A due day is a calendar day (DD-MM-YYYY); the recommended time is an
+    // instant on India's clock (04:30Z is 10:00 AM IST).
+    expect(within(dialog).getByText(/\(due 10-08-2026\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText("by 10-08-2026 10:00:00 AM IST")).toBeInTheDocument();
     expect(within(dialog).getByText("remaining balance")).toBeInTheDocument();
     expect(within(dialog).getByText("Follow-up")).toBeInTheDocument();
   });

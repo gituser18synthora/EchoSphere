@@ -18,6 +18,7 @@ import {
 import { Icon, type IconName } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
 import { buildWorkflowCanvas, WORKFLOW_NODE_WIDTH as NODE_W, WORKFLOW_NODE_HEIGHT as NODE_H } from "./workflowCanvas";
+import { formatIstDate } from "@/services/istTime";
 
 const nodeMeta: Record<NodeKind, { icon: IconName; color: string; label: string; desc: string }> = {
   start: { icon: "play", color: "var(--series-2)", label: "Start", desc: "Where every call enters the flow" },
@@ -636,7 +637,7 @@ export default function WorkflowsTab({ bot, onTest }: { bot: VoiceBot; onTest?: 
             {!canEdit && <span className="chip chip-neutral" title="You don't have permission to edit workflows"><Icon name="lock" size={11} />View only</span>}
           </div>
           <span className="t-micro">
-            {nodes.length} {nodes.length === 1 ? "step" : "steps"} · {edges.length} {edges.length === 1 ? "connection" : "connections"} · edited by {wf.updatedBy} · {new Date(wf.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+            {nodes.length} {nodes.length === 1 ? "step" : "steps"} · {edges.length} {edges.length === 1 ? "connection" : "connections"} · edited by {wf.updatedBy} · {formatIstDate(wf.updatedAt)}
           </span>
         </div>
         <div className="wf-toolbar">

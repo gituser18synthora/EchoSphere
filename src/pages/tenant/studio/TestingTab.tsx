@@ -12,6 +12,7 @@ import RealCallTab from "./RealCallTab";
 import { useApp } from "@/state/AppContext";
 import { flags } from "@/services/flags";
 import { formatChatTime, nowWithMicroseconds } from "@/services/chatTime";
+import { formatIstDateTime } from "@/services/istTime";
 
 /* Text testing runs each turn through the REAL runtime stack on the backend
    (TurnRouter routing + the WorkflowEngine executing the bot's saved
@@ -441,7 +442,7 @@ export default function TestingTab({ bot }: { bot: VoiceBot }) {
                     className="transcript-bubble-time"
                     dateTime={s.at}
                     data-testid="message-timestamp"
-                    title={s.at}
+                    title={formatIstDateTime(s.at)}
                   >
                     {formatChatTime(s.at)}
                   </time>
@@ -625,7 +626,7 @@ export default function TestingTab({ bot }: { bot: VoiceBot }) {
                     </td>
                     <td><span className="tag">{s.suite}</span></td>
                     <td className="num t-num">{s.steps}</td>
-                    <td className="t-sub">{s.lastRun ? new Date(s.lastRun.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"}</td>
+                    <td className="t-sub">{formatIstDateTime(s.lastRun?.at)}</td>
                     <td>{s.lastRun ? <StatusChip status={s.lastRun.pass ? "good" : "failed"} label={s.lastRun.pass ? "Pass" : "Fail"} /> : <StatusChip status="pending" label="Not run" />}</td>
                     <td>
                       {s.lastRun && !s.lastRun.pass && (
@@ -850,7 +851,7 @@ function RuntimeSimulator({ bot, prompts }: { bot: VoiceBot; prompts: Prompt[] }
             {messages.map((m, i) => (
               <div key={i} className={`transcript-bubble ${m.role === "user" ? "user" : "bot"}`}>
                 <span className="transcript-text">{m.content}</span>
-                <time className="transcript-bubble-time" dateTime={m.at} title={m.at}>
+                <time className="transcript-bubble-time" dateTime={m.at} title={formatIstDateTime(m.at)}>
                   {formatChatTime(m.at)}
                 </time>
               </div>

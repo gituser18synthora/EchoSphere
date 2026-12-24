@@ -16,6 +16,7 @@ import {
 import { describeCounts, parseBotPackage, type BotPackageSummary } from "@/services/botTransfer";
 import { Button, Callout, Modal, Toggle } from "@/components/ui";
 import { Icon } from "@/components/Icon";
+import { formatIstDateTime } from "@/services/istTime";
 
 export function ImportBotModal({ open, onClose, onImported, tenantId }: {
   open: boolean;
@@ -168,7 +169,7 @@ export function ImportBotModal({ open, onClose, onImported, tenantId }: {
                   <dt className="t-sub">Bot name</dt><dd style={{ margin: 0 }}>{summary.botName}</dd>
                   <dt className="t-sub">Existing bot</dt><dd style={{ margin: 0 }}>{preview ? (preview.existing ? "Yes" : "No") : "…"}</dd>
                   <dt className="t-sub">Action</dt><dd style={{ margin: 0 }}><b>{preview ? (preview.action === "update" ? "Update" : "Create") : "…"}</b></dd>
-                  <dt className="t-sub">Package</dt><dd style={{ margin: 0 }}>schema v{summary.schemaVersion}{summary.exportedAt ? ` · exported ${new Date(summary.exportedAt).toLocaleString()}` : ""}</dd>
+                  <dt className="t-sub">Package</dt><dd style={{ margin: 0 }}>schema v{summary.schemaVersion}{summary.exportedAt ? ` · exported ${formatIstDateTime(summary.exportedAt)}` : ""}</dd>
                 </dl>
                 <div className="mt-8 t-sub" style={{ fontSize: 12.5 }}>
                   {summary.counts.filter((c) => c.value > 0).map((c) => `${c.value} ${c.label.toLowerCase()}`).join(" · ") || "no resources"}

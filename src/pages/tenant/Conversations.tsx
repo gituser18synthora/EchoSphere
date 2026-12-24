@@ -24,6 +24,7 @@ import {
   type TranscriptExportFormat,
 } from "@/services/exportDownload";
 import { formatChatTime } from "@/services/chatTime";
+import { formatDayKey, formatIstDateTime, istToday } from "@/services/istTime";
 import { formatRecordingTime, recordingMarkerOffset, recordingOffset } from "@/services/recordingTimeline";
 
 const channelIcon: Record<string, IconName> = { voice: "phone", whatsapp: "whatsapp", web: "monitor", mobile: "smartphone" };
@@ -39,33 +40,6 @@ function fmtDuration(sec: number | null | undefined) {
   if (total < 60) return `${total} sec`;
   if (total < 3600) return `${Math.floor(total / 60)}m ${pad2(total % 60)}s`;
   return `${Math.floor(total / 3600)}h ${pad2(Math.floor((total % 3600) / 60))}m ${pad2(total % 60)}s`;
-}
-
-/* Instants come from the API in UTC and are rendered in the viewer's own
-   timezone, matching every other date in the product. The date filter converts
-   local day boundaries back to instants (see localDayBound) so a row can never
-   be filtered out of the day it is displayed under. */
-function fmtDateTime(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${
-    d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`;
-}
-
-/** A `YYYY-MM-DD` picker value as the ISO instant of that local day's first or
-    last millisecond — what the API filters `startedAt` against. */
-function localDayBound(day: string, edge: "start" | "end"): string | undefined {
-  const [y, m, d] = day.split("-").map(Number);
-  if (!y || !m || !d) return undefined;
-  const at = edge === "start"
-    ? new Date(y, m - 1, d, 0, 0, 0, 0)
-    : new Date(y, m - 1, d, 23, 59, 59, 999);
-  return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
-}
-
-function todayLocal() {
-  const now = new Date();
-  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
 
 /* The list is one page of a server-side query: tabs, bot, search, dates and the
@@ -135,11 +109,13 @@ export default function Conversations() {
     const timer = setTimeout(() => setSearch(query.trim()), SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [query]);
-  // Date pickers hold local `YYYY-MM-DD`; the range is applied by the API.
+  // The picker holds India calendar days (`YYYY-MM-DD`). They travel to the
+  // API as they are, both ends included: the server reads a bare day as that
+  // whole India day, so a row is never filtered out of the day it is shown under.
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
-  const dateFrom = fromDate ? localDayBound(fromDate, "start") : undefined;
-  const dateTo = toDate ? localDayBound(toDate, "end") : undefined;
+  const dateFrom = fromDate || undefined;
+  const dateTo = toDate || undefined;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [sort, setSort] = useState<TableSort | null>(null);
@@ -227,7 +203,7 @@ export default function Conversations() {
         <DateRangePicker
           from={fromDate}
           to={toDate}
-          max={todayLocal()}
+          max={istToday()}
           onChange={(f, t) => { setFromDate(f); setToDate(t); setPage(1); }}
         />
         <span className="conversation-result-count">
@@ -291,11 +267,11 @@ export default function Conversations() {
             // record (startedAt, durationSec), never reconstructed from
             // message timestamps.
             {
-              key: "startedAt", header: "Date / Time & Duration", width: 176, sortable: true,
+              key: "startedAt", header: "Date / Time & Duration", width: 216, sortable: true,
               render: (c) => (
                 <div className="col gap-2">
-                  <time className="t-num nowrap" dateTime={c.startedAt} title={new Date(c.startedAt).toLocaleString()}>
-                    {fmtDateTime(c.startedAt)}
+                  <time className="t-num nowrap" dateTime={c.startedAt}>
+                    {formatIstDateTime(c.startedAt)}
                   </time>
                   <span className="t-micro nowrap">Duration: <span className="t-num">{fmtDuration(c.durationSec)}</span></span>
                 </div>
@@ -413,7 +389,7 @@ function ConversationDrawer({ conv, money, onClose, onUpdate }: { conv: Conversa
         <span className="conversation-drawer-sub">
           <span><Icon name="bot" size={12} />{conv.bot}</span>
           <span><Icon name={channelIcon[conv.channel] ?? "message"} size={12} />{conv.channel}</span>
-          <span><Icon name="clock" size={12} />{fmtDateTime(conv.startedAt)}</span>
+          <span><Icon name="clock" size={12} />{formatIstDateTime(conv.startedAt)}</span>
           <span>{fmtDuration(conv.durationSec)}</span>
           <span>{conv.caller}</span>
           {/* The dialer's own call id — what an integrator quotes and what
@@ -575,7 +551,7 @@ function ConversationDrawer({ conv, money, onClose, onUpdate }: { conv: Conversa
                   } : { title: recording ? "Recording timestamp unavailable for this message" : undefined })}>
                   <span className="transcript-text">{s.text}</span>
                   {s.at && (
-                    <time className="transcript-bubble-time" dateTime={s.at} title={s.at}>
+                    <time className="transcript-bubble-time" dateTime={s.at} title={formatIstDateTime(s.at)}>
                       {markerOffset !== null ? <><Icon name="play" size={10} /> {formatRecordingTime(markerOffset)}</> : formatChatTime(s.at)}
                     </time>
                   )}
@@ -800,7 +776,7 @@ function AiSummarySection({ summary, loading }: {
           </span>
           {nba.priority && <StatusChip status={nba.priority === "urgent" || nba.priority === "high" ? "warning" : "neutral"} label={nba.priority} />}
           {nba.recommendedAt && (
-            <span className="t-micro">by {new Date(nba.recommendedAt).toLocaleString()}</span>
+            <span className="t-micro">by {formatIstDateTime(nba.recommendedAt, { empty: nba.recommendedAt })}</span>
           )}
           {nba.reason && <span className="t-micro">{nba.reason}</span>}
         </div>
@@ -815,7 +791,7 @@ function AiSummarySection({ summary, loading }: {
               <span>
                 {c.description || c.type}
                 {c.amount ? ` — ${c.currency || ""} ${c.amount.toLocaleString("en-IN")}` : ""}
-                {c.dueDate ? ` (due ${c.dueDate})` : ""}
+                {c.dueDate ? ` (due ${formatDayKey(c.dueDate, c.dueDate)})` : ""}
                 {c.status ? ` · ${c.status}` : ""}
               </span>
             </span>

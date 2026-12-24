@@ -638,10 +638,10 @@ export const updateReleaseStage = (releaseId: string, stage: string, extra?: { n
   http.patch<Release>(`/releases/${releaseId}`, { stage, ...(extra ?? {}) });
 
 /* ---------- Conversations ---------- */
-/** `dateFrom`/`dateTo` bound `startedAt` inclusively. Send instants (ISO-8601)
-    rather than bare days: the server stores UTC, so the caller decides which
-    timezone's day boundaries it means — the Conversations page sends the
-    viewer's local day so the filter agrees with the dates it renders. */
+/** `dateFrom`/`dateTo` are India calendar days as bare `YYYY-MM-DD`, both
+    included: the API reads each as that whole India day (00:00 up to, not
+    including, the next 00:00 Asia/Kolkata), which is the day the page shows
+    the row under on every device. */
 export interface ConversationFilters {
   botId?: string; channel?: string; sentiment?: string; contained?: boolean; flagged?: boolean;
   search?: string; dateFrom?: string; dateTo?: string;

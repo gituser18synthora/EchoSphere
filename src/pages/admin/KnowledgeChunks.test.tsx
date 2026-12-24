@@ -130,6 +130,19 @@ describe("KnowledgeChunks — layout, hidden Uploaded filter, chunk view", () =>
     });
   });
 
+  it("shows the upload time in India time, reading a timestamp without an offset as UTC", async () => {
+    // This endpoint has sent naive UTC ("…T18:30:00", no Z). It must not be
+    // read as device time: 18:30 UTC on the 23rd is midnight on the 24th in India.
+    vi.mocked(api.reviewDocuments).mockResolvedValue(paged([
+      { ...DOC, uploadedAt: "2026-12-23T18:30:00" },
+      { ...DOC, documentId: "kdoc_2", fileName: "policy.pdf", uploadedAt: "2026-07-01T10:00:00Z" },
+    ]) as never);
+    render(<KnowledgeChunks />);
+    await screen.findByText("handbook.pdf");
+    expect(screen.getByText("24-12-2026 12:00:00 AM IST")).toBeInTheDocument();
+    expect(screen.getByText("01-07-2026 03:30:00 PM IST")).toBeInTheDocument();
+  });
+
   it("document detail drawer hides the Uploaded at date but keeps uploader", async () => {
     const user = userEvent.setup();
     render(<KnowledgeChunks />);

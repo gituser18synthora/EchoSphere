@@ -9,6 +9,7 @@ import {
 } from "@/components/ui";
 import { Icon, type IconName } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { formatIstDate, formatIstDateTime } from "@/services/istTime";
 
 export const channelMeta: Record<ChannelType, { icon: IconName; name: string; desc: string }> = {
   voice: { icon: "phone", name: "Voice", desc: "Inbound PSTN / SIP calls" },
@@ -262,7 +263,7 @@ export default function ChannelsTab({ bot }: { bot: VoiceBot }) {
                   {c.lastTest ? (
                     <span className={`row gap-4 ${c.lastTest.ok ? "t-good" : "t-bad"}`} style={{ fontWeight: 600, fontSize: 12 }}>
                       <Icon name={c.lastTest.ok ? "check-circle" : "x-circle"} size={13} />
-                      {new Date(c.lastTest.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                      {formatIstDate(c.lastTest.at)}
                     </span>
                   ) : <span className="t-micro">never</span>}
                 </div>
@@ -495,7 +496,7 @@ function ChannelDetailsModal({ channel, onClose }: { channel: ChannelConfig; onC
         {channel.lastTest && (
           <div>
             <div className="t-strong mb-8" style={{ fontSize: 13 }}>
-              Last connection test — {channel.lastTest.ok ? "passed" : "failed"} · {new Date(channel.lastTest.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              Last connection test — {channel.lastTest.ok ? "passed" : "failed"} · {formatIstDateTime(channel.lastTest.at)}
             </div>
             <div className="col gap-4" style={{ fontSize: 12.5 }}>
               {(channel.lastTest.checks ?? []).map((check, i) => (

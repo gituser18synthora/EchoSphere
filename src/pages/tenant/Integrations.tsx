@@ -3,6 +3,7 @@ import { connectIntegration, disconnectIntegration, listIntegrations } from "@/s
 import { Button, CardSkeleton, StatusChip } from "@/components/ui";
 import { Icon, type IconName } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { formatIstDate } from "@/services/istTime";
 
 const catIcon: Record<string, IconName> = {
   Healthcare: "activity", Support: "headphones", CRM: "database",
@@ -68,7 +69,7 @@ export default function Integrations() {
                 <Button size="sm" variant="primary" icon="plus" onClick={() => run(() => connectIntegration(ig.id), `${ig.name} connected`)}>Connect</Button>
               )}
             </div>
-            {ig.connectedAt && <span className="t-micro">Connected {new Date(ig.connectedAt).toLocaleDateString("en-US", { month: "short", year: "numeric" })}</span>}
+            {ig.connectedAt && <span className="t-micro">Connected {formatIstDate(ig.connectedAt)}</span>}
           </div>
         ))}
       </div>

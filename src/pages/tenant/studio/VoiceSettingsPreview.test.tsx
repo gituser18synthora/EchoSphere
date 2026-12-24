@@ -748,7 +748,8 @@ describe("Voice preview — pronunciation dictionary", () => {
     expect(within(dialog).getByText("Pronunciation", { exact: true })).toBeInTheDocument();
     const select = await within(dialog).findByLabelText("Pronunciation dictionary");
     expect(select.tagName).toBe("SELECT");
-    expect(within(dialog).getByRole("option", { name: /Collections Hindi — 3 words/ })).toBeInTheDocument();
+    // The dictionaries load after the select is on screen: wait for the option.
+    expect(await within(dialog).findByRole("option", { name: /Collections Hindi — 3 words/ })).toBeInTheDocument();
     // Never a free-text provider-id box.
     expect(within(dialog).queryByRole("textbox", { name: "Pronunciation dictionary" })).not.toBeInTheDocument();
 

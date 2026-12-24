@@ -2,12 +2,13 @@
    (router + workflow engine) and the execution trace shows the workflow
    node path, slots and progress state. */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import TestingTab from "@/pages/tenant/studio/TestingTab";
 import { formatChatTime, nowWithMicroseconds } from "@/services/chatTime";
+import { formatIstDateTime } from "@/services/istTime";
 import * as api from "@/services/api";
 import type { VoiceBot } from "@/types/domain";
 
@@ -240,9 +241,13 @@ describe("TestingTab — real runtime chat testing", () => {
     expect(timestamps).toHaveLength(3);
     for (const timestamp of timestamps) {
       expect(timestamp).toHaveTextContent(/^\d{2}:\d{2}\.\d{2}$/);
-      expect(timestamp.getAttribute("dateTime")).toMatch(
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/,
-      );
+      const at = timestamp.getAttribute("dateTime")!;
+      expect(at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+      // The label is the India minute and second of that instant, and the
+      // hover text its whole India date and time (not the raw UTC string).
+      expect(timestamp).toHaveTextContent(formatChatTime(at));
+      expect(timestamp).toHaveAttribute("title", formatIstDateTime(at));
+      expect(timestamp.getAttribute("title")).toMatch(/^\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2} (AM|PM) IST$/);
     }
   });
 });
@@ -258,6 +263,18 @@ describe("high-resolution chat timestamps", () => {
       /^\d{2}:\d{2}\.12$/,
     );
   });
+
+  it("labels a turn with the minute and second of India's clock, not the device's or UTC's", () => {
+    // 12:34:56 UTC is 18:04:56 in India: the +05:30 offset moves the minute.
+    expect(formatChatTime("2026-08-05T12:34:56.123456Z")).toBe("04:56.12");
+    expect(formatChatTime("2026-08-05T18:04:56.123456+05:30")).toBe("04:56.12");
+    // 18:45 UTC on the 23rd is 00:15 on the 24th in India.
+    expect(formatChatTime("2026-12-23T18:45:07.5Z")).toBe("15:07.50");
+    // No fraction on the wire: the milliseconds of the instant are used.
+    expect(formatChatTime("2026-08-05T12:34:56Z")).toBe("04:56.00");
+    expect(formatChatTime("")).toBe("—");
+    expect(formatChatTime("not a time")).toBe("—");
+  });
 });
 
 describe("TestingTab — regression scenarios", () => {
@@ -266,6 +283,23 @@ describe("TestingTab — regression scenarios", () => {
     vi.mocked(api.listScenarios).mockResolvedValue([]);
     vi.mocked(api.listPrompts).mockResolvedValue([]);
     vi.mocked(api.getChannel).mockResolvedValue(null as never);
+  });
+
+  it("shows a scenario's last run in India time, even for the doubled offset (+00:00Z) the suite run used to write", async () => {
+    vi.mocked(api.listScenarios).mockResolvedValue([
+      { id: "ts_1", botId: "bot_x", name: "Greeting smoke", suite: "Smoke", steps: 2,
+        lastRun: { at: "2026-12-23T18:30:00.123456+00:00Z", pass: true } },
+      { id: "ts_2", botId: "bot_x", name: "Never run", suite: "Smoke", steps: 1 },
+    ] as never);
+    render(<MemoryRouter><TestingTab bot={BOT} /></MemoryRouter>);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Test console" }));
+
+    const ran = (await screen.findByText("Greeting smoke")).closest("tr")!;
+    expect(within(ran).getByText("24-12-2026 12:00:00 AM IST")).toBeInTheDocument();
+    const never = screen.getByText("Never run").closest("tr")!;
+    expect(within(never).getByText("—")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/Invalid Date/);
   });
 
   it("creates a scenario from the New scenario form and reloads the suite", async () => {

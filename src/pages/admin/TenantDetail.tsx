@@ -21,6 +21,7 @@ import { fmtNum, ChartCard, LineChart, Legend } from "@/components/charts";
 import { Icon } from "@/components/Icon";
 import type { Release, Tenant, TenantApiToken, VoiceBot } from "@/types/domain";
 import { useApp } from "@/state/AppContext";
+import { formatIstDate, formatIstDateTime } from "@/services/istTime";
 
 const tabs = [
   { id: "overview", label: "Overview" },
@@ -72,7 +73,7 @@ export default function TenantDetail() {
               <StatusChip status={t.status} />
             </h1>
             <p className="page-sub">
-              {t.domain} · {t.industry} · {t.region} · customer since {new Date(t.createdAt).toLocaleDateString("en-US", { month: "short", year: "numeric" })}
+              {t.domain} · {t.industry} · {t.region} · customer since {formatIstDate(t.createdAt)}
               {" · "}{t.guardrailProfile ? `${t.guardrailProfile.name} guardrails${t.guardrailProfile.status !== "active" ? ` (${t.guardrailProfile.status})` : ""}` : "mandatory guardrails only"}
             </p>
           </div>
@@ -488,7 +489,6 @@ function ApiTokenCard({ tenantId }: { tenantId: string }) {
       toast("Clipboard unavailable — select the token and copy it manually.", "error");
     }
   };
-  const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString() : "—");
 
   return (
     <div className="card">
@@ -506,8 +506,8 @@ function ApiTokenCard({ tenantId }: { tenantId: string }) {
             </span>
             {[
               ["Token", info?.prefix ? <code key="p">{info.prefix}…</code> : "—"],
-              ["Created", fmt(info?.createdAt)],
-              ["Last used", fmt(info?.lastUsedAt)],
+              ["Created", formatIstDateTime(info?.createdAt)],
+              ["Last used", formatIstDateTime(info?.lastUsedAt)],
               ["Acts as", info?.serviceAccountEmail ? <code key="s">{info.serviceAccountEmail}</code> : "—"],
               ["Scope", `${info?.role ?? "tenant_user"} · read-only`],
             ].map(([k, v], i) => (
@@ -586,7 +586,7 @@ function UsersTab({ tenantId }: { tenantId: string }) {
           { key: "name", header: "User", sortValue: (m) => m.name, render: (m) => <div className="row gap-12"><Avatar name={m.name} /><div><div className="t-strong">{m.name}</div><div className="t-micro">{m.email}</div></div></div> },
           { key: "role", header: "Role", sortValue: (m) => m.role, render: (m) => <span className="tag">{m.role}</span> },
           { key: "status", header: "Status", render: (m) => <StatusChip status={m.status} /> },
-          { key: "last", header: "Last active", render: (m) => <span className="t-sub">{m.lastActive === "—" ? "—" : new Date(m.lastActive).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span> },
+          { key: "last", header: "Last active", render: (m) => <span className="t-sub">{formatIstDateTime(m.lastActive)}</span> },
         ]}
       />
     </div>
@@ -677,7 +677,7 @@ function UsageTab({ tenantId }: { tenantId: string }) {
               ["Plan", <span key="p" className="tag" style={{ textTransform: "capitalize" }}>{sub.plan}</span>],
               ["Minutes used / included", `${fmtNum(sub.minutesUsed)} / ${fmtNum(sub.minutesIncluded)}`],
               ["Seats", `${sub.seats}`],
-              ["Renews", sub.renewsAt ? new Date(sub.renewsAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "—"],
+              ["Renews", formatIstDate(sub.renewsAt)],
             ].map(([k, v], i) => (
               <div className="row-between" key={i} style={{ borderBottom: i < 4 ? "1px solid var(--hairline)" : "none", paddingBottom: i < 4 ? 10 : 0 }}>
                 <span className="t-sub">{k}</span><span className="t-strong t-num">{v}</span>
@@ -893,7 +893,7 @@ function DeploymentsTab({ tenantId }: { tenantId: string }) {
                 icon: r.stage === "published" ? "rocket" : r.stage === "rolled_back" ? "undo" : "clock",
                 tone: r.stage === "published" ? "good" : r.stage === "rolled_back" ? "critical" : "brand",
                 title: <>{botName} <code>{r.version}</code> — {r.stage.replace("_", " ")}</>,
-                meta: `${r.requestedBy}${r.approvedBy ? ` · approved by ${r.approvedBy}` : ""}${r.publishedAt ? ` · ${new Date(r.publishedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : ""}`,
+                meta: `${r.requestedBy}${r.approvedBy ? ` · approved by ${r.approvedBy}` : ""}${r.publishedAt ? ` · ${formatIstDate(r.publishedAt)}` : ""}`,
                 body: r.notes,
               }))}
             />
@@ -978,7 +978,7 @@ function AuditTab({ tenantName }: { tenantName: string }) {
       <DataTable loading={q.loading} error={q.error} onRetry={q.reload} rows={rows}
         empty={{ icon: "shield", title: "No audit events", body: "Actions affecting this tenant will be recorded here." }}
         columns={[
-          { key: "time", header: "Time", sortValue: (a) => a.time, render: (a) => <span className="t-sub t-num">{new Date(a.time).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</span> },
+          { key: "time", header: "Time", sortValue: (a) => a.time, render: (a) => <span className="t-sub t-num">{formatIstDateTime(a.time)}</span> },
           { key: "actor", header: "Actor", render: (a) => <div className="row gap-6"><Avatar name={a.actor} /><span>{a.actor}</span></div> },
           { key: "action", header: "Action", render: (a) => <span className="t-sub">{a.action}</span> },
           { key: "target", header: "Target", render: (a) => <code style={{ fontSize: 12 }}>{a.target}</code> },

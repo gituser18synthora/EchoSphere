@@ -48,6 +48,22 @@ describe("operational download service", () => {
     );
   });
 
+  it("sends the conversations date filter as bare India days (YYYY-MM-DD), both ends as given", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(new Blob(["Call ID\r\n"]), {
+      status: 200,
+      headers: { "Content-Type": "text/csv; charset=utf-8" },
+    }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    await downloadOperationalExport("conversations", "csv", { dateFrom: "2026-12-24", dateTo: "2026-12-24" });
+
+    // No instants, no offsets: the server reads each as that whole India day.
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/v1/exports/conversations?format=csv&dateFrom=2026-12-24&dateTo=2026-12-24",
+      expect.any(Object),
+    );
+  });
+
   it("downloads transcript Excel and invoice PDF with their real MIME types", async () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     vi.mocked(fetch)
@@ -82,11 +98,13 @@ describe("operational download service", () => {
     );
   });
 
-  it("downloads the readable conversation in the viewer's timezone", async () => {
+  it("downloads the readable conversation in India time (tz=Asia/Kolkata) even when the device is in another zone", async () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    // The device says New York: the document must still print India time,
+    // the clock the page it came from shows.
     vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
       ...new Intl.DateTimeFormat().resolvedOptions(),
-      timeZone: "Asia/Kolkata",
+      timeZone: "America/New_York",
     });
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response(new Blob(["%PDF-1.7"]), {
