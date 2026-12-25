@@ -10,15 +10,21 @@ import { useEffect, useState } from "react";
 import type { ParamSpec, ProviderSettingValue, ProviderSettings } from "@/types/domain";
 import { Field, Toggle } from "@/components/ui";
 import { PLATFORM_OWNED_STT_KEYS } from "@/components/SttAutoDetectControl";
+import { AUTO_KEYTERM_KEYS } from "@/components/sttKeytermKeys";
 
 /* Keys the platform's language policy owns (auto_detect_language) are
    tri-state on disk: never pre-filled from the schema default — an unset
    value must keep following the derived multilingual default — and never
    rendered by the generic fields (a dedicated control does). Matched by key
    as well as by `widget` so catalogs seeded before the widget flag existed
-   behave the same. */
+   behave the same.
+
+   The switches of the automatic key-term list are owned the same way: the
+   platform decides what an unset one means, so choosing a model must not
+   write "on" into a bot that never chose. */
 function platformOwned(key: string, spec: ParamSpec): boolean {
-  return PLATFORM_OWNED_STT_KEYS.has(key) || spec.widget === "auto_detect_language";
+  return PLATFORM_OWNED_STT_KEYS.has(key) || AUTO_KEYTERM_KEYS.has(key)
+    || spec.widget === "auto_detect_language";
 }
 
 export function schemaDefaults(schema: Record<string, ParamSpec> | undefined): ProviderSettings {
@@ -63,8 +69,10 @@ export function reconcileSettings(schema: Record<string, ParamSpec> | undefined,
     const spec = schema[key];
     if (!spec || spec.fixed) continue;
     if (platformOwned(key, spec)) {
-      // An explicit user choice survives a model switch untouched.
-      if (typeof value === "boolean") out[key] = value;
+      // An explicit user choice survives a model switch untouched, as long
+      // as the new model still allows that value.
+      const kept = coerceToSpec(spec, value);
+      if (kept !== undefined) out[key] = kept;
       continue;
     }
     const coerced = coerceToSpec(spec, value);
@@ -84,17 +92,20 @@ function isModified(spec: ParamSpec, value: ProviderSettingValue | undefined): b
   return value !== fallback;
 }
 
-export function ParamFields({ schema, values, onChange, showReset = false }: {
+export function ParamFields({ schema, values, onChange, showReset = false, exclude }: {
   schema: Record<string, ParamSpec> | undefined;
   values: ProviderSettings;
   onChange: (next: ProviderSettings) => void;
   /** Render per-parameter "reset to default" affordances. */
   showReset?: boolean;
+  /** Keys a dedicated control on the same page already renders. */
+  exclude?: ReadonlySet<string>;
 }) {
   /* Entries with a `widget` are rendered by specialized components (e.g. the
      pronunciation dictionary selector) — never as raw text inputs here. Their
      values still live in the same settings object and schema validation. */
-  const entries = Object.entries(schema ?? {}).filter(([k, s]) => !s.widget && !platformOwned(k, s));
+  const entries = Object.entries(schema ?? {})
+    .filter(([k, s]) => !s.widget && !platformOwned(k, s) && !exclude?.has(k));
   if (entries.length === 0) return null;
   const basic = entries.filter(([, s]) => !s.advanced);
   const advanced = entries.filter(([, s]) => s.advanced);

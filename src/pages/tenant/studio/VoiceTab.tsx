@@ -24,6 +24,8 @@ import {
 import { Icon } from "@/components/Icon";
 import { ParamFields, reconcileSettings, schemaDefaults } from "@/components/ProviderParams";
 import { SttAutoDetectControl } from "@/components/SttAutoDetectControl";
+import { SttKeytermsControl, pickKeytermSettings, supportsKeyterms } from "@/components/SttKeytermsControl";
+import { STT_KEYTERM_KEYS } from "@/components/sttKeytermKeys";
 import { DictionaryField } from "@/components/PronunciationDictionaries";
 import { useApp } from "@/state/AppContext";
 
@@ -354,6 +356,13 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
      cacheTick bumps on every cache fill so memos over the refs recompute. */
   const modelsRef = useRef<Record<string, ProviderModelInfo[]>>({});
   const voicesRef = useRef<Record<string, VoiceOption[]>>({});
+  /* Key-term choices made in this editing session, kept while the selected
+     model has no key terms. Without it a detour through such a model (or
+     another provider) and back drops an explicit "automatic key terms: off"
+     or an entered list, and the automatic list silently takes over. While
+     the selected model does offer key terms, what is on screen is the truth:
+     a choice removed there ("Use default", an emptied list) is forgotten. */
+  const sttKeytermCarry = useRef<ProviderSettings>({});
   const [cacheTick, setCacheTick] = useState(0);
 
   const ensureModels = useCallback(async (cap: VoiceCapability, provider: string): Promise<ProviderModelInfo[]> => {
@@ -396,6 +405,7 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
     if (!s) return;
     setTuning({ speed: s.speed, pauseMs: s.pauseMs, empathy: s.empathy, energy: s.energy });
     setStt({ provider: s.sttProvider ?? "", model: s.sttModel ?? "", language: s.sttLanguage ?? "", settings: s.sttSettings ?? {} });
+    sttKeytermCarry.current = {};
     setLlm({ provider: s.llmProvider ?? "", model: s.llmModel ?? "", settings: s.llmSettings ?? {} });
     /* Legacy pace/speed duplicates are dropped so Delivery tuning stays the
        only speed control (they are also stripped server-side on save). */
@@ -517,20 +527,32 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
     return models.find((m) => m.isDefault) ?? models[0];
   };
 
+  const rememberKeytermChoices = (current: SttState) => {
+    const schema = modelInfo("stt", current.provider, current.model)?.paramsSchema;
+    if (supportsKeyterms(schema)) sttKeytermCarry.current = pickKeytermSettings(current.settings);
+  };
+
   const changeSttProvider = async (provider: string) => {
+    rememberKeytermChoices(stt);
     setStt({ provider, model: "", language: "", settings: {} });
     if (!provider) return;
     const def = await defaultModelOf("stt", provider);
     setStt((s) => (s.provider === provider && !s.model
-      ? { ...s, model: def?.code ?? "", settings: schemaDefaults(def?.paramsSchema) }
+      // Same as the schema defaults, plus the carried key-term choices when
+      // the provider's default model has key terms.
+      ? { ...s, model: def?.code ?? "", settings: reconcileSettings(def?.paramsSchema, sttKeytermCarry.current) }
       : s));
   };
   const changeSttModel = (model: string) => {
     const schema = modelInfo("stt", stt.provider, model)?.paramsSchema;
+    rememberKeytermChoices(stt);
+    const carried = sttKeytermCarry.current;
     setStt((s) => ({
       ...s,
       model,
-      settings: reconcileSettings(schema, s.settings),
+      // reconcileSettings keeps only what the new model's schema defines, so
+      // the carried choices reappear on a key-term model and nowhere else.
+      settings: reconcileSettings(schema, { ...carried, ...s.settings }),
     }));
   };
 
@@ -867,9 +889,20 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
                 onChange={(next) => setStt((s) => ({ ...s, settings: next }))}
               />
             )}
+            {stt.provider && stt.model && supportsKeyterms(sttSchema) && (
+              /* One block for both lists a call can be given: the operator's
+                 own key terms and the automatic one. */
+              <SttKeytermsControl
+                key={`stt-keyterms:${stt.provider}:${stt.model}`}
+                schema={sttSchema} settings={stt.settings}
+                disabled={!canManage}
+                onChange={(next) => setStt((s) => ({ ...s, settings: next }))}
+              />
+            )}
             <ParamFields
               key={`stt:${stt.provider}:${stt.model}`}
               schema={sttSchema} values={stt.settings}
+              exclude={supportsKeyterms(sttSchema) ? STT_KEYTERM_KEYS : undefined}
               onChange={(next) => setStt((s) => ({ ...s, settings: next }))}
             />
             <CleanupCallout

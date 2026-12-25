@@ -778,6 +778,162 @@ describe("VoiceTab — Delivery tuning", () => {
   });
 });
 
+describe("VoiceTab — STT key terms", () => {
+  /* saaras:v4 offers key terms: the operator's own list and the automatic
+     one (catalog schema after migration 82db4f6a8c13). The automatic switch
+     is on when nothing is stored, is saved only when chosen, and an explicit
+     "off" must survive saves, reloads and a detour through a model that has
+     no key terms: losing it silently turns the automatic list back on. */
+  const STT_V3_SCHEMA = {
+    mode: { type: "enum", values: ["transcribe", "translate"], default: "transcribe", label: "Mode" },
+    vad_signals: { type: "boolean", default: true, label: "VAD signals" },
+  };
+  const STT_V4_SCHEMA = {
+    ...STT_V3_SCHEMA,
+    keyterms: {
+      type: "string_list", max_items: 50, max_length: 64, optional: true, multiline: true,
+      label: "Key terms (saaras:v4)",
+    },
+    keyterms_auto: { type: "boolean", default: true, advanced: true, label: "Automatic key terms" },
+    keyterms_auto_yes_no: {
+      type: "boolean", default: false, advanced: true, label: "Include yes/no words in automatic key terms",
+    },
+    keyterms_auto_scope: {
+      type: "enum", values: ["vocabulary", "names"], default: "vocabulary", advanced: true,
+      label: "Automatic key terms: what to include",
+    },
+  };
+  const sttSettings = (model: string, settings: Record<string, unknown>) => ({
+    ...SETTINGS, sttProvider: "sarvam", sttModel: model, sttSettings: settings,
+  });
+
+  function installStt(settings: Record<string, unknown>) {
+    installDefaultMocks(settings);
+    vi.mocked(api.getProviderCatalog).mockResolvedValue({
+      stt: [{ code: "sarvam", name: "Sarvam AI", capability: "stt", description: "", requiresApiKey: true, hasCredentials: true }],
+      llm: [],
+      tts: [{ code: "sarvam", name: "Sarvam AI", capability: "tts", description: "", requiresApiKey: true, hasCredentials: true }],
+    } as never);
+    const others = vi.mocked(api.listProviderModels).getMockImplementation()!;
+    vi.mocked(api.listProviderModels).mockImplementation(((cap: string, provider: string) =>
+      cap === "stt" && provider === "sarvam"
+        ? Promise.resolve([
+            { code: "saaras:v3", displayName: "Saaras v3", isDefault: true, capability: "stt", streaming: true, paramsSchema: STT_V3_SCHEMA },
+            { code: "saaras:v4", displayName: "Saaras v4", isDefault: false, capability: "stt", streaming: true, paramsSchema: STT_V4_SCHEMA },
+          ])
+        : (others as (c: string, p: string) => Promise<unknown>)(cap, provider)) as never);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const sttModelSelect = () => screen.getByLabelText("STT model") as HTMLSelectElement;
+  const autoToggle = () => screen.getByRole("switch", { name: "Automatic key terms" });
+  const keyterms = () => screen.getByLabelText("Key terms (saaras:v4)") as HTMLTextAreaElement;
+  const savedStt = async (user: ReturnType<typeof userEvent.setup>) => {
+    vi.mocked(api.saveVoiceSettings).mockClear();
+    await user.click(screen.getByRole("button", { name: "Save voice settings" }));
+    await waitFor(() => expect(api.saveVoiceSettings).toHaveBeenCalledTimes(1));
+    return (vi.mocked(api.saveVoiceSettings).mock.calls[0][1] as { sttSettings: Record<string, unknown> }).sttSettings;
+  };
+  const ready = async () => {
+    await waitFor(() => expect(sttModelSelect()).toHaveValue("saaras:v4"));
+    await screen.findByTestId("stt-keyterms");
+    await within(sttModelSelect()).findByRole("option", { name: /Saaras v3/ });
+  };
+
+  it("shows a stored off and saves it back unchanged, with nothing pre-filled", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+    expect(autoToggle()).not.toBeChecked();
+    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Set manually to off.");
+    // The list and the switches are drawn once, in the key-term block.
+    expect(screen.getAllByLabelText("Key terms (saaras:v4)")).toHaveLength(1);
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", keyterms_auto: false });
+  });
+
+  it("a bot that never chose shows the default and saves no switch", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe" }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+    expect(autoToggle()).toBeChecked();
+    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Platform default: on.");
+    expect(await savedStt(user)).toEqual({ mode: "transcribe" });
+  });
+
+  it("the toggle turns the automatic list off and on again", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe" }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+    await user.click(autoToggle());
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", keyterms_auto: false });
+    await user.click(autoToggle());
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", keyterms_auto: true });
+  });
+
+  it("own key terms are saved next to an automatic switch that is off", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+    await user.type(keyterms(), "Pristyn Care{enter}piles");
+    expect(await savedStt(user)).toEqual({
+      mode: "transcribe", keyterms_auto: false, keyterms: ["Pristyn Care", "piles"],
+    });
+  });
+
+  it("an explicit off and an entered list survive a detour through a model without key terms", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false, keyterms: ["Pristyn Care"] }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+
+    await user.selectOptions(sttModelSelect(), ["saaras:v3"]);
+    await waitFor(() => expect(screen.queryByTestId("stt-keyterms")).not.toBeInTheDocument());
+    // saaras:v3 has no key terms: none may be sent to the API for it.
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true });
+
+    await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
+    await screen.findByTestId("stt-keyterms");
+    expect(autoToggle()).not.toBeChecked();
+    expect(keyterms()).toHaveValue("Pristyn Care");
+    expect(await savedStt(user)).toEqual({
+      mode: "transcribe", vad_signals: true, keyterms_auto: false, keyterms: ["Pristyn Care"],
+    });
+  });
+
+  it("a choice removed on the key-term model does not come back after a detour", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false }));
+    render(<VoiceTab bot={BOT} />);
+    await ready();
+    await user.click(screen.getByRole("button", { name: /platform default for automatic key terms/i }));
+    await user.selectOptions(sttModelSelect(), ["saaras:v3"]);
+    await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
+    await screen.findByTestId("stt-keyterms");
+    expect(autoToggle()).toBeChecked();
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true });
+  });
+
+  it("choosing saaras:v4 for a bot on saaras:v3 writes no automatic switch", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v3", { mode: "transcribe" }));
+    render(<VoiceTab bot={BOT} />);
+    await waitFor(() => expect(sttModelSelect()).toHaveValue("saaras:v3"));
+    await within(sttModelSelect()).findByRole("option", { name: /Saaras v4/ });
+    expect(screen.queryByTestId("stt-keyterms")).not.toBeInTheDocument();
+    await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
+    await screen.findByTestId("stt-keyterms");
+    expect(autoToggle()).toBeChecked();
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true });
+  });
+});
+
 describe("VoiceTab — LLM output length", () => {
   const LLM_SETTINGS = {
     ...SETTINGS,

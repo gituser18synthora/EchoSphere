@@ -202,8 +202,9 @@ _SAARAS_V4_SCHEMA = {
         "help": "Up to 50 names, places, brands or technical terms (64 characters "
                 "each) that recognition is biased toward — one term or phrase per "
                 "line, e.g. Zepto / New Delhi. Biasing only: a term is not "
-                "guaranteed to appear in the transcript. Left empty, the bot's own "
-                "vocabulary is used automatically (see the two switches below).",
+                "guaranteed to appear in the transcript. With no terms entered, the "
+                "Automatic key terms switch decides whether the bot's own vocabulary "
+                "is sent instead.",
     },
     # Automatic key terms when the list above is empty: the bot's workflow
     # option labels, entity synonyms, slot names and intent samples

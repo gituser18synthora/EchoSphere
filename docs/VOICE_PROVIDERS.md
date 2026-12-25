@@ -124,8 +124,26 @@ v3 and adds **key-term biasing**:
   fillers and generic answers excluded. Stored as `stt.derived_keyterms` in the
   config snapshot; the runtime sends them like an operator list and records
   `stt_keyterms source=derived`. Switches (v4 schema): `keyterms_auto`
-  (default true) and `keyterms_auto_yes_no` (default **false**: the bot's
-  yes/no words are left out).
+  (default true), `keyterms_auto_scope` (`vocabulary` by default; `names`
+  keeps names and values only) and `keyterms_auto_yes_no` (default **false**:
+  the bot's yes/no words are left out).
+  - The three switches are in the catalog row of saaras:v4 since migration
+    `82db4f6a8c13` (2026-12-25). Before it only the seed named them, and the
+    seed writes a schema when it creates a row and never afterwards, so no
+    existing database had them: the API answered `unknown parameter
+    'keyterms_auto'` and a bot carrying the switch could not save its voice
+    settings. The migration only adds missing keys.
+  - Voice tab: one "Key terms" block (`src/components/SttKeytermsControl.tsx`)
+    holds the operator's list and the "Automatic key terms" toggle. A switch
+    is stored only when someone chooses it; an unset one follows the platform
+    default. A model without key terms (saaras:v3) refuses the switches, so
+    saving a bot on such a model drops them: back on saaras:v4 the automatic
+    list is on again unless it is turned off again.
+  - 2026-12-25, PRODUCTION, one bot: the automatic list held everyday and
+    action words of the flow ("karwa", "chahiye", "dijiye") and no brand or
+    disease name; the recognizer wrote those words where callers had not said
+    them. Turn the automatic list off, or use `names`, when a bot's flow
+    labels are sentences rather than names.
 - Why v4 only with key terms, and why without yes/no words — two live calls
   (cv_0f224432545d MDND, cv_2d1119054a92 Haier) replayed at real-time pace
   through the production adapter with the live VAD boundaries
