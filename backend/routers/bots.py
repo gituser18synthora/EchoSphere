@@ -769,6 +769,22 @@ def _tenant_voice_context(db: Session, bot: VoiceBot) -> tuple[dict | None, list
     return row[0], list(row[1] or [])
 
 
+def _take_bot_voice(s: VoiceBotSetting, bot: VoiceBot) -> bool:
+    """Give a voice-settings row that has no voice yet the bot's own voice.
+
+    ``PATCH /bots/{id}`` stores a voice on the bot only. The settings row
+    used to take it over when the row was first made, on the first visit to
+    the Voice tab. A bot now gets its row when it is created (see
+    ``create_bot``), before any voice can have been set, so the same visit
+    fills the still-empty voice instead: the result is the row the earlier
+    code made. A row that already holds a voice is never changed here.
+    """
+    if s.voice_id or not bot.voice_id:
+        return False
+    s.voice_id = bot.voice_id
+    return True
+
+
 @router.get("/bots/{bot_id}/voice-settings")
 def get_voice_settings(
     bot_id: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)
@@ -781,6 +797,8 @@ def get_voice_settings(
             voice_id=bot.voice_id, created_by=user.id,
         )
         db.add(s)
+        db.commit()
+    elif _take_bot_voice(s, bot):
         db.commit()
     tenant_human_speech, tenant_default_languages = _tenant_voice_context(db, bot)
     return ok(_serialize_voice_settings(
@@ -985,6 +1003,8 @@ def set_goal_policy_end_call(
             voice_id=bot.voice_id, created_by=user.id,
         )
         db.add(s)
+    else:
+        _take_bot_voice(s, bot)
     current = dict(s.goal_policy or {}) if isinstance(s.goal_policy, dict) else {}
     merged = with_end_call_enabled(current, body.enabled)
     changed = merged != current

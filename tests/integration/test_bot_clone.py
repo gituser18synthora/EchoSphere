@@ -835,6 +835,115 @@ class TestAutomaticKeyTermsOfNewBots:
             self._set_source(workspace, {"vad_sensitivity": 0.4})
 
 
+# ── Voice of a new bot: PATCH /bots, Voice tab and runtime agree ─────────────
+
+class TestVoiceSetBeforeTheVoiceTabIsOpened:
+    """``PATCH /bots/{id}`` stores a voice on the bot only. The voice-settings
+    row used to take it over when the row was first made, on the first visit
+    to the Voice tab. Since a bot gets its row at creation (it carries the
+    key-term default), that row is made before any voice can be set: the
+    visit must fill the still-empty voice, or the Voice tab's API shows no
+    voice for a bot that speaks with one."""
+
+    VOICE_A, VOICE_B = "vp-sv-aditya", "vp-sv-ritu"
+
+    @pytest.fixture()
+    def new_bot(self, client, workspace):
+        session = _db()
+        try:
+            from shared.models import VoiceProfile
+
+            for voice in (self.VOICE_A, self.VOICE_B):
+                if session.get(VoiceProfile, voice) is None:
+                    pytest.skip(f"voice profile {voice} is not in this database")
+        finally:
+            session.close()
+        response = client.post(
+            f"{API}/bots", headers=workspace["admin"],
+            json={"name": f"Voice Bot {uuid.uuid4().hex[:6]}", "useCase": "FAQ & information"},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["data"]["id"]
+
+    def _row(self, bot_id):
+        session = _db()
+        try:
+            row = session.scalar(select(VoiceBotSetting).where(VoiceBotSetting.bot_id == bot_id))
+            bot = session.get(VoiceBot, bot_id)
+            return {"bot": bot.voice_id, "row": row.voice_id, "stt": dict(row.stt_settings or {})}
+        finally:
+            session.close()
+
+    def _runtime_voice(self, bot_id):
+        from shared.bot_config import _load_config_sync
+
+        return _load_config_sync(bot_id, False).tts["voice"]
+
+    def _patch_voice(self, client, workspace, bot_id, voice):
+        response = client.patch(
+            f"{API}/bots/{bot_id}", headers=workspace["admin"], json={"voiceId": voice})
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["voiceId"] == voice
+
+    def _voice_tab(self, client, workspace, bot_id):
+        response = client.get(f"{API}/bots/{bot_id}/voice-settings", headers=workspace["admin"])
+        assert response.status_code == 200, response.text
+        return response.json()["data"]
+
+    def test_the_voice_tab_shows_the_voice_the_bot_was_given(self, client, workspace, new_bot):
+        self._patch_voice(client, workspace, new_bot, self.VOICE_A)
+        self._patch_voice(client, workspace, new_bot, self.VOICE_B)   # the later one counts
+        assert self._row(new_bot) == {
+            "bot": self.VOICE_B, "row": None, "stt": {"keyterms_auto": False}}
+        spoken = self._runtime_voice(new_bot)
+
+        shown = self._voice_tab(client, workspace, new_bot)
+
+        assert shown["voiceId"] == self.VOICE_B
+        # Stored, as the first visit always did; the key-term default stays.
+        assert self._row(new_bot) == {
+            "bot": self.VOICE_B, "row": self.VOICE_B, "stt": {"keyterms_auto": False}}
+        assert shown["sttSettings"] == {"keyterms_auto": False}
+        # The call runtime spoke with that voice before the visit and still does.
+        assert self._runtime_voice(new_bot) == spoken
+
+    def test_a_save_from_the_voice_tab_without_a_voice_keeps_it(self, client, workspace, new_bot):
+        self._patch_voice(client, workspace, new_bot, self.VOICE_A)
+        self._voice_tab(client, workspace, new_bot)
+        saved = client.put(
+            f"{API}/bots/{new_bot}/voice-settings", headers=workspace["admin"],
+            json={"voiceId": None, "ttsVoice": "", "speed": 1.0},
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["data"]["voiceId"] == self.VOICE_A
+        assert self._row(new_bot) == {
+            "bot": self.VOICE_A, "row": self.VOICE_A, "stt": {"keyterms_auto": False}}
+
+    def test_a_visit_never_replaces_a_voice_the_row_holds(self, client, workspace, new_bot):
+        # Only an EMPTY voice is filled. What a voice held by the row means
+        # for a later PATCH /bots is the earlier behaviour, left as it was.
+        self._patch_voice(client, workspace, new_bot, self.VOICE_A)
+        self._voice_tab(client, workspace, new_bot)
+        self._patch_voice(client, workspace, new_bot, self.VOICE_B)
+        assert self._voice_tab(client, workspace, new_bot)["voiceId"] == self.VOICE_A
+        assert self._row(new_bot)["row"] == self.VOICE_A
+
+    def test_a_bot_without_a_voice_is_left_without_one(self, client, workspace, new_bot):
+        assert self._voice_tab(client, workspace, new_bot)["voiceId"] is None
+        assert self._row(new_bot) == {"bot": None, "row": None, "stt": {"keyterms_auto": False}}
+
+    def test_the_end_call_switch_takes_the_voice_like_the_voice_tab(self, client, workspace, new_bot):
+        # The other place that used to make the row with the bot's voice.
+        self._patch_voice(client, workspace, new_bot, self.VOICE_A)
+        response = client.patch(
+            f"{API}/bots/{new_bot}/goal-policy/end-call", headers=workspace["admin"],
+            json={"enabled": True},
+        )
+        assert response.status_code == 200, response.text
+        assert self._row(new_bot) == {
+            "bot": self.VOICE_A, "row": self.VOICE_A, "stt": {"keyterms_auto": False}}
+
+
 # ── PostgreSQL knowledge plane ───────────────────────────────────────────────
 
 

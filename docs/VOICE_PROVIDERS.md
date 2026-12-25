@@ -152,6 +152,11 @@ v3 and adds **key-term biasing**:
     keeps the automatic list on, as it always had. That also covers bots
     made outside the API (seeds, setup scripts, imports, which keep the
     exported settings as they are): turn the switch off there explicitly.
+    Because the row now exists before a voice can be set, the first visit to
+    the Voice tab (and the end-call switch) fills a still-empty `voice_id`
+    of the row from the bot's own (`_take_bot_voice` in
+    `backend/routers/bots.py`), as the earlier code did when it made the row
+    there. A row that holds a voice is never changed by a visit.
   - Voice tab: one "Key terms" block (`src/components/SttKeytermsControl.tsx`)
     holds the operator's list and the "Automatic key terms" toggle. For a bot
     with nothing stored the block says so and shows the list on. The switches
