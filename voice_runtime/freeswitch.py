@@ -107,7 +107,17 @@ class ESLClient:
     async def _read_message(self) -> dict[str, str]:
         headers: dict[str, str] = {}
         while True:
-            line = (await self._reader.readline()).decode().rstrip("\n")
+            raw = await self._reader.readline()
+            if not raw:
+                # The switch closed the socket. A read at end of stream
+                # returns at once and never yields to the event loop, so
+                # taking it for an empty message made ``next_event`` spin:
+                # the whole process froze and leaked one cancelled timer per
+                # turn (production 2026-12-25: 8 gateways, 31 GB in 5 min).
+                raise ProviderError(
+                    "freeswitch", "upstream", "event socket closed by the switch"
+                )
+            line = raw.decode().rstrip("\n")
             if not line:
                 break
             if ":" in line:
