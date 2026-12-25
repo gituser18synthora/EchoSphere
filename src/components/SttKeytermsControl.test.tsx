@@ -1,17 +1,21 @@
 /* Key-term block of an STT model that supports key terms (Sarvam saaras:v4):
-   - the own list and the automatic switch render together, from the schema;
-   - the automatic switch is ON when nothing is stored and is written only
-     when someone uses the toggle; "Use default" removes the stored choice;
+   - the own list and the automatic switch render together;
+   - a bot with nothing stored (older than the off-by-default rule) shows the
+     list ON, as the runtime treats it, and says why; the toggle writes an
+     explicit on/off;
    - an entered list makes the automatic one unused, and the text says so;
-   - ProviderParams never pre-fills the three switches, never renders them
-     generically, and carries an explicit choice across a model switch;
-   - a catalog without the switches shows the list alone. */
+   - ProviderParams never pre-fills the three switches and never renders
+     them generically;
+   - the switches are the bot's: a model change never drops them, whether or
+     not the new model's schema describes them;
+   - the toggle does not need the catalog to list the switches. */
 
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
-  SttKeytermsControl, autoKeytermsState, pickKeytermSettings, supportsKeyterms,
+  SttKeytermsControl, autoKeytermsState, keepAutoKeytermSettings, pickAutoKeytermSettings,
+  supportsKeyterms,
 } from "@/components/SttKeytermsControl";
 import { STT_KEYTERM_KEYS } from "@/components/sttKeytermKeys";
 import { ParamFields, reconcileSettings, schemaDefaults } from "@/components/ProviderParams";
@@ -45,8 +49,8 @@ const V4: Record<string, ParamSpec> = {
 const toggle = () => screen.getByRole("switch", { name: "Automatic key terms" });
 
 describe("automatic key-term state", () => {
-  it("is on by default, and an explicit value wins", () => {
-    expect(autoKeytermsState({})).toEqual({ enabled: true, source: "default", manualCount: 0, inUse: true });
+  it("is on for a bot with nothing stored, and an explicit value wins", () => {
+    expect(autoKeytermsState({})).toEqual({ enabled: true, source: "unset", manualCount: 0, inUse: true });
     expect(autoKeytermsState({ keyterms_auto: false })).toMatchObject({
       enabled: false, source: "explicit", inUse: false,
     });
@@ -59,11 +63,30 @@ describe("automatic key-term state", () => {
     });
   });
 
-  it("picks only the key-term settings", () => {
-    expect(pickKeytermSettings({ mode: "transcribe", keyterms: ["Zepto"], keyterms_auto: false }))
-      .toEqual({ keyterms: ["Zepto"], keyterms_auto: false });
+  it("picks only the bot's switches, not the model's own list", () => {
+    expect(pickAutoKeytermSettings({
+      mode: "transcribe", keyterms: ["Zepto"], keyterms_auto: false, keyterms_auto_scope: "names",
+    })).toEqual({ keyterms_auto: false, keyterms_auto_scope: "names" });
     expect(supportsKeyterms(V3)).toBe(false);
     expect(supportsKeyterms(V4)).toBe(true);
+  });
+
+  it("a model change keeps the bot's switches on a model that does not describe them", () => {
+    const chosen = { mode: "transcribe", keyterms: ["Zepto"], keyterms_auto: false, keyterms_auto_scope: "names" };
+    // saaras:v3 has no key terms: its own list goes, the bot's switches stay.
+    expect(keepAutoKeytermSettings(V3, chosen, reconcileSettings(V3, chosen))).toEqual({
+      mode: "transcribe", vad_signals: true, keyterms_auto: false, keyterms_auto_scope: "names",
+    });
+    // Where the schema describes a switch, the value checked against it stands.
+    expect(keepAutoKeytermSettings(V4, chosen, reconcileSettings(V4, chosen))).toEqual({
+      mode: "transcribe", vad_signals: true,
+      keyterms: ["Zepto"], keyterms_auto: false, keyterms_auto_scope: "names",
+    });
+    expect(keepAutoKeytermSettings(V4, { keyterms_auto_scope: "everything" }, reconcileSettings(V4, {})))
+      .toEqual({ mode: "transcribe", vad_signals: true });
+    // A bot that never chose gets nothing written.
+    expect(keepAutoKeytermSettings(V3, { mode: "transcribe" }, reconcileSettings(V3, {})))
+      .toEqual({ mode: "transcribe", vad_signals: true });
   });
 });
 
@@ -72,7 +95,7 @@ describe("ProviderParams and the automatic switches", () => {
     expect(schemaDefaults(V4)).toEqual({ mode: "transcribe", vad_signals: true });
   });
 
-  it("carries explicit choices to a model that has them and drops them elsewhere", () => {
+  it("on its own keeps only what the new model's schema defines", () => {
     const chosen = { mode: "transcribe", keyterms: ["Zepto"], keyterms_auto: false, keyterms_auto_scope: "names" };
     expect(reconcileSettings(V4, chosen)).toEqual({
       mode: "transcribe", vad_signals: true,
@@ -104,18 +127,28 @@ describe("SttKeytermsControl", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows the list alone when the catalog has no automatic switches", () => {
-    render(<SttKeytermsControl schema={V4_LIST_ONLY} settings={{}} onChange={() => {}} />);
+  it("offers the toggle even when the catalog does not list the switches", async () => {
+    // The API keeps the switch for every model; only the two list options
+    // need the catalog's description.
+    const onChange = vi.fn();
+    render(<SttKeytermsControl schema={V4_LIST_ONLY} settings={{}} onChange={onChange} />);
     expect(screen.getByLabelText("Key terms (saaras:v4)")).toBeInTheDocument();
-    expect(screen.queryByTestId("stt-keyterms-auto")).not.toBeInTheDocument();
+    expect(screen.queryByText("Automatic list options")).not.toBeInTheDocument();
+    await userEvent.click(toggle());
+    expect(onChange).toHaveBeenCalledWith({ keyterms_auto: false });
   });
 
-  it("is on by default and says the automatic list is sent", () => {
+  it("a bot with nothing stored shows the list on, and says why", () => {
     render(<SttKeytermsControl schema={V4} settings={{ mode: "transcribe" }} onChange={() => {}} />);
     expect(toggle()).toBeChecked();
-    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Platform default: on.");
+    expect(screen.getByTestId("stt-keyterms-auto-unset")).toHaveTextContent(/Never set for this bot/);
     expect(screen.getByTestId("stt-keyterms-auto-hint")).toHaveTextContent(/are sent as key terms/);
-    expect(screen.queryByRole("button", { name: /platform default/i })).not.toBeInTheDocument();
+  });
+
+  it("a new bot (created with an explicit off) shows it off, with no such note", () => {
+    render(<SttKeytermsControl schema={V4} settings={{ keyterms_auto: false }} onChange={() => {}} />);
+    expect(toggle()).not.toBeChecked();
+    expect(screen.queryByTestId("stt-keyterms-auto-unset")).not.toBeInTheDocument();
   });
 
   it("turning it off writes an explicit false and keeps every other setting", async () => {
@@ -125,15 +158,13 @@ describe("SttKeytermsControl", () => {
     expect(onChange).toHaveBeenCalledWith({ mode: "transcribe", keyterms_auto: false });
   });
 
-  it("shows a stored off, hides the list options, and 'Use default' removes the key", async () => {
-    const onChange = vi.fn();
-    render(<SttKeytermsControl schema={V4} settings={{ mode: "transcribe", keyterms_auto: false }} onChange={onChange} />);
+  it("shows a stored off, hides the list options, and offers no way to forget the choice", () => {
+    render(<SttKeytermsControl schema={V4} settings={{ mode: "transcribe", keyterms_auto: false }} onChange={() => {}} />);
     expect(toggle()).not.toBeChecked();
-    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Set manually to off.");
     expect(screen.getByTestId("stt-keyterms-auto-hint")).toHaveTextContent(/no automatic key terms are sent/);
     expect(screen.queryByText("Automatic list options")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /platform default/i }));
-    expect(onChange).toHaveBeenCalledWith({ mode: "transcribe" });
+    // "Use default" would hand the bot back to the list being on.
+    expect(screen.queryByRole("button", { name: /default/i })).not.toBeInTheDocument();
   });
 
   it("turning it back on writes an explicit true", async () => {
@@ -171,6 +202,5 @@ describe("SttKeytermsControl", () => {
   it("a user who may not manage voices cannot flip the switch", () => {
     render(<SttKeytermsControl schema={V4} settings={{ keyterms_auto: false }} onChange={() => {}} disabled />);
     expect(toggle()).toBeDisabled();
-    expect(screen.queryByRole("button", { name: /platform default/i })).not.toBeInTheDocument();
   });
 });

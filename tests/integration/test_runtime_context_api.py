@@ -131,16 +131,17 @@ def _teardown_bot(bot_id: str) -> None:
 def health_bot(client, tenant_admin):
     bot_id = _make_bot(client, tenant_admin, f"Clinic Bot {_SUFFIX}")
     # Pin the bot to the keyless mock LLM so the simulator is deterministic.
+    # The voice-settings row exists already: POST /bots creates it.
+    from sqlalchemy import select
+
     from shared.db.mysql import get_sessionmaker
-    from shared.ids import new_id
-    from shared.models import VoiceBot, VoiceBotSetting
+    from shared.models import VoiceBotSetting
 
     session = get_sessionmaker()()
     try:
-        tenant_id = session.get(VoiceBot, bot_id).tenant_id
-        session.add(VoiceBotSetting(id=new_id("vbs"), bot_id=bot_id,
-                                    tenant_id=tenant_id,
-                                    llm_provider="mock", llm_model="mock-1"))
+        settings = session.scalar(
+            select(VoiceBotSetting).where(VoiceBotSetting.bot_id == bot_id))
+        settings.llm_provider, settings.llm_model = "mock", "mock-1"
         session.commit()
     finally:
         session.close()

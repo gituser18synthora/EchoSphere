@@ -25,7 +25,15 @@ from shared.models import (
     VoiceProfile,
 )
 from shared.providers.languages import matches_model_language
-from shared.providers.stt.sarvam_keyterms import KEYTERMS_SETTING, keyterm_problems
+from shared.providers.stt.sarvam_keyterms import (
+    KEYTERMS_AUTO_SCOPE_SETTING,
+    KEYTERMS_AUTO_SETTING,
+    KEYTERMS_AUTO_YES_NO_SETTING,
+    KEYTERMS_SCOPE_NAMES,
+    KEYTERMS_SCOPE_VOCABULARY,
+    KEYTERMS_SETTING,
+    keyterm_problems,
+)
 from shared.turn_detection import validate_noise_gate, validate_turn_detection
 
 CAPABILITIES = ("stt", "tts", "llm", "embedding")
@@ -401,6 +409,81 @@ def validate_llm_settings(
     return errors
 
 
+# ── automatic key terms: a bot preference, not a model parameter ─────────────
+#
+# ``keyterms`` is a parameter of one recognizer model. The three switches
+# below are different: they say whether THE PLATFORM may build a key-term
+# list from the bot's own flow, and what that list may hold. That is the
+# bot's standing choice. While it was validated against the model's schema, a
+# bot moved to a model without key terms could not keep it: the save was
+# refused, the Voice tab dropped the switch, and back on a key-term model the
+# automatic list was on again without anyone turning it on (found
+# 2026-12-25). So, like ``turn_detection`` and ``noise_gate``, the switches
+# are checked by one rule for every model, and are stored whatever model the
+# bot uses. They do nothing for a model that has no key terms
+# (shared.bot_config._derived_stt_keyterms).
+
+#: ``stt_settings`` keys of the automatic key-term list.
+AUTO_KEYTERM_SETTINGS: tuple[str, ...] = (
+    KEYTERMS_AUTO_SETTING, KEYTERMS_AUTO_SCOPE_SETTING, KEYTERMS_AUTO_YES_NO_SETTING,
+)
+_AUTO_KEYTERM_SCOPES = (KEYTERMS_SCOPE_VOCABULARY, KEYTERMS_SCOPE_NAMES)
+
+
+def auto_keyterm_setting_problems(params: dict | None, *, prefix: str = "STT") -> list[str]:
+    """Problems with the automatic key-term switches in ``params``.
+
+    A missing switch, or one sent as null, is not a problem: it means "not
+    chosen", and the runtime's own default applies.
+    """
+    params = params or {}
+    errors: list[str] = []
+    for key in (KEYTERMS_AUTO_SETTING, KEYTERMS_AUTO_YES_NO_SETTING):
+        value = params.get(key)
+        if value is not None and not isinstance(value, bool):
+            errors.append(f"{prefix}: '{key}' must be true or false.")
+    scope = params.get(KEYTERMS_AUTO_SCOPE_SETTING)
+    if scope is not None and scope not in _AUTO_KEYTERM_SCOPES:
+        errors.append(
+            f"{prefix}: '{KEYTERMS_AUTO_SCOPE_SETTING}' must be one of "
+            f"{', '.join(_AUTO_KEYTERM_SCOPES)}."
+        )
+    return errors
+
+
+def carry_auto_keyterm_settings(incoming: dict, stored: dict | None) -> dict:
+    """``incoming`` STT settings with the bot's stored switches kept.
+
+    A save that does not mention a switch keeps the stored one: an older
+    page, a script or a client that only knows the model's own parameters
+    must not silently hand a bot back to the automatic list. A switch sent as
+    null is the way to forget a choice; it is removed here.
+    """
+    out = dict(incoming)
+    stored = stored if isinstance(stored, dict) else {}
+    for key in AUTO_KEYTERM_SETTINGS:
+        if key not in out:
+            if key in stored and stored[key] is not None:
+                out[key] = stored[key]
+        elif out[key] is None:
+            del out[key]
+    return out
+
+
+def new_bot_stt_settings() -> dict:
+    """STT settings a bot is created with.
+
+    A new bot starts with the automatic key-term list OFF. The list is made
+    of the words that recur most in the bot's flow; where those were everyday
+    answer and action words, the recognizer wrote them into transcripts of
+    callers who had not said them (PRODUCTION, 2026-12-25). An operator can
+    turn it on per bot. A bot that has no stored choice keeps what the
+    runtime has always done for it, which is ON: nothing is changed for a bot
+    that exists already.
+    """
+    return {KEYTERMS_AUTO_SETTING: False}
+
+
 def validate_stt_settings(
     schema: dict | None, params: dict | None, *, prefix: str = "STT"
 ) -> list[str]:
@@ -425,6 +508,11 @@ def validate_stt_settings(
         for key, value in params.items()
         if key not in ("turn_detection", "noise_gate")
     }
+    # The automatic key-term switches are the bot's, not the model's: one
+    # rule for every model, whether or not its schema lists them.
+    errors.extend(auto_keyterm_setting_problems(provider_params, prefix=prefix))
+    for key in AUTO_KEYTERM_SETTINGS:
+        provider_params.pop(key, None)
     # Sarvam key-term biasing: the model's schema says WHETHER the parameter
     # exists (saaras:v4 only — any other model fails below as an unknown
     # parameter), while the documented Sarvam contract (count, length, one

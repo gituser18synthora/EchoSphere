@@ -452,7 +452,11 @@ class TestCloneContents:
             assert row.speed == src.speed and row.pause_ms == src.pause_ms
             assert row.tts_voice == src.tts_voice
             assert row.language_voice_map == src.language_voice_map
-            assert row.stt_settings == src.stt_settings
+            # Every STT setting of the source is copied. The source never
+            # chose about the automatic key-term list, so the clone, a new
+            # bot, starts with it off (see TestAutomaticKeyTermsOfNewBots).
+            assert src.stt_settings == {"vad_sensitivity": 0.4}
+            assert row.stt_settings == {**src.stt_settings, "keyterms_auto": False}
             assert row.goal_policy == src.goal_policy
         finally:
             session.close()
@@ -762,6 +766,73 @@ class TestNamingAndIntegrity:
         data = response.json()["data"]
         assert data["status"] == "draft"
         assert data["name"] == f"Fresh Bot {workspace['suffix']}"
+
+
+# ── Automatic STT key terms: off for a new bot ───────────────────────────────
+
+class TestAutomaticKeyTermsOfNewBots:
+    """A new bot starts with the automatic key-term list off (2026-12-25: the
+    list held everyday words of the flow and the recognizer wrote them into
+    transcripts of callers who had not said them). A bot that exists already
+    is not touched, and a choice someone made is copied as it is."""
+
+    def _settings(self, bot_id):
+        session = _db()
+        try:
+            row = session.scalar(select(VoiceBotSetting).where(VoiceBotSetting.bot_id == bot_id))
+            return None if row is None else dict(row.stt_settings or {})
+        finally:
+            session.close()
+
+    def _set_source(self, workspace, stt_settings):
+        session = _db()
+        try:
+            row = session.scalar(select(VoiceBotSetting).where(
+                VoiceBotSetting.bot_id == workspace["bot_id"]))
+            row.stt_settings = stt_settings
+            session.commit()
+        finally:
+            session.close()
+
+    def test_a_created_bot_starts_with_the_automatic_list_off(self, client, workspace):
+        response = client.post(
+            f"{API}/bots", headers=workspace["admin"],
+            json={"name": f"Key Terms Bot {workspace['suffix']}", "useCase": "FAQ & information"},
+        )
+        assert response.status_code == 201, response.text
+        bot_id = response.json()["data"]["id"]
+        # Stored at creation, not on the first visit to the Voice tab.
+        assert self._settings(bot_id) == {"keyterms_auto": False}
+        shown = client.get(f"{API}/bots/{bot_id}/voice-settings", headers=workspace["admin"])
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["data"]["sttSettings"]["keyterms_auto"] is False
+        assert self._settings(bot_id) == {"keyterms_auto": False}
+
+    def test_the_source_of_a_clone_keeps_having_no_stored_choice(self, client, workspace):
+        _clone(client, workspace)
+        assert self._settings(workspace["bot_id"]) == {"vad_sensitivity": 0.4}
+
+    @pytest.mark.parametrize("chosen", [True, False])
+    def test_a_clone_copies_a_choice_someone_made(self, client, workspace, chosen):
+        self._set_source(workspace, {"vad_sensitivity": 0.4, "keyterms_auto": chosen,
+                                     "keyterms_auto_scope": "names"})
+        try:
+            cloned = _clone(client, workspace)
+            assert self._settings(cloned["id"]) == {
+                "vad_sensitivity": 0.4, "keyterms_auto": chosen, "keyterms_auto_scope": "names",
+            }
+        finally:
+            self._set_source(workspace, {"vad_sensitivity": 0.4})
+
+    def test_a_clone_of_a_bot_with_its_own_key_terms_keeps_them(self, client, workspace):
+        self._set_source(workspace, {"keyterms": ["Pristyn Care", "piles"]})
+        try:
+            cloned = _clone(client, workspace)
+            assert self._settings(cloned["id"]) == {
+                "keyterms": ["Pristyn Care", "piles"], "keyterms_auto": False,
+            }
+        finally:
+            self._set_source(workspace, {"vad_sensitivity": 0.4})
 
 
 # ── PostgreSQL knowledge plane ───────────────────────────────────────────────

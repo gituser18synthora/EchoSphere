@@ -283,6 +283,19 @@ def create_bot(
         )
     for code in langs:
         db.add(BotLanguage(bot_id=bot.id, language_code=code))
+    # The voice-settings row is made here, not on the first visit to the
+    # Voice tab, because a NEW bot starts with the automatic key-term list
+    # off (backend.core.provider_catalog.new_bot_stt_settings). A bot that
+    # existed before keeps its own state: the rows made later for a bot that
+    # has none are created without this choice, as they always were.
+    from backend.core.provider_catalog import new_bot_stt_settings
+
+    db.add(
+        VoiceBotSetting(
+            id=new_id("vbs"), bot_id=bot.id, tenant_id=tid, created_by=user.id,
+            stt_settings=new_bot_stt_settings(),
+        )
+    )
     db.add(
         Workflow(
             id=new_id("wf"), tenant_id=tid, bot_id=bot.id,
@@ -881,6 +894,13 @@ def update_voice_settings(
         }
         if cleaned:
             body.stt_settings[KEYTERMS_SETTING] = cleaned
+    if body.stt_settings is not None:
+        # The automatic key-term switches are the bot's standing choice: a
+        # save that does not mention them (another model's parameters, an
+        # older page, a script) keeps what is stored.
+        from backend.core.provider_catalog import carry_auto_keyterm_settings
+
+        body.stt_settings = carry_auto_keyterm_settings(body.stt_settings, s.stt_settings)
     if body.language_voice_map is not None:
         body.language_voice_map = _sanitize_language_voice_map(body.language_voice_map)
 

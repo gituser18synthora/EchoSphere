@@ -24,8 +24,10 @@ import {
 import { Icon } from "@/components/Icon";
 import { ParamFields, reconcileSettings, schemaDefaults } from "@/components/ProviderParams";
 import { SttAutoDetectControl } from "@/components/SttAutoDetectControl";
-import { SttKeytermsControl, pickKeytermSettings, supportsKeyterms } from "@/components/SttKeytermsControl";
-import { STT_KEYTERM_KEYS } from "@/components/sttKeytermKeys";
+import {
+  SttKeytermsControl, keepAutoKeytermSettings, pickAutoKeytermSettings, supportsKeyterms,
+} from "@/components/SttKeytermsControl";
+import { KEYTERMS_KEY, STT_KEYTERM_KEYS } from "@/components/sttKeytermKeys";
 import { DictionaryField } from "@/components/PronunciationDictionaries";
 import { useApp } from "@/state/AppContext";
 
@@ -356,12 +358,13 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
      cacheTick bumps on every cache fill so memos over the refs recompute. */
   const modelsRef = useRef<Record<string, ProviderModelInfo[]>>({});
   const voicesRef = useRef<Record<string, VoiceOption[]>>({});
-  /* Key-term choices made in this editing session, kept while the selected
-     model has no key terms. Without it a detour through such a model (or
-     another provider) and back drops an explicit "automatic key terms: off"
-     or an entered list, and the automatic list silently takes over. While
-     the selected model does offer key terms, what is on screen is the truth:
-     a choice removed there ("Use default", an emptied list) is forgotten. */
+  /* The operator's own key-term list, kept for this editing session while
+     the selected model has no key terms: the list is a parameter of the
+     model and cannot be stored for such a model, but a look at another model
+     and back must not empty it. While the selected model does offer key
+     terms, what is on screen is the truth (an emptied list is forgotten).
+     The automatic switches need no such memory: they are the bot's own and
+     stay in the settings on every model (keepAutoKeytermSettings). */
   const sttKeytermCarry = useRef<ProviderSettings>({});
   const [cacheTick, setCacheTick] = useState(0);
 
@@ -527,32 +530,45 @@ export default function VoiceTab({ bot, onOpenNaturalConversation }: {
     return models.find((m) => m.isDefault) ?? models[0];
   };
 
-  const rememberKeytermChoices = (current: SttState) => {
+  const rememberOwnKeyterms = (current: SttState) => {
     const schema = modelInfo("stt", current.provider, current.model)?.paramsSchema;
-    if (supportsKeyterms(schema)) sttKeytermCarry.current = pickKeytermSettings(current.settings);
+    if (!supportsKeyterms(schema)) return;
+    const list = current.settings[KEYTERMS_KEY];
+    sttKeytermCarry.current = Array.isArray(list) && list.length > 0 ? { [KEYTERMS_KEY]: list } : {};
   };
 
   const changeSttProvider = async (provider: string) => {
-    rememberKeytermChoices(stt);
-    setStt({ provider, model: "", language: "", settings: {} });
+    rememberOwnKeyterms(stt);
+    // Another provider's parameters are dropped; the bot's own automatic
+    // key-term switches are not a provider's parameters and stay.
+    setStt({ provider, model: "", language: "", settings: pickAutoKeytermSettings(stt.settings) });
     if (!provider) return;
     const def = await defaultModelOf("stt", provider);
     setStt((s) => (s.provider === provider && !s.model
-      // Same as the schema defaults, plus the carried key-term choices when
-      // the provider's default model has key terms.
-      ? { ...s, model: def?.code ?? "", settings: reconcileSettings(def?.paramsSchema, sttKeytermCarry.current) }
+      // The schema defaults, the carried own list when the provider's
+      // default model has key terms, and the bot's switches.
+      ? {
+          ...s, model: def?.code ?? "",
+          settings: keepAutoKeytermSettings(
+            def?.paramsSchema, s.settings,
+            reconcileSettings(def?.paramsSchema, { ...sttKeytermCarry.current, ...s.settings }),
+          ),
+        }
       : s));
   };
   const changeSttModel = (model: string) => {
     const schema = modelInfo("stt", stt.provider, model)?.paramsSchema;
-    rememberKeytermChoices(stt);
+    rememberOwnKeyterms(stt);
     const carried = sttKeytermCarry.current;
     setStt((s) => ({
       ...s,
       model,
       // reconcileSettings keeps only what the new model's schema defines, so
-      // the carried choices reappear on a key-term model and nowhere else.
-      settings: reconcileSettings(schema, { ...carried, ...s.settings }),
+      // the carried own list reappears on a key-term model and nowhere else;
+      // the bot's automatic switches are then put back for every model.
+      settings: keepAutoKeytermSettings(
+        schema, s.settings, reconcileSettings(schema, { ...carried, ...s.settings }),
+      ),
     }));
   };
 

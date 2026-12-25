@@ -175,10 +175,28 @@ def clone_bot_deep(
         select(VoiceBotSetting).where(VoiceBotSetting.bot_id == src.id)
     )
     if settings_row is not None:
-        db.add(clone_row(
+        settings_clone = clone_row(
             VoiceBotSetting, settings_row,
             id=new_id("vbs"), bot_id=clone.id, created_by=user.id,
-        ))
+        )
+    else:
+        settings_clone = VoiceBotSetting(
+            id=new_id("vbs"), bot_id=clone.id, tenant_id=clone.tenant_id,
+            voice_id=clone.voice_id, created_by=user.id,
+        )
+    # A clone is a new bot. Every setting someone chose is copied, the
+    # automatic key-term switch included, on or off. Where the source never
+    # chose (a bot older than the switch, for which the runtime keeps the
+    # list on), the clone starts like any new bot: with the list off. The
+    # list is built from the flow, and a clone exists to have its flow
+    # changed; the source bot itself is not touched.
+    from backend.core.provider_catalog import new_bot_stt_settings
+    from shared.providers.stt.sarvam_keyterms import KEYTERMS_AUTO_SETTING
+
+    stt_settings = dict(settings_clone.stt_settings or {})
+    if not isinstance(stt_settings.get(KEYTERMS_AUTO_SETTING), bool):
+        settings_clone.stt_settings = {**stt_settings, **new_bot_stt_settings()}
+    db.add(settings_clone)
 
     api_clones = []
     for row in db.scalars(select(ApiConnection).where(

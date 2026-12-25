@@ -123,8 +123,9 @@ v3 and adds **key-term biasing**:
   use a word, with each language pack's glue words (`function_words`),
   fillers and generic answers excluded. Stored as `stt.derived_keyterms` in the
   config snapshot; the runtime sends them like an operator list and records
-  `stt_keyterms source=derived`. Switches (v4 schema): `keyterms_auto`
-  (default true), `keyterms_auto_scope` (`vocabulary` by default; `names`
+  `stt_keyterms source=derived`. Switches: `keyterms_auto` (a new bot is
+  created with `false`; a bot with nothing stored is treated as true, see
+  below), `keyterms_auto_scope` (`vocabulary` by default; `names`
   keeps names and values only) and `keyterms_auto_yes_no` (default **false**:
   the bot's yes/no words are left out).
   - The three switches are in the catalog row of saaras:v4 since migration
@@ -133,12 +134,29 @@ v3 and adds **key-term biasing**:
     existing database had them: the API answered `unknown parameter
     'keyterms_auto'` and a bot carrying the switch could not save its voice
     settings. The migration only adds missing keys.
+  - The three switches are the BOT's preference, not parameters of a model
+    (`backend/core/provider_catalog.py`: `auto_keyterm_setting_problems`,
+    `carry_auto_keyterm_settings`). The API checks them by one rule for every
+    STT model and keeps them in `stt_settings` whatever model the bot uses;
+    they do nothing for a model without key terms. A save that does not
+    mention a switch keeps the stored one (null removes it). Before this,
+    saaras:v3 refused the switches, so a bot saved on v3 lost an "off" and
+    was back on the automatic list on v4 without anyone turning it on. The
+    operator's own `keyterms` list stays a parameter of the model: saaras:v3
+    refuses it, so a bot SAVED on v3 has no list when it returns to v4 (the
+    Voice tab keeps it only across unsaved model changes).
+  - Off for a new bot. `POST /bots` creates the voice-settings row with
+    `keyterms_auto: false`, and a clone whose source never chose gets the
+    same (a choice someone made, on or off, is copied). No existing bot is
+    rewritten and the runtime rule is unchanged: a bot with NO stored value
+    keeps the automatic list on, as it always had. That also covers bots
+    made outside the API (seeds, setup scripts, imports, which keep the
+    exported settings as they are): turn the switch off there explicitly.
   - Voice tab: one "Key terms" block (`src/components/SttKeytermsControl.tsx`)
-    holds the operator's list and the "Automatic key terms" toggle. A switch
-    is stored only when someone chooses it; an unset one follows the platform
-    default. A model without key terms (saaras:v3) refuses the switches, so
-    saving a bot on such a model drops them: back on saaras:v4 the automatic
-    list is on again unless it is turned off again.
+    holds the operator's list and the "Automatic key terms" toggle. For a bot
+    with nothing stored the block says so and shows the list on. The switches
+    stay in the page's settings across model and provider changes and are
+    sent with every save.
   - 2026-12-25, PRODUCTION, one bot: the automatic list held everyday and
     action words of the flow ("karwa", "chahiye", "dijiye") and no brand or
     disease name; the recognizer wrote those words where callers had not said

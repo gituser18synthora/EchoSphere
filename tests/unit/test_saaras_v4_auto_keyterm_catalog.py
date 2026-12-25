@@ -11,8 +11,12 @@ voice settings. Migration 82db4f6a8c13 adds the three specifications.
   seed and one brought forward by the migration end the same;
 - it only ADDS: a key already there (operator-edited or seeded) is untouched,
   a second run changes nothing, a schema without key terms is left alone;
-- with the added keys the API's validator accepts the switches and still
-  refuses a wrong value; without them it refuses the switch (the defect).
+- the API's validator treats the three switches as the BOT's preference:
+  one rule for every model, whether or not its schema lists them, so a bot
+  moved to a model without key terms keeps its choice (2026-12-25: such a
+  bot lost an "off" and got the automatic list back);
+- a save that does not mention a switch keeps the stored one; null forgets;
+- a new bot starts with the automatic list off.
 """
 
 import copy
@@ -21,7 +25,13 @@ from pathlib import Path
 
 import pytest
 
-from backend.core.provider_catalog import validate_stt_settings
+from backend.core.provider_catalog import (
+    AUTO_KEYTERM_SETTINGS,
+    auto_keyterm_setting_problems,
+    carry_auto_keyterm_settings,
+    new_bot_stt_settings,
+    validate_stt_settings,
+)
 from backend.seeds.provider_catalog_seed import _SAARAS_V3_SCHEMA, _SAARAS_V4_SCHEMA
 from shared.providers.stt.sarvam_keyterms import (
     KEYTERMS_AUTO_SCOPE_SETTING,
@@ -135,10 +145,12 @@ def test_rollback_restores_the_shipped_schema_and_keeps_operator_edits(migration
 class TestValidatorWithTheCatalogSchema:
     BASE = {"mode": "transcribe", "vad_signals": True}
 
-    def test_the_defect_without_the_keys_the_switch_is_refused(self, migration):
-        errors = validate_stt_settings(
-            _shipped_before(migration), {**self.BASE, KEYTERMS_AUTO_SETTING: False})
-        assert errors == ["STT: unknown parameter 'keyterms_auto'."]
+    def test_the_switch_is_accepted_where_the_catalog_does_not_list_it(self, migration):
+        # The first defect (2026-12-25): this answered "unknown parameter
+        # 'keyterms_auto'" on every database, and a bot that carried the
+        # switch could not save its voice settings.
+        assert validate_stt_settings(
+            _shipped_before(migration), {**self.BASE, KEYTERMS_AUTO_SETTING: False}) == []
 
     @pytest.mark.parametrize("settings", [
         {KEYTERMS_AUTO_SETTING: False},
@@ -163,7 +175,78 @@ class TestValidatorWithTheCatalogSchema:
         errors = validate_stt_settings(schema, {**self.BASE, **settings})
         assert len(errors) == 1 and fragment in errors[0], errors
 
-    def test_a_model_without_key_terms_refuses_the_switch(self):
+    @pytest.mark.parametrize("settings", [
+        {KEYTERMS_AUTO_SETTING: False},
+        {KEYTERMS_AUTO_SETTING: True, KEYTERMS_AUTO_SCOPE_SETTING: "names",
+         KEYTERMS_AUTO_YES_NO_SETTING: False},
+        {KEYTERMS_AUTO_SETTING: None},
+    ])
+    def test_a_model_without_key_terms_keeps_the_bots_switches(self, settings):
+        # The second defect: saaras:v3 refused the switch, so a bot saved on
+        # v3 lost its "off" and was back on the automatic list on v4.
+        assert validate_stt_settings(_SAARAS_V3_SCHEMA, {**self.BASE, **settings}) == []
+        assert validate_stt_settings({}, settings) == []
+
+    def test_a_wrong_value_is_refused_on_every_model(self):
+        for schema in (_SAARAS_V3_SCHEMA, _SAARAS_V4_SCHEMA, {}):
+            errors = validate_stt_settings(schema, {KEYTERMS_AUTO_SETTING: "off"})
+            assert errors == ["STT: 'keyterms_auto' must be true or false."]
+
+    def test_the_own_list_stays_a_parameter_of_the_model(self):
+        # Only the switches are the bot's. The list itself is sent to the
+        # recognizer and exists for a key-term model alone.
         errors = validate_stt_settings(
-            _SAARAS_V3_SCHEMA, {**self.BASE, KEYTERMS_AUTO_SETTING: False})
-        assert errors == ["STT: unknown parameter 'keyterms_auto'."]
+            _SAARAS_V3_SCHEMA, {**self.BASE, KEYTERMS_SETTING: ["Zepto"]})
+        assert errors == ["STT: unknown parameter 'keyterms'."]
+
+    def test_other_unknown_parameters_are_still_refused(self):
+        errors = validate_stt_settings(_SAARAS_V4_SCHEMA, {**self.BASE, "keyterms_automatic": False})
+        assert errors == ["STT: unknown parameter 'keyterms_automatic'."]
+
+
+class TestTheBotsSwitchesSurviveASave:
+    STORED = {"mode": "transcribe", KEYTERMS_AUTO_SETTING: False, KEYTERMS_AUTO_SCOPE_SETTING: "names"}
+
+    def test_switch_names_match_the_runtime(self):
+        assert set(AUTO_KEYTERM_SETTINGS) == set(_SWITCHES)
+
+    def test_a_save_that_does_not_mention_them_keeps_them(self):
+        # Another model's parameters, an older page, a script.
+        assert carry_auto_keyterm_settings({"mode": "verbatim"}, self.STORED) == {
+            "mode": "verbatim", KEYTERMS_AUTO_SETTING: False, KEYTERMS_AUTO_SCOPE_SETTING: "names",
+        }
+
+    def test_a_value_that_is_sent_wins(self):
+        assert carry_auto_keyterm_settings(
+            {"mode": "transcribe", KEYTERMS_AUTO_SETTING: True}, self.STORED,
+        ) == {"mode": "transcribe", KEYTERMS_AUTO_SETTING: True, KEYTERMS_AUTO_SCOPE_SETTING: "names"}
+
+    def test_null_forgets_the_choice(self):
+        assert carry_auto_keyterm_settings(
+            {"mode": "transcribe", KEYTERMS_AUTO_SETTING: None}, self.STORED,
+        ) == {"mode": "transcribe", KEYTERMS_AUTO_SCOPE_SETTING: "names"}
+
+    @pytest.mark.parametrize("stored", [None, {}, {"mode": "transcribe"}, "not a dict"])
+    def test_a_bot_that_never_chose_gets_nothing_written(self, stored):
+        # An existing bot keeps having no stored choice: for it the runtime
+        # keeps the automatic list on, as before.
+        assert carry_auto_keyterm_settings({"mode": "transcribe"}, stored) == {"mode": "transcribe"}
+
+    def test_nothing_else_is_carried_and_inputs_are_not_changed(self):
+        incoming = {"mode": "transcribe"}
+        stored = {**self.STORED, KEYTERMS_SETTING: ["Zepto"], "vad_signals": False}
+        out = carry_auto_keyterm_settings(incoming, stored)
+        assert KEYTERMS_SETTING not in out and "vad_signals" not in out
+        assert incoming == {"mode": "transcribe"}
+
+    def test_problems_reads_null_as_not_chosen(self):
+        assert auto_keyterm_setting_problems({KEYTERMS_AUTO_SETTING: None}) == []
+        assert auto_keyterm_setting_problems(None) == []
+
+
+def test_a_new_bot_starts_with_the_automatic_list_off():
+    settings = new_bot_stt_settings()
+    assert settings == {KEYTERMS_AUTO_SETTING: False}
+    # Valid for any model the bot is given later, and a fresh dict each time.
+    assert validate_stt_settings(_SAARAS_V3_SCHEMA, settings) == []
+    assert new_bot_stt_settings() is not settings

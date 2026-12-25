@@ -780,10 +780,11 @@ describe("VoiceTab — Delivery tuning", () => {
 
 describe("VoiceTab — STT key terms", () => {
   /* saaras:v4 offers key terms: the operator's own list and the automatic
-     one (catalog schema after migration 82db4f6a8c13). The automatic switch
-     is on when nothing is stored, is saved only when chosen, and an explicit
-     "off" must survive saves, reloads and a detour through a model that has
-     no key terms: losing it silently turns the automatic list back on. */
+     one (catalog schema after migration 82db4f6a8c13). A new bot is created
+     with the automatic switch off; a bot with nothing stored is older and
+     keeps it on. The switch is the bot's own: it is saved with every model,
+     so an "off" survives saves, reloads and a SAVED move to a model without
+     key terms. Losing it silently turned the automatic list back on. */
   const STT_V3_SCHEMA = {
     mode: { type: "enum", values: ["transcribe", "translate"], default: "transcribe", label: "Mode" },
     vad_signals: { type: "boolean", default: true, label: "VAD signals" },
@@ -849,19 +850,19 @@ describe("VoiceTab — STT key terms", () => {
     render(<VoiceTab bot={BOT} />);
     await ready();
     expect(autoToggle()).not.toBeChecked();
-    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Set manually to off.");
+    expect(screen.queryByTestId("stt-keyterms-auto-unset")).not.toBeInTheDocument();
     // The list and the switches are drawn once, in the key-term block.
     expect(screen.getAllByLabelText("Key terms (saaras:v4)")).toHaveLength(1);
     expect(await savedStt(user)).toEqual({ mode: "transcribe", keyterms_auto: false });
   });
 
-  it("a bot that never chose shows the default and saves no switch", async () => {
+  it("a bot with nothing stored shows the list on and saves no switch", async () => {
     const user = userEvent.setup();
     installStt(sttSettings("saaras:v4", { mode: "transcribe" }));
     render(<VoiceTab bot={BOT} />);
     await ready();
     expect(autoToggle()).toBeChecked();
-    expect(screen.getByTestId("stt-keyterms-auto-source")).toHaveTextContent("Platform default: on.");
+    expect(screen.getByTestId("stt-keyterms-auto-unset")).toHaveTextContent(/Never set for this bot/);
     expect(await savedStt(user)).toEqual({ mode: "transcribe" });
   });
 
@@ -887,7 +888,7 @@ describe("VoiceTab — STT key terms", () => {
     });
   });
 
-  it("an explicit off and an entered list survive a detour through a model without key terms", async () => {
+  it("an off is saved with a model that has no key terms, and is still off back on saaras:v4", async () => {
     const user = userEvent.setup();
     installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false, keyterms: ["Pristyn Care"] }));
     render(<VoiceTab bot={BOT} />);
@@ -895,8 +896,9 @@ describe("VoiceTab — STT key terms", () => {
 
     await user.selectOptions(sttModelSelect(), ["saaras:v3"]);
     await waitFor(() => expect(screen.queryByTestId("stt-keyterms")).not.toBeInTheDocument());
-    // saaras:v3 has no key terms: none may be sent to the API for it.
-    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true });
+    // saaras:v3 has no key terms: its list is not sent. The bot's switch is,
+    // so the server keeps it while the bot is on this model.
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true, keyterms_auto: false });
 
     await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
     await screen.findByTestId("stt-keyterms");
@@ -907,17 +909,35 @@ describe("VoiceTab — STT key terms", () => {
     });
   });
 
-  it("a choice removed on the key-term model does not come back after a detour", async () => {
+  it("a bot saved on saaras:v3 with an off comes back to saaras:v4 with it off", async () => {
+    // The reported defect: v4 → v3, save, later v4 again turned the
+    // automatic list back on. The settings below are what the server now
+    // returns for a bot saved on v3.
     const user = userEvent.setup();
-    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false }));
+    installStt(sttSettings("saaras:v3", { mode: "transcribe", vad_signals: true, keyterms_auto: false }));
+    render(<VoiceTab bot={BOT} />);
+    await waitFor(() => expect(sttModelSelect()).toHaveValue("saaras:v3"));
+    await within(sttModelSelect()).findByRole("option", { name: /Saaras v4/ });
+    expect(screen.queryByTestId("stt-keyterms")).not.toBeInTheDocument();
+    // Saving again on v3 keeps sending the bot's switch.
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true, keyterms_auto: false });
+    await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
+    await screen.findByTestId("stt-keyterms");
+    expect(autoToggle()).not.toBeChecked();
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true, keyterms_auto: false });
+  });
+
+  it("an emptied own list does not come back after a look at another model", async () => {
+    const user = userEvent.setup();
+    installStt(sttSettings("saaras:v4", { mode: "transcribe", keyterms_auto: false, keyterms: ["Pristyn Care"] }));
     render(<VoiceTab bot={BOT} />);
     await ready();
-    await user.click(screen.getByRole("button", { name: /platform default for automatic key terms/i }));
+    await user.clear(keyterms());
     await user.selectOptions(sttModelSelect(), ["saaras:v3"]);
     await user.selectOptions(sttModelSelect(), ["saaras:v4"]);
     await screen.findByTestId("stt-keyterms");
-    expect(autoToggle()).toBeChecked();
-    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true });
+    expect(keyterms()).toHaveValue("");
+    expect(await savedStt(user)).toEqual({ mode: "transcribe", vad_signals: true, keyterms_auto: false });
   });
 
   it("choosing saaras:v4 for a bot on saaras:v3 writes no automatic switch", async () => {
