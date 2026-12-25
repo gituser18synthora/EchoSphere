@@ -32,6 +32,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.phrases import canned
 from tests.closing_playback import finish_playback
+from voice_runtime import transfer_lifecycle
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.pipeline import (
     TURN_DETECTION_DEFAULTS,
@@ -418,11 +419,12 @@ class TestHangup:
     async def test_hangup_drops_pending_transfer_controls(self):
         brain = make_brain()
         stub_turn_handler(brain)
-        brain._queue_control({"type": "telephony_control", "event": "transfer"})
+        await transfer_lifecycle.request(brain, {"type": "telephony_control", "event": "transfer"})
         await self.hangup_via(brain, "फोन कट करो")
-        assert len(brain._pending_controls) == 1
-        await finish_playback(brain)
-        assert brain._pending_controls == []
+        # The caller's own hang-up outranks the transfer that was waiting:
+        # it is dropped at once and the goodbye ends the call.
+        assert brain._pending_controls == [] and brain._transfer is None
+        assert brain._closing and any(isinstance(f, EndWorkerFrame) for f in brain._pushed)
         assert not any(n.get("event") == "transfer" for n in brain._notified)
 
 

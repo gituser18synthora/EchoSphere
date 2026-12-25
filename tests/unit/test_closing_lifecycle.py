@@ -20,7 +20,7 @@ from shared.guardrails.engine import InputCheck
 from shared.orchestration.decision_schema import ConversationDecision
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind
-from tests.closing_playback import finish_playback
+from tests.closing_playback import finish_playback, finish_transfer_announcement, transfer_fences
 from tests.golden.assembly.clock import VirtualLoop
 from tests.unit.test_brain_collection_policy import make_brain as policy_brain, snapshot
 from tests.unit.test_brain_goal_end_call import WRONG_PERSON, opted_in, survey_brain
@@ -33,10 +33,10 @@ from tests.unit.test_latency_ack_pipeline import Provider, Recorder, Router, _ru
 from tests.unit.test_workflow_closing import (
     DOWN, UP, cleanup, closing_brain, endings, fence, played, short_close_grace,
 )
-from voice_runtime import closing_lifecycle
+from voice_runtime import closing_lifecycle, transfer_lifecycle
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.closing import ClosingPlaybackObserver
-from voice_runtime.frames import WorkflowClosingFrame
+from voice_runtime.frames import WorkflowClosingFrame, WorkflowClosingPlayedFrame
 from voice_runtime.serializer import RawPCMSerializer
 
 
@@ -773,7 +773,7 @@ async def test_pending_transfer_preserves_immediate_requests(request_kind, sent)
     try:
         await brain._handle_handoff(RouteDecision(kind=RouteKind.HANDOFF, action="transfer"))
         if sent:
-            await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+            await finish_transfer_announcement(brain)
         assert brain._transfer_requested and bool(brain._pending_controls) != sent
         text = "Disconnect the call." if request_kind == "hangup" else "Please do not call me again."
         await brain.process_frame(transcript(text), DOWN)
@@ -1233,10 +1233,14 @@ async def test_pending_close_disarms_timer_and_holds_queued_controls():
         brain._arm_silence_timer()
         timer = brain._silence_task
         assert timer is not None
-        brain._queue_control({"type": "control", "event": "transfer"})
+        await transfer_lifecycle.request(brain, {"type": "control", "event": "transfer"})
+        brain._transfer_requested = False        # only the queued control, as before
         await begin(brain, "decision")
         assert brain._silence_task is None and (timer.cancelling() or timer.cancelled())
         await brain.process_frame(BotStoppedSpeakingFrame(), UP)
+        await brain.process_frame(
+            WorkflowClosingPlayedFrame(token=transfer_fences(brain)[-1].token), UP)
+        await asyncio.sleep(0.2)                 # several rounds of the quiet wait
         assert brain._pending_controls == [{"type": "control", "event": "transfer"}]
         assert not any(n.get("event") == "transfer" for n in brain._notified)
     finally:

@@ -97,6 +97,13 @@ def conversation(name, texts, *, decisions=None, replies=None, bot="plain", even
                 bot=bot, streams=streams, setup=setup)
 
 
+def announced_transfer(request, later):
+    """A transfer request whose announcement plays out (the transport's
+    receipt for fence 1), then the caller speaks again."""
+    return [final(0, request), (850, "bot_start", {}), (2250, "bot_stop", {}),
+            (2260, "closing_played", {"token": 1}), final(4200, later)]
+
+
 def workflow(name, texts=(), results=(), **options):
     decisions = options.pop("decisions", [CONTINUE] * (len(texts) + 1))
     return conversation(name, [BOOKING, *texts], decisions=decisions, bot="workflow",
@@ -111,7 +118,8 @@ CASES.extend([
     conversation("hold_and_return", ["दुकान कब खुलती है", "एक मिनट रुकिए", "हाँ", "रविवार को खुली है क्या"],
                  decisions=[ANSWER, dict(ANSWER, signal="hold"), ANSWER, QUESTION]),
     conversation("request_transfer", ["अधिकारी से बात करनी है", "दूसरे अधिकारी से बात करनी है"],
-                 intents=[{"name": "operator", "route": "handoff"}], decisions=[dict(ANSWER, intent="operator")] * 2),
+                 intents=[{"name": "operator", "route": "handoff"}], decisions=[dict(ANSWER, intent="operator")] * 2,
+                 events=announced_transfer("अधिकारी से बात करनी है", "दूसरे अधिकारी से बात करनी है")),
     conversation("repeat_request", ["कृपया फिर से बोलिए"]),
     conversation("do_not_call", ["मुझे दोबारा कॉल मत करना"], closing_token=1),
     conversation("goal_goodbye", ["Nahi, main Gaurav nahi hoon."], decisions=[WRONG], goal_policy=SURVEY, closing_token=1),
@@ -395,7 +403,8 @@ CASES.extend([
                  steps=[step(), step(CLOSED, done=True)], decisions=[CONTINUE, CONTINUE, WRONG], goal_policy=SURVEY),
     conversation("goal_close_with_transfer_pending", ["मुझे ऑपरेटर से बात करनी है", "मेरी बात सुनिए"],
                  intents=[{"name": "operator", "route": "handoff"}], goal_policy=SURVEY,
-                 decisions=[dict(ANSWER, intent="operator"), WRONG]),
+                 decisions=[dict(ANSWER, intent="operator"), WRONG],
+                 events=announced_transfer("मुझे ऑपरेटर से बात करनी है", "मेरी बात सुनिए")),
     conversation("goal_close_with_tool", ["मेरी बात सुनिए"], intents=[CHECK], goal_policy=SURVEY,
                  decisions=[dict(WRONG, intent="ticket_status", scope="in_scope")], naturalness=SPEECH, closing_token=1),
     conversation("goal_close_on_hold_is_deferred", ["एक मिनट रुकिए"], goal_policy={"endCall": {

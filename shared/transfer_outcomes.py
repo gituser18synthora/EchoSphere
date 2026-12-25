@@ -62,6 +62,21 @@ def _instant(value) -> datetime | None:
     return None
 
 
+def handoff_stands(events) -> bool:
+    """Whether a hand-over the bot decided was still standing when the call
+    ended. One that was taken back before it left (the caller refused over
+    the announcement, the turn was rewound, the call ended first) is not a
+    transfer and not an escalation."""
+    standing = False
+    for event in events or ():
+        kind = event.get("kind") if isinstance(event, dict) else None
+        if kind == "handoff":
+            standing = True
+        elif kind in ("transfer_withdrawn", "transfer_not_sent"):
+            standing = False
+    return standing
+
+
 def transfer_view(doc: dict | None, *, now: datetime | None = None) -> dict | None:
     """The transfer of one call for display, or None when none was asked for.
 
@@ -73,11 +88,10 @@ def transfer_view(doc: dict | None, *, now: datetime | None = None) -> dict | No
         return None
     stored = doc.get("transfer") if isinstance(doc.get("transfer"), dict) else None
     if stored is None:
+        events = doc.get("events") or ()
         requested = doc.get("end_reason") == "transferred" or any(
-            isinstance(event, dict) and event.get("kind") in ("transfer_requested", "handoff")
-            and (event.get("kind") != "handoff" or doc.get("channel") == "vaani")
-            for event in doc.get("events") or ()
-        )
+            isinstance(event, dict) and event.get("kind") == "transfer_requested" for event in events
+        ) or (doc.get("channel") == "vaani" and handoff_stands(events))
         if not requested:
             return None
         outcome, reason = NOT_RECORDED, None

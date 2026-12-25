@@ -15,7 +15,7 @@ from shared.orchestration.decision_schema import SCOPE_IN, SCOPE_INJECTION, Conv
 from shared.orchestration.deterministic_answers import closing_reaction, contact_check_only
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import RouteDecision, RouteKind, detect_do_not_call, detect_hangup
-from voice_runtime import turn_recovery
+from voice_runtime import transfer_lifecycle, turn_recovery
 from voice_runtime.endpointing import is_filler_only
 from voice_runtime.frames import WorkflowClosingFrame
 from voice_runtime.recording import TurnRecord
@@ -206,7 +206,7 @@ def cancelled(brain, pending, reason):
 
 
 def _clear_controls(brain, kind):
-    brain._pending_controls.clear()
+    transfer_lifecycle.drop(brain)
     brain._end_identifier_capture()
     if kind in ("hangup", "do_not_call"):
         brain._active_workflow = None

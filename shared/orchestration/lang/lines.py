@@ -183,6 +183,22 @@ PHRASES: dict[str, dict[str, str]] = {
         "ur": "ہیلو، جی ہاں، میں لائن پر ہوں۔",
         "or": "ହେଲୋ, ହଁ, ମୁଁ ଶୁଣୁଛି।",
     },
+    # Asked once when the caller says something that is neither a yes nor a
+    # no while a transfer is being announced (voice_runtime.transfer_lifecycle).
+    "transfer_confirm": {
+        "en": "Shall I connect you now?",
+        "hi": "क्या मैं आपको अभी जोड़ दूँ?",
+        "ml": "നിങ്ങളെ ഇപ്പോൾ ബന്ധിപ്പിക്കണോ?",
+        "ta": "உங்களை இப்போது இணைக்கவா?",
+        "te": "మిమ్మల్ని ఇప్పుడు కనెక్ట్ చేయమంటారా?",
+        "mr": "मी तुम्हाला आता जोडू का?",
+        "gu": "શું હું તમને હમણાં જોડી દઉં?",
+        "pa": "ਕੀ ਮੈਂ ਤੁਹਾਨੂੰ ਹੁਣੇ ਜੋੜ ਦਿਆਂ?",
+        "kn": "ನಿಮ್ಮನ್ನು ಈಗ ಕನೆಕ್ಟ್ ಮಾಡಲಾ?",
+        "bn": "আমি কি আপনাকে এখন যুক্ত করে দেব?",
+        "ur": "کیا میں آپ کو ابھی جوڑ دوں؟",
+        "or": "ମୁଁ ଆପଣଙ୍କୁ ଏବେ ସଂଯୋଗ କରିଦେବି କି?",
+    },
     "invite_speak": {
         "hi": "जी, बताइए।",
         "ml": "ശരി, പറയൂ.",

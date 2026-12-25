@@ -10,6 +10,9 @@
   including subject-drop sentences.
 """
 
+import asyncio
+from types import SimpleNamespace
+
 from pipecat.frames.frames import EndWorkerFrame
 
 from shared.orchestration.voice_identity import (
@@ -59,7 +62,14 @@ def _transfer_brain():
 
     brain.push_frame = push
     brain._say = say
-    brain._queue_control = lambda payload: brain.controls.append(payload)
+    # What a transfer request reads from a call (voice_runtime.transfer_lifecycle).
+    brain._transfer = None
+    brain._pending_controls = brain.controls
+    brain._turn_reply_queued = False
+    brain._last_bot_reply = ""
+    brain._workflow_close_serial = 0
+    brain._open_turn = SimpleNamespace(workflow=None)
+    brain.create_task = lambda coro, name=None: asyncio.get_event_loop().create_task(coro)
     return brain
 
 
@@ -100,8 +110,9 @@ class TestTransferLifecycle:
         )
         await brain._handle_handoff(decision)
         assert brain._transfer_requested is True
-        assert len(brain.controls) == 1
-        assert brain.controls[0]["event"] == "transfer"
+        assert len(brain._pending_controls) == 1
+        assert brain._pending_controls[0]["event"] == "transfer"
+        brain._transfer.task.cancel()
 
 
 class TestPlaceholderGuardAtTTS:

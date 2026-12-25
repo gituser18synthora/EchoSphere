@@ -19,6 +19,7 @@ import shared.orchestration.workflow_engine as wfe
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.router import RouteDecision, RouteKind
 from shared.orchestration.workflow_engine import _handover_context
+from tests.closing_playback import with_tasks
 from voice_runtime.brain import ConversationBrain
 from voice_runtime.telephony import FreeSwitchAudioForkSerializer
 
@@ -173,7 +174,7 @@ def _brain(result) -> ConversationBrain:
 
     brain.push_frame = _push
     brain._notify_client = _notify
-    return brain
+    return with_tasks(brain)
 
 
 def _handoff_result(**extra):

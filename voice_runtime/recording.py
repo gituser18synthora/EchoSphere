@@ -475,7 +475,9 @@ class SessionRecorder:
             existing = session.get(ConversationSession, self.control_plane_id)
             if existing is not None:
                 return  # finalize already persisted this call — never re-bill
-            escalated = any(e.get("kind") == "handoff" for e in self.events)
+            from shared.transfer_outcomes import handoff_stands
+
+            escalated = handoff_stands(self.events)
             row = ConversationSession(
                 id=self.control_plane_id,
                 # The link to this call's usage events — without it the stored

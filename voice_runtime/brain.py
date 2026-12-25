@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import answer_evidence, automated_line, closing_lifecycle, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, transfer_lifecycle, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -1053,6 +1053,7 @@ class ConversationBrain(FrameProcessor):
         # immediately would race ahead of the still-rendering TTS audio and
         # the telephony side would act before the caller hears anything.
         self._pending_controls: list[dict] = []
+        self._transfer: transfer_lifecycle.PendingTransfer | None = None
         self._router = TurnRouter(
             intents=config.intents,
             has_knowledge_bases=bool(config.kb_ids),
@@ -1898,6 +1899,7 @@ class ConversationBrain(FrameProcessor):
             self._recorder.add_event("opening_greeting_heard", marker=frame.marker)
 
     async def _on_workflow_closing_played(self, frame: Frame, direction: FrameDirection):
+        transfer_lifecycle.played(self, frame)
         pending = self._pending_workflow_close
         if pending is not None and frame.token == pending[0] and not self._closing:
             if self._workflow_close_task is None:
@@ -2175,9 +2177,9 @@ class ConversationBrain(FrameProcessor):
             await self._rollback_open_turn(claimed, heard=False)    # also a reply cut at its start
         await self.push_frame(frame, direction)
         closing_lifecycle.start_pushed(self, frame)
-        # A barge-in during a transfer/stop announcement must not lose the
-        # control event — the caller already asked for it.
-        await self._flush_pending_controls()
+        # Caller speech never sends a pending transfer: it is held until
+        # the words (if any come) have been read.
+        transfer_lifecycle.caller_spoke(self)
         if isinstance(frame, UserStartedSpeakingFrame):
             # The caller holds the floor: watch for a long explanation
             # that deserves a sparse "hmm/ji" backchannel.
@@ -2332,7 +2334,6 @@ class ConversationBrain(FrameProcessor):
                 # generation still streams is not the end of the reply.
                 self._reply_audio_started = False
         await self.push_frame(frame, direction)
-        await self._flush_pending_controls()
         if self._suspects_held_during_bot_audio:
             # Background-suspect segments heard while this reply played
             # are NOT dispatched now (the pre-guard behaviour answered
@@ -4836,6 +4837,7 @@ class ConversationBrain(FrameProcessor):
         """
         claimed = claimed if claimed is not None else self._claim_open_turn()
         text, record, workflow_turn = claimed
+        transfer_lifecycle.turn_rewound(self, claimed)
         turn_recovery.carry_unheard_reply(self)
         audio_start = self._claimed_audio_starts.pop(id(claimed), None)
         snapshot = self._claimed_semantic_snapshots.pop(id(claimed), None)
@@ -5098,7 +5100,7 @@ class ConversationBrain(FrameProcessor):
         self._pending_level_samples.clear()
         self._open_turn.audio = list(self._pending_turn_audio)
         self._pending_turn_audio.clear()
-        if not text:
+        if not text or await transfer_lifecycle.caller_turn(self, text, audio_started_at):
             return
         if closing_lifecycle.at_farewell(self) and await closing_lifecycle.read_farewell(
             self, text, audio_started_at, turn_time_iso(time.time()),
@@ -6543,17 +6545,6 @@ class ConversationBrain(FrameProcessor):
     async def _close_call_by_decision(self, reason: str) -> None:
         await closing_lifecycle.begin(self, "decision", reason=reason)
 
-    def _queue_control(self, payload: dict) -> None:
-        """Defer a telephony control event until bot speech completes."""
-        self._pending_controls.append(payload)
-
-    async def _flush_pending_controls(self) -> None:
-        if not self._pending_controls or (self._close_intent is not None and not self._closing):
-            return
-        pending, self._pending_controls = self._pending_controls, []
-        for payload in pending:
-            await self._notify_client(payload)
-
     # ── backchannel controller (human speech naturalness) ────────────────
     #
     # While the caller is giving a long explanation, a real agent murmurs
@@ -7122,12 +7113,8 @@ class ConversationBrain(FrameProcessor):
                 self._recorder.call_state = merged
             except Exception:  # noqa: BLE001 — teardown must never raise
                 logger.exception("call policy finalization failed")
-        try:
-            # Best-effort: a control queued right before teardown (e.g. TTS
-            # failed, so no BotStoppedSpeaking ever fired) still goes out.
-            await self._flush_pending_controls()
-        except Exception:  # noqa: BLE001 — teardown must never raise
-            pass
+        # The call is over: a transfer still waiting is never sent.
+        transfer_lifecycle.drop(self, "call_ended")
         # Per-call state must not outlive the call: the recorder has already
         # persisted what the platform keeps; conversation history, customer
         # context and cached prompts are dropped with the session.
@@ -7172,8 +7159,8 @@ class ConversationBrain(FrameProcessor):
         :class:`TurnLatencyTracker`.
 
         Ordering that must follow the audio (telephony transfer/hangup) is
-        handled explicitly by ``_queue_control`` / ``_flush_pending_controls``,
-        which defer on the bot-stopped-speaking event rather than relying on
+        handled explicitly by ``voice_runtime.transfer_lifecycle``, which waits
+        for the announcement's ordered playback fence rather than relying on
         queue position.
         """
         await self.push_frame(OutputTransportMessageUrgentFrame(message=payload))
@@ -9271,10 +9258,9 @@ class ConversationBrain(FrameProcessor):
             )
             await self._say(canned("handoff", self._conversation_language))
             return
-        self._transfer_requested = True
         self._recorder.flush_event_soon("handoff", reason=decision.reason)
         await self._say(canned("handoff", self._conversation_language))
-        self._queue_control({
+        await transfer_lifecycle.request(self, {
             "type": "telephony_control",
             "event": "transfer",
             "reason": decision.reason or "transfer",
@@ -9794,7 +9780,6 @@ class ConversationBrain(FrameProcessor):
                     "handoff_duplicate_suppressed", reason="workflow_handover"
                 )
                 return
-            self._transfer_requested = True
             control = {
                 "type": "telephony_control",
                 "event": "transfer",
@@ -9807,7 +9792,7 @@ class ConversationBrain(FrameProcessor):
                 # dialer's agent number): the telephony side needs them to
                 # place the transfer.
                 control["transfer_data"] = dict(result["handoffData"])
-            self._queue_control(control)
+            await transfer_lifecycle.request(self, control, result)
         elif result.get("status") == "done" and result.get("done"):
             await self._close_workflow_completed(workflow_name)
 

@@ -137,3 +137,22 @@ def test_the_export_is_still_produced_when_the_transcripts_cannot_be_read(monkey
 
     monkeypatch.setattr(transcripts, "_sync_transcripts", down)
     assert transcripts.transfer_labels("tn_1", ["cv_1"]) == {}
+
+
+# ── a hand-over that was taken back before it left ───────────────────────────
+
+def test_a_hand_over_taken_back_is_neither_a_transfer_nor_an_escalation():
+    from shared.transfer_outcomes import handoff_stands
+
+    kinds = lambda *names: [{"kind": name} for name in names]  # noqa: E731
+    assert handoff_stands(kinds("handoff")) is True
+    assert handoff_stands(kinds("handoff", "transfer_held", "transfer_confirmation_asked")) is True
+    for taken_back in ("transfer_withdrawn", "transfer_not_sent"):
+        assert handoff_stands(kinds("handoff", taken_back)) is False
+        # Decided again later in the same call: that one stands.
+        assert handoff_stands(kinds("handoff", taken_back, "handoff")) is True
+    assert handoff_stands([]) is False and handoff_stands(None) is False
+    # A telephony side without transfer outcomes shows a transfer only while the decision stood.
+    vaani = {"channel": "vaani", "end_reason": "completed"}
+    assert transfer_view({**vaani, "events": kinds("handoff")})["requested"] is True
+    assert transfer_view({**vaani, "events": kinds("handoff", "transfer_withdrawn")}) is None

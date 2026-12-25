@@ -18,6 +18,7 @@ from pipecat.processors.frame_processor import FrameDirection
 from shared.bot_config import ResolvedBotConfig
 from shared.orchestration.router import RouteDecision, RouteKind
 from voice_runtime.brain import ConversationBrain
+from tests.closing_playback import finish_transfer_announcement, transfer_fences, with_tasks
 from voice_runtime.frames import WorkflowClosingFrame, WorkflowClosingPlayedFrame
 
 
@@ -72,11 +73,11 @@ def make_brain(workflow_engine=None, call_context=None) -> ConversationBrain:
 
     brain.push_frame = _push
     brain._notify_client = _notify
-    return brain
+    return with_tasks(brain)
 
 
 class TestDeferredTransferControls:
-    async def test_handoff_defers_transfer_until_bot_stops_speaking(self):
+    async def test_handoff_defers_transfer_until_the_announcement_played_out(self):
         brain = make_brain()
         await brain._handle_handoff(
             RouteDecision(kind=RouteKind.HANDOFF, reason="explicit_transfer_request")
@@ -85,24 +86,31 @@ class TestDeferredTransferControls:
         assert brain._pending_controls and not any(
             n.get("type") == "telephony_control" for n in brain._notified
         )
+        # Bot audio falling quiet (a gap between sentences, a cut) proves
+        # nothing: only the ordered fence behind the announcement does.
         await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+        assert not [n for n in brain._notified if n.get("type") == "telephony_control"]
+        await finish_transfer_announcement(brain)
         controls = [n for n in brain._notified if n.get("type") == "telephony_control"]
         assert controls == [{
             "type": "telephony_control", "event": "transfer",
             "reason": "explicit_transfer_request",
         }]
-        assert brain._pending_controls == []
-        # a later bot-stopped must not re-send it
+        assert brain._pending_controls == [] and brain._transfer is None
+        # a second receipt or a later bot-stopped must not re-send it
+        fence = transfer_fences(brain)[-1]
+        await brain.process_frame(WorkflowClosingPlayedFrame(token=fence.token), FrameDirection.UPSTREAM)
         await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
         assert len([n for n in brain._notified
                     if n.get("type") == "telephony_control"]) == 1
 
-    async def test_barge_in_flushes_pending_control(self):
+    async def test_caller_speech_never_sends_the_pending_control(self):
         brain = make_brain()
         await brain._handle_handoff(RouteDecision(kind=RouteKind.HANDOFF, reason=""))
         await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
-        controls = [n for n in brain._notified if n.get("type") == "telephony_control"]
-        assert len(controls) == 1 and controls[0]["reason"] == "transfer"
+        assert not [n for n in brain._notified if n.get("type") == "telephony_control"]
+        assert brain._transfer.held and brain._pending_controls
+        assert ("transfer_held", {"reason": "caller_speech", "played": False}) in brain._recorder.events
 
     async def test_workflow_handover_queues_transfer_with_queue(self):
         engine = _WorkflowStub({

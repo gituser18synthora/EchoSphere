@@ -3,7 +3,7 @@
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from voice_runtime.frames import (
-    GreetingPlaybackFrame, GreetingPlayedFrame,
+    GreetingPlaybackFrame, GreetingPlayedFrame, TransferFenceFrame,
     WorkflowClosingFrame, WorkflowClosingPlayedFrame,
 )
 
@@ -25,7 +25,7 @@ class ClosingPlaybackObserver(FrameProcessor):
                 GreetingPlayedFrame(marker=frame.marker), FrameDirection.UPSTREAM,
             )
             return
-        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, WorkflowClosingFrame):
+        if direction == FrameDirection.DOWNSTREAM and isinstance(frame, (WorkflowClosingFrame, TransferFenceFrame)):
             await self.push_frame(
                 WorkflowClosingPlayedFrame(token=frame.token), FrameDirection.UPSTREAM,
             )

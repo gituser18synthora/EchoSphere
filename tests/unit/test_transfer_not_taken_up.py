@@ -6,12 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
-from pipecat.frames.frames import BotStoppedSpeakingFrame, EndWorkerFrame, OutputTransportMessageUrgentFrame
+from pipecat.frames.frames import EndWorkerFrame, OutputTransportMessageUrgentFrame
 from pipecat.processors.frame_processor import FrameDirection
 
 from shared.orchestration.router import RouteDecision, RouteKind
 from tests.unit.test_brain_telephony_control import _WorkflowStub, make_brain
 from tests.unit.test_freeswitch_transfer import CALL_UUID
+from tests.closing_playback import finish_transfer_announcement
 from voice_runtime import freeswitch as fs
 from voice_runtime.brain import withdraw_transfer
 from voice_runtime.frames import WorkflowClosingFrame, WorkflowClosingPlayedFrame
@@ -235,7 +236,7 @@ async def test_brain_resumes_after_withdrawal(next_action):
     handoff = RouteDecision(kind=RouteKind.HANDOFF, reason="agent_request")
     try:
         await brain._handle_handoff(handoff)
-        await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+        await finish_transfer_announcement(brain)
         assert brain._transfer_requested
         before_withdrawal = list(brain._pushed)
         assert withdraw_transfer(brain) is True
@@ -256,7 +257,7 @@ async def test_brain_resumes_after_withdrawal(next_action):
             assert all(kind != "close_skipped_transfer_pending" for kind, _ in brain._recorder.events)
         else:
             await brain._handle_handoff(handoff)
-            await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+            await finish_transfer_announcement(brain)
             assert brain._transfer_requested
             assert [n["event"] for n in brain._notified if n.get("type") == "telephony_control"] == [
                 "transfer", "transfer",
@@ -278,7 +279,7 @@ async def test_same_serializer_sends_each_fresh_handoff_once():
                 assert withdraw_transfer(brain)
                 serializer.transfer_withdrawn()
             await brain._handle_handoff(handoff)
-            await brain.process_frame(BotStoppedSpeakingFrame(), FrameDirection.UPSTREAM)
+            await finish_transfer_announcement(brain)
             controls = [n for n in brain._notified if n.get("type") == "telephony_control"]
             assert len(controls) == attempt
             frame = OutputTransportMessageUrgentFrame(message=controls[-1])

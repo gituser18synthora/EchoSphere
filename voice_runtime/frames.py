@@ -224,6 +224,20 @@ class WorkflowClosingFrame(TTSStoppedFrame):
 
 
 @dataclass
+class TransferFenceFrame(TTSStoppedFrame):
+    """The same kind of ordered fence, behind a transfer announcement.
+
+    Its acknowledgement (a ``WorkflowClosingPlayedFrame`` with this token;
+    both fences draw from one counter) tells the brain that the announcement
+    left the output queue. An interruption discards it with the audio. It
+    carries no transfer command: the brain sends that itself, and only while
+    the decision behind it stands.
+    """
+
+    token: int = 0
+
+
+@dataclass
 class WorkflowClosingPlayedFrame(SystemFrame):
     """Upstream acknowledgement after the farewell leaves the output queue."""
 
