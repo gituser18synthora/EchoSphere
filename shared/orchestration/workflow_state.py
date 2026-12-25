@@ -75,6 +75,10 @@ class WorkflowState(TypedDict, total=False):
     # (it may have chosen none). Cleared with the override.
     offer_key: tuple | None
     option_judged: bool
+    # Input-only: what the delivery layer knows about this turn's audio
+    # (``heard``, ``voice``, ``reopened``, ``confidence``, ``decided``), read
+    # by a handover that asks for consent. Cleared with the override.
+    consent_evidence: dict | None
     # Output of the turn: the answer option the paused hub's reply resolved to
     # (chosen by the decision, a plain yes/no, or the option whose target the
     # authored labels reached), None when the hub declares no options or the

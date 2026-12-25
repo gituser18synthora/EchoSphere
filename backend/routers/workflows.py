@@ -165,6 +165,18 @@ def validate_definition(nodes: list[dict], edges: list[dict]) -> tuple[list[dict
     for e in edges:
         adjacency.setdefault(str(e["from"]), []).append(str(e["to"]))
 
+    # A handover that asks for consent names the steps a caller reaches when
+    # the consent is not clear (``consent``): they run without a drawn
+    # connection, so a reachable handover makes them reachable too.
+    consent_links: dict[str, list[str]] = {}
+    for n in nodes:
+        consent = (n.get("config") or {}).get("consent") if n.get("kind") == "handover" else None
+        if isinstance(consent, dict):
+            consent_links[str(n["id"])] = [
+                str(consent[key]) for key in ("confirm", "question", "unconfirmed")
+                if str(consent.get(key) or "") in node_ids
+            ]
+
     start_id = str(starts[0]["id"]) if starts else None
     reachable: set[str] = set()
     stack = [start_id] if start_id else []
@@ -174,6 +186,7 @@ def validate_definition(nodes: list[dict], edges: list[dict]) -> tuple[list[dict
             continue
         reachable.add(current)
         stack.extend(adjacency.get(current, []))
+        stack.extend(consent_links.get(current, []))
 
     for n in nodes:
         nid, kind = str(n["id"]), n.get("kind")

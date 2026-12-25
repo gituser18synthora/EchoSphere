@@ -32,6 +32,11 @@ WHO_EN = "I'm calling from Pristyn Care. [contextLine]"
 # connect, as a statement that waits for the patient's okay.
 CONNECT_HI = "मैं आपको क्लिनिक टीम से कनेक्ट कर देता हूँ, ठीक है?"
 CONNECT_EN = "I'll connect you to the clinic team, is that okay?"
+# The one short question before a transfer the patient has not clearly agreed
+# to (see ``consent`` on the handover step). Neutral in gender, so that it is
+# right for either voice.
+CONFIRM_HI = "जी, तो क्या मैं आपकी डॉक्टर से बात करवा दूँ?"
+CONFIRM_EN = "So, shall I connect you to the doctor now?"
 # Spoken only when the opening itself has to be asked again (after a hold).
 OPENING_AGAIN_HI = "जी, आप सुन पा रहे हैं?"
 OPENING_AGAIN_EN = "Can you hear me?"
@@ -113,6 +118,13 @@ NOT_INTERESTED_WORDS = "/".join([
     "सॉल्व हो गया", "सॉर्ट हो गया", "प्रॉब्लम खत्म", "sort out ho gaya", "solve ho gaya", "sorted out",
     "got treated", "already treated", "नंबर हटा", "नाम हटा", "नाम निकाल", "नंबर निकाल", "number hata",
     "naam hata", "फोन मत कर", "फ़ोन मत कर", "कॉल मत कर", "phone mat kar", "call mat kar",
+    # Already treated, in the forms the 25 Dec production calls used. Only
+    # completed forms: "करा", "करवा" alone are also how a wish begins.
+    "करा लियो", "करवा लियो", "करा लिए", "करवा लिए", "करा चुका", "करा चुकी", "करा चुके", "करवा चुका",
+    "करवा चुकी", "करवा चुके", "दिखा लिया", "दिखा चुके", "अब ठीक हूँ", "अब ठीक हूं",
+    "आराम हो गया", "kara chuka", "kara chuke", "karwa chuka", "karwa chuke",
+    "dikha liya", "ab theek hoon", "aaram ho gaya",
+    # Not "दिक्कत नहीं है" / "problem nahi hai": "कोई दिक्कत नहीं है, कर लेंगे" agrees.
 ])
 
 CALLBACK_WORDS = "/".join([
@@ -121,6 +133,13 @@ CALLBACK_WORDS = "/".join([
     "समय चाहिए", "अभी फ्री नहीं", "अभी टाइम नहीं", "अभी समय नहीं", "अभी बात नहीं कर सकता",
     "अभी बात नहीं कर सकती", "अभी बात नहीं हो सकती", "abhi free nahi", "abhi time nahi",
     "abhi baat nahi kar sakta", "abhi baat nahi kar sakti", "abhi baat nahi ho sakti",
+    # Busy or not now, in the forms the 25 Dec production calls used.
+    "थोड़ी देर में", "थोड़ी देर बाद", "कुछ देर बाद", "कुछ देर में", "बाद में बात", "फ्री होकर", "फ्री होके",
+    "गाड़ी चला", "ड्राइव कर", "ड्राइविंग", "थोड़ा टाइम दीजिए", "थोड़ा समय दीजिए", "अभी नहीं है", "घर पर नहीं",
+    "घर पे नहीं", "ऑफिस में हूँ", "ऑफिस में हूं", "काम पर हूँ", "काम पे हूँ", "5 मिनट", "पाँच मिनट", "10 मिनट",
+    "दस मिनट", "thodi der mein", "thodi der baad", "kuch der baad", "baad mein baat", "free hokar",
+    "gaadi chala", "drive kar", "driving", "thoda time dijiye", "office mein hoon", "kaam par hoon",
+    "5 minute", "10 minute", "five minutes", "ten minutes", "in a meeting", "call later",
 ])
 
 AGENT_WORDS = "/".join([
@@ -128,7 +147,17 @@ AGENT_WORDS = "/".join([
     "एजेंट", "कस्टमर केयर", "इंसान से", "आदमी से", "सुपरवाइज़र", "मैनेजर",
 ])
 
-# The two closings of workflow v21 that stay as they were.
+# Closing lines, short on purpose (2026-12-26): one acknowledgement, then the
+# call ends behind it. The earlier lines took seven to eight seconds; on the
+# 25 Dec production calls 49 of the 87 calls that were reopened after a
+# goodbye were reopened by words said over such a line.
+POLITE_HI = "जी, कोई बात नहीं। आपके समय के लिए धन्यवाद!"
+POLITE_EN = "No problem at all. Thank you for your time!"
+CALLBACK_HI = "जी, ठीक है। हम आपको बाद में कॉल कर लेंगे, धन्यवाद!"
+CALLBACK_EN = "Sure. We will call you back later, thank you!"
+LATER_HI = "जी बिल्कुल, आप आराम से सोच लीजिए। धन्यवाद!"
+LATER_EN = "Of course, please take your time. Thank you!"
+
 END_POLITE = {
     "x": 300,
     "y": 170,
@@ -136,12 +165,9 @@ END_POLITE = {
     "kind": "end",
     "label": "End (not interested)",
     "config": {
-        "text": "जी, कोई बात नहीं। अपना समय देने के लिए धन्यवाद। जब भी ज़रूरत हो, आप हमें कॉल कर सकते हैं। अपना ख़याल रखिए!",
+        "text": POLITE_HI,
         "responseMode": "fixed",
-        "textByLanguage": {
-            "en": "No problem at all. Thank you for your time. Whenever you need us, you can call us. Take care!",
-            "hi": "जी, कोई बात नहीं। अपना समय देने के लिए धन्यवाद। जब भी ज़रूरत हो, आप हमें कॉल कर सकते हैं। अपना ख़याल रखिए!"
-        }
+        "textByLanguage": {"en": POLITE_EN, "hi": POLITE_HI}
     }
 }
 
@@ -152,12 +178,9 @@ END_CALLBACK = {
     "kind": "end",
     "label": "End (patient asked for a callback)",
     "config": {
-        "text": "जी, कोई बात नहीं। हम आपको बाद में कॉल कर लेंगे। अपना समय देने के लिए धन्यवाद!",
+        "text": CALLBACK_HI,
         "responseMode": "fixed",
-        "textByLanguage": {
-            "en": "No problem. We will call you back later. Thank you for your time!",
-            "hi": "जी, कोई बात नहीं। हम आपको बाद में कॉल कर लेंगे। अपना समय देने के लिए धन्यवाद!"
-        }
+        "textByLanguage": {"en": CALLBACK_EN, "hi": CALLBACK_HI}
     }
 }
 
@@ -271,6 +294,20 @@ INTEREST_EXPLICIT = "/".join(t for t in INTEREST_PHRASES.split("/") if t not in 
     "बात कर लेते हैं", "बात करना चाहता", "बात करना चाहती", "बात करना चाहूँगा",
     "haan chahiye", "ji chahiye", "haan ji chahiye", "ji haan chahiye", "हाँ चाहिए", "जी चाहिए", "हाँ जी चाहिए",
     "connect me", "please connect", "i would like to", "i want to talk",
+    # The wish in the polite and future forms patients used on the 25 Dec
+    # production calls ("जी कराइए", "हाँ, बात करेंगे", "करना चाहूँगा"). Whole
+    # forms only: a bare "करवा" or "करा" is not among them.
+    "कराइए", "करवाइए", "कराइये", "करवाइये", "बात कराइए", "बात करवाइए", "करना चाहेंगे", "करना चाहूँगा",
+    "करना चाहूंगा", "करना चाहूँगी", "करना चाहूंगी", "बात करना चाहेंगे", "बात करेंगे", "कराएँगे", "कराएंगे", "करवाएँगे", "करवाएंगे", "लेना चाहेंगे", "लेना चाहूँगा",
+    "लेना चाहूंगा", "karaiye", "karwaiye", "baat karaiye", "baat karwaiye", "karna chahenge",
+    "karna chahunga", "baat karna chahenge", "baat karenge", "karayenge",
+    "karwayenge", "lena chahenge",
+    # ... with the particle that only presses the request ("करो ना"), which
+    # is not a no, and the idiom "yes, why not".
+    "करो ना", "करिए ना", "करिये ना", "करेंगे ना", "करूँगा ना", "कर दो ना", "करा दो ना",
+    "करवा दो ना", "हाँ क्यों नहीं", "हाँ, क्यों नहीं", "जी क्यों नहीं", "जी, क्यों नहीं", "haan kyon nahi",
+    "ji kyon nahi", "yes why not", "कराओ बात", "बात कराओ", "संपर्क करना है", "बात करना है", "बात कर लेंगे",
+    "हाँ करेंगे", "जी करेंगे", "बात करिए", "बात करिये", "कनेक्ट करिए", "कनेक्ट कीजिए", "कनेक्ट कर दो",
 ])
 
 # Said by someone who has not decided. None of these carries a yes or a no of
@@ -335,27 +372,30 @@ CLINIC_WORDS = "/".join([
 
 
 def options(yes_to: str, *, ask_to: str | None, undecided_to: str | None = None,
-            clinic_to: str = "n_msg_clinic", listening_to: str | None = None) -> list[dict]:
+            clinic_to: str | None = "n_msg_clinic", listening_to: str | None = None) -> list[dict]:
     items = [
         {"id": "interested", "signal": "affirm", "to": yes_to,
          "meaning": "a clear yes to the question ('haan', 'ji', 'theek hai', 'kar do'), or asks to talk to the "
-                    "doctor or be connected, even with a question after. NOT 'haan bolo', 'haan kya hai', "
-                    "'achha' or a stray 'करवा'"},
+                    "doctor or be connected. NOT 'haan bolo', 'haan kya hai', 'achha', a stray 'करवा', "
+                    "'already done' or 'later'"},
         {"id": "not_interested", "signal": "refusal", "to": "n_end_polite",
-         "meaning": "does not want it: says no, not interested, never enquired, already treated or treated "
-                    "elsewhere, wrong number, asks not to be called; or someone else answered and the patient "
-                    "is not there"},
+         "meaning": "does not want it: no, not interested, never enquired, already treated or cured ('kara "
+                    "liya', 'ho gaya'), wrong number, asks not to be called; or someone else answered and the "
+                    "patient is not there"},
         {"id": "call_later", "to": "n_end_callback",
-         "meaning": "cannot talk now: busy, driving, in a meeting, asks to be called later or another day"},
+         "meaning": "cannot talk now: busy, driving, at work, in a meeting, 'baad mein', 'thodi der mein', "
+                    "asks to be called later or another day, or will talk to the doctor some other time"},
         {"id": "human", "to": yes_to,
          "meaning": "asks to speak to a person: an agent, a senior, customer care, the clinic or the doctor directly"},
         {"id": "emergency", "to": "n_end_emergency",
          "meaning": "describes a medical emergency happening right now: severe chest pain, cannot breathe, "
                     "heavy bleeding, fainting or unconscious, signs of a stroke"},
-        {"id": "asks_clinic", "to": clinic_to,
-         "meaning": "without clearly agreeing, asks where the clinic or hospital is, its address, timing or "
-                    "distance, which doctor or the doctor's name; or only says which place they are in or call from"},
     ]
+    if clinic_to:
+        items.append({"id": "asks_clinic", "to": clinic_to,
+                      "meaning": "without clearly agreeing, asks where the clinic or hospital is, its address, "
+                                 "timing or distance, which doctor or the doctor's name; or only says which place "
+                                 "they are in or call from"})
     if ask_to:
         items.append({"id": "asks_or_unsure", "to": ask_to,
                       "meaning": "has not decided: asks something else (cost, medicine, who is calling, what this is "
@@ -375,7 +415,7 @@ def workflow() -> dict:
     lab = {"not_interested": NOT_INTERESTED_WORDS, "callback": CALLBACK_WORDS, "agent": AGENT_WORDS}
 
     def decision_hub(node_id: str, label: str, x: int, y: int, prompt_hi: str, prompt_en: str, *,
-                     resume: bool = False, **opts) -> dict:
+                     resume: bool = False, proposes: bool = False, **opts) -> dict:
         """A question the patient decides at. ``resume``: the first time the
         hub speaks its whole line; asked again (after a question, after speech
         nobody could read) it only asks the short question, so the reason for
@@ -383,6 +423,9 @@ def workflow() -> dict:
         config = {"prompt": prompt_hi, "responseMode": "fixed",
                   "textByLanguage": {"hi": prompt_hi, "en": prompt_en},
                   "answerOptions": options("n_handover_bd", **opts), "answerMaxMisses": 2}
+        if proposes:
+            # The line proposes something: "theek hai" / "ok" agree to it.
+            config["answerAgreementWords"] = True
         if resume:
             config["resumePrompt"] = INTEREST_HI
             config["resumePromptByLanguage"] = {"hi": INTEREST_HI, "en": INTEREST_EN}
@@ -393,8 +436,12 @@ def workflow() -> dict:
                 "config": {"respondFromContext": True}}
 
     nodes = [
+        # ``finalClose``: a closing line of this flow ends the call. Words said
+        # over or after it are written down and not answered; only a request
+        # for the transfer in the patient's own words brings the call back,
+        # once, and the flow then confirms before it transfers.
         {"id": "n_start", "kind": "start", "label": "Outbound call answered", "x": 40, "y": 40,
-         "config": {}},
+         "config": {"finalClose": True}},
         {"id": "n_hub_greeting", "kind": "intent", "label": "First reply to the opening line", "x": 300, "y": 40,
          # ``answersOpeningQuestions``: "who is this?" / "where are you calling
          # from?" as the FIRST reply enters the flow and is read by this hub's
@@ -427,14 +474,25 @@ def workflow() -> dict:
         worded("n_msg_clinic", "Clinic, doctor or place: one true sentence (worded by the assistant)", 1080, 300),
         decision_hub("n_hub_connect", "Offer to connect to the clinic team", 1340, 300, CONNECT_HI, CONNECT_EN,
                      ask_to="n_msg_answer", undecided_to="n_end_later"),
+        # ``consent``: the transfer is carried out only on the patient's clear
+        # consent (a plain yes after the offer was heard, or their own request
+        # read the same way by the decision). Anything less clear gets the one
+        # short question of ``n_hub_confirm``; a question is answered first;
+        # an unclear reply to the confirmation closes without pressure.
         {"id": "n_handover_bd", "kind": "handover", "label": "Patch to answering BD", "x": 1600, "y": 40,
          "config": {"text": TRANSFER_HI, "queue": "pristyn_bd", "contextArgs": {"transfer_no": "bdList"},
+                    "consent": {"confirm": "n_hub_confirm", "question": "n_msg_answer",
+                                "unconfirmed": "n_end_later"},
                     "responseMode": "fixed", "textByLanguage": {"hi": TRANSFER_HI, "en": TRANSFER_EN}}},
+        # Asked once. No option leads back into the conversation from here: a
+        # question is answered by the assistant while this hub keeps waiting,
+        # and a second reply that decides nothing takes the else connection.
+        decision_hub("n_hub_confirm", "Confirm before the transfer", 1600, 300, CONFIRM_HI, CONFIRM_EN,
+                     proposes=True, ask_to=None, clinic_to=None, undecided_to="n_end_later"),
     ]
     polite, callback = copy.deepcopy(END_POLITE), copy.deepcopy(END_CALLBACK)
     polite.update(x=560, y=430); callback.update(x=820, y=430)
-    later_hi = "जी बिल्कुल, आप आराम से सोच लीजिए। जब भी ज़रूरत हो, आप Pristyn Care को कॉल कर सकते हैं। अपना समय देने के लिए धन्यवाद!"
-    later_en = "Of course, please take your time. Whenever you need us, you can call Pristyn Care. Thank you for your time!"
+    later_hi, later_en = LATER_HI, LATER_EN
     emergency_hi = ("यह इमरजेंसी हो सकती है। कृपया अभी नज़दीकी अस्पताल जाइए या एम्बुलेंस बुलाइए, इसमें देर मत कीजिए। "
                     "अपना ख़याल रखिए।")
     emergency_en = ("This could be an emergency. Please go to the nearest hospital or call an ambulance right now, "
@@ -446,7 +504,8 @@ def workflow() -> dict:
         "id": "n_end_later", "kind": "end", "label": "End (undecided after clarifying)", "x": 1340, "y": 430,
         "config": {"text": later_hi, "responseMode": "fixed", "textByLanguage": {"hi": later_hi, "en": later_en}}}]
 
-    def hub_edges(hub: str, yes_words: bool, before_emergency: list[dict], clinic: bool = True) -> list[dict]:
+    def hub_edges(hub: str, yes_words: bool, before_emergency: list[dict], clinic: bool = True,
+                  person_to: str = "n_handover_bd") -> list[dict]:
         """``before_emergency`` holds the connections that also answer the
         hardship label (a money worry, "hospital"): they stand before the
         emergency edge, the one whose words were said wins, and when none was
@@ -466,7 +525,7 @@ def workflow() -> dict:
             {"id": f"e_{hub}__not_interested", "from": hub, "to": "n_end_polite",
              "label": lab["not_interested"] + ("/" + REFUSAL_WORDS)},
             {"id": f"e_{hub}__callback", "from": hub, "to": "n_end_callback", "label": lab["callback"]},
-            {"id": f"e_{hub}__agent", "from": hub, "to": "n_handover_bd", "label": lab["agent"]},
+            {"id": f"e_{hub}__agent", "from": hub, "to": person_to, "label": lab["agent"]},
             {"id": f"e_{hub}__emergency", "from": hub, "to": "n_end_emergency", "label": EMERGENCY_PHRASES + "/" + EMERGENCY_LABEL},
         ]
         return rows
@@ -476,14 +535,18 @@ def workflow() -> dict:
     edges = [{"id": "e_n_start__n_hub_greeting", "from": "n_start", "to": "n_hub_greeting"}]
     edges += [
         {"id": "e_n_hub_greeting__listen", "from": "n_hub_greeting", "to": "n_hub_context", "label": LISTEN},
-        {"id": "e_n_hub_greeting__interested", "from": "n_hub_greeting", "to": "n_handover_bd",
+        # A wish stated in reply to the opening line hears the reason for the
+        # call and its question first (2026-12-26): nothing has been offered
+        # yet, and on the 25 Dec production calls 34 of the 49 transfers
+        # straight from the first reply were wrong, 1 was right.
+        {"id": "e_n_hub_greeting__interested", "from": "n_hub_greeting", "to": "n_hub_context",
          "label": INTEREST_PHRASES},
     ]
     # Who-is-calling stands first: a question that names nothing of either
     # list ("to main kya karun?", "kyun?") takes the earliest connection that
     # answers the question label, and the fixed line "who + the reason" is
     # that answer. Said once, by the flow, with nothing generated before it.
-    edges += hub_edges("n_hub_greeting", yes_words=False, clinic=False, before_emergency=[
+    edges += hub_edges("n_hub_greeting", yes_words=False, clinic=False, person_to="n_hub_context", before_emergency=[
         {"id": "e_n_hub_greeting__who", "to": "n_hub_context_who", "label": WHO},
         {"id": "e_n_hub_greeting__talk", "to": "n_msg_ack", "label": TALK}])
     edges += [
@@ -510,6 +573,9 @@ def workflow() -> dict:
         {"id": "e_n_hub_connect__unsure", "to": "n_msg_answer", "label": DETAILS_FIRST_WORDS},
         {"id": "e_n_hub_connect__undecided", "to": "n_end_later", "label": undecided}])
     edges += [{"id": "e_n_hub_connect__else", "from": "n_hub_connect", "to": "n_end_later", "label": "else"}]
+    edges += hub_edges("n_hub_confirm", yes_words=True, clinic=False, before_emergency=[
+        {"id": "e_n_hub_confirm__undecided", "to": "n_end_later", "label": undecided}])
+    edges += [{"id": "e_n_hub_confirm__else", "from": "n_hub_confirm", "to": "n_end_later", "label": "else"}]
     return {"nodes": nodes, "edges": edges}
 
 
@@ -536,8 +602,11 @@ INTENTS = [
     # Not named "Interested" for the same reason: an archived intent holds it.
     {"code": "lead_confirm", "name": "Wants the consultation", "category": "lead_qualification", "priority": 10,
      "fallback_behavior": None, "route": WF_ROUTE,
-     "description": "Patient wants the consultation or treatment, wants to talk to the doctor, or talks about "
-                    "the treatment or symptom they enquired for.",
+     # 2026-12-26: says what it is NOT. On the 25 Dec production calls the
+     # model named this intent for "already done", "later" and bare questions.
+     "description": "Patient wants the consultation or treatment, wants to talk to the doctor or be connected, or "
+                    "talks about the treatment or symptom they still need help with. NOT this: treatment already "
+                    "done, 'later' or busy, a question about the call, or words not spoken to the assistant.",
      "samples": ["consultation chahiye", "doctor se baat karni hai", "doctor se baat karwa dijiye",
                  "treatment karwana hai", "operation karwana hai", "ilaaj karwana hai", "appointment chahiye",
                  "maine enquiry ki thi", "main dekh raha tha", "connect kar dijiye",
@@ -553,17 +622,21 @@ INTENTS = [
                  "galat number", "kisi aur ka number", "call na karein", "call mat karna", "treatment ho gaya",
                  "already karwa liya", "नहीं चाहिए", "मुझे नहीं चाहिए", "इंटरेस्ट नहीं है", "मैंने एन्क्वायरी नहीं की",
                  "गलत नंबर", "कॉल न करें", "इलाज हो गया", "not interested", "wrong number", "remove my number",
-                 "i did not make any enquiry",
+                 "i did not make any enquiry", "kara liya", "karwa chuke hain", "ab theek hoon", "dikha liya",
+                 "करा लिया", "करवा चुके हैं", "अब ठीक हूँ", "दिखा लिया", "ज़रूरत नहीं है",
                  # a bare no, so that it reaches the flow's polite closing also when it is
                  # the first word the flow hears (after a question asked before the flow)
                  "nahi", "nahi nahi", "नहीं", "no"]},
     {"code": "callback_request", "name": "Call me later", "category": "lead_qualification", "priority": 10,
      "fallback_behavior": None, "route": WF_ROUTE,
-     "description": "Patient cannot talk right now and asks to be called later.",
+     "description": "Patient cannot talk right now (busy, driving, at work) or wants to talk later, also when "
+                    "they say they will talk to the doctor later. The flow closes with a callback line.",
      "samples": ["abhi busy hoon", "baad mein call karna", "baad mein baat karte hain", "abhi time nahi hai",
                  "gaadi chala raha hoon", "meeting mein hoon", "kal call karna", "shaam ko call karna",
                  "अभी बिज़ी हूँ", "बाद में कॉल करना", "अभी टाइम नहीं है", "मीटिंग में हूँ", "कल कॉल करना",
-                 "call me later", "i am busy right now"]},
+                 "call me later", "i am busy right now", "thodi der mein call karna", "abhi nahi, baad mein",
+                 "baad mein baat karenge", "थोड़ी देर में कॉल करना", "अभी नहीं, बाद में", "बाद में बात करेंगे",
+                 "गाड़ी चला रहा हूँ"]},
     # Without it the model named no intent for an emergency said as the very
     # first words: the assistant then gave the right advice, but outside the
     # flow, and the call stayed open instead of ending on the emergency line.

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from shared.orchestration.deterministic_answers import closing_reaction, yes_no_polarity
 from shared.orchestration.phrases import canned
 from shared.orchestration.router import classify_user_signal, detect_do_not_call, detect_hangup
+from voice_runtime import consent_evidence
 from voice_runtime.frames import TransferFenceFrame
 from voice_runtime.recording import TurnRecord
 
@@ -258,6 +259,7 @@ async def _reopen(brain, origin: dict | None) -> None:
     for name_ in _ORIGIN_FIELDS[1:]:
         setattr(brain, "_pending_" + name_, origin[name_])
     brain._unheard_reply = None
+    consent_evidence.flow_reopened(brain)
     brain._recorder.add_event("workflow_reopened_after_transfer_withdrawn", workflow=name)
 
 

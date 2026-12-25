@@ -30,12 +30,17 @@ REASON_AFTER_WHO = "जी, मैं Pristyn Care से बोल रहा �
 SHORT_QUESTION = "तो क्या आप डॉक्टर से फ्री कंसल्टेशन के लिए बात करना चाहेंगे?"
 OFFER = "मैं आपको क्लिनिक टीम से कनेक्ट कर देता हूँ, ठीक है?"
 TRANSFER = "आपको आपके nearest क्लिनिक से अभी जोड़ रहा हूँ, कृपया लाइन पर बने रहिए।"
-POLITE_END = "अपना समय देने के लिए धन्यवाद। जब भी ज़रूरत हो"
+POLITE_END = "जी, कोई बात नहीं। आपके समय के लिए धन्यवाद!"
 CALL_LATER = "बाद में कॉल कर लेंगे"
 THINK_IT_OVER = "आराम से सोच लीजिए"
+CONFIRM = "जी, तो क्या मैं आपकी डॉक्टर से बात करवा दूँ?"
+# What the voice runtime knows about a turn's audio (voice_runtime/consent_evidence.py).
+HEARD = {"heard": True, "voice": True, "reopened": False, "decided": False, "confidence": None}
+READ_BY_THE_MODEL = {**HEARD, "decided": True, "confidence": 0.95}
 EMERGENCY = "नज़दीकी अस्पताल"
 FEMININE = re.compile(r"रही हूँ|रही हूं|सकती हूँ|करूँगी|rahi hoon|rahi hun|sakti h|karungi", re.I)
 HUBS = ("n_hub_context", "n_hub_context_ack", "n_hub_context_who", "n_hub_interest", "n_hub_connect")
+END_LINES = (POLITE_END, "जी, ठीक है। हम आपको बाद में कॉल कर लेंगे, धन्यवाद!", "जी बिल्कुल, आप आराम से सोच लीजिए। धन्यवाद!")
 
 
 def _config():
@@ -61,15 +66,18 @@ def graph(definition):
 _SERIAL = itertools.count()
 
 
-def call(graph, *said, language="hi-IN", signal=None):
+def call(graph, *said, language="hi-IN", signal=None, evidence=HEARD, option=None):
     """A whole call, turn by turn, read by the word lists alone, or with the
-    label the decision model gave every turn (``signal``)."""
+    label (``signal``) and answer option (``option``) the decision model gave
+    every turn. ``evidence``: what the voice runtime reports about the audio
+    of every turn; by default each question was heard before its answer."""
     state = {"current_node": None, "awaiting": None, "slots": {}, "node_retries": {}, "status": "collecting"}
     turns = []
     for text in said:
         state = asyncio.run(graph.ainvoke({
             "current_node": state["current_node"], "awaiting": state["awaiting"], "user_text": text,
             "language": language, "signal_override": signal, "signal_authoritative": True,
+            "consent_evidence": dict(evidence) if evidence else None, "option_override": option,
             "slots": dict(state["slots"]), "context_values": {}, "status": state["status"],
             "node_retries": dict(state["node_retries"]), "audit": [],
         }, {"configurable": {"thread_id": f"direct-{next(_SERIAL)}"}}))
@@ -240,7 +248,9 @@ def test_every_connection_answers_only_the_labels_it_is_meant_for(definition):
         "n_msg_answer": {"hardship"},
         "n_msg_clinic": {"question", "hardship"},
         "n_msg_ack": {"question", "complaint", "hardship"},
-        "n_hub_context": {"affirm", "clarify"},
+        # ... and a request for a person in reply to the opening line: it
+        # hears the reason for the call first, like every other first reply.
+        "n_hub_context": {"affirm", "clarify", "agent_request"},
         "n_hub_context_who": {"question"},
         "n_hub_interest": {"affirm", "clarify"},
     }
@@ -336,9 +346,14 @@ def test_a_first_reply_that_needs_an_answer_gets_one_before_the_reason(graph, fi
 @pytest.mark.parametrize("first", ["mujhe doctor se baat karni hai", "haan ji mujhe doctor se baat karni hai",
                                    "हाँ जी ठीक हूँ, मुझे डॉक्टर से बात करनी है", "theek hoon, doctor se kara do baat",
                                    "yes, i would like to talk to the doctor"])
-def test_a_wish_stated_at_the_greeting_is_transferred_at_once(graph, first):
-    (turn,) = call(graph, first)
-    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER and turn["handoff_queue"] == "pristyn_bd"
+def test_a_wish_stated_at_the_greeting_hears_the_reason_and_its_question_first(graph, first):
+    """Nothing has been offered yet. On the production calls of 2026-12-25,
+    34 of the 49 transfers straight from the first reply were wrong, 1 right."""
+    (turn,) = call(graph, first, evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_context" and turn["reply"] == REASON
+    assert not turn.get("handoff_queue")
+    assert not [edge for edge in flow.workflow()["edges"]
+                if edge["from"] == "n_hub_greeting" and edge["to"] == "n_handover_bd"]
 
 
 @pytest.mark.parametrize("first, ending", [("mujhe interest nahi hai", POLITE_END), ("nahi chahiye", POLITE_END),
@@ -360,13 +375,30 @@ def test_an_emergency_the_model_calls_a_hardship_never_hears_the_reason_for_the_
 
 # ── at the reason for the call ──────────────────────────────────────────────
 
-@pytest.mark.parametrize("answer", ["haan", "haan ji", "ji", "ji haan", "bilkul", "हाँ", "जी हाँ", "yes",
-                                    "haan chahiye", "theek hai karwa dijiye", "mujhe doctor se baat karni hai",
-                                    "करवा दो कॉल।", "ऑपरेशन करवाना है",
-                                    "haan theek hai baat karwa do, doctor kaun hoga?"])
-def test_a_yes_to_the_reason_is_transferred_with_no_further_question(graph, answer):
+@pytest.mark.parametrize("answer", ["haan", "haan ji", "ji", "ji haan", "bilkul", "हाँ", "जी हाँ", "yes"])
+def test_a_plain_yes_to_the_reason_is_transferred_with_no_further_question(graph, answer):
+    """Also when the decision model gave no answer: the word lists alone read it."""
     _, turn = call(graph, "haan bolo", answer)
     assert turn["status"] == "handoff" and turn["reply"] == TRANSFER and turn["handoff_queue"] == "pristyn_bd"
+
+
+WISHES = ["haan chahiye", "theek hai karwa dijiye", "mujhe doctor se baat karni hai", "करवा दो कॉल।",
+          "ऑपरेशन करवाना है", "haan theek hai baat karwa do, doctor kaun hoga?", "जी। कराइए।",
+          "हाँ, बात करना चाहेंगे।", "हाँ करवाइए मैडम।", "हाँ, बात करेंगे।", "जी बात करना चाहूँगा"]
+
+
+@pytest.mark.parametrize("answer", WISHES)
+def test_a_wish_in_the_patients_own_words_is_transferred_when_the_model_reads_it_so(graph, answer):
+    _, turn = call(graph, "haan bolo", answer, evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER and turn["handoff_queue"] == "pristyn_bd"
+
+
+@pytest.mark.parametrize("answer", WISHES)
+def test_the_same_words_with_no_model_reading_get_the_one_short_question(graph, answer):
+    """Words from a list are not consent by themselves."""
+    _, turn = call(graph, "haan bolo", answer)
+    assert turn["status"] == "collecting" and turn["awaiting"] == "n_hub_confirm" and turn["reply"] == CONFIRM
+    assert not turn.get("handoff_queue")
 
 
 @pytest.mark.parametrize("answer", ["haan boliye", "hello", "hmm", "ji boliye", "बोलिए"])
@@ -405,7 +437,8 @@ def test_a_clinic_doctor_or_place_reply_is_answered_and_offered_a_connection(gra
                                                  ("nahi chahiye", "done", POLITE_END),
                                                  ("sochna padega", "done", THINK_IT_OVER)])
 def test_after_the_offer_to_connect_the_patient_decides(graph, then, status, said):
-    *_, turn = call(graph, "haan bolo", "clinic kahan hai?", then)
+    read = {"evidence": READ_BY_THE_MODEL, "option": "interested"} if status == "handoff" else {}
+    *_, turn = call(graph, "haan bolo", "clinic kahan hai?", then, **read)
     assert turn["status"] == status and said in turn["reply"]
 
 
@@ -504,3 +537,104 @@ def test_an_unreadable_first_reply_is_never_met_with_the_runtimes_fixed_line():
     opening = next(item for item in flow.INTENTS if item["name"] == "Greeting reply")
     assert opening["fallback_behavior"] == "llm" and opening["confidence_threshold"] <= 0.25
     assert not [item["name"] for item in flow.INTENTS if item["fallback_behavior"] == "clarify"]
+
+
+# ── consent before the transfer, and closings that end the call (2026-12-26) ─
+
+def test_the_flow_declares_the_consent_rule_and_final_closings(definition):
+    from shared.orchestration.workflow_engine import _consent_declarations
+
+    declared = _consent_declarations({"id": "wf", "version": 1, **definition})
+    assert declared["consentGate"] is True
+    words = declared["closeFinal"]["requestWords"]
+    assert "डॉक्टर से बात करनी" in words and "connect kar dijiye" in words
+    # Never a bare yes, and never the stray word speech recognition invents.
+    assert not {"haan", "हाँ", "ji", "करवा", "करा", "theek hai"} & set(words)
+    assert _node(definition, "n_start")["config"] == {"finalClose": True}
+    assert _node(definition, "n_handover_bd")["config"]["consent"] == {
+        "confirm": "n_hub_confirm", "question": "n_msg_answer", "unconfirmed": "n_end_later"}
+    assert _node(definition, "n_hub_confirm")["config"]["prompt"] == CONFIRM
+
+
+def test_the_closing_lines_are_one_short_acknowledgement(definition):
+    lines = [_node(definition, node)["config"]["text"] for node in ("n_end_polite", "n_end_callback", "n_end_later")]
+    assert tuple(lines) == END_LINES and all(len(line) <= 60 for line in lines)
+
+
+NOT_HEARD = {**READ_BY_THE_MODEL, "heard": False}
+
+
+@pytest.mark.parametrize("answer", ["haan", "जी", "हाँ जी", "mujhe doctor se baat karni hai", "हाँ करवाइए मैडम।"])
+def test_a_yes_before_the_offer_was_heard_gets_the_short_question(graph, answer):
+    """A yes over the first words of the reason answers nothing yet."""
+    _, turn = call(graph, "haan bolo", answer, evidence=NOT_HEARD, option="interested")
+    assert turn["awaiting"] == "n_hub_confirm" and turn["reply"] == CONFIRM and not turn.get("handoff_queue")
+    assert [row["reason"] for row in turn["audit"] if row["action"] == "consent_gate"] == ["offer_not_heard"]
+
+
+@pytest.mark.parametrize("answer, reason", [
+    ("करवा। हाँ।", "no_clear_words"), ("करवा, अभी।", "no_clear_words"), ("मैं करा लियो", "other_answer"),
+    ("हाँ जी, बात कर रहे हैं।", "no_clear_words"), ("नहीं नहीं सॉरी। करवा।", "mixed_answer"),
+    ("जी, अभी नहीं है। अभी थोड़ा टाइम दीजिए, डॉक्टर से बात करेंगे हम।", "mixed_answer"),
+    ("हाँ, हिंदी में।", "no_clear_words"), ("5 minutes.", "other_answer"), ("ठीक है, करवा। करवा जा।", "no_clear_words"),
+])
+def test_what_the_model_called_interested_on_25_dec_is_no_longer_transferred(graph, answer, reason):
+    """Replies of the production calls of 2026-12-25 that the decision model
+    read as ``interested`` (signal affirm, confidence 0.72 to 0.98) and that
+    were transferred. None carries a plain yes or the patient's own request."""
+    _, turn = call(graph, "haan bolo", answer, signal="affirm", evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["status"] != "handoff" and not turn.get("handoff_queue")
+    assert [row["reason"] for row in turn["audit"] if row["action"] == "consent_gate"] == [reason]
+
+
+@pytest.mark.parametrize("answer, ending", [("मैं करा लियो", POLITE_END), ("करवा चुके हैं", POLITE_END),
+                                            ("अभी गाड़ी चला रहा हूँ", CALL_LATER), ("थोड़ी देर में बात करते हैं", CALL_LATER)])
+def test_already_treated_and_busy_close_the_call_whatever_the_model_made_of_them(graph, answer, ending):
+    _, turn = call(graph, "haan bolo", answer, signal="affirm", evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["status"] == "done" and ending in turn["reply"]
+
+
+def test_a_question_the_model_called_interested_is_answered_before_anything_is_asked(graph):
+    _, turn = call(graph, "haan bolo", "किस चीज़ के लिए?", evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["awaiting"] == "n_hub_interest" and turn["off_script"] is True and not turn.get("handoff_queue")
+    assert [row["reason"] for row in turn["audit"] if row["action"] == "consent_gate"] == ["question"]
+
+
+@pytest.mark.parametrize("then, status, said", [
+    ("haan", "handoff", TRANSFER), ("जी हाँ", "handoff", TRANSFER), ("ठीक है", "handoff", TRANSFER),
+    ("नहीं", "done", POLITE_END), ("नहीं चाहिए", "done", POLITE_END), ("बाद में", "done", CALL_LATER),
+    ("करवा।", "done", THINK_IT_OVER),          # still nothing clear: asked once, never twice
+])
+def test_the_confirmation_is_asked_once_and_only_a_clear_yes_transfers(graph, then, status, said):
+    *_, asked, turn = call(graph, "haan bolo", "करवा। हाँ।", then, signal=None, evidence=READ_BY_THE_MODEL,
+                           option="interested")
+    assert asked["awaiting"] == "n_hub_confirm" and asked["reply"] == CONFIRM
+    assert turn["status"] == status and said in turn["reply"]
+
+
+def test_a_reaction_to_the_confirmation_hears_it_again_and_transfers_nobody(graph):
+    *_, turn = call(graph, "haan bolo", "करवा। हाँ।", "hello", evidence=READ_BY_THE_MODEL, option="interested")
+    assert turn["awaiting"] == "n_hub_confirm" and turn["reply"] == CONFIRM and not turn.get("handoff_queue")
+
+
+@pytest.mark.parametrize("then", ["ठीक है", "theek hai", "ok", "जी"])
+def test_agreement_words_answer_the_confirmation_without_the_model(graph, then):
+    """The confirmation proposes something: "theek hai" agrees to it."""
+    first = call(graph, "haan bolo", "करवा। हाँ।", evidence=READ_BY_THE_MODEL, option="interested")
+    assert first[-1]["awaiting"] == "n_hub_confirm"
+    *_, turn = call(graph, "haan bolo", "mujhe doctor se baat karni hai", then)
+    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER
+
+
+@pytest.mark.parametrize("evidence, reason", [({**READ_BY_THE_MODEL, "voice": False}, "not_the_caller"),
+                                              ({**READ_BY_THE_MODEL, "reopened": True}, "after_closing")])
+def test_a_yes_that_is_not_the_callers_or_follows_a_closing_is_confirmed_first(graph, evidence, reason):
+    _, turn = call(graph, "haan bolo", "haan", evidence=evidence, option="interested")
+    assert turn["awaiting"] == "n_hub_confirm" and not turn.get("handoff_queue")
+    assert [row["reason"] for row in turn["audit"] if row["action"] == "consent_gate"] == [reason]
+
+
+def test_after_a_closing_the_answer_to_the_confirmation_is_read_like_any_other(graph):
+    reopened = {**READ_BY_THE_MODEL, "reopened": True}
+    *_, turn = call(graph, "haan bolo", "haan", "haan ji", evidence=reopened, option="interested")
+    assert turn["status"] == "handoff" and turn["reply"] == TRANSFER

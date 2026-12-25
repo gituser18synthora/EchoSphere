@@ -50,6 +50,7 @@ from shared.orchestration import signals as _signals
 from shared.orchestration import extensions as _extensions
 from shared.orchestration.workflow_state import WorkflowState
 from shared.orchestration import ask_resolution as _ask
+from shared.orchestration import consent_gate as _consent
 from shared.orchestration import visit_calendar as _visit_calendar
 from shared.orchestration.ask_resolution import (  # noqa: F401 — shared ask helpers
     ask_answer_shape,
@@ -535,6 +536,37 @@ def _closing_followups(definition: dict | None) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return max(0, value)
+
+
+def _consent_declarations(definition: dict | None) -> dict:
+    """``consentGate`` (a handover step declares ``consent``) and
+    ``closeFinal`` (the start node declares ``finalClose``) for the result
+    payload: {} for a flow that declares neither, so every other flow's
+    result is what it was.
+
+    ``closeFinal`` carries the words with which a caller asks for the
+    transfer in this flow (the specific words of every connection into a
+    consent handover): after a final closing line only such a request may
+    bring the call back, and it is confirmed before anything is transferred.
+    """
+    nodes = (definition or {}).get("nodes") or []
+    ids = {str(node.get("id")) for node in nodes}
+    gated = {
+        str(node.get("id")) for node in nodes
+        if node.get("kind") == "handover" and _consent.rule(_node_config(node), ids)
+    }
+    found: dict = {"consentGate": True} if gated else {}
+    start = next((node for node in nodes if node.get("kind") == "start"), None)
+    if _node_config(start or {}).get("finalClose") is True:
+        words = sorted({
+            token
+            for edge, tokens, _ in _edge_meta(
+                [e for e in (definition or {}).get("edges") or [] if str(e.get("to")) in gated])
+            for token in tokens
+            if _specific_answer_token(token) and not _bare_yes_no_token(token, allow_short=True)
+        })
+        found["closeFinal"] = {"requestWords": words}
+    return found
 
 
 # Call-control requests a flow may answer with its own closing, and the start
@@ -1704,6 +1736,13 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         if (options := _answer_options(node, nodes_by_id))
     }
 
+    end_nodes = frozenset(node_id for node_id, node in nodes_by_id.items() if node.get("kind") == "end")
+    # Handover steps that ask for the caller's consent (``consent``), by id.
+    consent_rules: dict[str, dict] = {
+        node_id: found for node_id, node in nodes_by_id.items()
+        if node.get("kind") == "handover" and (found := _consent.rule(_node_config(node), nodes_by_id))
+    }
+
     graph_key = f"def:{definition.get('id')}:v{definition.get('version')}"
 
     @lru_cache(maxsize=512)
@@ -2051,7 +2090,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 **state, "reply": reply, "audit": audit, "trace": [],
                 "off_script": False, "context_response": False,
                 "semantic_extraction": None, "signal_override": None,
-                "signal_authoritative": False, "option_override": None,
+                "signal_authoritative": False, "option_override": None, "consent_evidence": None,
                 "option_judged": False, "call_control": None, "call_control_handled": None,
                 "identity_resolution": None, "identity_confirmation": None,
                 "terminal_set_slots": [],
@@ -2646,6 +2685,30 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         current = None
                     else:
                         why = "else"
+                gate = consent_rules.get(str(chosen.get("to"))) if correction is None and chosen is not None else None
+                if gate is not None:
+                    lowered_reply = text.lower()
+                    verdict = _consent.judge(
+                        text=text, hub=awaiting, target=str(chosen.get("to")), gate=gate,
+                        hits=[
+                            (token, str(edge.get("to")))
+                            for edge, tokens, _ in edge_meta_from.get(awaiting, []) for token in tokens
+                            if _specific_answer_token(token) and not _bare_yes_no_token(token, allow_short=True)
+                            and _token_in(token, lowered_reply)
+                        ],
+                        requested_to=options[requested]["to"] if requested in options else None,
+                        signal=signal, evidence=state.get("consent_evidence"), ends=end_nodes,
+                    )
+                    held_to = verdict.to or str((_else_edge_of(awaiting) or {}).get("to") or "")
+                    audit.append({"action": "consent_gate", "node": awaiting, "clear": verdict.clear,
+                                  "reason": verdict.reason,
+                                  **({"to": held_to} if not verdict.clear and held_to else {})})
+                    if not verdict.clear and held_to:
+                        # Not carried out on this turn: the caller is asked,
+                        # answered, or taken where their own words lead.
+                        chosen = {"id": f"consent:{verdict.reason}", "label": f"consent:{verdict.reason}",
+                                  "to": held_to}
+                        why, answered_option, matched = "consent", None, ""
                 if correction is None and chosen is not None:
                     # An intent answer can also carry an upcoming answer
                     # (for example "haan, summary sahi hai aur onboarding
@@ -3180,7 +3243,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
             "signal": signal,
             "signal_override": None,  # input-only; never survives the turn
             "signal_authoritative": False,
-            "offer_key": None, "option_override": None,
+            "offer_key": None, "option_override": None, "consent_evidence": None,
             "option_judged": False,
             "call_control": None,
             "call_control_handled": control if control_target is not None else None,
@@ -3588,6 +3651,7 @@ class WorkflowEngine:
         pause_for_context: bool = False,
         pinned_versions: dict | None = None,
         extraction_ahead: "asyncio.Future[PreparedExtraction | None] | None" = None,
+        consent_evidence: dict | None = None,
     ) -> dict:
         """Advance one turn and return the full execution detail.
 
@@ -3733,6 +3797,9 @@ class WorkflowEngine:
             # options (whatever it chose); False for a deterministic or
             # fallback turn, which leaves the authored labels in charge.
             "option_judged": bool(answer_option_judged),
+            # What the delivery layer knows about this turn's audio, for a
+            # handover that asks for consent (see consent_gate); input-only.
+            "consent_evidence": dict(consent_evidence) if isinstance(consent_evidence, dict) else None,
             "call_control": str(call_control) if call_control else None,
             "identity_resolution": identity_resolution,
             "identity_confirmation": None,
@@ -3823,6 +3890,12 @@ class WorkflowEngine:
             for entry in (state.get("audit") or [])[prior_audit_count:]
             if entry.get("action") == "api_call"
         ]
+        # What the consent rule of a handover made of this turn, when it ran.
+        consent_verdicts = [
+            {key: value for key, value in entry.items() if key != "action"}
+            for entry in (state.get("audit") or [])[prior_audit_count:]
+            if entry.get("action") == "consent_gate"
+        ]
         nodes = {str(node.get("id")): node for node in (definition or {}).get("nodes") or []}
         captured_asks = []
         captured_nodes = set()
@@ -3912,6 +3985,10 @@ class WorkflowEngine:
             "callControlHandled": state.get("call_control_handled"),
             # The flow's own bound for replies after its closing line.
             "closingFollowups": _closing_followups(definition),
+            # Present only for a flow that declares them: its handover asks
+            # for consent, and its closing lines are final.
+            **_consent_declarations(definition),
+            **({"consentVerdict": consent_verdicts[-1]} if consent_verdicts else {}),
             # How this turn's reply must be delivered (fixed | exact |
             # llm_grounded). Builders and legacy definitions produce no mode
             # → fixed, so existing workflows keep their behavior.

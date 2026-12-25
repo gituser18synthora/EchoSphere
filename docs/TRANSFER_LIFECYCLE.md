@@ -53,5 +53,7 @@ A call whose hand-over was taken back is not counted as escalated
 ## Not covered here
 
 Whether the hand-over should have been decided at all (consent before the offer was heard, a
-flow reopened after its closing line) is a separate matter; this module only governs a
-transfer that was decided.
+flow reopened after its closing line) is decided before this module, by two rules a flow can
+declare: see `docs/TRANSFER_CONSENT_AND_FINAL_CLOSE.md`. This module only governs a transfer
+that was decided. A transfer the caller took back sets the flow's `reopened` evidence, so the
+next yes is confirmed before it is announced again.

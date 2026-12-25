@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import answer_evidence, automated_line, closing_lifecycle, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, transfer_lifecycle, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, transfer_lifecycle, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -2315,6 +2315,7 @@ class ConversationBrain(FrameProcessor):
             self._recorder.add_event("bot_audio_end", audio_end_ts=time.time())
             self._bot_line.quiet()
         self._bot_speaking = False
+        consent_evidence.bot_stopped(self)
         turn_guards.opening_audio_stopped(self._opening_greeting)
         if self._backchannel_active:
             self._end_backchannel_window()
@@ -5100,7 +5101,8 @@ class ConversationBrain(FrameProcessor):
         self._pending_level_samples.clear()
         self._open_turn.audio = list(self._pending_turn_audio)
         self._pending_turn_audio.clear()
-        if not text or await transfer_lifecycle.caller_turn(self, text, audio_started_at):
+        if (not text or await transfer_lifecycle.caller_turn(self, text, audio_started_at)
+                or await final_close.caller_turn(self, text, audio_started_at)):
             return
         if closing_lifecycle.at_farewell(self) and await closing_lifecycle.read_farewell(
             self, text, audio_started_at, turn_time_iso(time.time()),
@@ -5646,6 +5648,7 @@ class ConversationBrain(FrameProcessor):
 
     def _on_reply_interrupted(self) -> None:
         """A genuine barge-in: the reply being delivered was not heard out."""
+        consent_evidence.reply_cut(self)
         if not self._reply_nodes:
             return
         if self._reply_heard and not self._bot_speaking:
@@ -5762,6 +5765,7 @@ class ConversationBrain(FrameProcessor):
 
         A wait request keeps the record for the caller's turn after the wait."""
         record, self._unheard_reply = self._unheard_reply, None
+        consent_evidence.unheard_taken(self, record)
         if waiting and record is not None and self._turn_counter == record["turn"] + 1:
             self._unheard_reply = dict(record, turn=self._turn_counter)
             return None
@@ -6150,6 +6154,7 @@ class ConversationBrain(FrameProcessor):
         # A control frame, ordered behind all TTS contexts and paced output. No
         # EndWorkerFrame exists yet, so a barge-in can cancel this close.
         await self.push_frame(WorkflowClosingFrame(token=token))
+        final_close.started(self)
 
     def _cancel_workflow_close(self, reason: str) -> None:
         if closing_lifecycle.owns_start(self, reason):
@@ -8382,6 +8387,7 @@ class ConversationBrain(FrameProcessor):
         one focused second reading (question + reply + options only) before
         the authored labels are left to guess from its words.
         """
+        consent_evidence.decision_read(self, text, orchestrated)
         if (
             orchestrated is None or orchestrated.source != "llm"
             or not self._pending_hub_options
@@ -9387,7 +9393,7 @@ class ConversationBrain(FrameProcessor):
             result = await self._workflows.handle_turn_detailed(
                 signal=signal if signal_authoritative else signal or decision.signal,
                 signal_authoritative=signal_authoritative,
-                **hub_context.inputs(self),
+                **hub_context.inputs(self), **consent_evidence.inputs(self, text),
                 **({"answer_option": answer_option} if answer_option else {}),
                 **({"answer_option_judged": True} if answer_option_judged else {}),
                 **({"call_control": call_control} if call_control else {}),
@@ -9414,6 +9420,8 @@ class ConversationBrain(FrameProcessor):
         self._open_turn.workflow_side_effects = bool(result.get("turnSideEffects"))
         if result.get("closingFollowups") is not None or result.get("awaitingOptions"):
             self._flow_answer_contract = True
+        consent_evidence.declared(self, result)
+        final_close.declared(self, result)
         if workflow_name not in self._flow_dnc_targets and workflow_name not in self._flow_dnc_lookups:
             # A flow entered later than the opening: learn what it declares.
             engine = self._workflows
@@ -10896,6 +10904,7 @@ class ConversationBrain(FrameProcessor):
 
         if lock_workflow_question and pending_question and not self._closing:
             self._recorder.add_event("pending_question_resumed", source="workflow", constrained=True)
+            consent_evidence.question_resumed(self)
             await self._say(await language_follow.in_call_language(self, pending_question))
         elif (reply and turn_instruction and pending_question and not clarify_context_question
                 and not any(mark in reply for mark in ("?", "？", "؟"))
@@ -10906,6 +10915,7 @@ class ConversationBrain(FrameProcessor):
             self._recorder.add_event(
                 "pending_question_resumed", source="workflow" if self._active_workflow else "opening",
             )
+            consent_evidence.question_resumed(self)
             await self._say(await language_follow.in_call_language(self, pending_question))
 
     def _record_llm_usage(self, reply: str) -> None:
