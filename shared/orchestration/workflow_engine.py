@@ -41,7 +41,8 @@ from shared.orchestration.response_modes import (
 )
 from shared.orchestration.router import classify_user_signal, looks_like_question
 from shared.orchestration.deterministic_answers import (
-    attention_only, bare_yes_no_token as _bare_yes_no_token, thanks_only, yes_no_polarity,
+    attention_only, bare_yes_no_token as _bare_yes_no_token, leans_yes, thanks_only, yes_beside_hello,
+    yes_no_polarity,
 )
 from shared.orchestration.value_readback import configured_readback, retain_readback_values
 from shared.orchestration.behavior import WorkflowBehavior, resolve_behavior
@@ -556,16 +557,33 @@ def _consent_declarations(definition: dict | None) -> dict:
         if node.get("kind") == "handover" and _consent.rule(_node_config(node), ids)
     }
     found: dict = {"consentGate": True} if gated else {}
-    start = next((node for node in nodes if node.get("kind") == "start"), None)
-    if _node_config(start or {}).get("finalClose") is True:
-        words = sorted({
+    confirming: set[str] = set()
+
+    def request_words(*, with_confirming: bool) -> list[str]:
+        return sorted({
             token
-            for edge, tokens, _ in _edge_meta(
-                [e for e in (definition or {}).get("edges") or [] if str(e.get("to")) in gated])
+            for edge, tokens, _ in _edge_meta([
+                e for e in (definition or {}).get("edges") or []
+                if str(e.get("to")) in gated and (with_confirming or str(e.get("from")) not in confirming)])
             for token in tokens
             if _specific_answer_token(token) and not _bare_yes_no_token(token, allow_short=True)
         })
-        found["closeFinal"] = {"requestWords": words}
+
+    if gated:
+        confirming = {
+            _consent.rule(_node_config(node), ids)["confirm"] for node in nodes if str(node.get("id")) in gated
+        }
+        # ``consentConfirm``: the steps that ask the confirming question.
+        # ``consentWords``: every word with which a caller asks for the
+        # transfer or tells the bot to go ahead with it.
+        found["consentConfirm"] = sorted(confirming)
+        found["consentWords"] = request_words(with_confirming=True)
+    start = next((node for node in nodes if node.get("kind") == "start"), None)
+    if _node_config(start or {}).get("finalClose") is True:
+        # Not the words of the confirming question's own connections: its
+        # one-word go-ahead ("करो") answers that question and nothing else,
+        # and after a goodbye it is part of any sentence ("बाद में कॉल करो").
+        found["closeFinal"] = {"requestWords": request_words(with_confirming=False)}
     return found
 
 
@@ -2258,6 +2276,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 option_pick = None
                 reaction_reply = ""
                 reaction = ""
+                consent_text = text
                 if options and text and not parked:
                     # A hub that PROPOSES something ("may I forward it?")
                     # declares ``answerAgreementWords``: there "ठीक है" / "ok"
@@ -2278,7 +2297,62 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                             (option for option in options.values()
                              if any(_OPTION_SIGNALS.get(name) == polarity
                                     for name in option.get("signals", [option["signal"]]))), None)
-                    if reaction:
+                    # A flow whose handover asks for consent has one short
+                    # confirming question. Two kinds of reply are worth it
+                    # where the question would otherwise only be repeated or
+                    # the reply left unread: a contact check with a yes in it
+                    # ("हेलो। हाँ।", "हाँ। हेलो।"), and a reply that agrees to
+                    # something while no decision read the turn (the model
+                    # failed or ran out of time: "जी, डॉक्टर।"). The consent
+                    # rule then judges it: a plain yes is carried out, the
+                    # rest gets the confirming question. Never at that
+                    # confirming question itself, which is asked once.
+                    leaning = ""
+                    unplaced = chosen is None or (
+                        # ... or placed only by a bare yes word inside a longer
+                        # reply, which the rule below ignores.
+                        why == "token" and polarity is None
+                        and _bare_yes_no_token(matched, allow_short=literal))
+                    consent_option = None if plain_option is not None else next(
+                        (option for option in options.values()
+                         if option["to"] in consent_rules
+                         and consent_rules[option["to"]]["confirm"] != awaiting
+                         and any(_OPTION_SIGNALS.get(name) == "yes"
+                                 for name in option.get("signals", [option["signal"]]))), None)
+                    evidence_ = state.get("consent_evidence")
+                    # Only a question the caller heard to its end has an
+                    # answer in such a reply; before that the question is
+                    # what they are missing, and it is asked again.
+                    heard_ = isinstance(evidence_, dict) and evidence_.get("heard") is True
+                    yes_part = yes_beside_hello(text) if heard_ and plain_option is None else ""
+                    confirm_yes = None
+                    if consent_option is not None:
+                        if yes_part:
+                            leaning = "hello_and_yes"
+                        elif (not reaction and unplaced and heard_
+                              and evidence_.get("decided") is False
+                              and requested not in options and leans_yes(text)
+                              and not looks_like_question(text)):
+                            leaning = "no_decision"
+                    elif yes_part:
+                        # At the confirming question itself the caller has
+                        # already been asked twice: the yes is the answer and
+                        # the hello beside it only "are you there?". The
+                        # consent rule reads the yes as it reads any other.
+                        confirm_yes = next(
+                            (option for option in options.values()
+                             if consent_rules.get(option["to"], {}).get("confirm") == awaiting
+                             and any(_OPTION_SIGNALS.get(name) == "yes"
+                                     for name in option.get("signals", [option["signal"]]))), None)
+                    if leaning:
+                        reaction = ""
+                        option_pick, why = consent_option, "option_lean"
+                        audit.append({"action": "leaning_yes", "node": awaiting, "kind": leaning})
+                    elif confirm_yes is not None:
+                        reaction = ""
+                        option_pick, why, consent_text = confirm_yes, "option_signal", yes_part
+                        audit.append({"action": "yes_beside_hello", "node": awaiting})
+                    elif reaction:
                         # "hello", "hmm", "haan boliye", "thank you": the
                         # caller reacted, they did not answer. The question is
                         # asked again — nothing is agreed, refused or routed.
@@ -2689,7 +2763,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                 if gate is not None:
                     lowered_reply = text.lower()
                     verdict = _consent.judge(
-                        text=text, hub=awaiting, target=str(chosen.get("to")), gate=gate,
+                        text=consent_text, hub=awaiting, target=str(chosen.get("to")), gate=gate,
                         hits=[
                             (token, str(edge.get("to")))
                             for edge, tokens, _ in edge_meta_from.get(awaiting, []) for token in tokens
@@ -2698,6 +2772,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         ],
                         requested_to=options[requested]["to"] if requested in options else None,
                         signal=signal, evidence=state.get("consent_evidence"), ends=end_nodes,
+                        leaning=why == "option_lean",
                     )
                     held_to = verdict.to or str((_else_edge_of(awaiting) or {}).get("to") or "")
                     audit.append({"action": "consent_gate", "node": awaiting, "clear": verdict.clear,

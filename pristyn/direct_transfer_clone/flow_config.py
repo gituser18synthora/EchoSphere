@@ -124,6 +124,10 @@ NOT_INTERESTED_WORDS = "/".join([
     "करवा चुकी", "करवा चुके", "दिखा लिया", "दिखा चुके", "अब ठीक हूँ", "अब ठीक हूं",
     "आराम हो गया", "kara chuka", "kara chuke", "karwa chuka", "karwa chuke",
     "dikha liya", "ab theek hoon", "aaram ho gaya",
+    # "Do not": the refusal of the go-ahead ("करो") that answers the
+    # confirming question. Longer than "करो", so it wins over it.
+    "मत करो", "मत करिए", "मत करिये", "मत कीजिए", "मत कीजिये", "मत करवाओ", "मत कराओ", "मत जोड़",
+    "mat karo", "mat kariye", "mat kijiye", "mat karwao", "mat jodo",
     # Not "दिक्कत नहीं है" / "problem nahi hai": "कोई दिक्कत नहीं है, कर लेंगे" agrees.
 ])
 
@@ -308,6 +312,25 @@ INTEREST_EXPLICIT = "/".join(t for t in INTEREST_PHRASES.split("/") if t not in 
     "करवा दो ना", "हाँ क्यों नहीं", "हाँ, क्यों नहीं", "जी क्यों नहीं", "जी, क्यों नहीं", "haan kyon nahi",
     "ji kyon nahi", "yes why not", "कराओ बात", "बात कराओ", "संपर्क करना है", "बात करना है", "बात कर लेंगे",
     "हाँ करेंगे", "जी करेंगे", "बात करिए", "बात करिये", "कनेक्ट करिए", "कनेक्ट कीजिए", "कनेक्ट कर दो",
+    # Spellings and forms of the same wish that patients used on the 25 and
+    # 26 Dec production calls and that no label above covered: "Okay, karva
+    # do", "बात कराएँ", "बात करो", "हाँ, ठीक है, चाहेंगे", "लेना चाह रहे हैं",
+    # "जोड़िए" (the verb of the transfer line itself).
+    # "चाहेंगे" only beside its yes word, as "haan chahiye" above: alone it is
+    # also "नहीं चाहेंगे" and "क्या चाहेंगे".
+    "karva do", "karva dijiye", "karva dena", "बात कराएँ", "बात कराएं", "बात करवाएँ", "बात करवाएं", "बात करो",
+    "बात करें", "हाँ चाहेंगे", "हाँ, चाहेंगे", "जी चाहेंगे", "जी, चाहेंगे", "ठीक है चाहेंगे", "ठीक है, चाहेंगे",
+    "haan chahenge", "ji chahenge", "कराएँगे", "कराएंगे", "कराएँगी", "कराएंगी", "करवाएँगे", "करवाएंगे", "करवाएँगी", "करवाएंगी",
+    "करा लेंगे", "करवा लेंगे", "karayenge", "karwayenge", "karaenge", "karwaenge",
+    "लेना चाह रहे", "करना चाह रहे", "कराना चाह रहे", "करवाना चाह रहे",
+    "जोड़िए", "जोड़िये", "जोड़ दीजिए", "जोड़ दो", "जोड़ दें", "jod dijiye", "jod do", "baat karo", "baat karein",
+])
+
+# Said in reply to "shall I put you through?": the go-ahead in one word. Only
+# the confirming question has these: anywhere else "करो" can be about anything.
+GO_AHEAD_WORDS = "/".join([
+    "करो", "कर दो", "करिए", "करिये", "कीजिए", "कीजिये", "कर दें", "करवा दें", "करा दें", "बोल दो", "बोल दीजिए",
+    "karo", "kar do", "kariye", "kijiye", "bol do", "go ahead", "please do",
 ])
 
 # Said by someone who has not decided. None of these carries a yes or a no of
@@ -505,7 +528,7 @@ def workflow() -> dict:
         "config": {"text": later_hi, "responseMode": "fixed", "textByLanguage": {"hi": later_hi, "en": later_en}}}]
 
     def hub_edges(hub: str, yes_words: bool, before_emergency: list[dict], clinic: bool = True,
-                  person_to: str = "n_handover_bd") -> list[dict]:
+                  person_to: str = "n_handover_bd", more_yes: str = "") -> list[dict]:
         """``before_emergency`` holds the connections that also answer the
         hardship label (a money worry, "hospital"): they stand before the
         emergency edge, the one whose words were said wins, and when none was
@@ -517,7 +540,8 @@ def workflow() -> dict:
             # options (first option with the affirm signal), and a label made
             # of yes words would also take "achha" for a yes whenever the
             # decision model is not available.
-            rows.append({"id": f"e_{hub}__yes", "from": hub, "to": "n_handover_bd", "label": INTEREST_EXPLICIT})
+            rows.append({"id": f"e_{hub}__yes", "from": hub, "to": "n_handover_bd",
+                         "label": INTEREST_EXPLICIT + ("/" + more_yes if more_yes else "")})
         rows += [{"from": hub, **edge} for edge in before_emergency]
         if clinic:
             rows.append({"id": f"e_{hub}__clinic", "from": hub, "to": "n_msg_clinic", "label": CLINIC_WORDS})
@@ -573,7 +597,7 @@ def workflow() -> dict:
         {"id": "e_n_hub_connect__unsure", "to": "n_msg_answer", "label": DETAILS_FIRST_WORDS},
         {"id": "e_n_hub_connect__undecided", "to": "n_end_later", "label": undecided}])
     edges += [{"id": "e_n_hub_connect__else", "from": "n_hub_connect", "to": "n_end_later", "label": "else"}]
-    edges += hub_edges("n_hub_confirm", yes_words=True, clinic=False, before_emergency=[
+    edges += hub_edges("n_hub_confirm", yes_words=True, clinic=False, more_yes=GO_AHEAD_WORDS, before_emergency=[
         {"id": "e_n_hub_confirm__undecided", "to": "n_end_later", "label": undecided}])
     edges += [{"id": "e_n_hub_confirm__else", "from": "n_hub_confirm", "to": "n_end_later", "label": "else"}]
     return {"nodes": nodes, "edges": edges}

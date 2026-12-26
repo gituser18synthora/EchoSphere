@@ -171,6 +171,11 @@ class CallerAudioGate(FrameProcessor):
         # Every open and close edge (monotonic), the latest last: what the
         # gate heard as of an earlier moment (speech_marked_between).
         self._speech_marks: deque[float] = deque(maxlen=64)
+        # When the newest speech segment opened and closed (monotonic; closed
+        # is None while it is open): the caller audio a transcript with no
+        # speech episode of its own can be placed by (speech_span).
+        self._segment_opened_at: float | None = None
+        self._segment_closed_at: float | None = None
         # Backchannel window: the bot is murmuring a short "hmm/ji" WHILE the
         # caller holds the floor. For a segment that is already passing, that
         # audio must be treated as decoration, not as the bot taking the
@@ -309,6 +314,7 @@ class CallerAudioGate(FrameProcessor):
         return self._echo_min_speech_ms if self._echo_guarded() else self._min_speech_ms
 
     def _begin_segment(self) -> None:
+        self._segment_opened_at, self._segment_closed_at = time.monotonic(), None
         self._segment_power = 0.0
         self._segment_ms = 0.0
         self._segment_during_bot_audio = self._echo_guarded()
@@ -325,6 +331,13 @@ class CallerAudioGate(FrameProcessor):
         """Monotonic time caller audio last opened or closed the gate."""
         return self._last_speech_at
 
+    def speech_span(self) -> tuple[float, float | None] | None:
+        """``(opened, closed)`` of the newest speech segment in monotonic
+        time, ``closed`` None while it is still open; None before any."""
+        if self._segment_opened_at is None:
+            return None
+        return self._segment_opened_at, self._segment_closed_at
+
     def speech_marked_between(self, start: float, end: float) -> bool:
         """Whether caller audio opened or closed the gate after ``start``
         and no later than ``end`` (a later edge does not hide an earlier one)."""
@@ -332,6 +345,7 @@ class CallerAudioGate(FrameProcessor):
 
     def _close_segment(self) -> None:
         self._last_speech_at = time.monotonic()
+        self._segment_closed_at = self._last_speech_at
         self._speech_marks.append(self._last_speech_at)
         self._last_segment = self.speech_snapshot()
         self._segment_power = 0.0

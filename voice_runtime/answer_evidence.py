@@ -197,6 +197,55 @@ def spoken_before_question(brain) -> None:
         logger.exception("answer evidence: turn not judged")
 
 
+def answer_after_hello(brain, segments: list[str]) -> list[str]:
+    """The caller said "hello" under the bot's line, heard the line to its
+    end and then answered. The hello asked whether anybody was there; it no
+    longer asks for the question again.
+
+    PRODUCTION 2026-12-25 (cv ...643960cb8f4f): "हलो।" six seconds before the
+    question ended, "हाँ।" 1.1 s after it. Read as one reply, "हलो। हाँ।" was
+    a contact check, the question was asked again and the caller hung up.
+
+    Only for a turn whose own words were ALL spoken once the line had played
+    to its end; a hello after the answer, or an answer under the line, keeps
+    the turn as it is. Returns the segments that make up the turn: the answer
+    alone, or, when the answer is a bare yes, the whole turn. A caller who
+    talked under the question and then says only "yes" may not have followed
+    it; the flow reads "hello, yes" to a heard question as worth one short
+    confirming question (a flow without one asks its question again, as it
+    did), and transfers nobody on it."""
+    from shared.orchestration.deterministic_answers import hello_only, yes_beside_hello
+
+    try:
+        reply = _judged(brain)
+        lead = 0
+        while lead < len(segments) - 1 and hello_only(segments[lead]):
+            lead += 1
+        rest = segments[lead:]
+        if reply is None or not lead or any(hello_only(part) for part in rest):
+            return segments
+        heard = [
+            (position, text) for position, started, text in vars(brain).get("_spoken_positions", ())
+            if started == reply["started"]
+        ]
+        hellos = [position for position, text in heard if hello_only(text)]
+        own = [position for position, text in heard if not hello_only(text)]
+        if not own or min(own) != math.inf or not hellos or min(hellos) == math.inf:
+            return segments
+        record = brain._unheard_reply
+        if record is not None and record.get("reason") == "held_answer_before_question_end":
+            brain._unheard_reply = None
+        bare_yes = bool(yes_beside_hello(" ".join(segments)))
+        brain._recorder.add_event(
+            "hello_before_answer_set_aside", hello=" ".join(segments[:lead])[:80], answer=" ".join(rest)[:120],
+            kept=bare_yes,
+        )
+        return segments if bare_yes else rest
+    except Exception:  # noqa: BLE001 - evidence must never break a turn
+        logger.exception("answer evidence: hello before the answer not read")
+        return segments
+
+
 def _verdict(brain, reply: dict | None) -> tuple[str, float, float] | None:
     """``(reason, spoken_s, question_at_s)`` when the caller's words under
     this reply are no answer to its question, else None."""

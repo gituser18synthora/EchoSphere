@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, reread_check, transfer_lifecycle, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, quiet_answer, reread_check, spoken_time, transfer_lifecycle, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -2616,12 +2616,26 @@ class ConversationBrain(FrameProcessor):
         self._pending_newest_final_at = time.monotonic()
         # When the newest buffered words were SPOKEN: the start of their
         # speech episode. A short word's transcript can arrive seconds after
-        # the word itself.
-        started = self._last_vad_started_at
-        self._pending_newest_spoken_at = (
-            started if started is not None and self._pending_newest_final_at - started <= 15.0
-            else self._pending_newest_final_at
+        # the word itself. Words that reached the recognizer with no episode
+        # of their own are placed by the caller audio the gate let through,
+        # never by an older episode (voice_runtime.spoken_time).
+        started, stopped = self._last_vad_started_at, self._last_vad_stopped_at
+        gate_span = getattr(self._audio_gate, "speech_span", None)
+        gate_span = gate_span() if callable(gate_span) else None
+        self._pending_newest_spoken_at, evidence = spoken_time.spoken_at(
+            now=self._pending_newest_final_at, started=started, stopped=stopped,
+            used=started is not None and vars(self).get("_vad_episode_read") == started,
+            words=len(text.split()),
+            gate_span=gate_span if isinstance(gate_span, tuple) and len(gate_span) == 2 else None,
         )
+        if started is not None and stopped is not None and stopped >= started:
+            vars(self)["_vad_episode_read"] = started       # a closed episode is read once
+        if evidence in ("gate", "stale_episode"):
+            self._recorder.add_event(
+                "segment_spoken_without_episode", evidence=evidence, words=len(text.split()),
+                spoken_ms_ago=round((self._pending_newest_final_at - self._pending_newest_spoken_at) * 1000.0, 1),
+                episode_ms_ago=round((self._pending_newest_final_at - started) * 1000.0, 1),
+            )
         overlap_speech.caller_went_on(self)
         answer_evidence.segment_spoken(self, text)
         provenance = dict(provenance or self._final_provenance(None))
@@ -3230,7 +3244,7 @@ class ConversationBrain(FrameProcessor):
                 self._quiet_suspect_holds = 0
                 self._discard_suspects("background_quiet_failopen")
                 baseline.insisted(level)
-            elif self._quiet_answer_repeated(text):
+            elif self._quiet_answer_repeated(text) or quiet_answer.repeated(self, text):
                 # The same short answer again, right after the question was
                 # asked again because of it: two matching answers to one
                 # question are the caller, not a television.
@@ -3238,6 +3252,10 @@ class ConversationBrain(FrameProcessor):
                 self._quiet_suspect_holds = 0
                 self._discard_suspects("background_quiet_repeated_answer")
                 baseline.insisted(level)
+            elif quiet_answer.to_the_flow(self, text, during_bot=during_bot):
+                # A flow with a consent rule asks its short confirming
+                # question about this word; nothing is learned from it.
+                action, reason = "accepted", "background_quiet_to_confirm"
             else:
                 self._suspect_in_turn = True
                 action, reason = "held", "background_quiet"
@@ -3387,6 +3405,14 @@ class ConversationBrain(FrameProcessor):
             return
         self._disarm_silence_timer()
         self._begin_reply_tracking()
+        node = getattr(self._pending_hub_edges, "node", None)
+        if node and str(node) in self._heard_nodes:
+            # The hub's own question, heard in full once already and now
+            # repeated: an answer to it counts from its first word, as it
+            # does for every repeated question (PRODUCTION 2026-12-25,
+            # cv ...c54d48c3ac9f: "ठीक जी।" said over this repeat was dropped
+            # as an acknowledgement of something earlier).
+            self._reply_nodes = [str(node)]
         self._reply_text = question = language_follow.ready_in_call_language(self, question)
         await self._say(question)
 
@@ -3639,7 +3665,7 @@ class ConversationBrain(FrameProcessor):
             arrived is not None and self._vad_history and self._vad_history[-1][0] > arrived
         ):
             late_by = self._final_is_late(arrived or time.monotonic(), getattr(frame, "sound_at", None))
-            if late_by is not None:
+            if late_by is not None and not quiet_answer.late_word_to_the_flow(self, text):
                 # Old speech delivered long after its turn closed, with no
                 # caller audio since: it would answer a newer question.
                 self._latency.count("late_finals_dropped")
@@ -5067,6 +5093,7 @@ class ConversationBrain(FrameProcessor):
             claimed = self._claim_open_turn()
             await self._cancel_generation("late_transcript_merge")
             await self._rollback_open_turn(claimed)
+        self._pending_segments[:] = answer_evidence.answer_after_hello(self, self._pending_segments)
         text = hello_turns.without_scrap(self, " ".join(self._pending_segments).strip())
         if await turn_guards.wait_for_rest(self, text):
             return

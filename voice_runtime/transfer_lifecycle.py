@@ -219,16 +219,23 @@ async def _go_on(brain, transfer: PendingTransfer) -> None:
         await _fence(brain, transfer)
 
 
-def _read(text: str) -> str:
+def _read(text: str, brain=None) -> str:
     """no | yes | reaction | other, from the words alone. Deliberately
     narrow: only a reply that is nothing but a no (or a hang-up, callback,
     wrong-person or stop-calling request) takes the transfer back, and only
-    one that is nothing but a yes or a reaction lets it go on."""
+    one that is nothing but a yes or a reaction lets it go on.
+
+    In a flow with a consent rule the caller's request for the transfer in
+    the flow's own words is a yes as well: "बात करें जोड़िए।" said to "shall
+    I put you through now?" took the transfer back (PRODUCTION 2026-12-26,
+    cv ...c65d02edd88f, twice in one call)."""
     polarity = yes_no_polarity(text, with_thanks=True)
     if (polarity == "no" or detect_hangup(text) or detect_do_not_call(text)
             or classify_user_signal(text) in _TAKES_BACK):
         return "no"
     if polarity == "yes" and "?" not in text:
+        return "yes"
+    if brain is not None and consent_evidence.asks_again(brain, text):
         return "yes"
     return "reaction" if closing_reaction(text) else "other"
 
@@ -288,7 +295,7 @@ async def caller_turn(brain, text: str, audio_started_at: float | None) -> bool:
     transfer = brain._transfer
     if transfer is None or brain._closing:
         return False
-    reading = _read(text)
+    reading = _read(text, brain)
     asked = bool(transfer.question)
     if reading == "no" or (asked and not (
         reading == "yes" and brain._last_bot_reply == transfer.question

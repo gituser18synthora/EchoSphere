@@ -15,6 +15,9 @@ audio. Four facts go with the turn:
               the flow was brought back to this question;
 ``decided``, ``confidence``  the decision model read this very turn, and how
               sure it was.
+``quiet``     (only when True) the turn is one short yes far quieter than the
+              caller's voice, which the background guard let through for
+              the confirming question (``voice_runtime.quiet_answer``).
 
 Nothing here is passed for a flow that does not declare the gate.
 """
@@ -33,6 +36,8 @@ def declared(brain, result: dict) -> None:
     write down what the rule made of this turn."""
     if result.get("consentGate"):
         vars(brain)["_consent_gate"] = True
+        vars(brain)["_consent_confirm"] = {str(node) for node in result.get("consentConfirm") or ()}
+        vars(brain)["_consent_words"] = [str(word) for word in result.get("consentWords") or ()]
     verdict = result.get("consentVerdict")
     if isinstance(verdict, dict):
         brain._recorder.add_event("consent_gate", **verdict)
@@ -59,6 +64,7 @@ def flow_reopened(brain) -> None:
     """The flow was put back at a question it had already left: after a
     closing line, or after a transfer the caller took back."""
     vars(brain)["_consent_reopened"] = True
+    vars(brain)["_consent_reopened_read"] = False
 
 
 def question_resumed(brain) -> None:
@@ -105,6 +111,17 @@ def _own_voice(brain, text: str) -> bool:
     return not (any(tracker.seen.values()) or automated_line.merged_turn_kind(brain, text))
 
 
+def _came_back(brain, terminal) -> bool:
+    """This is the first flow turn since the call was brought back: the
+    words that brought it back. Read once."""
+    marks, fresh = vars(brain), False
+    if marks.get("_consent_reopened") and not marks.get("_consent_reopened_read"):
+        marks["_consent_reopened_read"] = fresh = True
+    if terminal and terminal.get("reopened") and not terminal.get("consent_read"):
+        terminal["consent_read"] = fresh = True
+    return fresh
+
+
 def inputs(brain, text: str) -> dict:
     """``consent_evidence`` for this workflow turn; {} for a flow without the gate."""
     if not vars(brain).get("_consent_gate"):
@@ -121,8 +138,35 @@ def inputs(brain, text: str) -> dict:
             "decided": decided,
             "confidence": float(decision.confidence) if decided else None,
         }
+        if evidence["reopened"] and _came_back(brain, terminal):
+            evidence["came_back"] = True
+        from voice_runtime import quiet_answer
+
+        if quiet_answer.marks(brain, text):
+            evidence["quiet"] = True
     except Exception:  # noqa: BLE001 - evidence that cannot be read counts against consent
         logger.exception("consent evidence not read")
         evidence = {"heard": False, "voice": True, "reopened": False, "decided": False, "confidence": None}
     brain._recorder.add_event("consent_evidence", **evidence)
     return {"consent_evidence": evidence}
+
+
+def asks_again(brain, text: str) -> bool:
+    """The reply is the caller's request for the transfer, or the go-ahead
+    for it, in the words of the flow's author, with at most a yes word
+    beside it: "जोड़िए।", "हाँ करवा दीजिए", "बात करें जोड़िए।". False for a
+    flow without the consent rule."""
+    from shared.orchestration.ask_resolution import _BARE_NO_WORDS, _BARE_TOKEN_SPLIT
+    from shared.orchestration.deterministic_answers import yes_no_polarity
+    from shared.orchestration.workflow_engine import _token_in
+
+    rest = (text or "").lower()
+    if "?" in rest:
+        return False
+    found = False
+    for word in sorted(vars(brain).get("_consent_words") or (), key=len, reverse=True):
+        if _token_in(word.lower(), rest):
+            found, rest = True, rest.replace(word.lower(), " ")
+    left = [word for word in _BARE_TOKEN_SPLIT.split(rest) if word.strip("'.")]
+    return found and not any(word in _BARE_NO_WORDS for word in left) and (
+        not left or yes_no_polarity(" ".join(left), with_thanks=True) == "yes")

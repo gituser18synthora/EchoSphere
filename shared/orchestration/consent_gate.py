@@ -18,12 +18,18 @@ the call already closed once) have to agree.
 clear, one of
     * a plain yes, said after the offer was heard, not contradicted by the
       decision;
+    * a yes word beside the caller's own request and nothing else ("हाँ
+      करवाइए"), on the same terms;
     * the caller's own request in the words the flow's author listed for it,
-      said after the offer was heard, and the decision read it the same way.
+      said after the offer was heard, and the decision read it the same way
+      (at the confirming question it need not be as sure: the caller is
+      answering a second time).
 
 never clear
     * words the delivery layer could not attribute to the caller, or said
       before the offer had been heard;
+    * words far quieter than the caller's voice (``quiet``): they get the
+      confirming question;
     * the first answer after the flow was reopened behind a closing line;
     * a yes or a request mixed with a no, or with the words of an answer
       that ends the call ("already done", "call me later"). A question added
@@ -42,10 +48,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from shared.orchestration.ask_resolution import _BARE_NO_WORDS, _BARE_TOKEN_SPLIT
-from shared.orchestration.deterministic_answers import yes_no_polarity
+from shared.orchestration.deterministic_answers import hello_only, yes_no_polarity
 from shared.orchestration.router import looks_like_question
 
 DEFAULT_MIN_CONFIDENCE = 0.85
+# At the confirming question the caller answers a second time: their own
+# request there needs the decision to read it the same way, not to be as sure.
+DEFAULT_CONFIRM_MIN_CONFIDENCE = 0.5
 
 
 @dataclass(frozen=True)
@@ -68,9 +77,11 @@ def rule(node_config: dict | None, node_ids) -> dict | None:
         target = str(raw.get(key) or "").strip()
         if target and target in node_ids:
             found[key] = target
-    value = raw.get("minConfidence")
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 <= float(value) <= 1.0:
-        found["minConfidence"] = float(value)
+    found["confirmMinConfidence"] = DEFAULT_CONFIRM_MIN_CONFIDENCE
+    for key in ("minConfidence", "confirmMinConfidence"):
+        value = raw.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 <= float(value) <= 1.0:
+            found[key] = float(value)
     return found
 
 
@@ -85,7 +96,7 @@ def request_words(hits: list[tuple[str, str]], target: str) -> tuple[list[str], 
 
 def judge(
     *, text: str, hub: str, target: str, gate: dict, hits: list[tuple[str, str]],
-    requested_to: str | None, signal: str | None, evidence: dict | None, ends=(),
+    requested_to: str | None, signal: str | None, evidence: dict | None, ends=(), leaning: bool = False,
 ) -> Verdict:
     """Read one turn that the flow would answer with the handover ``target``.
 
@@ -95,6 +106,9 @@ def judge(
     steps that end the call. ``evidence``:
     what the delivery layer knows (``heard``, ``voice``, ``reopened``,
     ``confidence``, ``decided``); a missing key counts against consent.
+    ``leaning``: no reading placed the reply and the flow brought it here
+    only because something in it agrees ("हेलो। हाँ।", or "जी, डॉक्टर।" with
+    no decision): never clear, it gets the confirming question.
     """
     evidence = evidence or {}
     confirm = gate["confirm"]
@@ -105,10 +119,12 @@ def judge(
 
     if evidence.get("voice") is False:
         return unclear("not_the_caller")
-    if evidence.get("reopened") and hub != confirm:
+    if evidence.get("reopened") and (hub != confirm or evidence.get("came_back")):
         # Brought back to a question the call had left: asked once more,
-        # and the answer to that question is then read like any other.
-        return unclear("after_closing")
+        # and the answer to that question is then read like any other. The
+        # same when the question it came back to is the confirming one: the
+        # words that brought the call back do not also answer it.
+        return Verdict(False, "after_closing", confirm)
     request, other = request_words(hits, target)
     asks = "?" in text or looks_like_question(text)
     polarity = None if "?" in text else yes_no_polarity(text, with_thanks=True)
@@ -128,17 +144,39 @@ def judge(
         return unclear("mixed_answer")
     if not evidence.get("heard"):
         return unclear("offer_not_heard")
+    if leaning:
+        return unclear("leaning_yes")
+    if evidence.get("quiet") and hub != confirm:
+        # Words far quieter than the caller's voice, in answer to the offer:
+        # possibly the caller, possibly the room. Asked, never assumed.
+        return unclear("quiet_voice")
     decided = bool(evidence.get("decided"))
     confidence = evidence.get("confidence")
-    if polarity == "yes":
+    # A yes word beside the caller's own request, and nothing else: "हाँ
+    # करवाइए", "ठीक है, करवा दीजिए". Two readings of the words agree.
+    yes_and_request = bool(request) and "?" not in text and yes_no_polarity(rest, with_thanks=True) == "yes"
+    if polarity == "yes" or yes_and_request:
         if requested_to is not None and requested_to != target:
             return unclear("decision_disagrees")
-        return Verdict(True, "plain_yes")
+        return Verdict(True, "plain_yes" if polarity == "yes" else "yes_and_request")
     if request:
+        # At the confirming question the request alone ("करो।", "जोड़िए।")
+        # answers a second time; with other words around it ("व्हाट्सएप
+        # करो") it is read as strictly as anywhere.
+        beside = " ".join(word for word in _BARE_TOKEN_SPLIT.split(rest) if word.strip("'."))
+        alone = not beside or hello_only(beside)        # a hello beside it is not another word
+        if not decided and hub == confirm and alone and not asks:
+            # No decision read the turn (the model failed or ran out of
+            # time). The caller was asked the one short question and answers
+            # it with the request itself, word for word as the author wrote
+            # it: a goodbye here would lose a caller who asked twice.
+            return Verdict(True, "request_to_confirm")
         agrees = requested_to == target or (requested_to is None and signal in ("affirm", "agent_request"))
         if not decided or not agrees:
             return unclear("request_not_confirmed")
-        if not isinstance(confidence, (int, float)) or float(confidence) < gate["minConfidence"]:
+        floor = (gate.get("confirmMinConfidence", DEFAULT_CONFIRM_MIN_CONFIDENCE)
+                 if hub == confirm and alone else gate["minConfidence"])
+        if not isinstance(confidence, (int, float)) or float(confidence) < floor:
             return unclear("low_confidence")
         return Verdict(True, "own_request")
     return unclear("no_clear_words")

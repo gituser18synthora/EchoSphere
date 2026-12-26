@@ -175,6 +175,10 @@ def _acknowledgement(brain, held: str) -> bool:
 
 def _asked_before(brain) -> bool:
     """The reply repeats a workflow ask the caller has heard in full before."""
+    from voice_runtime import quiet_answer
+
+    if quiet_answer.second_answer_awaited(brain):
+        return True                        # the caller is answering a second time
     if brain._reply_heard:
         return brain._reply_reasked        # read before this reply's own heard mark
     return bool(brain._reply_nodes) and all(node in brain._heard_nodes for node in brain._reply_nodes)

@@ -323,3 +323,71 @@ async def test_a_transfer_that_was_taken_back_is_confirmed_before_it_is_tried_ag
     assert not transfer_asked(brain) and sent(brain) == []
     assert events(brain, "consent_evidence")[-1]["reopened"] is True
     assert events(brain, "consent_gate")[-1]["reason"] == "after_closing" and at(brain) == "n_hub_confirm"
+
+
+# ── 2026-12-26: the caller's own request while the transfer waits ────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words", ["बात करें जोड़िए।", "जोड़िए।", "हाँ करवा दीजिए", "करो।"])
+async def test_the_callers_request_to_the_last_question_keeps_the_transfer(stack, words):
+    """cv ...c65d02edd88f: "बात करें जोड़िए।" to "shall I put you through
+    now?" took the transfer back, twice in one call."""
+    from voice_runtime import transfer_lifecycle
+
+    brain = stack()
+    await say(brain, "हाँ बोलिए")
+    await played(brain)
+    await say(brain, "हाँ जी", option="interested", signal="affirm")
+    assert transfer_asked(brain)
+    assert transfer_lifecycle._read(words, brain) == "yes"
+    assert transfer_lifecycle._read(words) != "yes"                 # the flow's words, not a general reading
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words", ["मत करो", "बाद में करो", "जोड़िए मत", "नहीं, मत जोड़िए", "किससे जोड़िए?",
+                                   "व्हाट्सएप करो", "अभी नहीं बाद में बात करें"])
+async def test_a_request_with_anything_else_in_it_is_not_that(stack, words):
+    from voice_runtime import transfer_lifecycle
+
+    brain = stack()
+    await say(brain, "हाँ बोलिए")
+    assert transfer_lifecycle._read(words, brain) != "yes"
+
+
+@pytest.mark.asyncio
+async def test_the_go_ahead_of_the_confirming_question_brings_nobody_back_after_a_goodbye(stack):
+    """"करो" answers "shall I put you through?". After a closing line it is
+    part of any sentence ("बाद में कॉल करो") and reopens nothing."""
+    brain = stack()
+    await say(brain, "हाँ बोलिए")
+    state = vars(brain)["_final_close"]
+    assert "करो" in vars(brain)["_consent_words"] and "करो" not in state["words"]
+    assert "जोड़िए" in state["words"]
+    assert not final_close._asks_to_come_back(state, "ठीक है, बाद में कॉल करो")
+
+
+
+# ── 2026-12-26: brought back to the confirming question itself ───────────────
+
+@pytest.mark.asyncio
+async def test_a_call_closed_from_the_confirming_question_is_confirmed_again_when_it_comes_back(stack):
+    """The caller said no to "shall I connect you now?", heard the goodbye
+    and then asked for the doctor. The flow comes back to the confirming
+    question: the words that brought it back do not also answer it."""
+    brain = stack()
+    await say(brain, "हाँ बोलिए")
+    await played(brain)
+    await say(brain, "मुझे डॉक्टर से बात करनी है", confidence=0.5)       # unsure: confirmed first
+    assert at(brain) == "n_hub_confirm" and not transfer_asked(brain)
+    await played(brain)
+    await say(brain, "नहीं चाहिए", option="not_interested", signal="refusal")
+    assert brain._completed_workflow == WF
+    await say(brain, "मुझे डॉक्टर से बात करनी है", option="interested", signal="agent_request", confidence=0.98)
+    assert events(brain, "workflow_closing_request_heard")
+    assert events(brain, "consent_evidence")[-1].get("came_back") is True
+    assert events(brain, "consent_gate")[-1]["reason"] == "after_closing"
+    assert not transfer_asked(brain) and at(brain) == "n_hub_confirm" and brain._last_bot_reply == flow.CONFIRM_HI
+    await played(brain)
+    await say(brain, "हाँ", option="interested", signal="affirm")
+    assert "came_back" not in events(brain, "consent_evidence")[-1]
+    assert transfer_asked(brain)

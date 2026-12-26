@@ -277,6 +277,45 @@ def attention_only(text: str) -> bool:
     return any(t in _ATTENTION_WORDS for t in tokens) or "?" in (text or "")
 
 
+def yes_beside_hello(text: str) -> str:
+    """The plain yes inside a contact check: "हेलो। हाँ।" -> "हाँ", "जी मैम।
+    Hello" -> "जी मैम"; "" when there is none. Said to a question that was
+    heard, such a reply is a yes and an "are you there?" in one. A word that
+    asks the other side to speak ("हेलो, हाँ बोलिए") leaves it a contact
+    check, and so does a question mark. The caller decides what the yes is
+    worth: by itself it is never an answer."""
+    if "?" in (text or ""):
+        return ""
+    tokens = _reaction_tokens(text)
+    rest = [token for token in tokens if token not in _HELLO_WORDS]
+    if (
+        not tokens or len(tokens) > _REACTION_MAX_WORDS or not rest or len(rest) == len(tokens)
+        or any(token in _ATTENTION_WORDS for token in rest)
+        or yes_no_polarity(" ".join(rest), with_thanks=True) != "yes"
+    ):
+        return ""
+    return " ".join(rest)
+
+
+def leans_yes(text: str) -> bool:
+    """The reply carries a yes or agreement word, no no-word and no question
+    mark: something in it agrees, whatever else was said. Never an answer by
+    itself. It tells a reply worth one short confirming question ("जी,
+    डॉक्टर।", "करवा। हाँ। जी।") from one that agrees to nothing."""
+    if "?" in (text or ""):
+        return False
+    tokens = _reaction_tokens(text)
+    while tokens and tokens[0] in _HELLO_WORDS:      # "हलो। जी, डॉक्टर।": the hello is no part of the reply
+        tokens = tokens[1:]
+    agrees = (_YES_WORDS | _INTENSIFIER_WORDS | _AGREEMENT_WORDS) - _POLITE_WORDS
+    return (
+        # The courtesy word opens a yes ("जी, डॉक्टर"); behind another word
+        # it only addresses the listener ("अच्छा जी").
+        (any(token in agrees for token in tokens) or (len(tokens) > 1 and tokens[0] in _POLITE_WORDS))
+        and not any(token in _NO_WORDS or token in _FAREWELL_WORDS for token in tokens)
+    )
+
+
 _SENTENCE_BREAK = re.compile("[" + re.escape(_lang.sentence_terminators()) + "]+")
 _ACKNOWLEDGEMENT_MAX_SENTENCES = 4
 
