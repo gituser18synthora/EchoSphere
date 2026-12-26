@@ -35,19 +35,20 @@ interface NumberField {
 interface ChoiceOption { value: string; label: string; description: string; selectable: boolean }
 /** A select shown inline in its section (never under Advanced tuning). Its
  *  options come from a backend catalog, so the registry alone decides what
- *  is offered. */
+ *  is offered — or, for a setting with a fixed set of values, from `options`. */
 interface ChoiceField {
   key: HumanSpeechSettingKey;
   label: string;
   help: string;
-  catalog: keyof Catalogs;
+  catalog?: keyof Catalogs;
+  options?: ChoiceOption[];
   fallback: string;
 }
 /** Backend catalogs that choice fields draw their options from. */
 interface Catalogs { ambiencePresets?: AmbiencePresetOption[] }
 
 const catalogOptions = (field: ChoiceField, catalogs: Catalogs): ChoiceOption[] =>
-  (catalogs[field.catalog] ?? []).map((preset) => ({
+  field.options ?? ((field.catalog && catalogs[field.catalog]) || []).map((preset) => ({
     value: preset.id,
     label: preset.label,
     description: preset.description,
@@ -74,6 +75,8 @@ interface Group {
   title: string;
   description: string;
   master?: BoolField;
+  /** Switches of other sections this whole section depends on. */
+  requires?: HumanSpeechSettingKey[];
   bools: BoolField[];
   numbers: NumberField[];
   choices?: ChoiceField[];
@@ -127,6 +130,40 @@ export const GROUPS: Group[] = [
       { key: "latency_filler_spoken_ms", label: "Spoken wait cue at (ms)", min: 3000, max: 12000, step: 100, help: "Time after the caller stops before the spoken \"एक सेकंड…\" cue may play. Never on critical or sensitive turns." },
       { key: "thinking_filler_probability", label: "Thinking filler probability", min: 0, max: 1, step: 0.01, help: "Per eligible turn." },
       { key: "tool_ack_probability", label: "Tool lookup acknowledgement probability", min: 0, max: 1, step: 0.01, help: "Only safe, unambiguous lookup prefaces (\"ek minute, main check karta hoon…\") are eligible." },
+    ],
+  },
+  {
+    id: "smart-filler",
+    title: "Smart filler",
+    description: "Times the acknowledgement by the turn instead of one shared delay and a chance per turn: no word when a fixed rule answers at once, one short word on every turn that waits for the model. Off = the acknowledgement behaves exactly as set under Filler words.",
+    requires: ["filler_words", "acknowledgements"],
+    master: {
+      key: "smart_filler", label: "Smart filler",
+      help: "While on, the acknowledgement plays at the delay below on every waiting turn; Acknowledgement probability and the first-gap-sound delay no longer apply to it. Identity, opening and exact-wording lines still get no word, and caller speech or the reply stops it at once.",
+    },
+    bools: [
+      { key: "smart_filler_skip_fixed", label: "Skip fixed responses", help: "No word on a turn a fixed rule answers without the model (a hello after the greeting, a plain yes or no the flow reads by itself). That reply starts within about a third of a second and would cut the word." },
+      { key: "smart_filler_no_consecutive", label: "Not on two turns in a row", help: "A turn right after one that got a word stays quiet, so no call opens every reply with the same beat. Off = every waiting turn may get a word." },
+      { key: "smart_filler_rotation", label: "Rotate filler words", help: "Vary the word within what fits the caller's words (\"जी…\", \"अच्छा…\", \"ठीक है…\"), never the same word on two turns in a row. Off = always the first word of the pool." },
+    ],
+    numbers: [],
+    choices: [
+      {
+        key: "smart_filler_mode", label: "Timing", fallback: "auto",
+        help: "When the word may start.",
+        options: [
+          { value: "auto", label: "Automatic", description: "Plays at the delay, but never once the reply's speech is already being prepared — a reply that is about to start is not talked over or cut into.", selectable: true },
+          { value: "fixed", label: "Fixed delay", description: "Plays at the delay on every waiting turn, even when the reply is about to start.", selectable: true },
+        ],
+      },
+    ],
+    ranges: [
+      {
+        key: "smart_filler_delay_ms", label: "Delay after the caller stops",
+        min: 300, max: 3000, step: 50, fallback: 600,
+        help: "Quiet time after the caller stops before the word. A turn whose end was decided later than this gets the word as soon as it is sent on. Replies that start sooner get none.",
+        format: (value) => `${value} ms`,
+      },
     ],
   },
   {
@@ -244,13 +281,13 @@ export function gatesFor(key: HumanSpeechSettingKey): HumanSpeechSettingKey[] {
   if (key === "enabled") return [];
   const gates: HumanSpeechSettingKey[] = ["enabled"];
   for (const group of GROUPS) {
-    if (!group.master || group.master.key === key) continue;
+    const isMaster = group.master?.key === key;
     const members = [
       ...group.bools, ...group.numbers, ...(group.choices ?? []), ...(group.ranges ?? []),
     ];
-    if (members.some((field) => field.key === key)) {
-      gates.push(group.master.key);
-    }
+    if (!isMaster && !members.some((field) => field.key === key)) continue;
+    gates.push(...(group.requires ?? []));
+    if (group.master && !isMaster) gates.push(group.master.key);
   }
   return gates;
 }
@@ -276,7 +313,7 @@ export function HumanSpeechSettingsEditor({
     // default to their platform value (every switch defaults to on except
     // self-correction and background ambience).
     if (effective === undefined) {
-      if (key === "self_correction" || key === "background_ambience") return false;
+      if (key === "self_correction" || key === "background_ambience" || key === "smart_filler") return false;
       return key === "latency_cue_probability" ? 0.7 : true;
     }
     return effective as boolean | number;

@@ -62,6 +62,7 @@ FILLER_SOUND_LABELS = {
     "inhale_exhale": "Inhale-exhale",
 }
 FILLER_GENDERS = ("male", "female", "neutral")
+SMART_FILLER_MODES = ("auto", "fixed")
 
 HUMAN_SPEECH_DEFAULTS: dict = {
     # Feature switches
@@ -150,6 +151,24 @@ HUMAN_SPEECH_DEFAULTS: dict = {
     # the breath has played; below it the wait stays a breath — a person does
     # not put a word into every silence.
     "latency_cue_probability": 0.7,
+    # Smart filler (opt-in per bot; off = exactly the behaviour above): the
+    # acknowledgement is timed by the turn instead of one shared deadline.
+    # It plays ``smart_filler_delay_ms`` after the caller stopped (or when
+    # the turn is dispatched, if that is later) on every turn that waits for
+    # a reply, with no probability roll. ``smart_filler_mode``: "auto" never
+    # starts the word once the reply's speech is already being prepared (it
+    # would be cut by the reply); "fixed" plays it at the delay regardless.
+    # ``smart_filler_skip_fixed`` withholds it on turns a fixed rule answers
+    # without the model; ``smart_filler_no_consecutive`` keeps the "never on
+    # two turns in a row" rule; ``smart_filler_rotation`` varies the word
+    # (off = always the first word of the pool). Needs ``filler_words`` and
+    # ``acknowledgements`` (voice_runtime.smart_filler).
+    "smart_filler": False,
+    "smart_filler_mode": "auto",
+    "smart_filler_delay_ms": 600,
+    "smart_filler_skip_fixed": True,
+    "smart_filler_no_consecutive": True,
+    "smart_filler_rotation": True,
     # Background ambience: a quiet office / call-centre room sound under the
     # whole call, pauses included (voice_runtime.ambience, mixed at the output
     # transport for every TTS provider). Off by default; absent = off.
@@ -168,6 +187,8 @@ _BOOL_KEYS = (
     "breathing", "filler_words",
     "latency_fillers", "sentence_breaths", "latency_filler_ladder", "adaptive_latency_cues",
     "background_ambience",
+    "smart_filler", "smart_filler_skip_fixed", "smart_filler_no_consecutive",
+    "smart_filler_rotation",
 )
 _PROBABILITY_KEYS = (
     "thinking_filler_probability", "acknowledgement_probability",
@@ -185,12 +206,16 @@ _INT_KEYS = {
     # Ladder rungs, measured from the caller's end of speech like the delay.
     "latency_filler_hmm_ms": (2000, 8000),
     "latency_filler_spoken_ms": (3000, 12000),
+    # Quiet after the caller stops before the smart filler's word. Below
+    # 300 ms it would sit on the caller's own last sound.
+    "smart_filler_delay_ms": (300, 3000),
     "background_ambience_volume": AMBIENCE_VOLUME_RANGE,
 }
 _FLOAT_KEYS = {"breath_gain_db": (-24.0, 0.0)}
 _CHOICE_KEYS = {
     "latency_filler_kind": FILLER_SOUND_KINDS,
     "background_ambience_preset": AMBIENCE_PRESET_IDS,
+    "smart_filler_mode": SMART_FILLER_MODES,
 }
 # Nested selection maps: {name: … {name: {"primary", "alternates"}}} with the
 # given number of string-key levels above the choice.
@@ -1157,6 +1182,25 @@ class SpeechNaturalnessPlanner:
         return self.latency_filler_ladder_enabled and bool(self._config["adaptive_latency_cues"])
 
     @property
+    def smart_filler_enabled(self) -> bool:
+        """The acknowledgement is timed by the turn (``smart_filler``)."""
+        return self.acknowledgements_enabled and bool(self._config["smart_filler"])
+
+    @property
+    def smart_filler(self) -> dict | None:
+        """The bot's smart filler settings, or None while it is off."""
+        if not self.smart_filler_enabled:
+            return None
+        cfg = self._config
+        return {
+            "mode": cfg["smart_filler_mode"],
+            "delay_ms": int(cfg["smart_filler_delay_ms"]),
+            "skip_fixed": bool(cfg["smart_filler_skip_fixed"]),
+            "no_consecutive": bool(cfg["smart_filler_no_consecutive"]),
+            "rotation": bool(cfg["smart_filler_rotation"]),
+        }
+
+    @property
     def latency_cover_enabled(self) -> bool:
         """Whether the call needs the gap-cover processor at all: any of the
         pre-reply breath, the acknowledgement or the voiced ladder."""
@@ -1422,7 +1466,8 @@ class SpeechNaturalnessPlanner:
     def _select(self, language: str, pool_key: str,
                 identity: VoiceIdentity | None, *,
                 exclude_leading_ack: bool = False,
-                exclude_spoken: set[str] | frozenset[str] = frozenset()) -> tuple[str, str]:
+                exclude_spoken: set[str] | frozenset[str] = frozenset(),
+                rotate: bool = True) -> tuple[str, str]:
         """Choose a variant without touching history: (normalized entry,
         spoken text) — ("", "") when the pool has nothing usable."""
         pools = _POOLS.get(language, {})
@@ -1451,6 +1496,9 @@ class SpeechNaturalnessPlanner:
             candidates = unstacked or candidates
         if not candidates:
             return "", ""
+        if not rotate:
+            # One word for the whole call: the first of the pool.
+            return normalize_spoken_variant(candidates[0]), self._adapted(candidates[0], identity)
         recent = self._recent.get(f"{language}:{pool_key}", ())
         adapted = [(entry, self._adapted(entry, identity)) for entry in candidates]
         # Prefer avoiding both pool-local and global recent spoken variants.
@@ -1658,7 +1706,10 @@ class SpeechNaturalnessPlanner:
             return _withhold(f"no_pool_language:{lang or '?'}")
         if turn_index <= 0:
             return _withhold("greeting_turn")
-        if self._last_early_ack_turn == turn_index - 1:
+        smart = self.smart_filler
+        if self._last_early_ack_turn == turn_index - 1 and (
+            smart is None or smart["no_consecutive"]
+        ):
             return _withhold("anti_repetition")
         if context not in _EARLY_ACK_POOLS:
             context = "answer"
@@ -1675,13 +1726,16 @@ class SpeechNaturalnessPlanner:
             # First reply after the greeting: the slowest turn of the call
             # gets the best odds of a spoken beat while the system thinks.
             probability = min(1.0, probability * _FIRST_REPLY_PREFACE_BOOST)
-        if not force and self._rng.random() >= probability:
+        if not force and smart is None and self._rng.random() >= probability:
             return _withhold("roll")
+        rotate = smart is None or smart["rotation"]
         heard_last_turn = frozenset(
             text for text, turn in self._spoken_turns.items() if turn == turn_index - 1
-        )
+        ) if rotate else frozenset()
         pool_key = _EARLY_ACK_POOLS[context]
-        entry, token = self._select(lang, pool_key, identity, exclude_spoken=heard_last_turn)
+        entry, token = self._select(
+            lang, pool_key, identity, exclude_spoken=heard_last_turn, rotate=rotate,
+        )
         if not token:
             return _withhold("recently_spoken" if heard_last_turn else "no_pool_variant")
         spoken = normalize_spoken_variant(token)

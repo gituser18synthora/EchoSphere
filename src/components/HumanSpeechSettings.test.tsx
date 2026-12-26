@@ -59,6 +59,12 @@ const inherited: HumanSpeechEffectiveSettings = {
   background_ambience: false,
   background_ambience_preset: "office",
   background_ambience_volume: 50,
+  smart_filler: false,
+  smart_filler_mode: "auto",
+  smart_filler_delay_ms: 600,
+  smart_filler_skip_fixed: true,
+  smart_filler_no_consecutive: true,
+  smart_filler_rotation: true,
 };
 
 const platformSources = Object.fromEntries(
@@ -497,6 +503,139 @@ describe("HumanSpeechSettingsEditor", () => {
     expect(screen.queryByTestId("human-speech-inactive-latency_filler_ladder")).toBeNull();
     expect(screen.queryByTestId("human-speech-inactive-filler_words")).toBeNull();
     expect(screen.getByRole("switch", { name: "Filler words" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("offers Smart filler as its own section, off by default, with its controls waiting for the switch", async () => {
+    const onChange = vi.fn();
+    render(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{}}
+        inherited={inherited}
+        inheritedSources={platformSources}
+        onChange={onChange}
+      />,
+    );
+
+    const section = within(screen.getByTestId("human-speech-group-smart-filler"));
+    expect(section.getByRole("switch", { name: "Smart filler" })).toHaveAttribute("aria-checked", "false");
+    expect(section.getByRole("combobox", { name: "Timing" })).toBeDisabled();
+    expect(section.getByRole("slider", { name: "Delay after the caller stops" })).toBeDisabled();
+    expect(screen.getByTestId("human-speech-inactive-smart_filler_mode")).toHaveTextContent("Inactive while Smart filler is off.");
+    // Its three rules keep their own value while it is off, and say why they are silent.
+    for (const name of ["Skip fixed responses", "Not on two turns in a row", "Rotate filler words"]) {
+      expect(section.getByRole("switch", { name })).toHaveAttribute("aria-checked", "true");
+    }
+    expect(screen.getByTestId("human-speech-inactive-smart_filler_skip_fixed")).toHaveTextContent("Inactive while Smart filler is off.");
+
+    await userEvent.click(section.getByRole("switch", { name: "Smart filler" }));
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true });
+  });
+
+  it("saves every Smart filler control as a sparse override", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{ smart_filler: true }}
+        inherited={inherited}
+        inheritedSources={platformSources}
+        onChange={onChange}
+      />,
+    );
+    const section = within(screen.getByTestId("human-speech-group-smart-filler"));
+    const timing = section.getByRole("combobox", { name: "Timing" });
+    expect(timing).toBeEnabled();
+    expect(timing).toHaveValue("auto");
+    expect(within(timing).getAllByRole("option").map((option) => option.textContent)).toEqual(["Automatic", "Fixed delay"]);
+
+    await userEvent.selectOptions(timing, "fixed");
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true, smart_filler_mode: "fixed" });
+
+    const delay = section.getByRole("slider", { name: "Delay after the caller stops" });
+    expect(delay).toHaveAttribute("min", "300");
+    expect(delay).toHaveAttribute("max", "3000");
+    expect(delay).toHaveValue("600");
+    fireEvent.change(delay, { target: { value: "850" } });
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true, smart_filler_delay_ms: 850 });
+
+    await userEvent.click(section.getByRole("switch", { name: "Skip fixed responses" }));
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true, smart_filler_skip_fixed: false });
+    await userEvent.click(section.getByRole("switch", { name: "Not on two turns in a row" }));
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true, smart_filler_no_consecutive: false });
+    await userEvent.click(section.getByRole("switch", { name: "Rotate filler words" }));
+    expect(onChange).toHaveBeenLastCalledWith({ smart_filler: true, smart_filler_rotation: false });
+
+    rerender(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{ smart_filler: true, smart_filler_mode: "fixed", smart_filler_delay_ms: 850 }}
+        inherited={inherited}
+        inheritedSources={platformSources}
+        onChange={onChange}
+      />,
+    );
+    const control = screen.getByTestId("human-speech-control-smart_filler_delay_ms");
+    expect(control).toHaveTextContent("850 ms");
+    expect(control).toHaveTextContent("source: bot");
+    expect(screen.getByTestId("human-speech-control-smart_filler_mode")).toHaveTextContent("Effective: Fixed delay · source: bot");
+  });
+
+  it("shows Smart filler inactive while the acknowledgement it times is off", () => {
+    render(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{ smart_filler: true, acknowledgements: false }}
+        inherited={inherited}
+        inheritedSources={platformSources}
+        onChange={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("human-speech-inactive-smart_filler")).toHaveTextContent("Inactive while Acknowledgements is off.");
+    expect(screen.getByRole("combobox", { name: "Timing" })).toBeDisabled();
+  });
+
+  it("shows Smart filler inactive while Filler words is off", () => {
+    render(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{ smart_filler: true, filler_words: false }}
+        inherited={inherited}
+        inheritedSources={platformSources}
+        onChange={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("human-speech-inactive-smart_filler")).toHaveTextContent("Inactive while Filler words is off.");
+  });
+
+  it("treats Smart filler settings missing from an older backend snapshot as off / Automatic / 600 ms", () => {
+    const {
+      smart_filler: _s, smart_filler_mode: _m, smart_filler_delay_ms: _d, ...older
+    } = inherited;
+    render(
+      <HumanSpeechSettingsEditor
+        scope="bot"
+        override={{}}
+        inherited={older as HumanSpeechEffectiveSettings}
+        inheritedSources={platformSources}
+        onChange={() => undefined}
+      />,
+    );
+    const section = within(screen.getByTestId("human-speech-group-smart-filler"));
+    expect(section.getByRole("switch", { name: "Smart filler" })).toHaveAttribute("aria-checked", "false");
+    expect(section.getByRole("combobox", { name: "Timing" })).toHaveValue("auto");
+    expect(section.getByRole("slider", { name: "Delay after the caller stops" })).toHaveValue("600");
+  });
+
+  it("rejects a Smart filler delay or timing the backend would refuse", () => {
+    expect(validateHumanSpeechOverrides({ smart_filler_delay_ms: 600, smart_filler_mode: "fixed" })).toEqual([]);
+    expect(validateHumanSpeechOverrides({ smart_filler_delay_ms: 250 })).toEqual([
+      "Delay after the caller stops must be a whole number between 300 and 3000.",
+    ]);
+    expect(validateHumanSpeechOverrides({ smart_filler_delay_ms: 3050 })).toHaveLength(1);
+    expect(validateHumanSpeechOverrides({ smart_filler_mode: "sometimes" as never })).toEqual([
+      "Timing must be one of Automatic, Fixed delay.",
+    ]);
   });
 
   it("allows quieter breathing and rejects amplification", () => {

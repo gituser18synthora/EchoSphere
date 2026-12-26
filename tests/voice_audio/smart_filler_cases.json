@@ -1,0 +1,210 @@
+{
+ "version": 1,
+ "notes": "Audio-level calls for the filler word that covers the wait for a reply (2026-12-26): when it plays after the caller stops, on which turns, and that it neither cuts into the reply nor is spoken over a caller who goes on. Runs with haier/qa/run_voice_cases.py against a LOCAL side worker (see tests/voice_audio/hello_noise_consent_cases.json for the commands). Synthetic voices only.",
+ "bot": {
+  "tenant_id": "tn_73ce3e10cf60",
+  "bot_id": "bot_d207e4421a55"
+ },
+ "payloads": {
+  "enquiry": {
+   "contextLine": "Aapne Pristyn Care mein proctology related treatment ke liye enquiry ki thi, kya aap doctor se free consultation ke liye baat karna chahenge?",
+   "bdList": "9000000001,9000000002",
+   "city": "Delhi",
+   "patient_name": "Rakesh Kumar"
+  },
+  "followup": {
+   "contextLine": "Pichli baar jab piles, fissure related treatment ke liye baat hui thi, tab aap shehar se bahar the, kya ab aap doctor se free consultation ke liye baat karna chahenge?",
+   "bdList": "9000000001,9000000002",
+   "city": "Delhi",
+   "patient_name": "Rakesh Kumar"
+  }
+ },
+ "global_say_none": [],
+ "cases": [
+  {
+   "id": "F-YES",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "hello (fixed rule), then a clear yes with a request (model turn)",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ जी, बात करा दीजिए",
+     "after": "bot_done"
+    },
+    {
+     "silence": 7,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_all": [
+     "free consultation"
+    ]
+   }
+  },
+  {
+   "id": "F-QUESTIONS",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "three model turns in a row: two questions, then a yes",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "आप कहाँ से बोल रहे हैं?",
+     "after": "bot_done"
+    },
+    {
+     "say": "इसकी फीस कितनी लगेगी?",
+     "after": "bot_done"
+    },
+    {
+     "say": "ठीक है, बात करा दीजिए",
+     "after": "bot_done"
+    },
+    {
+     "silence": 7,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {}
+  },
+  {
+   "id": "F-GOES-ON",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the caller pauses and goes on a second later: what they went on to say is answered (the transfer line may have begun and is then taken back)",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ",
+     "after": "bot_done"
+    },
+    {
+     "say": "लेकिन अभी मैं बाहर हूँ, आप शाम को कॉल करना",
+     "after": "immediate",
+     "delay": 0.75
+    },
+    {
+     "silence": 7,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "बाद में"
+    ],
+    "user_turns_all": [
+     "शाम"
+    ]
+   }
+  },
+  {
+   "id": "F-GOES-ON-AT-ONCE",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "the caller goes on right where the word would play: the word stops or is not started, and what they said is answered",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "हाँ",
+     "after": "bot_done"
+    },
+    {
+     "say": "लेकिन अभी मैं बाहर हूँ, आप शाम को कॉल करना",
+     "after": "immediate",
+     "delay": 0.0
+    },
+    {
+     "silence": 7,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_any": [
+     "बाद में"
+    ],
+    "user_turns_all": [
+     "शाम"
+    ]
+   }
+  },
+  {
+   "id": "F-NO",
+   "reason": "enquiry",
+   "modes": [
+    "voice"
+   ],
+   "priority": "P0",
+   "title": "a refusal (model turn) is closed politely",
+   "turns": [
+    {
+     "say": "हेलो",
+     "after": "bot_done",
+     "delay": 0.4
+    },
+    {
+     "say": "नहीं, मुझे अभी नहीं चाहिए",
+     "after": "bot_done"
+    },
+    {
+     "silence": 7,
+     "after": "immediate"
+    },
+    {
+     "hangup": true,
+     "after": "immediate"
+    }
+   ],
+   "expect": {
+    "say_none": [
+     "जोड़ रह"
+    ]
+   }
+  }
+ ]
+}

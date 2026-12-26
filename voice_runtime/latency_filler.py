@@ -46,6 +46,7 @@ import math
 import re
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -614,6 +615,9 @@ _CONTACT_GAP_MS = 200
 # Minimum quiet between two rungs (the next rung's schedule may be earlier):
 # a breath and a "Hmm…" less than a second apart read as one stuttered noise.
 _MIN_RUNG_GAP_S = 1.0
+# Smart filler: the word never starts sooner than this after dispatch, so a
+# reply that needs no model has asked for its speech by then and is seen.
+_SMART_DISPATCH_GAP_S = 0.15
 
 
 @dataclass
@@ -664,6 +668,12 @@ class _ArmedTurn:
     # after dispatch); None → the acknowledgement keeps the first deadline.
     ack_at: float | None = None
     early_slot: bool = False
+    # Smart filler (the bot's ``smart_filler``): the acknowledgement has its
+    # own moment, counted from the caller's end of speech. ``hold_word`` is
+    # asked at that moment; a reason it returns ("reply_on_its_way",
+    # "caller_speaking") withholds the word for this turn.
+    smart: bool = False
+    hold_word: Callable[[], str | None] | None = None
     cue_after_s: float | None = None
     reply_pending: bool = False
     cue_window_open: bool = False
@@ -832,6 +842,8 @@ class LatencyFillerProcessor(FrameProcessor):
         acknowledgement: dict | None = None,
         cue_after_ms: int | None = None,
         ack_after_ms: int | None = None,
+        ack_after_stop_ms: int | None = None,
+        hold_word: Callable[[], str | None] | None = None,
     ) -> None:
         """A reply is now in flight for ``turn_id``.
 
@@ -848,6 +860,11 @@ class LatencyFillerProcessor(FrameProcessor):
         acknowledgement to that long after dispatch — only when its rendered
         clip is ready then; otherwise the schedule stays as it was, and never
         does anything but the acknowledgement play that early.
+
+        ``ack_after_stop_ms`` (the bot's smart filler) gives the planned
+        acknowledgement its own moment that long after the caller stopped,
+        never sooner than ``_SMART_DISPATCH_GAP_S`` after dispatch;
+        ``hold_word`` is asked at that moment and a reason withholds the word.
         """
         epoch = self._locale_epoch
         if epoch % 2 or (self.active_language and language != self.active_language()):
@@ -891,6 +908,13 @@ class LatencyFillerProcessor(FrameProcessor):
         if armed.acknowledgement and ack_after_ms is not None and not resume:
             start = dispatched_at if dispatched_at is not None else now
             armed.ack_at = start + max(0, int(ack_after_ms)) / 1000.0
+        if armed.acknowledgement and ack_after_stop_ms is not None and not resume:
+            start = dispatched_at if dispatched_at is not None else now
+            armed.smart, armed.hold_word = True, hold_word
+            armed.ack_at = max(
+                origin + max(0, int(ack_after_stop_ms)) / 1000.0,
+                start + _SMART_DISPATCH_GAP_S,
+            )
         if armed.acknowledgement and self._cue_library is not None:
             # Prime the existing cache without awaiting a render or touching
             # the answer's TTS queue. Playback remains behind the deadline.
@@ -1213,17 +1237,27 @@ class LatencyFillerProcessor(FrameProcessor):
 
     async def _run(self, armed: _ArmedTurn) -> None:
         try:
-            if armed.ack_at is not None and armed.ack_at < armed.fire_at:
+            if armed.ack_at is not None and (armed.smart or armed.ack_at < armed.fire_at):
                 # The early acknowledgement slot: at that moment the first
                 # opportunity fires — with the acknowledgement — only when its
                 # clip is ready; otherwise the regular schedule stands.
-                regular = armed.fire_at
+                regular = max(armed.fire_at, armed.ack_at) if armed.smart else armed.fire_at
                 armed.fire_at = armed.ack_at
                 if not await self._wait_for_rung(armed):
                     return
                 if armed.reply_pending:
                     return
-                if self._acknowledgement_clip(armed):
+                held = armed.hold_word() if armed.hold_word is not None else None
+                if held:
+                    # The word would be cut by the reply or spoken over the
+                    # caller: this turn gets none; the rest of the schedule
+                    # (breath, long-wait cues) stands as configured.
+                    self._event(
+                        "latency_filler_skipped", turn=armed.turn_id, rung="breath", reason=held,
+                    )
+                    armed.acknowledgement = None
+                    armed.fire_at = regular
+                elif self._acknowledgement_clip(armed):
                     armed.early_slot = True
                 else:
                     armed.fire_at = regular
@@ -1362,6 +1396,7 @@ class LatencyFillerProcessor(FrameProcessor):
                         language=armed.language, waited_ms=round(waited_ms, 1),
                         # In the bot's early_ack_ms slot (measured from dispatch).
                         early=armed.early_slot,
+                        **({"smart": True} if armed.smart else {}),
                     )
                     if self.acknowledgement_hook is not None:
                         self.acknowledgement_hook(armed.turn_id)

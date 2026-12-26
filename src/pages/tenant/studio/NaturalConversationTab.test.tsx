@@ -49,6 +49,8 @@ const inherited: HumanSpeechEffectiveSettings = {
   max_backchannels_per_call: 4, latency_filler_delay_ms: 1500,
   latency_filler_hmm_ms: 3500, latency_filler_spoken_ms: 5000,
   background_ambience: false, background_ambience_preset: "office", background_ambience_volume: 50,
+  smart_filler: false, smart_filler_mode: "auto", smart_filler_delay_ms: 600,
+  smart_filler_skip_fixed: true, smart_filler_no_consecutive: true, smart_filler_rotation: true,
 };
 const inheritedSources = Object.fromEntries(Object.keys(inherited).map((key) => [key, "tenant"])) as HumanSpeechSources;
 const SETTINGS = {

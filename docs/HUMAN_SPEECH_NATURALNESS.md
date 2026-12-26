@@ -347,6 +347,59 @@ cancellation reason, `played_ms`), `latency_filler_completed`,
 `latency_fillers_played` (all rungs); the processor's `rungs_played` counts
 per kind.
 
+## Smart filler
+
+Opt-in per bot (`smart_filler`, default **off**; a bot that leaves it off
+behaves exactly as described above). It times the latency acknowledgement by
+the turn instead of one shared deadline and a chance per turn.
+
+Why: on the production calls of 2026-12-26 (11,556 caller turns of one bot)
+the reply started 1.6 s after the caller stopped (median), and the word was
+due at 1.5 s. 1,515 of 2,911 words were cut by the reply, half of them within
+0.16 s; 70 % of the turns slower than 1.5 s got no word at all (roll,
+question context, consecutive turn). A turn a fixed rule answers got its
+reply about 0.36 s after dispatch; a turn that goes to the decision model
+0.8 s after dispatch at the earliest (5th percentile).
+
+What it does (`voice_runtime/smart_filler.py`, the processor's word slot in
+`voice_runtime/latency_filler.py`):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `smart_filler` | `false` | Master switch. Needs `filler_words` and `acknowledgements`. |
+| `smart_filler_mode` | `auto` | `auto`: the word is not started once the reply's speech has been asked for (`reply_on_its_way`). `fixed`: it plays at the delay regardless. |
+| `smart_filler_delay_ms` | `600` (300–3000) | Quiet after the caller stopped before the word. A turn dispatched later than that gets the word 150 ms after dispatch. |
+| `smart_filler_skip_fixed` | `true` | No word on a turn that resolves without a decision request (the checks that also spare the speculative decision: the deterministic fast path and deterministic answers). |
+| `smart_filler_no_consecutive` | `true` | Never on two turns in a row. Off: every waiting turn may get a word, never the same word twice in a row. |
+| `smart_filler_rotation` | `true` | The word varies within the pool that fits the caller's words. Off: always the pool's first word. |
+
+While it is on there is no probability roll (`acknowledgement_probability`
+does not apply) and the word does not use `latency_filler_delay_ms`; the
+breath and the long-wait cues keep their own schedule. The bot's
+`early_ack_ms` (LLM settings) is ignored for that bot.
+
+Unchanged protections: the same planner picks the word (context pools,
+question words only with `thinking_fillers`, a listening word on a sensitive
+turn, nothing on dictated numbers in a native-acknowledgement language);
+no word in front of an identity, opening or exact-wording line
+(`protected_line`); never while the caller is speaking again
+(`caller_speaking`, both modes); caller speech and reply audio stop a word
+that is playing.
+
+A turn that gets no word records why: `smart_filler_withheld` (`fixed_reply`,
+`protected_line`, or the planner's reason such as `anti_repetition`,
+`thinking_disabled`) or `latency_filler_skipped` (`reply_on_its_way`,
+`caller_speaking`). A word that played: `early_ack_played` with
+`smart: true`; `latency_filler_played.waited_ms` is the time since the
+caller stopped.
+
+UI: Studio → bot → Natural Conversation → **Smart filler** (also in the
+tenant's natural conversation defaults).
+
+Audio-level cases: `tests/voice_audio/smart_filler_cases.json`
+(`haier/qa/run_voice_cases.py` against a LOCAL side worker). Unit tests:
+`tests/unit/test_smart_filler.py`.
+
 ## Background ambience
 
 A quiet room sound under the whole call — under the bot's speech and through

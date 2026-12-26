@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, quiet_answer, reread_check, spoken_time, transfer_lifecycle, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, quiet_answer, reread_check, smart_filler, spoken_time, transfer_lifecycle, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -6840,6 +6840,7 @@ class ConversationBrain(FrameProcessor):
             if not resume and self._early_ack_ms and self._early_ack_allowed(text)
             else None
         )
+        smart = smart_filler.for_turn(self, text, resume)  # the bot's smart filler, if on
         try:
             await filler.arm(
                 turn_id=self._latency_filler_turn_id,
@@ -6864,11 +6865,10 @@ class ConversationBrain(FrameProcessor):
                 cue_selection=cue_selection,
                 allow_voiced=allow_voiced,
                 cue_after_ms=getattr(plan, "delay_ms", None),
-                acknowledgement=(
-                    self._plan_early_ack(text, force=early_ack_ms is not None, route=route)
-                    if not resume else None
-                ),
-                **({"ack_after_ms": early_ack_ms} if early_ack_ms is not None else {}),
+                acknowledgement=smart_filler.word(self, smart, lambda: self._plan_early_ack(
+                    text, force=early_ack_ms is not None, route=route), resume),
+                **({"ack_after_ms": early_ack_ms} if early_ack_ms is not None and not smart.on else {}),
+                **smart.arm,
             )
         except Exception:  # noqa: BLE001 — decoration must never break a turn
             logger.debug("latency filler could not be armed", exc_info=True)

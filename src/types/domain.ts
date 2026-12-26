@@ -149,7 +149,21 @@ export interface HumanSpeechSettings {
   background_ambience_preset?: AmbiencePresetId;
   /** Room sound volume 0–100 (0 mutes, 50 = standard level); the runtime maps it to dB below speech. */
   background_ambience_volume?: number;
+  /** Smart filler: the acknowledgement is timed by the turn instead of one shared delay. Default off. */
+  smart_filler?: boolean;
+  /** "auto": never starts the word once the reply's speech is being prepared; "fixed": plays at the delay. */
+  smart_filler_mode?: SmartFillerMode;
+  /** Quiet after the caller stops (ms) before the smart filler's word (300–3000). */
+  smart_filler_delay_ms?: number;
+  /** No word on a turn a fixed rule answers without the model. */
+  smart_filler_skip_fixed?: boolean;
+  /** Never a word on two turns in a row. */
+  smart_filler_no_consecutive?: boolean;
+  /** Vary the word from turn to turn (off = always the first word of the pool). */
+  smart_filler_rotation?: boolean;
 }
+
+export type SmartFillerMode = "auto" | "fixed";
 
 /** A background-sound preset id from the backend registry (shared/audio/ambience_presets.py). */
 export type AmbiencePresetId = string;
