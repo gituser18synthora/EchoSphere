@@ -190,6 +190,8 @@ class UsageEvent(Base, TimestampMixin):
         Index("ix_usage_events_tenant_time", "tenant_id", "occurred_at"),
         Index("ix_usage_events_capability_time", "capability", "occurred_at"),
         Index("ix_usage_events_provider", "provider_code", "model_code"),
+        # One call's usage is read by session (GET /conversations/{id}).
+        Index("ix_usage_events_session", "session_id"),
     )
 
     id: Mapped[str] = mapped_column(String(ID_LEN), primary_key=True)
