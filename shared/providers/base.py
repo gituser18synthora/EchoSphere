@@ -99,6 +99,8 @@ class LLMResult:
     cached_tokens: int = 0
     service_tier: str | None = None
     model: str | None = None
+    # Prompt tokens written to the prompt cache (included in input_tokens).
+    cache_write_tokens: int = 0
     # Reasoning tokens (already included in output_tokens) — observability.
     reasoning_tokens: int = 0
 
@@ -126,6 +128,8 @@ class LLMStreamUsage:
     output_tokens: int = 0
     cached_tokens: int = 0
     reasoning_tokens: int = 0
+    # Written to the prompt cache: a subset of input_tokens, like cached_tokens.
+    cache_write_tokens: int = 0
     source: str = "provider"  # provider | estimated
 
 

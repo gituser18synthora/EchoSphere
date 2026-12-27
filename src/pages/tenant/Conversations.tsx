@@ -887,7 +887,8 @@ function CostBreakdown({ cost, costUsd, money, loading }: {
                   <td className="t-num">
                     {line.priced
                       ? <>{line.rateCurrency} {line.unitPrice} <span className="t-micro">{line.unit.replace(/_/g, " ")}</span>
-                          {line.fxRate ? <span className="t-micro"> · @ {line.fxRate}/USD</span> : null}</>
+                          {line.fxRate ? <span className="t-micro"> · @ {line.fxRate}/USD</span> : null}
+                          {line.note ? <span className="t-micro"> · {line.note}</span> : null}</>
                       : <span className="t-micro">{line.note}</span>}
                   </td>
                   <td className="t-num" style={{ textAlign: "right" }}>{money.display(Number(line.costUsd), { precise: true })}</td>

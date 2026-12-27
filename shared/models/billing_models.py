@@ -44,6 +44,7 @@ PRICING_COMPONENTS = (
     "input_tokens",      # LLM prompt tokens
     "output_tokens",     # LLM completion tokens
     "cached_input_tokens",  # provider-discounted cached prompt tokens
+    "cache_write_tokens",   # prompt tokens written to the cache (default: ratio of input)
     "tokens",            # blended/total tokens (embeddings, legacy blended LLM price)
     "characters",        # TTS characters
     "audio_seconds",     # STT / TTS audio duration

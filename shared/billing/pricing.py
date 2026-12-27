@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from shared.billing.currency import effective_rate
+from shared.billing.request_rates import CACHE_WRITE_RATIO, scaled, tier_ratio
 from shared.models.billing_models import BASE_CURRENCY, ProviderPricing
 
 # Raw quantity -> priced unit divisor / multiplier.
@@ -58,6 +59,9 @@ class PricedComponent:
     selling_price: Decimal | None = None
     charge: Decimal = Decimal(0)
     fx_rate: Decimal | None = None
+    # The configured rate when `unit_price` is a ratio of it (service tier,
+    # cache write); None when the configured rate was applied as it is.
+    base_price: Decimal | None = None
 
 
 def quantities_for(
@@ -66,6 +70,7 @@ def quantities_for(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
     total_tokens: int = 0,
     characters: int = 0,
     audio_seconds: Decimal | float | int = 0,
@@ -84,13 +89,18 @@ def quantities_for(
         # it that way natively, the Anthropic adapter normalizes). Cache hits
         # are billed at the cached rate ONLY — they must be netted out of the
         # full-rate input component or the cached tokens are charged twice.
-        billable_input = max(input_tokens - cached_tokens, 0)
+        # Tokens written to the cache are likewise billed at the write rate
+        # INSTEAD of the input rate (the caller passes them only for a model
+        # that charges for writes).
+        billable_input = max(input_tokens - cached_tokens - cache_write_tokens, 0)
         if billable_input:
             out["input_tokens"] = Decimal(billable_input)
         if output_tokens:
             out["output_tokens"] = Decimal(output_tokens)
         if cached_tokens:
             out["cached_input_tokens"] = Decimal(cached_tokens)
+        if cache_write_tokens:
+            out["cache_write_tokens"] = Decimal(cache_write_tokens)
         # Blended per-token pricing (legacy ApprovedModel-style) applies when
         # no split price exists; expose the total for that fallback.
         if not out and total_tokens:
@@ -142,14 +152,19 @@ def _active_prices(
 
 def _component_price(
     prices: dict[str, ProviderPricing], component: str
-) -> ProviderPricing | None:
+) -> tuple[ProviderPricing | None, tuple[int, int]]:
+    """The price row of a component and the ratio of it that applies."""
     row = prices.get(component)
     if row is not None:
-        return row
+        return row, (1, 1)
+    # A cache write has a published ratio of the input rate; a row of its own
+    # (above) wins.
+    if component == "cache_write_tokens" and "input_tokens" in prices:
+        return prices["input_tokens"], CACHE_WRITE_RATIO
     # LLM split components fall back to a blended per-token price.
-    if component in ("input_tokens", "output_tokens", "cached_input_tokens"):
-        return prices.get("tokens")
-    return None
+    if component in ("input_tokens", "output_tokens", "cached_input_tokens", "cache_write_tokens"):
+        return prices.get("tokens"), (1, 1)
+    return None, (1, 1)
 
 
 def compute_cost(
@@ -160,6 +175,7 @@ def compute_cost(
     model_code: str | None,
     quantities: dict[str, Decimal],
     as_of: datetime | None = None,
+    service_tier: str | None = None,
 ) -> tuple[Decimal, list[PricedComponent], list[str]]:
     """Cost the usage quantities against configured pricing.
 
@@ -171,7 +187,12 @@ def compute_cost(
     INR-only rates). Non-USD rows convert to USD through the exchange rate
     in force at `as_of`; with no configured rate the component is treated
     as unpriced — a cost is never fabricated from a guessed rate.
+
+    `service_tier` is the tier the requests ran on: its published ratio of
+    the standard rates applies to the cost (request_rates). The tenant charge
+    is the operator's own selling price and does not follow the tier.
     """
+    tier = tier_ratio(provider_code, model_code, service_tier) or (1, 1)
     as_of = as_of or datetime.utcnow()
     prices = _active_prices(db, provider_code, capability, model_code, as_of)
     priced: list[PricedComponent] = []
@@ -181,7 +202,7 @@ def compute_cost(
     for component, quantity in quantities.items():
         if quantity <= 0:
             continue
-        row = _component_price(prices, component)
+        row, ratio = _component_price(prices, component)
         # A flat per-request price also covers the synthetic "requests"
         # component; but a missing "requests" price is only a problem when
         # nothing else was priced (requests is a fallback quantity).
@@ -209,7 +230,8 @@ def compute_cost(
                 amount = amount / fx_rate  # fx_rate is USD -> native
             return amount.quantize(_COST_QUANT, ROUND_HALF_UP)
 
-        unit_price = Decimal(str(row.unit_price))
+        base_price = Decimal(str(row.unit_price))
+        unit_price = scaled(scaled(base_price, ratio), tier)
         cost = _to_usd(unit_price)
         selling_price = (
             Decimal(str(row.selling_price)) if row.selling_price is not None else None
@@ -227,6 +249,7 @@ def compute_cost(
                 selling_price=selling_price,
                 charge=charge,
                 fx_rate=fx_rate,
+                base_price=base_price if base_price != unit_price else None,
             )
         )
         total += cost

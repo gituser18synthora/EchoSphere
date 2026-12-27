@@ -261,5 +261,5 @@ async def test_the_extractors_provider_report_reaches_the_turn_result(collector)
     )
     assert result["extractionUsage"] == {
         "input_tokens": 4800, "output_tokens": 80, "requests": 4,
-        "cached_tokens": 4096, "reasoning_tokens": 0, "service_tiers": {"fast": 4},
+        "cached_tokens": 4096, "cache_write_tokens": 0, "reasoning_tokens": 0, "service_tiers": {"fast": 4},
     }

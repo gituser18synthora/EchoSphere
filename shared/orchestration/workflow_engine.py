@@ -4019,7 +4019,7 @@ class WorkflowEngine:
             "extractionAhead": ahead_outcome,
             "extractionUsage": ({**{key: invocation["semantic_extraction"].get(key, 0)
                                     for key in ("input_tokens", "output_tokens", "requests",
-                                                "cached_tokens", "reasoning_tokens")},
+                                                "cached_tokens", "cache_write_tokens", "reasoning_tokens")},
                                  "service_tiers": dict(invocation["semantic_extraction"].get("service_tiers") or {})}
                                 if invocation.get("semantic_extraction") is not None else None),
             "handoffQueue": state.get("handoff_queue"),

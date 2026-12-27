@@ -18,6 +18,7 @@ from shared.bot_config import ResolvedBotConfig
 from shared.db.mongo import Mongo
 from shared.ids import new_id
 from shared.knowledge.security import mask_pii
+from voice_runtime import llm_usage
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,9 @@ class SessionRecorder:
         # completed call ({"fast": 21}) — see ConversationBrain._note_llm_call.
         self.llm_request_options: dict | None = None
         self.llm_service_tiers: dict[str, int] = {}
+        # Tokens that ran off the standard service tier, per engine and tier:
+        # billed at that tier's rates (voice_runtime/llm_usage.py).
+        self.llm_tier_usage: dict[str, dict[str, dict[str, int]]] = {}
         self.end_reason: str | None = None
         self.disconnect_reason: str | None = None
         # finalize() must run exactly once per call — a duplicate teardown
@@ -551,41 +555,49 @@ class SessionRecorder:
             )
             return event
 
+        def _record_llm(engine: str, request_name: str, **kwargs) -> Decimal:
+            """One event per service tier the engine's requests ran on: each
+            tier has its own rates. Per-call facts go on the first one."""
+            cost = Decimal(0)
+            for index, (tier, counts) in enumerate(llm_usage.billable_parts(self, engine)):
+                if index:
+                    kwargs.pop("usage_metadata", None)
+                event = _record(
+                    capability="llm",
+                    request_id=f"{self.session_id}:{request_name}" + (f":{tier}" if tier else ""),
+                    service_tier=tier,
+                    **{**counts, "requests": counts["requests"] or 1},
+                    # Inside output_tokens already: shown once, never billed.
+                    reasoning_tokens=int(usage.get(f"{engine}_reasoning_tokens") or 0) if not index else 0,
+                    **kwargs,
+                )
+                if event is not None:
+                    cost += Decimal(str(event.cost_usd))
+            return cost
+
         usage = self.usage
         llm_conf = self.config.llm or {}
         if usage.get("llm_requests") or usage.get("llm_output_tokens"):
-            event = _record(
-                capability="llm",
+            total += _record_llm(
+                llm_usage.REPLY, "llm",
                 provider_code=llm_conf.get("provider") or "openai",
                 model_code=llm_conf.get("model") or "",
-                request_id=f"{self.session_id}:llm",
-                requests=int(usage.get("llm_requests") or 1),
-                input_tokens=int(usage.get("llm_input_tokens") or 0),
-                output_tokens=int(usage.get("llm_output_tokens") or 0),
-                cached_tokens=int(usage.get("llm_cached_tokens") or 0),
-                reasoning_tokens=int(usage.get("llm_reasoning_tokens") or 0),
                 usage_source="estimated" if usage.get("llm_usage_estimated") else "provider",
             )
-            if event is not None:
-                total += Decimal(str(event.cost_usd))
         if usage.get("decision_llm_requests"):
             # The decision model usually differs from the conversation model
-            # (platform default gpt-6-luna). Priced at the model's standard
-            # rates: the fast-tier premium is not modelled in provider_pricing.
+            # (platform default gpt-6-luna) and runs on the fast tier. The
+            # call-start prompt warm-up is one of its requests.
             decision_conf = llm_conf.get("orchestration") or {}
-            event = _record(
-                capability="llm",
+            unreported = int(usage.get("decision_llm_unreported_requests") or 0)
+            total += _record_llm(
+                llm_usage.DECISION, "llm-decision",
                 provider_code=decision_conf.get("provider") or llm_conf.get("provider") or "openai",
                 model_code=decision_conf.get("model") or llm_conf.get("model") or "",
-                request_id=f"{self.session_id}:llm-decision",
-                requests=int(usage.get("decision_llm_requests") or 1),
-                input_tokens=int(usage.get("decision_llm_input_tokens") or 0),
-                output_tokens=int(usage.get("decision_llm_output_tokens") or 0),
-                cached_tokens=int(usage.get("decision_llm_cached_tokens") or 0),
                 usage_source="provider",
+                # Timed out or cancelled: no tokens reported, so no cost.
+                **({"usage_metadata": {"unreportedRequests": unreported}} if unreported else {}),
             )
-            if event is not None:
-                total += Decimal(str(event.cost_usd))
 
         stt_conf = self.config.stt or {}
         stt_seconds = self._stt_seconds

@@ -40,6 +40,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 
 from shared.providers.base import error_fields
 
@@ -621,6 +622,21 @@ _POST_CALL_ONLY_KEYS = frozenset({
 _ENGINE_NEUTRAL_KEYS = _POST_CALL_ONLY_KEYS | END_CALL_KEYS
 
 
+def _request_usage(result) -> tuple[tuple[int, int], dict]:
+    """The (input, output) tokens of one answered request, and what they are
+    priced by: the tier it ran on and the cached / cache-written share."""
+    written = int(getattr(result, "cache_write_tokens", 0) or 0)
+    return (
+        int(getattr(result, "input_tokens", 0) or 0),
+        int(getattr(result, "output_tokens", 0) or 0),
+    ), {
+        "model": getattr(result, "model", None),
+        "service_tier": getattr(result, "service_tier", None),
+        "cached_tokens": int(getattr(result, "cached_tokens", 0) or 0),
+        **({"cache_write_tokens": written} if written else {}),
+    }
+
+
 class GoalEngine:
     """Per-call Stage-A decision engine bound to one bot's policy."""
 
@@ -673,8 +689,14 @@ class GoalEngine:
         # caller folds it into the call's billable LLM usage.
         self.last_usage: tuple[int, int] | None = None
         # Provider response metadata of the most recent decision call
-        # (model, service_tier, cached_tokens) — observability only.
+        # (model, service_tier, cached_tokens, cache_write_tokens): what the
+        # request's tokens are priced by.
         self.last_meta: dict | None = None
+        # The warm-up's own (tokens, metadata): billed like a decision.
+        self.warmup_usage: tuple[tuple[int, int], dict] | None = None
+        # Called for a request that ended before the provider answered (time
+        # budget, cancelled prefetch, call over): its tokens are unknown.
+        self.on_unreported_request: Callable[[], None] | None = None
         # Why the most recent decide() returned None (observability).
         self.last_fallback_reason: str | None = None
         # Consecutive-timeout streak; at _MAX_CONSECUTIVE_TIMEOUTS the engine
@@ -704,6 +726,10 @@ class GoalEngine:
         """The decision budget in effect (clamped)."""
         return self._timeout
 
+    def _note_unreported(self) -> None:
+        if self.on_unreported_request is not None:
+            self.on_unreported_request()
+
     # ── prompt warm-up ───────────────────────────────────────────────────
 
     @property
@@ -728,14 +754,16 @@ class GoalEngine:
         self._warmup_started_at = time.perf_counter()
         error: str | None = None
         try:
-            await self._llm.generate(
+            result = await self._llm.generate(
                 [{"role": "user", "content": "Caller's latest utterance:\n(warm-up, ignore)"}],
                 system=self._build_system(),
                 temperature=0.0,
                 max_tokens=_WARMUP_MAX_TOKENS,
                 **self._json_mode_kwargs(),
             )
+            self.warmup_usage = _request_usage(result)
         except asyncio.CancelledError:
+            self._note_unreported()
             raise
         except Exception as exc:  # noqa: BLE001 — a warm-up must never hurt the call
             error = type(exc).__name__
@@ -851,14 +879,14 @@ class GoalEngine:
                 ),
                 timeout=timeout or self._timeout,
             )
-        except asyncio.CancelledError:
-            raise
+        except (asyncio.CancelledError, asyncio.TimeoutError) as ended:
+            self._note_unreported()
+            if isinstance(ended, asyncio.CancelledError):
+                raise
+            return False, None
         except Exception:  # noqa: BLE001 — timeout or provider error: nothing judged
             return False, None
-        self.last_usage = (
-            int(getattr(result, "input_tokens", 0) or 0),
-            int(getattr(result, "output_tokens", 0) or 0),
-        )
+        self.last_usage, self.last_meta = _request_usage(result)
         match = _JSON_BLOCK.search((result.text or "").strip())
         if match is None:
             return False, None
@@ -900,22 +928,18 @@ class GoalEngine:
             + f"\nCaller's latest utterance:\n{text}"
             + (_ANSWER_OPTIONS_REMINDER if state.get("answer_options") else "")
         )
-        result = await self._llm.generate(
-            [{"role": "user", "content": user}],
-            system=self._build_system(),
-            temperature=0.0,
-            max_tokens=self._max_tokens,
-            **self._json_mode_kwargs(),
-        )
-        self.last_usage = (
-            int(getattr(result, "input_tokens", 0) or 0),
-            int(getattr(result, "output_tokens", 0) or 0),
-        )
-        self.last_meta = {
-            "model": getattr(result, "model", None),
-            "service_tier": getattr(result, "service_tier", None),
-            "cached_tokens": int(getattr(result, "cached_tokens", 0) or 0),
-        }
+        try:
+            result = await self._llm.generate(
+                [{"role": "user", "content": user}],
+                system=self._build_system(),
+                temperature=0.0,
+                max_tokens=self._max_tokens,
+                **self._json_mode_kwargs(),
+            )
+        except asyncio.CancelledError:  # the time budget, or a cancelled prefetch
+            self._note_unreported()
+            raise
+        self.last_usage, self.last_meta = _request_usage(result)
         raw = (result.text or "").strip()
         match = _JSON_BLOCK.search(raw)
         if match is None:

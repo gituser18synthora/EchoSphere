@@ -28,6 +28,7 @@ from shared.ids import new_id
 from shared.models import ConversationMemory, ConversationSession
 from shared.orchestration.goal_engine import compile_goal_policy
 from shared.post_call.analyzer import (
+    TokenUsage,
     analyze_call,
     build_analysis_llm,
     extract_evidence_fields,
@@ -265,13 +266,69 @@ async def _load_transcript_doc(session_id: str) -> dict | None:
         return None
 
 
+def _bill_analysis(
+    session, row, conversation, *, usage: TokenUsage | None, engine_conf: dict | None,
+    requests: int, request_id: str,
+) -> None:
+    """One post-call usage event, and the conversation's stored cost with it."""
+    if not (usage and any(usage) and engine_conf):
+        return
+    from shared.billing.metering import record_usage_event
+
+    event = record_usage_event(
+        session,
+        tenant_id=row.tenant_id,
+        bot_id=row.bot_id,
+        session_id=row.session_id,
+        capability="llm",
+        provider_code=engine_conf.get("provider") or "openai",
+        model_code=engine_conf.get("model") or "",
+        request_id=request_id,
+        requests=requests,
+        **usage._asdict(),
+        usage_source="provider",
+        usage_metadata={"purpose": "post_call_analysis"},
+        commit=False,
+    )
+    if event is not None:
+        # Keep the stored conversation total equal to the sum of
+        # its usage events (the detail API asserts this).
+        conversation.cost_usd = (
+            Decimal(str(conversation.cost_usd or 0)) + Decimal(str(event.cost_usd))
+        )
+
+
+def _bill_failed_attempt_sync(
+    row_id: str, usage: TokenUsage | None, engine_conf: dict, *, attempt: int, requests: int,
+) -> None:
+    """An attempt the provider answered but whose answer could not be used:
+    its tokens were spent, whether or not a later attempt succeeds."""
+    if not (usage and any(usage)):
+        return
+    session = get_sessionmaker()()
+    try:
+        row = session.get(ConversationMemory, row_id)
+        conversation = session.get(ConversationSession, row.conversation_id) if row else None
+        if conversation is not None:
+            _bill_analysis(
+                session, row, conversation, usage=usage, engine_conf=engine_conf,
+                requests=requests, request_id=f"{row.session_id}:llm:postcall:failed{attempt}",
+            )
+        session.commit()
+    except Exception:  # noqa: BLE001 — accounting never stops the retry
+        session.rollback()
+        logger.exception("post-call failed-attempt usage not recorded for %s", row_id)
+    finally:
+        session.close()
+
+
 def _persist_result_sync(
     row_id: str,
     analysis,
     *,
     status: str,
     error: str | None,
-    usage: tuple[int, int] | None,
+    usage: TokenUsage | None,
     engine_conf: dict | None,
     requests: int = 1,
 ) -> None:
@@ -309,32 +366,10 @@ def _persist_result_sync(
             sentiment = _sentiment_from(analysis.customer_sentiment)
             if sentiment:
                 conversation.sentiment = sentiment
-            if usage and any(usage) and engine_conf:
-                from shared.billing.metering import record_usage_event
-
-                event = record_usage_event(
-                    session,
-                    tenant_id=row.tenant_id,
-                    bot_id=row.bot_id,
-                    session_id=row.session_id,
-                    capability="llm",
-                    provider_code=engine_conf.get("provider") or "openai",
-                    model_code=engine_conf.get("model") or "",
-                    request_id=f"{row.session_id}:llm:postcall",
-                    requests=requests,
-                    input_tokens=usage[0],
-                    output_tokens=usage[1],
-                    usage_source="provider",
-                    usage_metadata={"purpose": "post_call_analysis"},
-                    commit=False,
-                )
-                if event is not None:
-                    # Keep the stored conversation total equal to the sum of
-                    # its usage events (the detail API asserts this).
-                    conversation.cost_usd = (
-                        Decimal(str(conversation.cost_usd or 0))
-                        + Decimal(str(event.cost_usd))
-                    )
+            _bill_analysis(
+                session, row, conversation, usage=usage, engine_conf=engine_conf,
+                requests=requests, request_id=f"{row.session_id}:llm:postcall",
+            )
         session.commit()
     except Exception:  # noqa: BLE001
         session.rollback()
@@ -463,6 +498,10 @@ async def process_memory_row(row_id: str) -> bool:
             timeout_seconds=timeout_seconds,
         )
         if analysis is None:
+            await asyncio.to_thread(
+                _bill_failed_attempt_sync, row_id, usage, _analysis_engine_conf(config),
+                attempt=attempt, requests=1,
+            )
             raise RuntimeError("analysis_unavailable")
         llm_requests = 1
         if evidence_field_specs(policy):
@@ -476,8 +515,12 @@ async def process_memory_row(row_id: str) -> bool:
             )
             llm_requests += 1
             if usage is not None:
-                usage = (usage[0] + extra_usage[0], usage[1] + extra_usage[1])
+                usage = usage.plus(extra_usage)
             if proposed is None:
+                await asyncio.to_thread(
+                    _bill_failed_attempt_sync, row_id, usage, _analysis_engine_conf(config),
+                    attempt=attempt, requests=llm_requests,
+                )
                 raise RuntimeError("evidence_extraction_unavailable")
             analysis.structured_fields = {**analysis.structured_fields, **proposed}
             analysis.structured_field_evidence = evidence or {}

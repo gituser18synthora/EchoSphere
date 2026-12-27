@@ -84,15 +84,24 @@ def _chat_generation_params(
     return params
 
 
+def _cache_writes(prompt_details) -> dict:
+    """The prompt tokens written to the cache, only where the model reports
+    them: billed at their own rate (shared/billing/request_rates.py)."""
+    written = int(getattr(prompt_details, "cache_write_tokens", 0) or 0)
+    return {"cache_write_tokens": written} if written else {}
+
+
 def _response_meta(response, requested_model: str) -> dict:
     """Provider-reported facts of one completion: the tier it actually ran on
     (a "fast" request reports "priority" on older models and "default" when
-    downgraded), the cached share of the prompt and the resolved model."""
+    downgraded), the cached and cache-written share of the prompt and the
+    resolved model."""
     usage = getattr(response, "usage", None)
     details = getattr(usage, "prompt_tokens_details", None) if usage is not None else None
     return {
         "service_tier": getattr(response, "service_tier", None),
         "cached_tokens": int(getattr(details, "cached_tokens", 0) or 0),
+        **_cache_writes(details),
         "model": getattr(response, "model", None) or requested_model,
     }
 
@@ -230,6 +239,7 @@ class OpenAILLM(LLMProvider):
             service_tier=(self.last_response_meta or {}).get("service_tier"),
             model=(self.last_response_meta or {}).get("model"),
             reasoning_tokens=int(getattr(completion_details, "reasoning_tokens", 0) or 0),
+            cache_write_tokens=int((self.last_response_meta or {}).get("cache_write_tokens") or 0),
         )
 
     async def stream(
@@ -278,6 +288,7 @@ class OpenAILLM(LLMProvider):
                         reasoning_tokens=int(
                             getattr(completion_details, "reasoning_tokens", 0) or 0
                         ),
+                        **_cache_writes(prompt_details),
                     )
             # A completed stream (a reply cut by barge-in never gets here).
             self.last_response_meta = {

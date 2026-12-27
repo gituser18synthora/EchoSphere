@@ -99,6 +99,10 @@ class AddressExtraction:
     input_tokens: int = 0
     output_tokens: int = 0
     requests: int = 0
+    # What those tokens are priced by (see MDNDExtraction).
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    service_tiers: dict[str, int] = field(default_factory=dict)
 
 
 def _normalized(text: str) -> str:
@@ -202,6 +206,9 @@ async def extract_address(llm: Any, *, text: str, mode: str, captured: str = "",
         "input_tokens": int(getattr(result, "input_tokens", 0) or 0),
         "output_tokens": int(getattr(result, "output_tokens", 0) or 0),
         "requests": 1,
+        "cached_tokens": int(getattr(result, "cached_tokens", 0) or 0),
+        "cache_write_tokens": int(getattr(result, "cache_write_tokens", 0) or 0),
+        "service_tiers": {str(getattr(result, "service_tier", None) or "unreported"): 1},
     }
     data = _parse(getattr(result, "text", "") or "")
     if data is None:

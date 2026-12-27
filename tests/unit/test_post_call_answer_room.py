@@ -144,7 +144,7 @@ async def _analyze(llm, policy=None):
 async def test_a_long_call_is_summarised_by_a_model_that_thinks_first(model):
     analysis, usage = await _analyze(analyzer.build_analysis_llm(_config()))
     assert analysis is not None and analysis.summary == ANSWER["summary"]
-    assert usage == (1475, THINKING_TOKENS + ANSWER_TOKENS)
+    assert usage[:2] == (1475, THINKING_TOKENS + ANSWER_TOKENS)
     sent = model.calls[-1]
     assert sent["max_completion_tokens"] >= 2 * (THINKING_TOKENS + ANSWER_TOKENS)
     # The first attempt asks the way it always did: the model's own effort.
@@ -155,7 +155,7 @@ async def test_the_earlier_limit_left_this_call_without_a_summary(model, monkeyp
     monkeypatch.setattr(analyzer, "_MAX_TOKENS", OLD_LIMIT)
     with caplog.at_level(logging.WARNING, logger="shared.post_call.analyzer"):
         analysis, usage = await _analyze(analyzer.build_analysis_llm(_config()))
-    assert analysis is None and usage == (1475, OLD_LIMIT)
+    assert analysis is None and usage[:2] == (1475, OLD_LIMIT)
     # The log says what happened, not only that the answer was empty.
     assert "post-call analysis ran out of room: 900 output tokens (900 of them thinking) at a limit of 900" in caplog.text
     assert "post-call analysis returned no JSON: ''" in caplog.text
@@ -189,7 +189,7 @@ async def test_the_direct_form_answers_where_thinking_takes_all_the_room(model):
     assert analysis is None
     analysis, usage = await _analyze(analyzer.build_analysis_llm(_config(), direct=True))
     assert analysis is not None and analysis.summary == ANSWER["summary"]
-    assert usage == (1475, ANSWER_TOKENS)           # no thinking paid for
+    assert usage[:2] == (1475, ANSWER_TOKENS)           # no thinking paid for
     sent = model.calls[-1]
     assert sent["reasoning_effort"] == "none" and sent["temperature"] == 0.0
     assert "service_tier" not in sent
@@ -238,7 +238,7 @@ async def test_the_evidence_request_has_the_same_room(model, monkeypatch, caplog
         llm, policy=policy, turns=TURNS, reference=utc_now(),
     )
     assert proposed == {"callback_asked": "Yes"} and evidence == {"callback_asked": "shaam ko call karna"}
-    assert usage == (1475, THINKING_TOKENS + ANSWER_TOKENS)
+    assert usage[:2] == (1475, THINKING_TOKENS + ANSWER_TOKENS)
 
     monkeypatch.setattr(analyzer, "_EVIDENCE_MAX_TOKENS", 800)      # the earlier limit
     with caplog.at_level(logging.WARNING, logger="shared.post_call.analyzer"):

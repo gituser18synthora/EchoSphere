@@ -20,6 +20,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from shared.orchestration.goal_engine import BotGoalPolicy
 from shared.orchestration.workflow_corrections import correction_from_state
@@ -377,6 +378,22 @@ def _build_evidence_system(policy: BotGoalPolicy, *, reference: datetime) -> str
     )
 
 
+class TokenUsage(NamedTuple):
+    """The tokens of one post-call request, as the provider reported them."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    @classmethod
+    def of(cls, result) -> TokenUsage:
+        return cls(*(int(getattr(result, name, 0) or 0) for name in cls._fields))
+
+    def plus(self, other: tuple) -> TokenUsage:
+        return TokenUsage(*(a + b for a, b in zip(self, TokenUsage(*other), strict=True)))
+
+
 async def analyze_call(
     llm,
     *,
@@ -386,7 +403,7 @@ async def analyze_call(
     final_state: dict,
     reference: datetime,
     timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
-) -> tuple[PostCallAnalysis | None, tuple[int, int] | None]:
+) -> tuple[PostCallAnalysis | None, TokenUsage | None]:
     """Run the single post-call analysis. Returns (analysis, token usage)."""
     state_lines = [
         f"- {key}: {json.dumps(value, ensure_ascii=False, default=str)[:200]}"
@@ -414,10 +431,7 @@ async def analyze_call(
     except Exception as exc:  # noqa: BLE001 — the processor retries/falls back
         logger.warning("post-call analysis LLM failed: %s", exc)
         return None, None
-    usage = (
-        int(getattr(result, "input_tokens", 0) or 0),
-        int(getattr(result, "output_tokens", 0) or 0),
-    )
+    usage = TokenUsage.of(result)
     raw = (getattr(result, "text", "") or "").strip()
     cut_off = _cut_off_note(result, _MAX_TOKENS)
     if cut_off:
@@ -445,7 +459,7 @@ async def extract_evidence_fields(
     turns: list[dict],
     reference: datetime,
     timeout_seconds: float = _DEFAULT_TIMEOUT_SECONDS,
-) -> tuple[dict[str, str | None] | None, dict[str, str] | None, tuple[int, int]]:
+) -> tuple[dict[str, str | None] | None, dict[str, str] | None, TokenUsage]:
     """The focused request for the evidence-required fields.
 
     Returns ``(proposed, evidence, usage)``: one proposed value per evidence
@@ -453,11 +467,11 @@ async def extract_evidence_fields(
     both still to be validated by merge_structured_fields (vocabulary,
     attribution, topic clause). ``(None, None, usage)`` when the model failed
     or answered without JSON — the caller decides whether to retry. A policy
-    without evidence fields costs nothing: ``({}, {}, (0, 0))``.
+    without evidence fields costs nothing: ``({}, {}, TokenUsage())``.
     """
     specs = evidence_field_specs(policy)
     if not specs:
-        return {}, {}, (0, 0)
+        return {}, {}, TokenUsage()
     user = (
         "# Transcript\n" + _transcript_block(turns, numbered=True)
         + "\n\nProduce the JSON object now."
@@ -474,11 +488,8 @@ async def extract_evidence_fields(
         )
     except Exception as exc:  # noqa: BLE001 — the processor retries/falls back
         logger.warning("post-call evidence extraction LLM failed: %s", exc)
-        return None, None, (0, 0)
-    usage = (
-        int(getattr(result, "input_tokens", 0) or 0),
-        int(getattr(result, "output_tokens", 0) or 0),
-    )
+        return None, None, TokenUsage()
+    usage = TokenUsage.of(result)
     raw = (getattr(result, "text", "") or "").strip()
     cut_off = _cut_off_note(result, _EVIDENCE_MAX_TOKENS)
     if cut_off:
@@ -564,6 +575,7 @@ def fallback_analysis(
 
 
 __all__ = [
+    "TokenUsage",
     "analyze_call",
     "build_analysis_llm",
     "extract_evidence_fields",

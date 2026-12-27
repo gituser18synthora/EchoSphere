@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from shared.billing.pricing import compute_cost, quantities_for
+from shared.billing.request_rates import charges_cache_writes, normalized_tier, tier_ratio
 from shared.ids import new_id
 from shared.models.billing_models import UsageEvent
 from shared.models.ops_models import UsageRecord
@@ -50,6 +51,8 @@ def record_usage_event(
     input_tokens: int = 0,
     output_tokens: int = 0,
     cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    service_tier: str | None = None,
     reasoning_tokens: int = 0,
     total_tokens: int = 0,
     characters: int = 0,
@@ -63,6 +66,10 @@ def record_usage_event(
     Returns the created event, or None when `request_id` was already
     recorded (idempotent replay). Never raises on missing pricing — the
     quantities are kept and the event is marked pricing_status=missing_price.
+
+    `cache_write_tokens` is the part of `input_tokens` written to the prompt
+    cache, `service_tier` the tier the requests ran on. Both are kept in
+    `usage_metadata`.
     """
     if not tenant_id:
         raise ValueError("usage event requires a tenant_id")
@@ -83,11 +90,24 @@ def record_usage_event(
         if existing is not None:
             return None
 
+    tier = normalized_tier(service_tier) if capability == "llm" else None
+    facts = {
+        **({"serviceTier": tier} if tier else {}),
+        # No published rate for this model on this tier: standard rates used.
+        **({"tierPriced": False} if tier and tier_ratio(provider_code, model_code, tier) is None else {}),
+        **({"cacheWriteTokens": int(cache_write_tokens)} if cache_write_tokens else {}),
+    }
+    if facts:
+        usage_metadata = {**(usage_metadata or {}), **facts}
+
     quantities = quantities_for(
         capability,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cached_tokens=cached_tokens,
+        cache_write_tokens=(
+            cache_write_tokens if charges_cache_writes(provider_code, model_code) else 0
+        ),
         total_tokens=total_tokens,
         characters=characters,
         audio_seconds=audio_seconds,
@@ -100,6 +120,7 @@ def record_usage_event(
         model_code=model_code,
         quantities=quantities,
         as_of=occurred_at,
+        service_tier=tier,
     )
     charge_usd = sum((p.charge for p in priced), Decimal(0))
     snapshot = {
@@ -107,6 +128,8 @@ def record_usage_event(
             "priceId": p.price_id,
             "unit": p.unit,
             "unitPrice": str(p.unit_price),
+            # The configured rate when a tier or cache-write ratio was applied.
+            **({"basePrice": str(p.base_price)} if p.base_price is not None else {}),
             "sellingPrice": str(p.selling_price) if p.selling_price is not None else None,
             "currency": p.currency,
             # USD -> native rate applied for non-USD native prices (e.g. INR).

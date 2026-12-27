@@ -518,6 +518,7 @@ const ALL_SPECS: TypeSpec[] = [
           { value: "input_tokens", label: "Input tokens" },
           { value: "output_tokens", label: "Output tokens" },
           { value: "cached_input_tokens", label: "Cached input tokens" },
+          { value: "cache_write_tokens", label: "Cache write tokens" },
           { value: "tokens", label: "Tokens (blended)" },
           { value: "characters", label: "Characters" },
           { value: "audio_seconds", label: "Audio duration" },

@@ -316,6 +316,7 @@ class HybridIntentPipeline:
             "service_tier": getattr(result, "service_tier", None),
             "cached_tokens": int(getattr(result, "cached_tokens", 0) or 0),
             "reasoning_tokens": int(getattr(result, "reasoning_tokens", 0) or 0),
+            "cache_write_tokens": int(getattr(result, "cache_write_tokens", 0) or 0),
         }
         raw = (result.text or "").strip()
         match = _JSON_BLOCK.search(raw)

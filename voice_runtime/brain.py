@@ -198,7 +198,7 @@ from shared.orchestration.voice_identity import (
 )
 from shared.providers.base import LLMProvider, ProviderError, error_fields
 from shared.providers.languages import to_platform_language
-from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, opening_question, overlap_speech, quiet_answer, reread_check, smart_filler, spoken_time, transfer_lifecycle, turn_guards, turn_recovery
+from voice_runtime import answer_evidence, automated_line, closing_lifecycle, consent_evidence, final_close, hello_turns, hub_context, language_follow, llm_usage, opening_question, overlap_speech, quiet_answer, reread_check, smart_filler, spoken_time, transfer_lifecycle, turn_guards, turn_recovery
 from voice_runtime.caller_level import (
     LABEL_CALLER,
     CallerLevelBaseline,
@@ -1153,6 +1153,7 @@ class ConversationBrain(FrameProcessor):
                 "orchestration_max_tokens", GOAL_ENGINE_DEFAULT_MAX_TOKENS
             ),
         )
+        self._goal_engine.on_unreported_request = lambda: llm_usage.note_unreported_decision(self._recorder)
         # Short answers to a paused workflow question ("हाँ", "नहीं", "पहला",
         # "कल") resolved without the decision LLM (llm_settings.
         # deterministic_answers, default off; never on a collections bot).
@@ -8439,13 +8440,8 @@ class ConversationBrain(FrameProcessor):
             timeout=min(1.5, engine.timeout_seconds),
         )
         usage, engine.last_usage = engine.last_usage, None
-        if usage is not None:
-            counters = self._recorder.usage
-            counters["decision_llm_requests"] = counters.get("decision_llm_requests", 0) + 1
-            counters["decision_llm_input_tokens"] = (
-                counters.get("decision_llm_input_tokens", 0) + usage[0])
-            counters["decision_llm_output_tokens"] = (
-                counters.get("decision_llm_output_tokens", 0) + usage[1])
+        meta, engine.last_meta = engine.last_meta, None
+        llm_usage.note_decision(self._recorder, usage, meta)
         if chosen is not None and chosen not in offered:
             chosen = None
         self._recorder.add_event(
@@ -8546,20 +8542,7 @@ class ConversationBrain(FrameProcessor):
         usage, engine.last_usage = engine.last_usage, None
         meta, engine.last_meta = engine.last_meta, None
         cached = int((meta or {}).get("cached_tokens") or 0)
-        if usage is not None:
-            # Decision calls are billed under the DECISION model (recording),
-            # not the conversation model the reply counters are priced at.
-            counters = self._recorder.usage
-            counters["decision_llm_requests"] = counters.get("decision_llm_requests", 0) + 1
-            counters["decision_llm_input_tokens"] = (
-                counters.get("decision_llm_input_tokens", 0) + usage[0]
-            )
-            counters["decision_llm_output_tokens"] = (
-                counters.get("decision_llm_output_tokens", 0) + usage[1]
-            )
-            counters["decision_llm_cached_tokens"] = (
-                counters.get("decision_llm_cached_tokens", 0) + cached
-            )
+        llm_usage.note_decision(self._recorder, usage, meta)
         engine_fields = {
             "model": (meta or {}).get("model") or self._decision_engine["model"],
             "service_tier": (meta or {}).get("service_tier"),
@@ -8926,9 +8909,10 @@ class ConversationBrain(FrameProcessor):
             counters["llm_output_tokens"] = counters.get("llm_output_tokens", 0) + usage[1]
             meta = usage[2] if len(usage) > 2 else {}
             self._note_llm_call(
-                tier=meta.get("service_tier"),
+                tier=meta.get("service_tier"), tokens=usage[:2],
                 cached=int(meta.get("cached_tokens") or 0),
                 reasoning=int(meta.get("reasoning_tokens") or 0),
+                cache_write=int(meta.get("cache_write_tokens") or 0),
             )
         self._recorder.add_event("intent_classified", **classification.as_event())
         return classification
@@ -9520,11 +9504,13 @@ class ConversationBrain(FrameProcessor):
         if extraction_usage:
             counters = self._recorder.usage
             counters["llm_requests"] = counters.get("llm_requests", 0) + extraction_usage.get("requests", 1)
-            for key in ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens"):
+            for key in ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens", "reasoning_tokens"):
                 usage_key = "llm_" + key
                 counters[usage_key] = counters.get(usage_key, 0) + extraction_usage.get(key, 0)
             for tier, count in (extraction_usage.get("service_tiers") or {}).items():
                 self._note_llm_call(tier=tier, requests=int(count))
+            llm_usage.note_mixed_tiers(
+                self._recorder, llm_usage.REPLY, extraction_usage.get("service_tiers") or {}, extraction_usage)
         workflow_slots = result.get("slots") or {}
         # Snapshot for the post-call structured summary: scalar slots only,
         # replaced (not merged) so a cleared/corrected answer is reflected.
@@ -9972,18 +9958,14 @@ class ConversationBrain(FrameProcessor):
             return None
         usage = self._recorder.usage
         usage["llm_requests"] = usage.get("llm_requests", 0) + 1
-        usage["llm_input_tokens"] = (
-            usage.get("llm_input_tokens", 0)
-            + int(getattr(result, "input_tokens", 0) or 0)
-        )
-        usage["llm_output_tokens"] = (
-            usage.get("llm_output_tokens", 0)
-            + int(getattr(result, "output_tokens", 0) or 0)
-        )
+        tokens = (int(getattr(result, "input_tokens", 0) or 0), int(getattr(result, "output_tokens", 0) or 0))
+        usage["llm_input_tokens"] = usage.get("llm_input_tokens", 0) + tokens[0]
+        usage["llm_output_tokens"] = usage.get("llm_output_tokens", 0) + tokens[1]
         self._note_llm_call(
-            tier=getattr(result, "service_tier", None),
+            tier=getattr(result, "service_tier", None), tokens=tokens,
             cached=int(getattr(result, "cached_tokens", 0) or 0),
             reasoning=int(getattr(result, "reasoning_tokens", 0) or 0),
+            cache_write=int(getattr(result, "cache_write_tokens", 0) or 0),
         )
         return (getattr(result, "text", "") or "").strip() or None
 
@@ -10955,21 +10937,20 @@ class ConversationBrain(FrameProcessor):
         usage = self._recorder.usage
         usage["llm_requests"] = usage.get("llm_requests", 0) + 1
         reported = getattr(self._llm, "last_stream_usage", None)
+        tokens = (0, 0)
         if reported is not None:
-            usage["llm_input_tokens"] += reported.input_tokens
-            usage["llm_output_tokens"] += reported.output_tokens
-            usage["llm_cached_tokens"] = (
-                usage.get("llm_cached_tokens", 0) + reported.cached_tokens
-            )
-            # Included in output_tokens by every provider that reports them —
-            # recorded for observability, never billed separately.
-            usage["llm_reasoning_tokens"] = (
-                usage.get("llm_reasoning_tokens", 0) + reported.reasoning_tokens
-            )
+            tokens = (reported.input_tokens, reported.output_tokens)
         elif reply:
-            usage["llm_output_tokens"] += len(reply) // 4
+            tokens = (0, len(reply) // 4)
             usage["llm_usage_estimated"] = 1
-        self._note_llm_call(tier=(getattr(self._llm, "last_response_meta", None) or {}).get("service_tier"))
+        usage["llm_input_tokens"] = usage.get("llm_input_tokens", 0) + tokens[0]
+        usage["llm_output_tokens"] = usage.get("llm_output_tokens", 0) + tokens[1]
+        self._note_llm_call(
+            tier=(getattr(self._llm, "last_response_meta", None) or {}).get("service_tier"), tokens=tokens,
+            cached=getattr(reported, "cached_tokens", 0),
+            reasoning=getattr(reported, "reasoning_tokens", 0),
+            cache_write=getattr(reported, "cache_write_tokens", 0),
+        )
 
     def _generation_messages(
         self, turn_instruction: str = "", history: list[dict] | None = None,
@@ -11450,19 +11431,26 @@ class ConversationBrain(FrameProcessor):
 
     def _note_llm_call(
         self, *, tier: str | None, requests: int = 1, cached: int = 0, reasoning: int = 0,
+        tokens: tuple[int, int] = (0, 0), cache_write: int = 0,
     ) -> None:
         """Provider-reported facts of conversation-model calls the call site
         has already counted (requests, input/output tokens): the service tier
         each one actually ran on ("unreported" when the provider said none),
-        and — for non-streamed calls, whose sites never folded them — the
-        prompt tokens served from the prompt cache and the reasoning tokens
-        (already inside output_tokens; observability, never billed apart)."""
+        the prompt tokens served from the prompt cache or written to it, and
+        the reasoning tokens (already inside output_tokens; never billed
+        apart). ``tokens`` (input, output) go to the tier's own count."""
         usage = getattr(self._recorder, "usage", None)
         if isinstance(usage, dict):
             if cached:
                 usage["llm_cached_tokens"] = usage.get("llm_cached_tokens", 0) + int(cached)
             if reasoning:
                 usage["llm_reasoning_tokens"] = usage.get("llm_reasoning_tokens", 0) + int(reasoning)
+            if cache_write:
+                usage["llm_cache_write_tokens"] = usage.get("llm_cache_write_tokens", 0) + int(cache_write)
+        if any(tokens):
+            llm_usage.note_tier(
+                self._recorder, llm_usage.REPLY, tier, requests=requests, input_tokens=tokens[0],
+                output_tokens=tokens[1], cached_tokens=cached, cache_write_tokens=cache_write)
         tiers = getattr(self._recorder, "llm_service_tiers", None)
         if not isinstance(tiers, dict) or requests <= 0:
             return
@@ -11491,6 +11479,7 @@ class ConversationBrain(FrameProcessor):
             logger.debug("decision warm-up crashed", exc_info=True)
             return
         if outcome is not None:
+            llm_usage.note_decision(self._recorder, *(self._goal_engine.warmup_usage or (None, None)))
             # greeting_playing: the warm-up finished while the opening was
             # still being spoken — its latency was hidden behind it.
             self._recorder.add_event(
@@ -11578,18 +11567,14 @@ class ConversationBrain(FrameProcessor):
             return False
         usage = self._recorder.usage
         usage["llm_requests"] = usage.get("llm_requests", 0) + 1
-        usage["llm_input_tokens"] = (
-            usage.get("llm_input_tokens", 0)
-            + int(getattr(result, "input_tokens", 0) or 0)
-        )
-        usage["llm_output_tokens"] = (
-            usage.get("llm_output_tokens", 0)
-            + int(getattr(result, "output_tokens", 0) or 0)
-        )
+        tokens = (int(getattr(result, "input_tokens", 0) or 0), int(getattr(result, "output_tokens", 0) or 0))
+        usage["llm_input_tokens"] = usage.get("llm_input_tokens", 0) + tokens[0]
+        usage["llm_output_tokens"] = usage.get("llm_output_tokens", 0) + tokens[1]
         self._note_llm_call(
-            tier=getattr(result, "service_tier", None),
+            tier=getattr(result, "service_tier", None), tokens=tokens,
             cached=int(getattr(result, "cached_tokens", 0) or 0),
             reasoning=int(getattr(result, "reasoning_tokens", 0) or 0),
+            cache_write=int(getattr(result, "cache_write_tokens", 0) or 0),
         )
         self._recorder.add_event(
             "memory_greeting_spoken",

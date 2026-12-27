@@ -47,6 +47,7 @@ COMPONENT_LABELS = {
     "input_tokens": "Input tokens",
     "output_tokens": "Output tokens",
     "cached_input_tokens": "Cached input tokens",
+    "cache_write_tokens": "Cache write tokens",
     "tokens": "Tokens",
     "requests": "Requests",
 }
@@ -161,6 +162,7 @@ def _lines_from_snapshot(event: UsageEvent) -> list[CostLine]:
     """Rebuild the priced components from the event's own pricing snapshot."""
     snapshot = event.pricing_snapshot or {}
     lines: list[CostLine] = []
+    tier = (event.usage_metadata or {}).get("serviceTier")
     for component, detail in snapshot.items():
         if component == "missing" or not isinstance(detail, dict):
             continue
@@ -177,6 +179,7 @@ def _lines_from_snapshot(event: UsageEvent) -> list[CostLine]:
                 currency=str(detail.get("currency") or BASE_CURRENCY),
                 fx_rate=_dec(detail["fxRate"]) if detail.get("fxRate") else None,
                 cost_usd=_dec(detail.get("cost")),
+                note=f"{tier} tier" if tier else None,
             )
         )
     return lines
@@ -200,6 +203,8 @@ def _unpriced_line(event: UsageEvent, component: str) -> CostLine:
         quantity = Decimal(event.output_tokens or 0)
     elif component == "cached_input_tokens":
         quantity = Decimal(event.cached_tokens or 0)
+    elif component == "cache_write_tokens":
+        quantity = _dec((event.usage_metadata or {}).get("cacheWriteTokens"))
     elif component == "tokens":
         quantity = Decimal(event.total_tokens or 0)
     elif component == "requests":

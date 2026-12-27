@@ -546,9 +546,18 @@ non-reasoning conversation default and then `openai/gpt-4o-mini`; finally the
 conversation model itself. Governance applies to each candidate. Decision-only
 request options: the service tier above, the lowest reasoning effort the model
 accepts, and `prompt_cache_key` = bot id (replies send the same key). Decision
-usage is billed under the decision model (`<session>:llm-decision`; standard
-rates, the fast-tier premium is not modelled). Post-call analysis reuses the
-decision engine only when the bot chose it, without the service tier.
+usage, the call-start prompt warm-up included, is billed under the decision
+model: `<session>:llm-decision` for requests that ran at standard rates and
+`<session>:llm-decision:fast` for those on the fast tier (replies:
+`<session>:llm` and `<session>:llm:<tier>`). The tier is the one OpenAI reports
+per request, so a downgraded fast request is billed at standard rates. The
+published tier ratios and the cache-write ratio (1.25x input for GPT-5.6 and
+later) are in `shared/billing/request_rates.py`. Requests that timed out or were
+cancelled report no tokens: they are counted in
+`usageMetadata.unreportedRequests` and have no cost. Post-call analysis reuses
+the decision engine only when the bot chose it, without the service tier; an
+attempt that answered but failed is billed as
+`<session>:llm:postcall:failed<attempt>`.
 
 **`sttSettings.turn_detection`** — platform-owned end-of-turn timing. All keys optional
 numbers; unknown keys are rejected. Bounds (defaults differ per transport — browser /
