@@ -34,8 +34,11 @@ function usageQuantity(summary: UsageSummary, key: string): string {
   return `${(u.audioSeconds / 60).toFixed(1)} min`;
 }
 
+/** The window the page opens with, and returns to on "Clear dates": India's today. */
+const todayRange = (): DayRange => ({ dateFrom: istToday(), dateTo: istToday() });
+
 export default function Analytics() {
-  const [range, setRange] = useState<DayRange>(30);
+  const [range, setRange] = useState<DayRange>(todayRange);
   const [reportType, setReportType] = useState<ReportType>("usage");
   const navigate = useNavigate();
   const { user, hasPermission, toast } = useApp();
@@ -56,7 +59,7 @@ export default function Analytics() {
   const periodLabel = typeof range === "number" ? `last ${range} days` : rangeLabel(dateFrom, dateTo);
 
   const pickDates = (from: string, to: string) => {
-    if (!from || !to) setRange(30); // "Clear dates" returns to the default window
+    if (!from || !to) setRange(todayRange()); // "Clear dates" returns to the default window
     else if (daySpan(from, to) > MAX_RANGE_DAYS) toast(`Choose a date range of up to ${MAX_RANGE_DAYS} days.`, "error");
     else setRange({ dateFrom: from, dateTo: to });
   };

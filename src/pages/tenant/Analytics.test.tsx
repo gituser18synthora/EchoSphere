@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Analytics from "@/pages/tenant/Analytics";
 import * as api from "@/services/api";
 import * as reportApi from "@/services/reportDownload";
+import { istToday } from "@/services/istTime";
 
 vi.mock("@/services/api", () => ({
   getTenantAnalytics: vi.fn(),
@@ -90,7 +91,7 @@ describe("Tenant Analytics downloads", () => {
     await user.click(screen.getByRole("button", { name: "Download" }));
 
     expect(reportApi.downloadReport).toHaveBeenCalledWith(
-      "ai_cost", "xlsx", { days: 30 },
+      "ai_cost", "xlsx", { dateFrom: istToday(), dateTo: istToday() },
     );
   });
 });
@@ -159,15 +160,13 @@ describe("Tenant Analytics date filter (India days, whatever the device zone)", 
     vi.mocked(reportApi.downloadReport).mockResolvedValue("tenant-report.csv");
   });
 
-  it("Today limits the KPIs, the cost card and the download to India's today (2026-12-24 at 2026-12-23T19:00Z)", async () => {
+  it("opens on India's today: KPIs, cost card and download (2026-12-24 at 2026-12-23T19:00Z)", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Analytics /></MemoryRouter>);
     await screen.findByText("Calls & containment");
-    expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30);
-
-    await user.click(screen.getByRole("button", { name: "Today" }));
     const today = { dateFrom: INDIA_TODAY, dateTo: INDIA_TODAY };
-    await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(today));
+    // No click: today is the only window asked for.
+    expect(vi.mocked(api.getTenantAnalytics).mock.calls).toEqual([[today]]);
     expect(api.getUsageSummary).toHaveBeenLastCalledWith(today);
     expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "30d" })).toHaveAttribute("aria-pressed", "false");
@@ -178,7 +177,22 @@ describe("Tenant Analytics date filter (India days, whatever the device zone)", 
     expect(screen.getByText(/Current period · 24-12-2026/)).toBeInTheDocument();
   });
 
-  it("picks India's yesterday from the calendar presets and clears back to 30 days", async () => {
+  it("switches to 30 days and back to Today", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><Analytics /></MemoryRouter>);
+    await screen.findByText("Calls & containment");
+
+    await user.click(screen.getByRole("button", { name: "30d" }));
+    await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30));
+    expect(api.getUsageSummary).toHaveBeenLastCalledWith(30);
+    expect(screen.getByRole("button", { name: "Today" })).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(api.getTenantAnalytics)
+      .toHaveBeenLastCalledWith({ dateFrom: INDIA_TODAY, dateTo: INDIA_TODAY }));
+  });
+
+  it("picks India's yesterday from the calendar presets and clears back to today", async () => {
     const user = userEvent.setup();
     render(<MemoryRouter><Analytics /></MemoryRouter>);
     await screen.findByText("Calls & containment");
@@ -190,7 +204,8 @@ describe("Tenant Analytics date filter (India days, whatever the device zone)", 
 
     await user.click(screen.getByRole("button", { name: "Filter by date range" }));
     await user.click(screen.getByRole("button", { name: "Clear dates" }));
-    await waitFor(() => expect(api.getTenantAnalytics).toHaveBeenLastCalledWith(30));
+    await waitFor(() => expect(api.getTenantAnalytics)
+      .toHaveBeenLastCalledWith({ dateFrom: INDIA_TODAY, dateTo: INDIA_TODAY }));
   });
 
   it("refuses a range over 90 days and keeps the current one", async () => {
