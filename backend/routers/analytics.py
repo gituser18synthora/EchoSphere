@@ -16,6 +16,7 @@ from backend.core.deps import (
     resolve_tenant_id,
 )
 from backend.core.date_filters import resolve_day_window
+from backend.core.recurring_revenue import monthly_recurring_revenue
 from backend.core.responses import ok
 from shared import transfer_outcomes
 from shared.db.mongo import Mongo
@@ -541,19 +542,7 @@ def platform_analytics(
         for d in dates
     ]
 
-    total_mrr = float(
-        db.scalar(
-            select(func.coalesce(func.sum(Subscription.mrr), 0))
-            .join(Tenant, Tenant.id == Subscription.tenant_id)
-            .join(Plan, Plan.id == Subscription.plan_id)
-            .where(
-                Subscription.is_deleted.is_(False),
-                Subscription.status == "active",
-                Tenant.is_deleted.is_(False),
-                Plan.is_deleted.is_(False),
-            )
-        ) or 0
-    )
+    total_mrr, _ = monthly_recurring_revenue(db)
     daily_revenue = round(total_mrr / 30, 2)
 
     plan_counts = dict(
@@ -667,13 +656,7 @@ def admin_dashboard(
             VoiceBot.is_deleted.is_(False), VoiceBot.status == "published"
         )
     ) or 0
-    total_mrr = float(
-        db.scalar(
-            select(func.coalesce(func.sum(Subscription.mrr), 0)).where(
-                Subscription.is_deleted.is_(False), Subscription.status == "active"
-            )
-        ) or 0
-    )
+    total_mrr, _ = monthly_recurring_revenue(db)
     calls_30d = int(_sum(daily, "calls"))
     prev_calls = int(_sum(prev, "calls"))
     ai_cost = _ai_cost_sum(daily)

@@ -534,7 +534,8 @@ export interface Tenant {
   /** Summary of the assigned profile — readable even after deactivation. */
   guardrailProfile: GuardrailProfileSummary | null;
   defaultLanguages: string[];
-  plan: PlanTier;
+  /** "" while the tenant has no subscription. */
+  plan: PlanTier | "";
   status: TenantStatus;
   createdAt: string;
   users: number;
@@ -610,6 +611,29 @@ export interface Invoice {
   amount: number;
   status: "paid" | "open" | "past_due" | "void";
   issuedAt: string;
+}
+
+export interface BillingTenantUsage {
+  tenantId: string;
+  tenant: string;
+  /** null while the tenant has no subscription. */
+  plan: string | null;
+  subscriptionStatus: Subscription["status"] | null;
+  mrrUsd: number;
+  minutesIncluded: number | null;
+  calls: number;
+  minutes: number;
+  costUsd: number;
+}
+
+/** Recurring revenue, invoice totals and this month's usage (India days). */
+export interface BillingSummary {
+  period: { from: string; to: string };
+  mrrUsd: number;
+  activeSubscriptions: number;
+  invoices: Record<Invoice["status"], { count: number; amountUsd: number }>;
+  tenants: BillingTenantUsage[];
+  costUsd: number;
 }
 
 /* ---------- VoiceBots ---------- */

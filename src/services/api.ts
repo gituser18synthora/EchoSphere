@@ -7,6 +7,7 @@
 
 import type {
   AnalyticsBundle, ApiConnection, ApiTestResult, ApprovedModel, AuditEvent, AuditDetail, AuditFilters,
+  BillingSummary,
   PermissionInfo, SecurityUserFilters,
   ChannelConfig, ChannelProviderConfig, Conversation, CustomerContext,
   CustomerContextCallState, CustomerContextInput,
@@ -132,8 +133,16 @@ export const importTenantPackage = (pkg: TenantExportPackage): Promise<TenantImp
 
 export const listSubscriptions = async (): Promise<Subscription[]> =>
   (await http.getPaged<Subscription>("/subscriptions?pageSize=200")).items;
-export const listInvoices = async (): Promise<Invoice[]> =>
-  (await http.getPaged<Invoice>("/invoices?pageSize=200")).items;
+/** Every invoice: the page searches and filters them in the browser. */
+export const listInvoices = async (): Promise<Invoice[]> => {
+  const first = await http.getPaged<Invoice>("/invoices?pageSize=200");
+  const rows = [...first.items];
+  for (let page = 2; page <= first.meta.totalPages; page++) {
+    rows.push(...(await http.getPaged<Invoice>(`/invoices?pageSize=200&page=${page}`)).items);
+  }
+  return rows;
+};
+export const getBillingSummary = (): Promise<BillingSummary> => http.get("/billing/summary");
 
 /* ---------- Bots ---------- */
 export const listBots = async (tenantId?: string): Promise<VoiceBot[]> =>

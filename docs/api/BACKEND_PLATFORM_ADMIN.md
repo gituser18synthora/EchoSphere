@@ -1056,7 +1056,7 @@ Query: `page`, `pageSize`, `search`, `sortBy`, `sortDir`.
 ### List invoices
 `GET /api/v1/invoices`
 
-**Auth: JWT bearer. Super Admin only.** Newest first (`issued_at` desc); `search` matches tenant name.
+**Auth: JWT bearer. Super Admin only.** Newest first (`issued_at` desc); `search` matches the invoice id, the tenant name or the period, and invoices of deleted tenants are left out, as in the export.
 
 Query: `page`, `pageSize`, `search`, `sortBy`, `sortDir` (sort params not applied), `status` (string, optional — invoice statuses are `paid`|`open`|`past_due`|`void`, but this filter is **not** pattern-validated here).
 
@@ -1067,6 +1067,22 @@ Query: `page`, `pageSize`, `search`, `sortBy`, `sortDir` (sort params not applie
   "meta": { "page": 1, "pageSize": 50, "total": 34, "totalPages": 1 }
 }
 ```
+
+### Billing overview
+`GET /api/v1/billing/summary`
+
+**Auth: JWT bearer. Super Admin only.** The figures of the Super Admin Billing page. `mrrUsd` counts active subscriptions of tenants and plans that still exist (the dashboard uses the same definition). `invoices` has the count and amount per status. `tenants` lists the tenants with usage in the current India month, most expensive first; `costUsd` is what the providers cost, not what the tenant is charged. `plan` is `null` while the tenant has no subscription.
+
+```json
+{ "success": true, "data": {
+  "period": { "from": "2026-12-01", "to": "2026-12-27" }, "mrrUsd": 2890.0, "activeSubscriptions": 2,
+  "invoices": { "paid": { "count": 1, "amountUsd": 499.0 }, "open": { "count": 0, "amountUsd": 0 }, "past_due": { "count": 0, "amountUsd": 0 }, "void": { "count": 0, "amountUsd": 0 } },
+  "tenants": [ { "tenantId": "<TENANT_ID>", "tenant": "Acme Corp", "plan": "Growth", "subscriptionStatus": "active", "mrrUsd": 2400.0, "minutesIncluded": 80000, "calls": 1200, "minutes": 380.5, "costUsd": 4.81 } ],
+  "costUsd": 4.81
+} }
+```
+
+Nothing in the platform issues invoices: rows in `invoices` are recorded from outside. A tenant's first plan (`PATCH /tenants/{tenant_id}` with `planCode`) starts its subscription.
 
 ### Download invoice PDF
 `GET /api/v1/invoices/{invoice_id}/pdf`

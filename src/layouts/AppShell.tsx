@@ -219,7 +219,7 @@ export default function AppShell() {
     } else {
       tenantsQ.data?.forEach((t) => {
         if (t.name.toLowerCase().includes(q) || t.domain.toLowerCase().includes(q))
-          results.push({ label: t.name, sub: `Tenant · ${t.plan}`, to: `/admin/tenants/${t.id}`, icon: "building" });
+          results.push({ label: t.name, sub: `Tenant · ${t.plan || "no plan"}`, to: `/admin/tenants/${t.id}`, icon: "building" });
       });
     }
     return results.slice(0, 6);

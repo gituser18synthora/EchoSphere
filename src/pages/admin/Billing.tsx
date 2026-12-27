@@ -1,28 +1,28 @@
 import { useMemo, useState } from "react";
 import { useAsync } from "@/hooks/useAsync";
-import { listInvoices, listTenants } from "@/services/api";
+import { getBillingSummary, listInvoices } from "@/services/api";
 import { DataTable } from "@/components/DataTable";
-import { Button, KpiCard, StatusChip, CardSkeleton } from "@/components/ui";
+import { Button, CardSkeleton, ErrorState, KpiCard, StatusChip } from "@/components/ui";
 import { ExportControls } from "@/components/ExportControls";
-import { fmtNum } from "@/components/charts";
 import { useApp } from "@/state/AppContext";
 import {
   downloadInvoicePdf,
   downloadOperationalExport,
 } from "@/services/exportDownload";
 import { formatIstDate } from "@/services/istTime";
+import { formatMoney } from "@/services/money";
+
+const usd = (amount: number) => formatMoney(amount, "USD");
 
 export default function Billing() {
   const q = useAsync(listInvoices, []);
-  const tenantsQ = useAsync(listTenants, []);
+  const summaryQ = useAsync(getBillingSummary, []);
+  const summary = summaryQ.data;
   const { toast } = useApp();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [pdfBusy, setPdfBusy] = useState<Set<string>>(() => new Set());
 
-  const mrr = tenantsQ.data?.reduce((s, t) => s + t.mrr, 0) ?? 0;
-  const open = q.data?.filter((i) => i.status === "open").reduce((s, i) => s + i.amount, 0) ?? 0;
-  const pastDue = q.data?.filter((i) => i.status === "past_due").reduce((s, i) => s + i.amount, 0) ?? 0;
   const rows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return (q.data ?? []).filter((invoice) => (
@@ -56,7 +56,7 @@ export default function Billing() {
       <div className="page-head">
         <div className="page-head-titles">
           <h1 className="page-title">Billing</h1>
-          <p className="page-sub">Invoices and collections across all tenants</p>
+          <p className="page-sub">Recurring revenue, usage cost and invoices across all tenants</p>
         </div>
         <div className="page-actions">
           <ExportControls
@@ -73,6 +73,55 @@ export default function Billing() {
         </div>
       </div>
 
+      <div className="grid grid-4">
+        {summary ? (
+          <>
+            <KpiCard label="MRR" value={usd(summary.mrrUsd)} icon="dollar" />
+            <KpiCard label="Collected" value={usd(summary.invoices.paid.amountUsd)} icon="check-circle" />
+            <KpiCard label="Outstanding" value={usd(summary.invoices.open.amountUsd)} icon="clock" />
+            <KpiCard label="Past due" value={usd(summary.invoices.past_due.amountUsd)} icon="alert" />
+          </>
+        ) : summaryQ.loading ? Array.from({ length: 4 }).map((_, i) => <CardSkeleton key={i} rows={1} />) : null}
+      </div>
+      {summaryQ.error && <ErrorState message={summaryQ.error} onRetry={summaryQ.reload} />}
+
+      {!summaryQ.error && (
+        <div className="card mt-16">
+          <div className="card-header">
+            <div>
+              <span className="card-title">Usage this month</span>
+              <div className="t-micro">
+                {summary
+                  ? `${formatIstDate(summary.period.from)} – ${formatIstDate(summary.period.to)} · provider cost ${usd(summary.costUsd)}`
+                  : "Calls, minutes and provider cost per tenant"}
+              </div>
+            </div>
+          </div>
+          <DataTable
+            loading={summaryQ.loading} rows={summary?.tenants ?? null} rowKey={(t) => t.tenantId}
+            empty={{ icon: "dollar", title: "No usage this month" }}
+            columns={[
+              { key: "tenant", header: "Tenant", sortValue: (t) => t.tenant, render: (t) => <span className="t-strong">{t.tenant}</span> },
+              { key: "plan", header: "Plan", sortValue: (t) => t.plan ?? "", render: (t) => t.plan
+                ? <span className="row gap-4"><span className="tag">{t.plan}</span>{t.subscriptionStatus !== "active" && <StatusChip status={t.subscriptionStatus ?? ""} />}</span>
+                : <span className="t-sub">No plan</span> },
+              { key: "mrr", header: "MRR", align: "right", sortValue: (t) => t.mrrUsd, render: (t) => <span className="t-num">{t.plan ? usd(t.mrrUsd) : "—"}</span> },
+              { key: "calls", header: "Calls", align: "right", sortValue: (t) => t.calls, render: (t) => <span className="t-num">{t.calls.toLocaleString()}</span> },
+              {
+                key: "minutes", header: "Minutes", align: "right", sortValue: (t) => t.minutes,
+                render: (t) => (
+                  <span className="t-num">
+                    {Math.round(t.minutes).toLocaleString()}{t.minutesIncluded ? ` / ${t.minutesIncluded.toLocaleString()}` : ""}
+                  </span>
+                ),
+              },
+              { key: "cost", header: "Provider cost", align: "right", sortValue: (t) => t.costUsd, render: (t) => <span className="t-num">{usd(t.costUsd)}</span> },
+            ]}
+          />
+        </div>
+      )}
+
+      <h2 className="card-title mt-16">Invoices</h2>
       <div className="filter-bar">
         <div className="search-box">
           <input
@@ -97,41 +146,24 @@ export default function Billing() {
         </select>
       </div>
 
-      <div className="grid grid-4">
-        {tenantsQ.loading || q.loading ? Array.from({ length: 4 }).map((_, i) => <CardSkeleton key={i} rows={1} />) : (
-          <>
-            <KpiCard label="MRR" value={`$${fmtNum(mrr)}`} icon="dollar" />
-            <KpiCard label="Collected" value={`$${fmtNum((q.data ?? []).filter((i) => i.status === "paid").reduce((s, i) => s + i.amount, 0))}`} icon="check-circle" />
-            <KpiCard label="Outstanding" value={`$${fmtNum(open)}`} icon="clock" />
-            <KpiCard label="Past due" value={`$${fmtNum(pastDue)}`} icon="alert" />
-          </>
-        )}
-      </div>
-
       <div className="card mt-16">
         <DataTable
           loading={q.loading} error={q.error} onRetry={q.reload} rows={rows}
-          empty={{ icon: "card", title: "No invoices" }}
+          empty={{
+            icon: "card", title: search || status ? "No matching invoices" : "No invoices yet",
+            body: search || status ? undefined : "No invoice has been recorded for any tenant.",
+          }}
           columns={[
             { key: "id", header: "Invoice", sortValue: (i) => i.id, render: (i) => <code style={{ fontSize: 12 }}>{i.id}</code> },
             { key: "tenant", header: "Tenant", sortValue: (i) => i.tenant, render: (i) => <span className="t-strong">{i.tenant}</span> },
             { key: "period", header: "Period" },
-            { key: "amount", header: "Amount", align: "right", sortValue: (i) => i.amount, render: (i) => <span className="t-num">${i.amount.toLocaleString()}</span> },
+            { key: "amount", header: "Amount", align: "right", sortValue: (i) => i.amount, render: (i) => <span className="t-num">{usd(i.amount)}</span> },
             { key: "status", header: "Status", sortValue: (i) => i.status, render: (i) => <StatusChip status={i.status} /> },
             { key: "issued", header: "Issued", render: (i) => <span className="t-sub">{formatIstDate(i.issuedAt)}</span> },
             {
               key: "act", header: "", width: 120,
               render: (i) => (
                 <div className="row gap-4">
-                  {i.status === "past_due" && (
-                    <Button
-                      size="sm"
-                      variant="danger-ghost"
-                      onClick={() => toast(`Dunning reminder sent for ${i.id}`)}
-                    >
-                      Send reminder
-                    </Button>
-                  )}
                   <Button
                     size="sm"
                     variant="ghost"

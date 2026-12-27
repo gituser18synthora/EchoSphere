@@ -150,7 +150,7 @@ function EditTenantModal({ tenant, onClose, onSaved }: { tenant: Tenant; onClose
     if (form.name.trim() !== tenant.name) diff.name = form.name.trim();
     if (form.code.trim() !== (tenant.code ?? "")) diff.code = form.code.trim();
     if (form.status !== tenant.status) diff.status = form.status as Tenant["status"];
-    if (form.plan !== tenant.plan) diff.planCode = form.plan;
+    if (form.plan && form.plan !== tenant.plan) diff.planCode = form.plan;
     if (form.region !== tenant.region) diff.region = form.region;
     if (form.industry !== tenant.industry) diff.industry = form.industry;
     if (form.aiProfile !== (tenant.aiProfileCode ?? "")) diff.aiProfileCode = form.aiProfile;
@@ -249,6 +249,7 @@ function EditTenantModal({ tenant, onClose, onSaved }: { tenant: Tenant; onClose
             </Field>
             <Field label="Plan">
               <select className="select" value={form.plan} onChange={(e) => set("plan", e.target.value)}>
+                {!form.plan && <option value="">No plan</option>}
                 {withCurrent(opts.plans, form.plan).map((p) => <option key={p.code} value={p.code}>{p.name}</option>)}
               </select>
             </Field>
@@ -416,7 +417,7 @@ function OverviewTab({ tenant: t }: { tenant: Tenant }) {
           <div className="card-header"><span className="card-title">Account summary</span><Health level={t.health} /></div>
           <div className="col" style={{ padding: 18, gap: 12 }}>
             {[
-              ["Plan", <span key="p" className="tag" style={{ textTransform: "capitalize" }}>{t.plan}</span>],
+              ["Plan", <span key="p" className="tag" style={{ textTransform: "capitalize" }}>{t.plan || "No plan"}</span>],
               ["Primary admin", t.adminEmail],
               ["Minutes this month", `${fmtNum(t.minutesMonth)} min`],
               ["AI cost this month", `$${fmtNum(t.aiCostMonth)}`],

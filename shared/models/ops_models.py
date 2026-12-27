@@ -229,11 +229,13 @@ class UsageRecord(Base, TimestampMixin):
     escalations: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     minutes: Mapped[float] = mapped_column(Numeric(12, 2), default=0, nullable=False)
     csat_avg: Mapped[float | None] = mapped_column(Float, nullable=True)
-    cost_llm: Mapped[float] = mapped_column(Numeric(10, 4), default=0, nullable=False)
-    cost_tts: Mapped[float] = mapped_column(Numeric(10, 4), default=0, nullable=False)
-    cost_stt: Mapped[float] = mapped_column(Numeric(10, 4), default=0, nullable=False)
-    cost_embedding: Mapped[float] = mapped_column(Numeric(10, 4), default=0, nullable=False)
-    cost_telephony: Mapped[float] = mapped_column(Numeric(10, 4), default=0, nullable=False)
+    # Same scale as usage_events.cost_usd: one call costs fractions of a cent,
+    # and four decimals rounded every single addition.
+    cost_llm: Mapped[float] = mapped_column(Numeric(14, 6), default=0, nullable=False)
+    cost_tts: Mapped[float] = mapped_column(Numeric(14, 6), default=0, nullable=False)
+    cost_stt: Mapped[float] = mapped_column(Numeric(14, 6), default=0, nullable=False)
+    cost_embedding: Mapped[float] = mapped_column(Numeric(14, 6), default=0, nullable=False)
+    cost_telephony: Mapped[float] = mapped_column(Numeric(14, 6), default=0, nullable=False)
 
 
 class HealthMetric(Base, TimestampMixin):

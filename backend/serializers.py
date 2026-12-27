@@ -82,7 +82,7 @@ def serialize_tenant(t, *, plan: str | None, users: int, bots: int,
         # tenants stay fully readable.
         "guardrailProfile": guardrail_profile,
         "defaultLanguages": default_languages or [],
-        "plan": plan or "starter",
+        "plan": plan or "",  # "" = no subscription; never a plan nobody chose
         "status": t.status,
         "createdAt": iso(t.created_at),
         "users": users,

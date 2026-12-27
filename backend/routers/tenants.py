@@ -575,7 +575,22 @@ def update_tenant(
                 Subscription.tenant_id == t.id, Subscription.is_deleted.is_(False)
             )
         )
-        if sub is not None and sub.plan_id != plan.id:
+        if sub is None:
+            # An imported tenant has no subscription yet: this plan starts it.
+            db.add(Subscription(
+                id=new_id("sub"), tenant_id=t.id, plan_id=plan.id,
+                seats=plan.seats_included, bot_limit=plan.bot_limit,
+                minutes_included=plan.minutes_included,
+                status="trial" if t.status == "trial" else "active",
+                mrr=0 if t.status == "trial" else plan.price_monthly,
+                created_by=user.id,
+            ))
+            record_audit(
+                db, user=user, action="Assigned tenant plan", entity_type="tenant",
+                entity_id=t.id, target_label=t.name, tenant_id=t.id,
+                new_value={"plan": plan.code}, request=request,
+            )
+        elif sub.plan_id != plan.id:
             # Snapshot the new plan's limits onto the subscription explicitly —
             # editing the plan definition later never silently changes them.
             sub.plan_id = plan.id

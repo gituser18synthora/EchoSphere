@@ -64,7 +64,7 @@ export default function Organizations() {
         </div>
       ),
     },
-    { key: "plan", header: "Plan", sortValue: (t) => t.plan, render: (t) => <span className="tag" style={{ textTransform: "capitalize" }}>{t.plan}</span> },
+    { key: "plan", header: "Plan", sortValue: (t) => t.plan, render: (t) => <span className="tag" style={{ textTransform: "capitalize" }}>{t.plan || "No plan"}</span> },
     { key: "status", header: "Status", sortValue: (t) => t.status, render: (t) => <StatusChip status={t.status} /> },
     { key: "health", header: "Health", sortValue: (t) => t.health, render: (t) => <Health level={t.health} /> },
     { key: "bots", header: "Bots", align: "right", sortValue: (t) => t.bots, render: (t) => <span className="t-num">{t.bots}</span> },

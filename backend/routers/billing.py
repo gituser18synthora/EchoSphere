@@ -1,12 +1,13 @@
-"""Plans, subscriptions, invoices (Super Admin)."""
-
+"""Plans, subscriptions, invoices and the billing overview (Super Admin)."""
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import extract, func, select
+from sqlalchemy import extract, func, or_, select
 from sqlalchemy.orm import Session
 
+from backend.core.conversation_search import search_pattern
 from backend.core.deps import require_super_admin
 from backend.core.pagination import PageParams, page_params
+from backend.core.recurring_revenue import monthly_recurring_revenue
 from backend.core.responses import ok, paginated
 from shared.db.mysql import get_db
 from shared.models import Invoice, Plan, Subscription, Tenant, UsageRecord, User
@@ -79,17 +80,104 @@ def list_invoices(
     stmt = (
         select(Invoice, Tenant.name)
         .join(Tenant, Tenant.id == Invoice.tenant_id)
-        .where(Invoice.is_deleted.is_(False))
+        # The export applies the same filters: the list and the file agree.
+        .where(Invoice.is_deleted.is_(False), Tenant.is_deleted.is_(False))
     )
     if status:
         stmt = stmt.where(Invoice.status == status)
     if params.search:
-        stmt = stmt.where(Tenant.name.like(f"%{params.search}%"))
+        pattern = search_pattern(params.search)
+        stmt = stmt.where(or_(*(
+            column.like(pattern, escape="\\") for column in (Invoice.id, Tenant.name, Invoice.period)
+        )))
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     rows = db.execute(
-        stmt.order_by(Invoice.issued_at.desc()).offset(params.offset).limit(params.page_size)
+        stmt.order_by(Invoice.issued_at.desc(), Invoice.id.asc()).offset(params.offset).limit(params.page_size)
     ).all()
     return paginated(
         [serialize_invoice(i, tenant_name=tname) for i, tname in rows],
         page=params.page, page_size=params.page_size, total=total,
     )
+
+
+@router.get("/billing/summary")
+def billing_summary(
+    user: User = Depends(require_super_admin),
+    db: Session = Depends(get_db),
+):
+    """Recurring revenue, invoice totals and this month's usage per tenant.
+
+    The usage comes from the daily totals the calls themselves are added to,
+    so the page has real figures before any invoice exists.
+    """
+    today = reporting_today()
+    first = today.replace(day=1)
+    mrr, active_subscriptions = monthly_recurring_revenue(db)
+
+    invoices = {status: {"count": 0, "amountUsd": 0.0} for status in ("paid", "open", "past_due", "void")}
+    for status, count, amount in db.execute(
+        select(Invoice.status, func.count(), func.sum(Invoice.amount))
+        .join(Tenant, Tenant.id == Invoice.tenant_id)
+        .where(Invoice.is_deleted.is_(False), Tenant.is_deleted.is_(False))
+        .group_by(Invoice.status)
+    ).all():
+        invoices[status] = {"count": int(count), "amountUsd": float(amount or 0)}
+
+    cost = (
+        UsageRecord.cost_llm + UsageRecord.cost_tts + UsageRecord.cost_stt
+        + UsageRecord.cost_embedding + UsageRecord.cost_telephony
+    )
+    usage = {
+        row[0]: row[1:]
+        for row in db.execute(
+            select(
+                UsageRecord.tenant_id, func.sum(UsageRecord.calls),
+                func.sum(UsageRecord.minutes), func.sum(cost),
+            )
+            .where(
+                UsageRecord.bot_id.is_(None),
+                UsageRecord.date >= first,
+                UsageRecord.date <= today,
+            )
+            .group_by(UsageRecord.tenant_id)
+        ).all()
+    }
+    subscriptions = {
+        row.tenant_id: row
+        for row in db.execute(
+            select(
+                Subscription.tenant_id, Subscription.status, Subscription.mrr,
+                Subscription.minutes_included, Plan.name.label("plan"),
+            )
+            .join(Plan, Plan.id == Subscription.plan_id)
+            .where(Subscription.is_deleted.is_(False))
+        ).all()
+    }
+    tenants = []
+    for tenant_id, name in db.execute(
+        select(Tenant.id, Tenant.name).where(Tenant.is_deleted.is_(False))
+    ).all():
+        used, plan = usage.get(tenant_id), subscriptions.get(tenant_id)
+        if used is None:
+            continue  # no usage this month; /subscriptions lists every plan
+        calls, minutes, cost_usd = used
+        tenants.append({
+            "tenantId": tenant_id,
+            "tenant": name,
+            "plan": plan.plan if plan else None,
+            "subscriptionStatus": plan.status if plan else None,
+            "mrrUsd": float(plan.mrr) if plan else 0.0,
+            "minutesIncluded": plan.minutes_included if plan else None,
+            "calls": int(calls or 0),
+            "minutes": float(minutes or 0),
+            "costUsd": float(cost_usd or 0),
+        })
+    tenants.sort(key=lambda row: (-row["costUsd"], row["tenant"].lower()))
+    return ok({
+        "period": {"from": first.isoformat(), "to": today.isoformat()},
+        "mrrUsd": mrr,
+        "activeSubscriptions": active_subscriptions,
+        "invoices": invoices,
+        "tenants": tenants,
+        "costUsd": round(sum(row["costUsd"] for row in tenants), 6),
+    })
