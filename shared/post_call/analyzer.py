@@ -387,10 +387,10 @@ class TokenUsage(NamedTuple):
     cache_write_tokens: int = 0
 
     @classmethod
-    def of(cls, result) -> TokenUsage:
+    def of(cls, result) -> "TokenUsage":
         return cls(*(int(getattr(result, name, 0) or 0) for name in cls._fields))
 
-    def plus(self, other: tuple) -> TokenUsage:
+    def plus(self, other: tuple) -> "TokenUsage":
         return TokenUsage(*(a + b for a, b in zip(self, TokenUsage(*other), strict=True)))
 
 
