@@ -14,6 +14,7 @@ import type { VoiceBot, Workflow } from "@/types/domain";
 vi.mock("@/services/api", () => ({
   getWorkflow: vi.fn(),
   saveWorkflow: vi.fn(),
+  listIntents: vi.fn(),
 }));
 const { mockHasPermission } = vi.hoisted(() => ({ mockHasPermission: vi.fn() }));
 vi.mock("@/state/AppContext", () => ({
@@ -44,6 +45,78 @@ beforeEach(() => {
   vi.mocked(api.getWorkflow).mockResolvedValue(structuredClone(WF));
   vi.mocked(api.saveWorkflow).mockImplementation((_id, body) =>
     Promise.resolve({ ...structuredClone(WF), ...body, version: 4, issues: [] } as Workflow));
+  vi.mocked(api.listIntents).mockResolvedValue([]);
+});
+
+describe("WorkflowsTab — branches that name intents", () => {
+  const HUB_WF: Workflow = {
+    ...WF,
+    nodes: [
+      { id: "n1", kind: "start", label: "Call starts", x: 40, y: 40 },
+      { id: "h1", kind: "intent", label: "Address right?", x: 40, y: 150, config: { prompt: "Is it right?" } },
+      { id: "n3", kind: "end", label: "End call", x: 40, y: 260 },
+    ],
+    edges: [
+      { id: "e1", from: "n1", to: "h1" },
+      { id: "e2", from: "h1", to: "n3", label: "no,galat", intents: ["address_wrong", "gone_code"] },
+    ],
+  };
+  const intent = (code: string, name: string, samples: string[], status = "active") => ({
+    id: `in_${code}`, botId: "bot_x", code, name, description: "", samples, status,
+    confidenceThreshold: 0.7, avgConfidence30d: 0, route: "answer", entities: [], version: 1, testPass: 0, testTotal: 0,
+  });
+
+  it("shows, adds and removes the intents of a branch and saves them with the edge", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue(structuredClone(HUB_WF));
+    vi.mocked(api.listIntents).mockResolvedValue([
+      intent("address_wrong", "Address is wrong", ["wrong address", "address தப்பு"]),
+      intent("refusal", "No / declines", ["no", "இல்ல", "కాదు"]),
+      intent("old_one", "Disabled one", ["x"], "disabled"),
+    ] as never);
+    const user = userEvent.setup();
+    const { container } = render(<WorkflowsTab bot={BOT} />);
+    await screen.findByText("Address right?");
+    fireEvent.click(container.querySelector('g[data-edge-id="e2"] path[stroke="transparent"]')!);
+
+    expect(await screen.findByText("Intents of this branch")).toBeInTheDocument();
+    expect(screen.getByTitle("Address is wrong — 2 phrases")).toHaveTextContent("address_wrong");
+    expect(screen.getByTitle("No active intent of this bot has this code")).toHaveTextContent("gone_code");
+    const picker = screen.getByLabelText("Add an intent to this branch");
+    expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual(
+      ["Add an intent…", "No / declines (3 phrases)"]);
+
+    await user.selectOptions(picker, "refusal");
+    await user.click(screen.getByRole("button", { name: "Remove intent gone_code" }));
+    await user.click(screen.getByRole("button", { name: "Save version" }));
+    await waitFor(() => expect(api.saveWorkflow).toHaveBeenCalledTimes(1));
+    const saved = vi.mocked(api.saveWorkflow).mock.calls[0][1].edges!;
+    expect(saved[1]).toEqual({ id: "e2", from: "h1", to: "n3", label: "no,galat", intents: ["address_wrong", "refusal"] });
+    expect(saved[0]).toEqual({ id: "e1", from: "n1", to: "h1" });
+  });
+
+  it("keeps a branch's intents when the workflow loads even if the intent list cannot be read", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue(structuredClone(HUB_WF));
+    vi.mocked(api.listIntents).mockRejectedValue(new Error("forbidden"));
+    const user = userEvent.setup();
+    const { container } = render(<WorkflowsTab bot={BOT} />);
+    await screen.findByText("Address right?");
+    fireEvent.click(container.querySelector('g[data-edge-id="e2"] path[stroke="transparent"]')!);
+    expect(await screen.findByText("address_wrong")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Branch label"), ",nahi");
+    await user.click(screen.getByRole("button", { name: "Save version" }));
+    await waitFor(() => expect(api.saveWorkflow).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.saveWorkflow).mock.calls[0][1].edges![1].intents).toEqual(["address_wrong", "gone_code"]);
+  });
+
+  it("keeps the intents of a branch in an imported workflow file", () => {
+    const parsed = parseImportedDefinition(JSON.stringify({
+      nodes: HUB_WF.nodes,
+      edges: [{ id: "e1", from: "n1", to: "h1", intents: [] },
+              { id: "e2", from: "h1", to: "n3", label: "no", intents: [" address_wrong ", "", 7, "address_wrong", "refusal"] }],
+    }));
+    expect(parsed.edges[0]).toEqual({ id: "e1", from: "n1", to: "h1" });
+    expect(parsed.edges[1]).toEqual({ id: "e2", from: "h1", to: "n3", label: "no", intents: ["address_wrong", "refusal"] });
+  });
 });
 
 describe("WorkflowsTab — load and render", () => {

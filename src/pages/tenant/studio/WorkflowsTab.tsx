@@ -8,9 +8,9 @@
    pinned by their bot release; a later save does not update that release. */
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { NodeKind, VoiceBot, Workflow, WorkflowEdge, WorkflowNode } from "@/types/domain";
+import type { Intent, NodeKind, VoiceBot, Workflow, WorkflowEdge, WorkflowNode } from "@/types/domain";
 import { useAsync } from "@/hooks/useAsync";
-import { getWorkflow, saveWorkflow } from "@/services/api";
+import { getWorkflow, listIntents, saveWorkflow } from "@/services/api";
 import type { ApiRequestError } from "@/services/http";
 import {
   Button, Callout, CardSkeleton, ConfirmModal, EmptyState, ErrorState, MenuButton, Modal, StatusChip,
@@ -162,9 +162,17 @@ export function parseImportedDefinition(raw: string): { nodes: WorkflowNode[]; e
       from: o.from,
       to: o.to,
       ...(typeof o.label === "string" && o.label ? { label: o.label } : {}),
+      ...(edgeIntentCodes(o.intents).length ? { intents: edgeIntentCodes(o.intents) } : {}),
     };
   });
   return { nodes, edges };
+}
+
+/** The intent codes a branch names, as stored: trimmed, without blanks or repeats. */
+export function edgeIntentCodes(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const codes = raw.filter((c): c is string => typeof c === "string").map((c) => c.trim()).filter(Boolean);
+  return [...new Set(codes)];
 }
 
 export default function WorkflowsTab({ bot, onTest }: { bot: VoiceBot; onTest?: () => void }) {
@@ -175,6 +183,15 @@ export default function WorkflowsTab({ bot, onTest }: { bot: VoiceBot; onTest?: 
       // No workflow yet is a normal state (the create panel), not an error.
       if ((e as ApiRequestError).status === 404) return null;
       throw e;
+    }
+  }, [bot.id]);
+  // The bot's intents, for branches that name them. A failed or refused read
+  // only hides the picker's suggestions; codes already on a branch stay.
+  const intentsQ = useAsync<Intent[]>(async () => {
+    try {
+      return (await listIntents(bot.id)) ?? [];
+    } catch {
+      return [];
     }
   }, [bot.id]);
   const { toast, hasPermission } = useApp();
@@ -916,6 +933,55 @@ export default function WorkflowsTab({ bot, onTest }: { bot: VoiceBot; onTest?: 
                     Intent branches match the caller's words against these tokens (separate with commas). “else” or “fallback” marks the default branch; conditions use “true” / “false”.
                   </span>
                 </label>
+                {from?.kind === "intent" && (() => {
+                  const named = edgeIntentCodes(selectedEdge.intents);
+                  const setNamed = (codes: string[]) => {
+                    setEdges((es) => es.map((x) => {
+                      if (x.id !== selectedEdge.id) return x;
+                      const { intents: _dropped, ...rest } = x;
+                      return codes.length ? { ...rest, intents: codes } : rest;
+                    }));
+                    setDirty(true);
+                  };
+                  const known = (intentsQ.data ?? []).filter((i) => i.code && i.status === "active");
+                  const byCode = new Map(known.map((i) => [String(i.code).toLowerCase(), i]));
+                  const available = known.filter((i) => !named.some((c) => c.toLowerCase() === String(i.code).toLowerCase()));
+                  return (
+                    <div className="field">
+                      <span className="field-label">Intents of this branch</span>
+                      {named.length > 0 && (
+                        <div className="row gap-6" style={{ flexWrap: "wrap" }}>
+                          {named.map((code) => {
+                            const intent = byCode.get(code.toLowerCase());
+                            return (
+                              <span key={code} className={`chip ${intent ? "chip-neutral" : "chip-warning"}`}
+                                title={intent ? `${intent.name} — ${intent.samples.length} phrases` : "No active intent of this bot has this code"}>
+                                {code}
+                                {canEdit && (
+                                  <button aria-label={`Remove intent ${code}`} style={{ marginLeft: 4 }}
+                                    onClick={() => setNamed(named.filter((c) => c !== code))}>×</button>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {canEdit && (
+                        <select className="select" value="" aria-label="Add an intent to this branch"
+                          disabled={available.length === 0}
+                          onChange={(ev) => { if (ev.target.value) setNamed([...named, ev.target.value]); }}>
+                          <option value="">{available.length ? "Add an intent…" : "No more intents to add"}</option>
+                          {available.map((i) => (
+                            <option key={i.id} value={String(i.code)}>{i.name} ({i.samples.length} phrases)</option>
+                          ))}
+                        </select>
+                      )}
+                      <span className="t-micro">
+                        The phrases of these intents, in every language they have them in, also match this branch — manage them in the Intents tab.
+                      </span>
+                    </div>
+                  );
+                })()}
                 {canEdit && from?.kind === "condition" && (
                   <div className="row gap-6">
                     {["true", "false", "else"].map((v) => (
