@@ -15,6 +15,7 @@ import type {
   BotEffectiveGuardrails,
   EffectiveGuardrails, EntityExtraction, Guardrail, GuardrailProfile,
   GuardrailTrigger, HealthMetric, IdentityConfirmationMode, Intent, IntentTestResult,
+  IntentDuplicateMode, IntentExportPackage, IntentFileFormat, IntentImportPreview, IntentImportResult,
   Integration, Invoice, KnowledgeDetail, KnowledgeGap, KnowledgeSource, OnboardingOptions,
   PhoneNumber, PlatformAlert, AlertFilters, AlertDetail, Prompt, PromptCompileResult, PromptRenderResult, PromptTestResult,
   RealCallDefaults, RealCallJob, RealCallPreview, RealCallRequest,
@@ -1000,6 +1001,33 @@ export const deleteIntent = (intentId: string): Promise<{ archived: boolean }> =
   http.delete(`/intents/${intentId}`);
 export const testIntents = (botId: string, utterance: string, language = "en-US"): Promise<IntentTestResult> =>
   http.post(`/bots/${botId}/intents/test`, { utterance, language });
+
+/* ---------- Intents: import / export ---------- */
+const intentExportQuery = (format: IntentFileFormat, ids?: string[]) =>
+  `format=${format}${ids?.length ? `&ids=${ids.map(encodeURIComponent).join(",")}` : ""}`;
+/** The bot's intents (or only `ids`) as an import-ready package. */
+export const exportIntentsPackage = (botId: string, ids?: string[]): Promise<IntentExportPackage> =>
+  http.get(`/bots/${botId}/intents/export?${intentExportQuery("json", ids)}`);
+/** Saves the CSV export (one row per phrase, UTF-8 with BOM) client-side. */
+export const downloadIntentsCsv = (botId: string, ids?: string[]): Promise<string> =>
+  downloadFile({ url: `/api/v1/bots/${botId}/intents/export?${intentExportQuery("csv", ids)}`,
+    fallbackFilename: `intents_${botId}.csv`, accept: "text/csv", expectedContentTypes: ["text/csv"] });
+export const getIntentImportTemplate = (botId: string): Promise<IntentExportPackage> =>
+  http.get(`/bots/${botId}/intents/import/template?format=json`);
+export const downloadIntentImportTemplateCsv = (botId: string): Promise<string> =>
+  downloadFile({ url: `/api/v1/bots/${botId}/intents/import/template?format=csv`,
+    fallbackFilename: "intents_import_template.csv", accept: "text/csv", expectedContentTypes: ["text/csv"] });
+export interface IntentImportBody {
+  format: IntentFileFormat;
+  /** The file's text, as read. */
+  content: string;
+  duplicates: IntentDuplicateMode;
+}
+/** Dry run: what importing the file would do, intent by intent. Writes nothing. */
+export const previewIntentImport = (botId: string, body: IntentImportBody): Promise<IntentImportPreview> =>
+  http.post(`/bots/${botId}/intents/import/preview`, body);
+export const importIntents = (botId: string, body: IntentImportBody): Promise<IntentImportResult> =>
+  http.post(`/bots/${botId}/intents/import`, body);
 
 /* ---------- Entities: full CRUD + test ---------- */
 export const createEntity = (body: Partial<EntityDef> & { name: string }): Promise<EntityDef> =>

@@ -1369,10 +1369,15 @@ export interface Intent {
   category?: string;
   description: string;
   samples: string[];
+  /** Training phrases per language code; `und` holds phrases with no assigned
+      language. `samples` is always the union of these lists. */
+  samplesByLanguage?: Record<string, string[]>;
   languages?: string[];
   confidenceThreshold: number;
   avgConfidence30d: number;
-  route: string; // workflow / handover target
+  /** Workflow / handover target. `answer` marks a workflow answer intent: it
+      never routes a call, workflow branches reference it by its code. */
+  route: string;
   entities: string[];
   optionalEntities?: string[];
   workflowId?: string | null;
@@ -1386,6 +1391,100 @@ export interface Intent {
   testPass: number;
   testTotal: number;
   updatedAt?: string;
+}
+
+/* Intent import / export (JSON package or CSV, one row per phrase). */
+export type IntentFileFormat = "json" | "csv";
+export type IntentDuplicateMode = "skip" | "update";
+export type IntentImportAction = "create" | "update" | "skip" | "error";
+
+export interface IntentReference {
+  id: string | null;
+  name: string | null;
+}
+
+export interface IntentExportEntry {
+  code: string;
+  name: string;
+  category: string;
+  description: string;
+  samplesByLanguage: Record<string, string[]>;
+  languages: string[];
+  confidenceThreshold: number;
+  route: string;
+  workflow: IntentReference | null;
+  routeWorkflow: IntentReference | null;
+  apiConnection: IntentReference | null;
+  knowledgeBases: IntentReference[];
+  entities: string[];
+  optionalEntities: string[];
+  priority: number;
+  fallbackBehavior: string;
+  handoffEnabled: boolean;
+  status: string;
+}
+
+export interface IntentExportPackage {
+  format: "echosphere.intents";
+  version: number;
+  exportedAt: string;
+  bot: { id: string; name: string };
+  intents: IntentExportEntry[];
+}
+
+export interface IntentImportIssue {
+  field: string;
+  message: string;
+}
+
+export interface IntentImportPreviewItem {
+  index: number;
+  /** First line of the intent in a CSV file. */
+  line: number | null;
+  code: string;
+  name: string;
+  action: IntentImportAction;
+  reason: string;
+  existing: { id: string; name: string; code: string } | null;
+  restoresArchived: boolean;
+  phraseCount: number;
+  phrasesByLanguage: Record<string, number>;
+  intent: Record<string, unknown>;
+  errors: IntentImportIssue[];
+  warnings: IntentImportIssue[];
+}
+
+export interface IntentImportPreview {
+  format: IntentFileFormat;
+  duplicates: IntentDuplicateMode;
+  totals: {
+    intents: number; phrases: number; create: number; update: number;
+    skip: number; error: number; warnings: number;
+  };
+  fileWarnings: string[];
+  items: IntentImportPreviewItem[];
+}
+
+export interface IntentImportResultRow {
+  index: number;
+  line: number | null;
+  code: string;
+  name: string;
+  id?: string;
+  reason?: string;
+  errors?: IntentImportIssue[];
+  warnings: IntentImportIssue[];
+}
+
+export interface IntentImportResult {
+  format: IntentFileFormat;
+  duplicates: IntentDuplicateMode;
+  totals: { created: number; updated: number; skipped: number; failed: number };
+  created: IntentImportResultRow[];
+  updated: IntentImportResultRow[];
+  skipped: IntentImportResultRow[];
+  failed: IntentImportResultRow[];
+  fileWarnings: string[];
 }
 
 export interface IntentTestResult {
@@ -1713,6 +1812,9 @@ export interface WorkflowEdge {
   from: string;
   to: string;
   label?: string;
+  /** Codes of this bot's intents whose phrases, in every language they have
+      them in, also count as match words of this branch. */
+  intents?: string[];
 }
 
 export interface Workflow {

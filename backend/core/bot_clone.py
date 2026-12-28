@@ -34,6 +34,7 @@ import copy
 from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.orm import Session
 
+from backend.core.intent_transfer import unavailable_columns
 from shared.ids import new_id
 from shared.models import (
     ApiConnection,
@@ -62,8 +63,9 @@ def _cloned_values(src, overrides: dict) -> dict:
     """Every mapped column of ``src`` deep-copied (JSON columns must never
     share structure with the source row), minus identity/audit columns."""
     values = {}
+    skipped = _NEVER_COPIED | unavailable_columns(type(src))
     for attr in sa_inspect(type(src)).mapper.column_attrs:
-        if attr.key in _NEVER_COPIED or attr.key in overrides:
+        if attr.key in skipped or attr.key in overrides:
             continue
         values[attr.key] = copy.deepcopy(getattr(src, attr.key))
     values.update(overrides)

@@ -70,6 +70,7 @@ from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.orm import Session
 
 from backend.core.bot_clone import remap_ids
+from backend.core.intent_transfer import align_transfer_values, unavailable_columns
 from shared.errors import ApiError
 from shared.ids import new_id
 from shared.models import (
@@ -166,7 +167,8 @@ def _clean_speech(values: dict) -> dict:
 
 def dump_row(row, *, exclude: set[str] | None = None) -> dict:
     """Every mapped column as JSON-safe values, minus environment-local ones."""
-    skip = _NEVER_EXPORTED | _LOCAL_STATE.get(type(row), set()) | (exclude or set())
+    skip = (_NEVER_EXPORTED | _LOCAL_STATE.get(type(row), set()) | (exclude or set())
+            | unavailable_columns(type(row)))
     values = {}
     for attr in sa_inspect(type(row)).mapper.column_attrs:
         if attr.key in skip:
@@ -194,7 +196,7 @@ def _coerce_values(model, raw: dict) -> dict:
             elif python_type is date:
                 value = date.fromisoformat(value)
         values[key] = value
-    return _clean_speech(values)
+    return _clean_speech(align_transfer_values(model, values))
 
 
 # ── Export ────────────────────────────────────────────────────────────────────

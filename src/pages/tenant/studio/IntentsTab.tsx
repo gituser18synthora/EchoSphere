@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type {
-  ApiConnection, EntityDef, EntityExtraction, Intent, IntentTestResult, VoiceBot, Workflow,
+  ApiConnection, EntityDef, EntityExtraction, Intent, IntentFileFormat, IntentTestResult, VoiceBot, Workflow,
 } from "@/types/domain";
 import { useAsync } from "@/hooks/useAsync";
 import {
@@ -14,13 +14,17 @@ import {
 import { DataTable } from "@/components/DataTable";
 import { Icon } from "@/components/Icon";
 import { useApp } from "@/state/AppContext";
+import { IntentImportDialog } from "./IntentImportDialog";
+import { IntentPhrasesEditor } from "./IntentPhrasesEditor";
+import {
+  ANSWER_ROUTE, coveredLanguages, describePhraseCoverage, downloadIntents, phraseMapOf,
+  type SamplesByLanguage,
+} from "./intentTransfer";
 
 /* ---------- helpers ---------- */
 
 const suggestCode = (name: string) =>
   name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-
-const normalizePhrase = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
 const DATA_TYPES = [
   "text", "number", "integer", "decimal", "date", "date_range", "time", "duration",
@@ -146,6 +150,9 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
   const [intentActionError, setIntentActionError] = useState<string | null>(null);
   const [archiveBusy, setArchiveBusy] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [selectedIntentIds, setSelectedIntentIds] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   /* Entity state */
   const [creatingEntity, setCreatingEntity] = useState(false);
@@ -159,6 +166,37 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
     if (languagesQ.data?.length) return languagesQ.data.map((l) => ({ code: l.code, name: l.name }));
     return bot.languages.map((code) => ({ code, name: code }));
   }, [languagesQ.data, bot.languages]);
+
+  const botLanguages: LanguageOption[] = useMemo(
+    () => (bot.languages ?? []).map((code) => ({
+      code, name: languagesQ.data?.find((l) => l.code === code)?.name ?? code,
+    })),
+    [languagesQ.data, bot.languages],
+  );
+
+  /* Selection only counts rows that are still listed. */
+  const selectedIds = useMemo(() => {
+    const listed = new Set((intentsQ.data ?? []).map((i) => i.id));
+    return selectedIntentIds.filter((id) => listed.has(id));
+  }, [intentsQ.data, selectedIntentIds]);
+  const allSelected = !!intentsQ.data?.length && selectedIds.length === intentsQ.data.length;
+
+  const toggleIntentSelected = (id: string) =>
+    setSelectedIntentIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const exportIntents = async (format: IntentFileFormat) => {
+    setIntentActionError(null);
+    setExporting(true);
+    try {
+      const partial = selectedIds.length > 0 && !allSelected;
+      const filename = await downloadIntents(bot.id, format, partial ? selectedIds : undefined);
+      toast(`Exported ${partial ? selectedIds.length : intentsQ.data?.length ?? 0} intents to ${filename}`);
+    } catch (e) {
+      setIntentActionError(errMsg(e, "Export failed"));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const intentRowAction = async (fn: () => Promise<unknown>, success: string) => {
     setIntentActionError(null);
@@ -229,9 +267,30 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
         <>
           <div className="row-between">
             <span className="t-sub">Utterance → intent routing. Confidence below threshold triggers the fallback behavior, twice in a row triggers handover.</span>
-            <Button variant="primary" size="sm" icon="plus" disabled={!canIntents} title={intentPermTitle} onClick={() => setCreatingIntent(true)}>
-              New intent
-            </Button>
+            <div className="row gap-8">
+              {!!intentsQ.data?.length && (
+                <Button
+                  variant="ghost" size="sm"
+                  onClick={() => setSelectedIntentIds(selectedIds.length ? [] : intentsQ.data!.map((i) => i.id))}
+                >
+                  {selectedIds.length ? `Clear selection (${selectedIds.length})` : "Select all"}
+                </Button>
+              )}
+              <MenuButton
+                label="Export intents" icon="download" busy={exporting}
+                buttonText={selectedIds.length ? `Export selected (${selectedIds.length})` : "Export"}
+                actions={[
+                  { label: "Export as JSON", icon: "file", disabled: !intentsQ.data?.length, onClick: () => exportIntents("json") },
+                  { label: "Export as CSV", icon: "file", disabled: !intentsQ.data?.length, onClick: () => exportIntents("csv") },
+                ]}
+              />
+              <Button size="sm" icon="upload" disabled={!canIntents} title={intentPermTitle} onClick={() => setImportOpen(true)}>
+                Import
+              </Button>
+              <Button variant="primary" size="sm" icon="plus" disabled={!canIntents} title={intentPermTitle} onClick={() => setCreatingIntent(true)}>
+                New intent
+              </Button>
+            </div>
           </div>
 
           {intentActionError && <Callout tone="critical" title="Action failed">{intentActionError}</Callout>}
@@ -242,8 +301,26 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
               onRowClick={(i) => setEditingIntent(i)}
               empty={{ icon: "target", title: "No intents yet", body: "Define what callers can ask for. Each intent routes to a workflow, a knowledge answer or a human." }}
               columns={[
+                {
+                  key: "select", header: "", width: 36,
+                  render: (i) => (
+                    <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox" aria-label={`Select ${i.name}`}
+                        checked={selectedIds.includes(i.id)} onChange={() => toggleIntentSelected(i.id)}
+                      />
+                    </span>
+                  ),
+                },
                 { key: "name", header: "Intent", sortValue: (i) => i.name, render: (i) => <div><code className="t-strong" style={{ fontSize: 12.5 }}>{i.name}</code><div className="t-micro">{i.description}</div></div> },
-                { key: "samples", header: "Samples", align: "right", sortValue: (i) => i.samples.length, render: (i) => <span className="t-num">{i.samples.length}</span> },
+                {
+                  key: "samples", header: "Samples", align: "right", sortValue: (i) => i.samples.length,
+                  render: (i) => (
+                    <span className="t-num" title={coveredLanguages(phraseMapOf(i)).join(", ") || "No phrase has a language yet"}>
+                      {describePhraseCoverage(i)}
+                    </span>
+                  ),
+                },
                 {
                   key: "conf", header: "Avg confidence (30d)", width: 170, sortValue: (i) => i.avgConfidence30d,
                   render: (i) => {
@@ -256,7 +333,12 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
                     );
                   },
                 },
-                { key: "route", header: "Routes to", render: (i) => <span className="tag">{i.route}</span> },
+                {
+                  key: "route", header: "Routes to",
+                  render: (i) => i.route === ANSWER_ROUTE
+                    ? <span className="tag" title="Referenced by workflow branches; never routes a call by itself">Workflow answer</span>
+                    : <span className="tag">{i.route}</span>,
+                },
                 { key: "tests", header: "Tests", align: "right", render: (i) => <span className={`t-num ${i.testPass < i.testTotal ? "t-bad" : "t-good"}`} style={{ fontWeight: 600 }}>{i.testPass}/{i.testTotal}</span> },
                 { key: "status", header: "Status", render: (i) => <StatusChip status={i.status} /> },
                 {
@@ -361,12 +443,25 @@ export default function IntentsTab({ bot }: { bot: VoiceBot }) {
           workflows={workflowsQ.data ?? []}
           apis={apisQ.data ?? []}
           languages={languageOptions}
+          botLanguages={botLanguages}
           canManage={canIntents}
           permTitle={intentPermTitle}
           onClose={() => { setCreatingIntent(false); setEditingIntent(null); }}
           onSaved={intentsQ.reload}
         />
       )}
+
+      <IntentImportDialog
+        botId={bot.id}
+        open={importOpen}
+        canManage={canIntents}
+        permTitle={intentPermTitle}
+        onClose={() => setImportOpen(false)}
+        onImported={(result) => {
+          toast(`Imported intents: ${result.totals.created} created, ${result.totals.updated} updated`);
+          intentsQ.reload();
+        }}
+      />
 
       {(creatingEntity || editingEntity) && (
         <EntityFormDrawer
@@ -533,13 +628,15 @@ function IntentTestConsole({ botId, defaultLanguage, languages, workflows, apis 
    Intent create / edit drawer
    ============================================================ */
 
-function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages, canManage, permTitle, onClose, onSaved }: {
+function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages, botLanguages, canManage, permTitle, onClose, onSaved }: {
   botId: string;
   intent: Intent | null;
   entities: EntityDef[];
   workflows: Workflow[];
   apis: ApiConnection[];
   languages: LanguageOption[];
+  /** The bot's own languages: one training-phrase group each. */
+  botLanguages: LanguageOption[];
   canManage: boolean;
   permTitle?: string;
   onClose: () => void;
@@ -551,10 +648,9 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
   const [codeTouched, setCodeTouched] = useState(!!intent);
   const [category, setCategory] = useState(intent?.category ?? "");
   const [description, setDescription] = useState(intent?.description ?? "");
-  const [samples, setSamples] = useState<string[]>(intent?.samples ?? []);
-  const [sampleInput, setSampleInput] = useState("");
-  const [sampleError, setSampleError] = useState<string | null>(null);
+  const [samplesByLanguage, setSamplesByLanguage] = useState<SamplesByLanguage>(() => phraseMapOf(intent));
   const [langs, setLangs] = useState<string[]>(intent?.languages ?? []);
+  const [answerIntent, setAnswerIntent] = useState(intent?.route === ANSWER_ROUTE);
   const [threshold, setThreshold] = useState(intent?.confidenceThreshold ?? 0.65);
   const [required, setRequired] = useState<string[]>(intent?.entities ?? []);
   const [optional, setOptional] = useState<string[]>(intent?.optionalEntities ?? []);
@@ -574,18 +670,6 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
     if (!codeTouched) setCode(suggestCode(v));
   };
 
-  const addSample = () => {
-    const v = sampleInput.trim();
-    if (!v) return;
-    if (samples.some((s) => normalizePhrase(s) === normalizePhrase(v))) {
-      setSampleError("That training phrase is already in the list.");
-      return;
-    }
-    setSamples((s) => [...s, v]);
-    setSampleInput("");
-    setSampleError(null);
-  };
-
   const toggleRequired = (n: string) => {
     setRequired((r) => (r.includes(n) ? r.filter((x) => x !== n) : [...r, n]));
     setOptional((o) => o.filter((x) => x !== n));
@@ -599,12 +683,13 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
     if (!name.trim()) { setError("Name is required."); return; }
     setBusy(true);
     setError(null);
+    const phrases = Object.fromEntries(Object.entries(samplesByLanguage).filter(([, list]) => list.length > 0));
     const body: Partial<Intent> = {
       name: name.trim(),
       code: code.trim() || undefined,
       category: category.trim() || undefined,
       description: description.trim(),
-      samples,
+      samplesByLanguage: phrases,
       languages: langs,
       confidenceThreshold: threshold,
       entities: required,
@@ -616,6 +701,10 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
       handoffEnabled,
       status,
     };
+    /* The route is only written when this control decides it: an intent that
+       routes the call keeps whatever route it already has. */
+    if (answerIntent) body.route = ANSWER_ROUTE;
+    else if (intent?.route === ANSWER_ROUTE) body.route = "";
     try {
       if (intent) {
         await updateIntent(intent.id, body);
@@ -641,7 +730,9 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
       title={intent
         ? <span className="row gap-8"><code>{intent.name}</code><StatusChip status={intent.status} /></span>
         : "New intent"}
-      sub={intent ? `v${intent.version} · routes to ${intent.route}` : "Define what callers can ask for and where the conversation goes next."}
+      sub={intent
+        ? `v${intent.version} · ${intent.route === ANSWER_ROUTE ? "workflow answer" : `routes to ${intent.route}`}`
+        : "Define what callers can ask for and where the conversation goes next."}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
@@ -684,29 +775,25 @@ function IntentFormDrawer({ botId, intent, entities, workflows, apis, languages,
           <textarea className="textarea" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this intent covers" />
         </Field>
 
-        <div>
-          <span className="t-label">Training phrases ({samples.length})</span>
-          <div className="col gap-6 mt-8">
-            {samples.map((s, i) => (
-              <div key={`${s}-${i}`} className="row-between card-pad-sm" style={{ background: "var(--surface-2)", borderRadius: 8, fontSize: 12.5 }}>
-                “{s}”
-                <button className="btn-icon" style={{ width: 24, height: 24 }} aria-label={`Remove sample ${s}`} onClick={() => setSamples((arr) => arr.filter((_, j) => j !== i))}>
-                  <Icon name="x" size={12} />
-                </button>
-              </div>
-            ))}
-            <div className="row gap-8">
-              <input
-                className="input grow" value={sampleInput} aria-label="Add training phrase" aria-invalid={sampleError ? true : undefined}
-                placeholder="Add a training phrase, then press Enter…"
-                onChange={(e) => { setSampleInput(e.target.value); if (sampleError) setSampleError(null); }}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addSample(); } }}
-              />
-              <Button size="sm" icon="plus" onClick={addSample}>Add</Button>
-            </div>
-            {sampleError && <span className="field-error"><Icon name="alert" size={12} />{sampleError}</span>}
+        <div className="field">
+          <span className="field-label">Use</span>
+          <div className="segmented" role="group" aria-label="Use">
+            <button type="button" aria-pressed={!answerIntent} onClick={() => setAnswerIntent(false)}>Routes the call</button>
+            <button type="button" aria-pressed={answerIntent} onClick={() => setAnswerIntent(true)}>Workflow answer (referenced by workflow branches)</button>
           </div>
+          <span className="field-hint">
+            {answerIntent
+              ? "A reusable meaning with example phrases. Workflow branches reference it by its code; it never routes a call by itself."
+              : "When a caller says this, the conversation goes to the intent’s route."}
+          </span>
         </div>
+
+        <IntentPhrasesEditor
+          value={samplesByLanguage}
+          onChange={setSamplesByLanguage}
+          languages={botLanguages}
+          onLanguageUsed={(c) => setLangs((l) => (l.includes(c) ? l : [...l, c]))}
+        />
 
         <div>
           <span className="t-label">Languages</span>

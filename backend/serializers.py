@@ -507,6 +507,8 @@ def serialize_language(lang: SupportedLanguage, *, usage: int = 0) -> dict:
 
 
 def serialize_intent(i: Intent) -> dict:
+    from backend.core.intent_transfer import read_samples_by_language
+
     return {
         "id": i.id,
         "botId": i.bot_id,
@@ -515,6 +517,7 @@ def serialize_intent(i: Intent) -> dict:
         "category": i.category or "",
         "description": i.description or "",
         "samples": i.samples or [],
+        "samplesByLanguage": read_samples_by_language(i),
         "languages": i.languages or [],
         "confidenceThreshold": i.confidence_threshold,
         "avgConfidence30d": i.avg_confidence_30d,

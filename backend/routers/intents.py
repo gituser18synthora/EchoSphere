@@ -1,11 +1,15 @@
-"""Intents and entity definitions: full CRUD, duplication, activation and
-test consoles. All mutations are permission-enforced and audited."""
+"""Intents and entity definitions: full CRUD, duplication, activation,
+import / export and test consoles. All mutations are permission-enforced and
+audited."""
 
+import copy
 import re
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.audit import record_audit
@@ -18,8 +22,32 @@ from shared.errors import ApiError, NotFoundError
 from shared.ids import new_id
 from backend.core.responses import ok
 from backend.core.softdelete import guard_hard_delete, soft_delete
+from backend.core import intent_transfer
+from backend.core.intent_transfer import (
+    IntentFileError,
+    SamplesError,
+    clean_samples_by_language,
+    flatten_samples,
+    intent_load_options,
+    merge_languages,
+    reconcile_samples_by_language,
+    sample_columns,
+    sample_languages,
+    stored_samples_by_language,
+    write_samples,
+)
+from backend.core.intent_transfer import normalize_phrase as _normalize_phrase
 from shared.db.mysql import get_db
-from shared.models import ApiConnection, EntityDef, Intent, User, VoiceBot, Workflow
+from shared.models import (
+    ApiConnection,
+    EntityDef,
+    Intent,
+    KnowledgeSource,
+    SupportedLanguage,
+    User,
+    VoiceBot,
+    Workflow,
+)
 from shared.bot_config import invalidate_bot_config_sync
 from shared.orchestration.entity_extractor import extract_entities, extract_entity
 from backend.serializers import serialize_entity, serialize_intent
@@ -54,10 +82,6 @@ def _bot_checked(db: Session, bot_id: str, user: User) -> VoiceBot:
     return bot
 
 
-def _normalize_phrase(phrase: str) -> str:
-    return re.sub(r"\s+", " ", phrase.strip().lower())
-
-
 def _validate_samples(samples: list[str]) -> list[str]:
     cleaned, seen = [], set()
     for phrase in samples:
@@ -73,6 +97,16 @@ def _validate_samples(samples: list[str]) -> list[str]:
         seen.add(norm)
         cleaned.append(phrase)
     return cleaned
+
+
+def _validate_samples_by_language(by_language: dict) -> dict[str, list[str]]:
+    try:
+        return clean_samples_by_language(by_language)
+    except SamplesError as exc:
+        detail = f"Duplicate phrase: {exc.phrase}" if exc.phrase else exc.message
+        raise ApiError(
+            exc.message, 422, errors=[{"field": "samplesByLanguage", "message": detail}],
+        ) from None
 
 
 def _validate_intent_refs(db: Session, tenant_id: str, bot_id: str, *,
@@ -101,8 +135,6 @@ def _validate_intent_refs(db: Session, tenant_id: str, bot_id: str, *,
         if conn is None or conn.is_deleted or conn.tenant_id != tenant_id:
             raise ApiError("The referenced API connection does not exist in this workspace.", 422)
     if kb_ids:
-        from shared.models import KnowledgeSource
-
         for kb_id in kb_ids:
             kb = db.get(KnowledgeSource, kb_id)
             if kb is None or kb.is_deleted or (kb.scope != "global" and kb.tenant_id != tenant_id):
@@ -116,6 +148,7 @@ def list_intents(
     bot = _bot_checked(db, bot_id, user)
     rows = db.scalars(
         select(Intent)
+        .options(*intent_load_options())
         .where(Intent.bot_id == bot.id, Intent.is_deleted.is_(False))
         .order_by(Intent.priority.asc(), Intent.created_at.asc())
     ).all()
@@ -128,6 +161,8 @@ class IntentRequest(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     description: str = Field(default="", max_length=500)
     samples: list[str] = Field(default_factory=list)
+    samples_by_language: dict[str, list[str]] | None = Field(
+        default=None, alias="samplesByLanguage")
     languages: list[str] = Field(default_factory=list)
     confidence_threshold: float = Field(default=0.7, alias="confidenceThreshold", ge=0, le=1)
     route: str = Field(default="", max_length=200)
@@ -164,7 +199,14 @@ def create_intent(
         Intent.bot_id == bot.id, Intent.code == code, Intent.is_deleted.is_(False)
     )):
         raise ApiError(f"An intent with code '{code}' already exists on this bot.", 409)
-    samples = _validate_samples(body.samples)
+    by_language, languages = None, body.languages
+    if body.samples_by_language is not None:
+        by_language = _validate_samples_by_language(body.samples_by_language)
+        samples = flatten_samples(by_language)
+        if "languages" not in body.model_fields_set:
+            languages = sample_languages(by_language)
+    else:
+        samples = _validate_samples(body.samples)
     _validate_intent_refs(
         db, bot.tenant_id, bot.id, entities=body.entities,
         optional_entities=body.optional_entities, workflow_id=body.workflow_id,
@@ -172,8 +214,9 @@ def create_intent(
     )
     row = Intent(
         id=new_id("in"), tenant_id=bot.tenant_id, bot_id=bot.id, name=name, code=code,
-        category=body.category, description=body.description, samples=samples,
-        languages=body.languages, confidence_threshold=body.confidence_threshold,
+        category=body.category, description=body.description,
+        **sample_columns(samples, by_language),
+        languages=languages, confidence_threshold=body.confidence_threshold,
         route=body.route, entities=body.entities, optional_entities=body.optional_entities,
         workflow_id=body.workflow_id, api_connection_id=body.api_connection_id,
         kb_ids=body.kb_ids, priority=body.priority,
@@ -216,6 +259,8 @@ class UpdateIntentRequest(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     description: str | None = Field(default=None, max_length=500)
     samples: list[str] | None = None
+    samples_by_language: dict[str, list[str]] | None = Field(
+        default=None, alias="samplesByLanguage")
     languages: list[str] | None = None
     confidence_threshold: float | None = Field(
         default=None, alias="confidenceThreshold", ge=0, le=1
@@ -253,8 +298,18 @@ def update_intent(
 ):
     row = _intent_checked(db, intent_id, user)
     before = {"samples": len(row.samples or []), "status": row.status}
-    if body.samples is not None:
+    by_language = None
+    if body.samples_by_language is not None:
+        by_language = _validate_samples_by_language(body.samples_by_language)
+        body.samples = flatten_samples(by_language)
+        if body.languages is None:
+            body.languages = merge_languages(row.languages, by_language)
+    elif body.samples is not None:
         body.samples = _validate_samples(body.samples)
+        stored = stored_samples_by_language(row)
+        if stored is not None:
+            by_language = reconcile_samples_by_language(stored, body.samples)
+            body.samples = flatten_samples(by_language)
     _validate_intent_refs(
         db, row.tenant_id, row.bot_id,
         entities=body.entities if body.entities is not None else row.entities,
@@ -270,7 +325,7 @@ def update_intent(
             raise ApiError("An intent with this name already exists on this bot.", 409)
         row.name = body.name.strip()
     changed = False
-    for field in ("code", "category", "description", "samples", "languages",
+    for field in ("code", "category", "description", "languages",
                   "confidence_threshold", "route", "entities", "optional_entities",
                   "workflow_id", "api_connection_id", "kb_ids", "priority",
                   "fallback_behavior", "handoff_enabled", "status"):
@@ -278,6 +333,9 @@ def update_intent(
         if val is not None:
             setattr(row, field, val)
             changed = True
+    if body.samples is not None:
+        write_samples(row, body.samples, by_language)
+        changed = True
     if changed:
         row.version += 1
         row.updated_by = user.id
@@ -310,7 +368,9 @@ def duplicate_intent(
     clone = Intent(
         id=new_id("in"), tenant_id=src.tenant_id, bot_id=src.bot_id, name=name,
         code=f"{src.code}_copy" if src.code else None, category=src.category,
-        description=src.description, samples=src.samples, languages=src.languages,
+        description=src.description,
+        **sample_columns(src.samples, copy.deepcopy(stored_samples_by_language(src))),
+        languages=src.languages,
         confidence_threshold=src.confidence_threshold, route=src.route,
         entities=src.entities, optional_entities=src.optional_entities,
         workflow_id=src.workflow_id, api_connection_id=src.api_connection_id,
@@ -352,6 +412,236 @@ def delete_intent(
     return ok({"archived": True, "id": row.id})
 
 
+# ── Intent import / export ───────────────────────────────────────────────────
+
+
+def _reference_catalog(db: Session, bot: VoiceBot) -> intent_transfer.ReferenceCatalog:
+    """Everything an intent of ``bot`` may reference, read inside the bot's
+    tenant only (plus global knowledge), as :func:`_validate_intent_refs` allows."""
+    workflows = db.execute(
+        select(Workflow.id, Workflow.name, Workflow.bot_id).where(
+            Workflow.tenant_id == bot.tenant_id, Workflow.is_deleted.is_(False))
+    ).all()
+    connections = db.execute(
+        select(ApiConnection.id, ApiConnection.name, ApiConnection.bot_id).where(
+            ApiConnection.tenant_id == bot.tenant_id, ApiConnection.is_deleted.is_(False))
+    ).all()
+    knowledge = db.execute(
+        select(KnowledgeSource.id, KnowledgeSource.name, KnowledgeSource.bot_id,
+               KnowledgeSource.scope).where(
+            KnowledgeSource.is_deleted.is_(False),
+            (KnowledgeSource.tenant_id == bot.tenant_id) | (KnowledgeSource.scope == "global"))
+    ).all()
+    return intent_transfer.ReferenceCatalog(
+        bot_id=bot.id,
+        workflows=[{"id": w.id, "name": w.name, "botId": w.bot_id} for w in workflows],
+        api_connections=[{"id": a.id, "name": a.name, "botId": a.bot_id} for a in connections],
+        knowledge_bases=[
+            {"id": k.id, "name": k.name, "botId": k.bot_id, "scope": k.scope} for k in knowledge
+        ],
+        entity_names=set(db.scalars(
+            select(EntityDef.name).where(
+                EntityDef.tenant_id == bot.tenant_id, EntityDef.is_deleted.is_(False))
+        ).all()),
+        language_codes=set(db.scalars(select(SupportedLanguage.code)).all()),
+    )
+
+
+def _attachment(filename: str) -> dict:
+    return {"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"}
+
+
+def _csv_response(text: str, filename: str) -> Response:
+    # The byte-order mark makes Excel read the file as UTF-8 (Indic scripts).
+    return Response("\ufeff" + text, media_type="text/csv", headers=_attachment(filename))
+
+
+@router.get("/bots/{bot_id}/intents/export")
+def export_intents(
+    bot_id: str,
+    request: Request,
+    file_format: str = Query("json", alias="format", pattern="^(json|csv)$"),
+    ids: str | None = Query(None, max_length=100_000),
+    user: User = Depends(require_permission("manage_intents", "manage_entities", "bots.manage")),
+    db: Session = Depends(get_db),
+):
+    """Export the bot's intents, or the ones named in ``ids`` (comma
+    separated). JSON comes in the standard envelope; CSV is a file download."""
+    bot = _bot_checked(db, bot_id, user)
+    stmt = (
+        select(Intent)
+        .options(*intent_load_options())
+        .where(Intent.bot_id == bot.id, Intent.is_deleted.is_(False))
+        .order_by(Intent.priority.asc(), Intent.created_at.asc())
+    )
+    selected = list(dict.fromkeys(part.strip() for part in (ids or "").split(",") if part.strip()))
+    rows = db.scalars(stmt).all()
+    if selected:
+        wanted = set(selected)
+        rows = [row for row in rows if row.id in wanted]
+        if len(rows) != len(wanted):
+            raise NotFoundError("Intent")
+    catalog = _reference_catalog(db, bot)
+    entries = [intent_transfer.export_entry(serialize_intent(row), catalog) for row in rows]
+    record_audit(
+        db, user=user, action="Exported intents", entity_type="voice_bot", entity_id=bot.id,
+        target_label=bot.name, tenant_id=bot.tenant_id,
+        new_value={"format": file_format, "intents": len(entries), "selected": bool(selected)},
+        request=request,
+    )
+    db.commit()
+    if file_format == "csv":
+        return _csv_response(intent_transfer.to_csv(entries, catalog), f"intents_{bot.id}.csv")
+    return ok(intent_transfer.build_package(bot.id, bot.name, entries))
+
+
+@router.get("/bots/{bot_id}/intents/import/template")
+def intent_import_template(
+    bot_id: str,
+    file_format: str = Query("json", alias="format", pattern="^(json|csv)$"),
+    user: User = Depends(require_permission("manage_intents", "manage_entities", "bots.manage")),
+    db: Session = Depends(get_db),
+):
+    """A sample import file with multilingual example intents."""
+    bot = _bot_checked(db, bot_id, user)
+    entries = intent_transfer.template_entries()
+    if file_format == "csv":
+        return _csv_response(intent_transfer.to_csv(entries), "intents_import_template.csv")
+    return ok(intent_transfer.build_package(bot.id, bot.name, entries))
+
+
+class IntentImportRequest(BaseModel):
+    file_format: str = Field(alias="format", pattern="^(json|csv)$")
+    content: str
+    duplicates: str = Field(default="skip", pattern="^(skip|update)$")
+
+    model_config = {"populate_by_name": True}
+
+
+def _plan_intent_import(db: Session, bot: VoiceBot, body: IntentImportRequest):
+    """Parse the file and plan it against ``bot``. Reads only."""
+    try:
+        parsed = intent_transfer.parse_file(body.file_format, body.content)
+    except IntentFileError as exc:
+        raise ApiError(exc.message, exc.status_code) from None
+    rows = db.scalars(
+        select(Intent).options(*intent_load_options()).where(Intent.bot_id == bot.id)
+    ).all()
+    existing = [
+        {"id": row.id, "code": row.code, "name": row.name, "isDeleted": row.is_deleted,
+         "samples": row.samples or [], "languages": row.languages or []}
+        for row in rows
+    ]
+    plan = intent_transfer.plan_import(
+        parsed, existing, _reference_catalog(db, bot), body.duplicates)
+    return parsed, plan, {row.id: row for row in rows}
+
+
+@router.post("/bots/{bot_id}/intents/import/preview")
+def preview_intent_import(
+    bot_id: str,
+    body: IntentImportRequest,
+    user: User = Depends(require_permission("manage_intents", "bots.manage")),
+    db: Session = Depends(get_db),
+):
+    """Validate an import file against this bot and report what importing it
+    would do, intent by intent. Nothing is written."""
+    bot = _bot_checked(db, bot_id, user)
+    parsed, plan, _ = _plan_intent_import(db, bot, body)
+    return ok(intent_transfer.describe_plan(parsed, plan, body.duplicates))
+
+
+def _write_planned_intent(db: Session, bot: VoiceBot, user: User,
+                          planned: intent_transfer.PlannedIntent, rows: dict[str, Intent]) -> Intent:
+    values = dict(planned.values)
+    by_language = values.pop(intent_transfer.SAMPLES_COLUMN, None)
+    samples = values.pop("samples", None)
+    target_id = planned.existing["id"] if planned.action == "update" else planned.restore_id
+    if target_id is None:
+        row = Intent(
+            id=new_id("in"), tenant_id=bot.tenant_id, bot_id=bot.id, version=1,
+            created_by=user.id, **values, **sample_columns(samples or [], by_language),
+        )
+        db.add(row)
+        return row
+    row = rows[target_id]
+    if row.is_deleted:
+        row.is_deleted, row.deleted_at, row.deleted_by = False, None, None
+    for column, value in values.items():
+        setattr(row, column, value)
+    if samples is not None:
+        write_samples(row, samples, by_language)
+    row.version += 1
+    row.updated_by = user.id
+    return row
+
+
+@router.post("/bots/{bot_id}/intents/import")
+def import_intents(
+    bot_id: str,
+    body: IntentImportRequest,
+    request: Request,
+    user: User = Depends(require_permission("manage_intents", "bots.manage")),
+    db: Session = Depends(get_db),
+):
+    """Import a JSON or CSV intents file into this bot. Valid intents are
+    written in one transaction; an intent with errors is reported and left
+    out, it never fails the others. Existing intents are skipped unless
+    ``duplicates`` is ``update``."""
+    bot = _bot_checked(db, bot_id, user)
+    parsed, plan, rows = _plan_intent_import(db, bot, body)
+
+    created, updated, skipped, failed = [], [], [], []
+    for planned in plan:
+        item = intent_transfer.describe_planned(planned)
+        entry = {"index": item["index"], "line": item["line"], "code": item["code"],
+                 "name": item["name"], "warnings": item["warnings"]}
+        if planned.action == "skip":
+            skipped.append({**entry, "id": planned.existing["id"], "reason": planned.reason})
+            continue
+        if planned.action == "error":
+            failed.append({
+                **entry, "errors": planned.errors,
+                "reason": " ".join(error["message"] for error in planned.errors),
+            })
+            continue
+        try:
+            with db.begin_nested():
+                row = _write_planned_intent(db, bot, user, planned, rows)
+                db.flush()
+        except IntegrityError:
+            message = "An intent with this name already exists on this bot."
+            failed.append({**entry, "errors": [{"field": "name", "message": message}],
+                           "reason": message})
+            continue
+        (updated if planned.action == "update" else created).append({**entry, "id": row.id})
+
+    totals = {"created": len(created), "updated": len(updated),
+              "skipped": len(skipped), "failed": len(failed)}
+    if created or updated:
+        _sync_entity_usage(db, bot.tenant_id)
+        refresh_readiness(db, bot, keys=("r4",))
+    record_audit(
+        db, user=user, action="Imported intents", entity_type="voice_bot", entity_id=bot.id,
+        target_label=bot.name, tenant_id=bot.tenant_id,
+        new_value={"format": parsed.format, "duplicates": body.duplicates, **totals},
+        request=request,
+    )
+    db.commit()
+    if created or updated:
+        invalidate_bot_config_sync(bot.tenant_id, bot.id)
+    return ok({
+        "format": parsed.format,
+        "duplicates": body.duplicates,
+        "totals": totals,
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "failed": failed,
+        "fileWarnings": parsed.warnings,
+    })
+
+
 class IntentTestRequest(BaseModel):
     utterance: str = Field(min_length=1, max_length=1000)
     language: str = Field(default="en-US", max_length=15)
@@ -366,7 +656,6 @@ def test_intents(
 ):
     """Run one utterance through the real runtime router: matched intent,
     confidence, extracted entities, routing decision. Read-only."""
-    from shared.models import KnowledgeSource
     from shared.orchestration.router import TurnRouter
 
     bot = _bot_checked(db, bot_id, user)

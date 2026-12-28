@@ -150,6 +150,11 @@ class Intent(Base, TimestampMixin, AuditByMixin, SoftDeleteMixin):
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     samples: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # {"<language code>": [phrase, ...]}; "und" = no assigned language. `samples`
+    # is always the de-duplicated union of these lists. Deferred: environments
+    # without migration b6e8d0f2a4c7 keep working; read and write it through
+    # backend/core/intent_transfer.py.
+    samples_by_language: Mapped[dict | None] = mapped_column(JSON, nullable=True, deferred=True)
     languages: Mapped[list | None] = mapped_column(JSON, nullable=True)
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.7, nullable=False)
     avg_confidence_30d: Mapped[float] = mapped_column(Float, default=0, nullable=False)
