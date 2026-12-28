@@ -57,6 +57,7 @@ from shared.orchestration.time_context import (
     time_context_section,
 )
 from shared.readiness import refresh_readiness
+from shared.orchestration.answer_intents import routing_clause
 from shared.transcript_text import caller_text
 from shared.runtime_context import (
     asks_about_context_fact,
@@ -565,7 +566,8 @@ def _build_router(db: Session, bot: VoiceBot):
 
     intents = db.scalars(
         select(Intent).where(
-            Intent.bot_id == bot.id, Intent.is_deleted.is_(False), Intent.status == "active"
+            Intent.bot_id == bot.id, Intent.is_deleted.is_(False), Intent.status == "active",
+            routing_clause(),
         )
     ).all()
     has_kbs = bool(db.scalar(
@@ -1383,7 +1385,7 @@ async def simulate_turn(
     intents = db.scalars(
         select(Intent).where(
             Intent.bot_id == bot.id, Intent.is_deleted.is_(False),
-            Intent.status == "active",
+            Intent.status == "active", routing_clause(),
         )
     ).all()
     intent_dicts = [

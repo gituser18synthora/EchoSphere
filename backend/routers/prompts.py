@@ -43,6 +43,7 @@ from shared.orchestration.prompt_compiler import (
 )
 from backend.serializers import serialize_prompt
 from shared.readiness import refresh_readiness
+from shared.orchestration.answer_intents import routing_clause
 
 
 def _refresh_prompt_readiness(db: Session, prompt: Prompt) -> None:
@@ -598,7 +599,8 @@ async def test_prompt(
     # 1. Routing decision using the bot's live intents.
     intents = db.scalars(
         select(Intent).where(
-            Intent.bot_id == bot.id, Intent.is_deleted.is_(False), Intent.status == "active"
+            Intent.bot_id == bot.id, Intent.is_deleted.is_(False), Intent.status == "active",
+            routing_clause(),
         )
     ).all()
     kb_ids = db.scalars(

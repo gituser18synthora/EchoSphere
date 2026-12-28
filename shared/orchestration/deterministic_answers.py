@@ -277,6 +277,22 @@ def attention_only(text: str) -> bool:
     return any(t in _ATTENTION_WORDS for t in tokens) or "?" in (text or "")
 
 
+def go_ahead_only(text: str) -> bool:
+    """The part of :func:`attention_only` that tells the bot to go on or
+    agrees while doing so: "हाँ बोलिए", "ठीक है, बताइए", "சரி, சொல்லுங்க",
+    "అవును, చెప్పండి". Asked "is now a good time to talk?", that is the yes.
+    A bare hello, a greeting, a hum, "सुनिए" and a questioning "हाँ?" stay
+    contact checks: they ask whether anyone is there."""
+    if "?" in (text or "") or not attention_only(text):
+        return False
+    return any(
+        token in _YES_WORDS or token in _INTENSIFIER_WORDS
+        or (token in _ATTENTION_WORDS and token not in _CONTACT_WORDS
+            and token not in _SALUTATIONS and not is_bare_hmm(token))
+        for token in _reaction_tokens(text)
+    )
+
+
 def yes_beside_hello(text: str) -> str:
     """The plain yes inside a contact check: "हेलो। हाँ।" -> "हाँ", "जी मैम।
     Hello" -> "जी मैम"; "" when there is none. Said to a question that was

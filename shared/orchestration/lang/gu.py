@@ -35,6 +35,9 @@ PACK = LanguagePack(
     farewell_words=frozenset({"આવજો", "ટાટા", "બાય"}),
     courtesy_words=frozenset({"કૃપા", "પ્લીઝ", "બેન", "ભાઈ", "મેડમ", "સર", "સાહેબ"}),
     copula_words=frozenset({"છે"}),
+    # "ઠીક છે" is the everyday yes ("ठीक है") and "ના જી" the polite no.
+    fillers=frozenset({"છે", "તો"}),
+    polite_words=frozenset({"જી"}),
     closing_extra_words=frozenset({"અચ્છા", "કૃષ્ણ", "જય", "શ્રી"}),
     hmm_forms=(r"હં+", r"હમ્?મ*"),
     reaction_phrases=(

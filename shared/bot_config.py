@@ -34,6 +34,7 @@ from shared.models import (
     VoiceProfile,
     Workflow,
 )
+from shared.orchestration.answer_intents import routing_clause
 from shared.orchestration.naturalness import resolve_human_speech_with_sources
 from shared.orchestration.voice_identity import VoiceIdentity
 from shared.providers.tts.delivery import clamp_level, clamp_speed
@@ -871,6 +872,9 @@ def _load_config_sync(bot_id: str, require_published: bool) -> ResolvedBotConfig
                     Intent.bot_id == bot_id,
                     Intent.is_deleted.is_(False),
                     Intent.status == "active",
+                    # Intents that only give a workflow branch its meaning
+                    # never route a turn (answer_intents).
+                    routing_clause(),
                 )
             ).scalars()
         ]

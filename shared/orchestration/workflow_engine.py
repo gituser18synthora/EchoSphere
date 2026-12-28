@@ -41,7 +41,8 @@ from shared.orchestration.response_modes import (
 )
 from shared.orchestration.router import classify_user_signal, looks_like_question
 from shared.orchestration.deterministic_answers import (
-    attention_only, bare_yes_no_token as _bare_yes_no_token, leans_yes, thanks_only, yes_beside_hello,
+    attention_only, bare_yes_no_token as _bare_yes_no_token, go_ahead_only, leans_yes, thanks_only,
+    yes_beside_hello,
     yes_no_polarity,
 )
 from shared.orchestration.value_readback import configured_readback, retain_readback_values
@@ -52,6 +53,7 @@ from shared.orchestration import extensions as _extensions
 from shared.orchestration.workflow_state import WorkflowState
 from shared.orchestration import ask_resolution as _ask
 from shared.orchestration import consent_gate as _consent
+from shared.orchestration import answer_intents as _answer_intents
 from shared.orchestration import visit_calendar as _visit_calendar
 from shared.orchestration.ask_resolution import (  # noqa: F401 — shared ask helpers
     ask_answer_shape,
@@ -187,6 +189,29 @@ def _pinned_snapshot(session, workflow_id: str, version: int) -> dict | None:
             "nodes": row.nodes or [], "edges": row.edges or [], "pinned": True}
 
 
+def _with_named_intents(session, tenant_id: str, bot_id: str, definition: dict | None) -> dict | None:
+    """``definition`` with the phrases of the intents its edges name
+    (``answer_intents``); unchanged when no edge names one. A failed lookup
+    leaves the authored labels: it must never fail a call."""
+    try:
+        codes = _answer_intents.referenced_codes(definition)
+        if not codes:
+            return definition
+        return _answer_intents.apply(
+            definition, _answer_intents.load(session, tenant_id, bot_id, codes))
+    except Exception:  # noqa: BLE001 — control-plane trouble ≠ dead call
+        logger.exception("intent phrases for workflow %s could not be read", (definition or {}).get("id"))
+        return definition
+
+
+def _graph_key(definition: dict) -> str:
+    """Identity of a definition's compiled graph: its id and version, and the
+    revision of the intent phrases its edges name, when any do."""
+    key = f"def:{definition.get('id')}:v{definition.get('version')}"
+    revision = definition.get(_answer_intents.REVISION_KEY)
+    return f"{key}:i{revision}" if revision else key
+
+
 def load_workflow_definition(
     tenant_id: str, bot_id: str, workflow_name: str,
     pinned_versions: dict | None = None,
@@ -265,6 +290,7 @@ def load_workflow_definition(
                     )
                     definition["pinMissing"] = pinned
             break
+        definition = _with_named_intents(session, tenant_id, bot_id, definition)
         definition = normalize_config_text(definition)
         with _definition_cache_lock:
             _definition_cache[cache_key] = (time.monotonic(), definition)
@@ -1761,7 +1787,7 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
         if node.get("kind") == "handover" and (found := _consent.rule(_node_config(node), nodes_by_id))
     }
 
-    graph_key = f"def:{definition.get('id')}:v{definition.get('version')}"
+    graph_key = _graph_key(definition)
 
     @lru_cache(maxsize=512)
     def hub_offer(hub, code):
@@ -2297,6 +2323,19 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                             (option for option in options.values()
                              if any(_OPTION_SIGNALS.get(name) == polarity
                                     for name in option.get("signals", [option["signal"]]))), None)
+                    elif (reaction == "attention" and go_ahead_only(text)
+                          and _node_config(node).get("answerGoAheadWords") is True):
+                        # A hub that asks whether to go on ("is now a good time
+                        # to talk?") declares ``answerGoAheadWords``: there
+                        # "हाँ बोलिए" / "okay, tell me" is the yes, in whichever
+                        # language it is said. Elsewhere it stays a reaction.
+                        plain_option = next(
+                            (option for option in options.values()
+                             if any(_OPTION_SIGNALS.get(name) == "yes"
+                                    for name in option.get("signals", [option["signal"]]))), None)
+                        if plain_option is not None:
+                            reaction = ""
+                            audit.append({"action": "go_ahead_is_yes", "node": awaiting})
                     # A flow whose handover asks for consent has one short
                     # confirming question. Two kinds of reply are worth it
                     # where the question would otherwise only be repeated or
@@ -2377,7 +2416,18 @@ def build_definition_graph(definition: dict, checkpointer) -> Any:
                         and ("?" in text or looks_like_question(text))
                     ):
                         option_pick, why = options[requested], "option"
-                    if (not reaction and option_pick is None
+                    # ``answerOptionsOptional`` (opt-in, with ``elseIsAnswer``):
+                    # the hub's else edge IS the expected free answer (an
+                    # address, a name) and its options only name what may be
+                    # said INSTEAD of that answer ("I do not know it", "the
+                    # one you have is right"). The decision naming none of
+                    # them is the ordinary case there: the words are the
+                    # answer, and the answer's own reader takes them.
+                    free_answer = (
+                        _node_config(node).get("answerOptionsOptional") is True
+                        and _node_config(node).get("elseIsAnswer") is True
+                        and signal not in ("question", "clarify", "hold", "complaint"))
+                    if (not reaction and option_pick is None and not free_answer
                             and not literal and state.get("option_judged") is True
                             and (signal in ("question", "clarify", "hold", "complaint")
                                  or len(text.split()) > _SHORT_REPLY_WORDS)):
@@ -3522,7 +3572,7 @@ class WorkflowEngine:
         it running for the others. A small definition is built right here,
         in a few milliseconds, exactly as before.
         """
-        key = f"def:{definition['id']}:v{definition['version']}"
+        key = _graph_key(definition)
         graph = self._graphs.get(key)
         if graph is not None:
             return graph
@@ -3559,7 +3609,7 @@ class WorkflowEngine:
         first workflow turn finds the graph ready, or waits for this build."""
         if not isinstance(definition, dict) or "id" not in definition or "version" not in definition:
             return
-        key = f"def:{definition['id']}:v{definition['version']}"
+        key = _graph_key(definition)
         if key in self._graphs or key in self._graph_builds or not _builds_in_thread(definition):
             return
         try:
