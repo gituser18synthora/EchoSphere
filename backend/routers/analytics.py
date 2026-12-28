@@ -2,11 +2,11 @@
 
 import logging
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pymongo.errors import PyMongoError
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from backend.core.deps import (
@@ -192,16 +192,15 @@ async def _transfers_by_day(
     tid = resolve_tenant_id(user, tenant_id)
     start, end = resolve_day_window(days, date_from, date_to)
     since, before = reporting_day_bounds(start - (end - start) - timedelta(days=1), end)
-    match = {
-        "tenant_id": tid,
-        "started_at": {"$gte": since, "$lt": before},
-        "$or": [
-            {"end_reason": "transferred"},
-            {"channel": "vaani", "events.kind": "handoff"},
-        ],
-    }
+    calls = {"tenant_id": tid, "started_at": {"$gte": since, "$lt": before}}
     if bot_id:
-        match["bot_id"] = bot_id
+        calls["bot_id"] = bot_id
+    # Each half names the whole period, so each one reads its own index
+    # (shared.db.mongo.create_indexes) and not every call of the tenant.
+    match = {"$or": [
+        {**calls, "end_reason": "transferred"},
+        {**calls, "channel": "vaani", "events.kind": "handoff"},
+    ]}
     day = {"$dateToString": {
         "date": "$started_at", "format": "%Y-%m-%d", "timezone": REPORTING_ZONE.key,
     }}
@@ -228,6 +227,61 @@ async def _transfers_by_day(
         elif outcome in transfer_outcomes.NOT_CONNECTED:
             bucket["known"] += row["calls"]
     return by_day
+
+
+# Browser voice sessions are stored as channel="web" while telephony calls use
+# channel="voice". Both produce STT/TTS usage events and therefore belong in
+# the character rates, in the characters as in the minutes.
+_VOICE_CHANNELS = ("voice", "web")
+
+
+def _voice_characters(
+    tenant_id: str, started_from: datetime, started_before: datetime, bot_id: str | None,
+):
+    """(STT, TTS) characters of the voice calls that started in the period.
+
+    The characters join back to the sessions with the SAME filters as the talk
+    time (channel, deletion, session start) so both sides of the rate cover
+    exactly the same calls. ``usage_events.session_id`` holds the voice-runtime
+    id (``conversation_sessions.session_id``, vs_…), not the control-plane id.
+
+    Left alone MySQL looks the events up call by call, which took 3 to 14 s for
+    a month of PRODUCTION calls (2026-12-28). The hint makes it read each side
+    once and match them in memory; the event time, written with the call's start
+    (give or take a second), keeps other days out. Two things keep that join:
+
+    - the calls are read by period or as a whole, never through another index:
+      reading them by tenant once PER EVENT is far slower than the old plan;
+    - two plain sums, no GROUP BY: MySQL drops the join when an index offers
+      the group order.
+    """
+    def characters(capability: str):
+        return func.coalesce(
+            func.sum(case((UsageEvent.capability == capability, UsageEvent.characters), else_=0)), 0)
+
+    other_indexes = sorted(
+        index.name for index in ConversationSession.__table__.indexes
+        if index.name != "ix_conversations_tenant_started"
+    )
+    stmt = select(characters("stt"), characters("tts")).join(
+        ConversationSession,
+        ConversationSession.session_id == UsageEvent.session_id,
+    ).where(
+        UsageEvent.tenant_id == tenant_id,
+        UsageEvent.capability.in_(("stt", "tts")),
+        UsageEvent.occurred_at >= started_from - timedelta(hours=1),
+        UsageEvent.occurred_at < started_before + timedelta(hours=1),
+        ConversationSession.tenant_id == tenant_id,
+        ConversationSession.channel.in_(_VOICE_CHANNELS),
+        ConversationSession.is_deleted.is_(False),
+        ConversationSession.started_at >= started_from,
+        ConversationSession.started_at < started_before,
+    ).prefix_with(
+        "/*+ JOIN_ORDER(usage_events, conversation_sessions) BNL(conversation_sessions)"
+        f" NO_INDEX(conversation_sessions {', '.join(other_indexes)}) */",
+        dialect="mysql",
+    )
+    return stmt.where(UsageEvent.bot_id == bot_id) if bot_id else stmt
 
 
 @router.get("/analytics/tenant")
@@ -272,44 +326,6 @@ def tenant_analytics(
     total_cost = ai_cost + _sum(daily, "telephony")
     cost_per_call = round(total_cost / total_calls, 3) if total_calls else 0.0
 
-    # Character rates use ratio-of-sums (not an average of per-call ratios).
-    # Numeric usage counters are sufficient; transcript text is never read.
-    duration_stmt = select(func.coalesce(func.sum(ConversationSession.duration_sec), 0)).where(
-        ConversationSession.tenant_id == tid,
-        # Browser voice sessions are stored as channel="web" while telephony
-        # calls use channel="voice". Both produce STT/TTS usage events and
-        # therefore belong in the character-rate denominator.
-        ConversationSession.channel.in_(("voice", "web")),
-        ConversationSession.is_deleted.is_(False),
-        ConversationSession.started_at >= started_from,
-        ConversationSession.started_at < started_before,
-    )
-    # The character totals join back to the sessions with the SAME filters as
-    # the minute denominator (channel, deletion, session start date) so both
-    # sides of the ratio cover exactly the same calls. usage_events.session_id
-    # holds the voice-runtime id (conversation_sessions.session_id, vs_…), not
-    # the control-plane row id.
-    chars_stmt = select(
-        UsageEvent.capability, func.coalesce(func.sum(UsageEvent.characters), 0)
-    ).join(
-        ConversationSession,
-        ConversationSession.session_id == UsageEvent.session_id,
-    ).where(
-        UsageEvent.tenant_id == tid,
-        UsageEvent.capability.in_(("stt", "tts")),
-        ConversationSession.channel.in_(("voice", "web")),
-        ConversationSession.is_deleted.is_(False),
-        ConversationSession.started_at >= started_from,
-        ConversationSession.started_at < started_before,
-    ).group_by(UsageEvent.capability)
-    if bot_id:
-        duration_stmt = duration_stmt.where(ConversationSession.bot_id == bot_id)
-        chars_stmt = chars_stmt.where(UsageEvent.bot_id == bot_id)
-    relevant_minutes = float(db.scalar(duration_stmt) or 0) / 60
-    character_totals = {capability: int(chars) for capability, chars in db.execute(chars_stmt)}
-    stt_chars_per_min = round(character_totals.get("stt", 0) / relevant_minutes, 1) if relevant_minutes else 0.0
-    tts_chars_per_min = round(character_totals.get("tts", 0) / relevant_minutes, 1) if relevant_minutes else 0.0
-
     prev_calls = int(_sum(prev, "calls"))
     prev_contained = int(_sum(prev, "contained"))
     prev_containment = (prev_contained / prev_calls * 100) if prev_calls else 0
@@ -317,11 +333,12 @@ def tenant_analytics(
     prev_escalations = int(_sum(prev, "escalations"))
     prev_avg_call_sec = _avg_call_sec(_sum(prev, "minutes"), prev_calls)
 
-    # Sentiment / language / intents from conversation metadata in the window.
+    # Sentiment / language / intents / talk time from conversation metadata in the window.
     conv_stmt = select(
         ConversationSession.started_at,
         ConversationSession.sentiment, ConversationSession.language,
         ConversationSession.intents, ConversationSession.csat,
+        ConversationSession.channel, ConversationSession.duration_sec,
     ).where(
         ConversationSession.tenant_id == tid,
         ConversationSession.is_deleted.is_(False),
@@ -330,6 +347,7 @@ def tenant_analytics(
     )
     if bot_id:
         conv_stmt = conv_stmt.where(ConversationSession.bot_id == bot_id)
+    voice_seconds = 0
     sentiments: Counter = Counter()
     languages: Counter = Counter()
     intent_counts: Counter = Counter()
@@ -337,7 +355,9 @@ def tenant_analytics(
     csat_count_by_day: dict[date, int] = {}
     csat_sum = 0
     csat_count = 0
-    for started_at, sentiment, language, intents, csat in db.execute(conv_stmt).all():
+    for started_at, sentiment, language, intents, csat, channel, seconds in db.execute(conv_stmt).all():
+        if channel in _VOICE_CHANNELS:
+            voice_seconds += seconds or 0
         sentiments[sentiment] += 1
         if language:
             languages[language] += 1
@@ -349,6 +369,15 @@ def tenant_analytics(
             csat_day = reporting_day(started_at)
             csat_sum_by_day[csat_day] = csat_sum_by_day.get(csat_day, 0) + csat
             csat_count_by_day[csat_day] = csat_count_by_day.get(csat_day, 0) + 1
+    # Character rates use ratio-of-sums (not an average of per-call ratios).
+    # Numeric usage counters are sufficient; transcript text is never read.
+    relevant_minutes = voice_seconds / 60
+    stt_chars, tts_chars = db.execute(
+        _voice_characters(tid, started_from, started_before, bot_id)
+    ).one()
+    stt_chars_per_min = round(int(stt_chars) / relevant_minutes, 1) if relevant_minutes else 0.0
+    tts_chars_per_min = round(int(tts_chars) / relevant_minutes, 1) if relevant_minutes else 0.0
+
     total_conv = sum(sentiments.values())
     avg_csat = round(csat_sum / csat_count, 1) if csat_count else 0.0
     daily_csat = {
@@ -444,8 +473,8 @@ def tenant_analytics(
         "characterUsage": {
             "sttInputCharactersPerMin": stt_chars_per_min,
             "ttsOutputCharactersPerMin": tts_chars_per_min,
-            "sttInputCharacters": character_totals.get("stt", 0),
-            "ttsOutputCharacters": character_totals.get("tts", 0),
+            "sttInputCharacters": int(stt_chars),
+            "ttsOutputCharacters": int(tts_chars),
             "relevantCallMinutes": round(relevant_minutes, 2),
         },
     })

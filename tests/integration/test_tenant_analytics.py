@@ -234,6 +234,89 @@ def test_character_rates_use_ratio_of_sums_over_call_minutes(analytics_tenant):
         session.close()
 
 
+def test_character_rates_at_the_edge_of_the_day_and_without_chats(analytics_tenant):
+    """A call that starts in the first second of the day is counted with its
+    characters although the event is stamped a second earlier; calls of the days
+    around it and written chats are not."""
+    from shared.models import UsageEvent
+    from shared.reporting_day import reporting_day_bounds
+
+    tenant_id, bot_id = analytics_tenant["tenant_id"], analytics_tenant["bot_id"]
+    day = reporting_today() - timedelta(days=3)
+    first, after = reporting_day_bounds(day, day)
+    second = timedelta(seconds=1)
+    session = get_sessionmaker()()
+    try:
+        for at, stamped, channel, characters in (
+            (first, first - second, "voice", 100),
+            (after - second, after - second, "web", 20),
+            (first - second, first - second, "voice", 7000),
+            (after, after - second, "voice", 9000),
+            (first, first, "whatsapp", 50_000),
+        ):
+            vs = f"vs_{uuid.uuid4().hex}"
+            session.add(ConversationSession(
+                id=new_id("cv"), session_id=vs, tenant_id=tenant_id, bot_id=bot_id, started_at=at,
+                duration_sec=60, channel=channel, sentiment="neutral", intents=[], contained=True,
+                status="completed",
+            ))
+            session.add_all([
+                UsageEvent(
+                    id=new_id("ue"), tenant_id=tenant_id, bot_id=bot_id, session_id=vs, capability=capability,
+                    provider_code="sarvam", occurred_at=stamped, characters=characters * times,
+                ) for capability, times in (("stt", 1), ("tts", 2), ("llm", 1))
+            ])
+        session.commit()
+        for query in ("", f"&botId={bot_id}"):
+            response = _get(f"/analytics/tenant?dateFrom={day}&dateTo={day}{query}", analytics_tenant)
+            assert response.json()["data"]["characterUsage"] == {
+                "sttInputCharactersPerMin": 60.0, "ttsOutputCharactersPerMin": 120.0,
+                "sttInputCharacters": 120, "ttsOutputCharacters": 240, "relevantCallMinutes": 2.0,
+            }
+        other = _get(f"/analytics/tenant?dateFrom={day}&dateTo={day}"
+                     f"&botId={analytics_tenant['unrated_bot_id']}", analytics_tenant)
+        assert other.json()["data"]["characterUsage"]["ttsOutputCharacters"] == 0
+    finally:
+        session.rollback()
+        session.execute(delete(UsageEvent).where(UsageEvent.tenant_id == tenant_id))
+        session.commit()
+        session.close()
+
+
+@pytest.mark.parametrize("days", [1, 30])
+@pytest.mark.parametrize("busiest", [True, False])
+def test_the_character_query_never_looks_calls_up_event_by_event(days, busiest):
+    """MySQL's own plan took 14 s for a month of production calls, and the hint
+    without every other index named was slower still for a smaller tenant."""
+    from sqlalchemy.dialects import mysql
+
+    from backend.routers.analytics import _voice_characters
+
+    session = get_sessionmaker()()
+    try:
+        connection = session.connection()
+        tenant_id = connection.exec_driver_sql(
+            "SELECT tenant_id FROM conversation_sessions GROUP BY tenant_id ORDER BY COUNT(*) DESC LIMIT 1"
+        ).scalar() if busiest else "tn_x"
+        end = datetime.combine(reporting_today(), time())
+        statement = _voice_characters(tenant_id or "tn_x", end - timedelta(days=days), end, "bot_x").compile(
+            dialect=mysql.dialect(), compile_kwargs={"literal_binds": True})
+        plan = connection.exec_driver_sql(f"EXPLAIN {statement}").mappings().all()
+        notes = connection.exec_driver_sql("SHOW WARNINGS").all()
+        indexes = {row[0] for row in connection.exec_driver_sql(
+            "SELECT DISTINCT index_name FROM information_schema.statistics"
+            " WHERE table_schema = DATABASE() AND table_name = 'conversation_sessions'")}
+    finally:
+        session.close()
+    assert [row["table"] for row in plan] == ["usage_events", "conversation_sessions"]
+    assert plan[1]["type"] in ("ALL", "range") and "hash join" in plan[1]["Extra"]
+    # MySQL only warns about a hint it cannot use, and drops it.
+    assert [level for level, *_ in notes] == ["Note"], notes
+    # No index may exist that the hint does not know about.
+    assert indexes - {"PRIMARY", "ix_conversations_tenant_started"} == {
+        name for name in indexes if name in str(statement).split("*/")[0]}
+
+
 def _get(path: str, tenant: dict):
     with TestClient(app) as client:
         return client.get(f"{API}{path}", headers=tenant["headers"])
@@ -426,6 +509,40 @@ def test_transferred_calls_count_only_calls_sent_to_the_telephony_side(analytics
     assert labels.index("Agent connected") == labels.index("Transfer requests") + 1
     # None of these calls says how its transfer ended: unknown, not zero.
     assert _kpi(week, "Agent connected")["value"] == "—"
+
+
+def test_the_transfer_count_reads_only_transferred_calls(analytics_tenant, transcripts, monkeypatch):
+    """The indexes of the transcripts serve the query the page really sends."""
+    from pymongo import MongoClient
+
+    from backend.routers import analytics
+    from shared.config import get_settings
+
+    sent = []
+
+    class Recorded:
+        def aggregate(self, pipeline, **kwargs):
+            sent.append(pipeline)
+            raise RuntimeError("only the query is wanted")
+
+    noon = datetime.combine(reporting_today(), time(hour=6, minute=30))
+    tid, bot = analytics_tenant["tenant_id"], analytics_tenant["bot_id"]
+    transcripts(tid, bot, noon, end_reason="transferred")
+    transcripts(tid, bot, noon, channel="vaani", events=[{"kind": "handoff"}])
+    for _ in range(20):
+        transcripts(tid, bot, noon)
+    with TestClient(app) as client:  # the start-up creates the indexes
+        monkeypatch.setattr(analytics.Mongo, "transcripts", lambda: Recorded())
+        assert client.get(f"{API}/analytics/tenant?days=30", headers=analytics_tenant["headers"]).status_code == 200
+    settings = get_settings()
+    mongo = MongoClient(settings.mongodb_uri, serverSelectionTimeoutMS=4000)
+    try:
+        found = mongo[settings.mongodb_database]["conversation_transcripts"].find(sent[0][0]["$match"])
+        stats = found.explain()["executionStats"]
+    finally:
+        mongo.close()
+    assert stats["nReturned"] == 2
+    assert stats["totalDocsExamined"] < 10  # of 22 calls: the other 20 are not read
 
 
 def test_agent_connected_counts_only_transfers_an_agent_answered(analytics_tenant, transcripts):

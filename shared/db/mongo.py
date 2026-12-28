@@ -60,8 +60,16 @@ async def create_indexes() -> None:
     db = Mongo.db()
     t = db[COLLECTION_TRANSCRIPTS]
     await t.create_index([("session_id", 1)], unique=True)
-    await t.create_index([("tenant_id", 1), ("created_at", -1)])
-    await t.create_index([("tenant_id", 1), ("bot_id", 1), ("created_at", -1)])
+    # Analytics counts the transferred calls of a period. Transcripts carry
+    # ``started_at`` (no ``created_at``); only those calls are in the indexes.
+    await t.create_index(
+        [("tenant_id", 1), ("started_at", -1)], name="transferred_calls",
+        partialFilterExpression={"end_reason": "transferred"},
+    )
+    await t.create_index(
+        [("tenant_id", 1), ("channel", 1), ("started_at", -1)], name="vaani_calls",
+        partialFilterExpression={"channel": "vaani"},
+    )
     await t.create_index([("user_id", 1)])
 
     e = db[COLLECTION_VOICE_EVENTS]
