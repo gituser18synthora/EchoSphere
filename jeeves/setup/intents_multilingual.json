@@ -1,0 +1,1842 @@
+{
+ "format": "echosphere.intents",
+ "version": 1,
+ "intents": [
+  {
+   "code": "identity_confirmed",
+   "name": "identity_confirmed",
+   "category": "",
+   "description": "Caller confirms they are the customer named in the greeting.",
+   "route": "workflow:wf_9685ed07e312",
+   "confidenceThreshold": 0.6,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "yes",
+     "yes speaking",
+     "yes this is me",
+     "speaking",
+     "that's me",
+     "yes it's me",
+     "yes tell me"
+    ],
+    "hi-IN": [
+     "haan",
+     "haan ji",
+     "ji haan",
+     "ji",
+     "haan main hi hoon",
+     "haan main hi bol raha hoon",
+     "haan main hi bol rahi hoon",
+     "ji main hi hoon",
+     "haan boliye",
+     "haan bataiye",
+     "हाँ",
+     "हाँ जी",
+     "जी हाँ",
+     "जी",
+     "हाँ मैं ही बोल रहा हूँ",
+     "हाँ मैं ही बोल रही हूँ",
+     "जी बोलिए",
+     "हाँ बोलिए",
+     "हाँ बताइए"
+    ],
+    "ta-IN": [
+     "ஆமா",
+     "ஆமாம்",
+     "ஆமா நான்தான்",
+     "நான்தான் பேசுறேன்",
+     "ஆமா நான்தான் பேசுறேன்",
+     "ஆமாங்க சொல்லுங்க",
+     "ஆமா சொல்லுங்க",
+     "நான்தான் சொல்லுங்க"
+    ],
+    "te-IN": [
+     "అవును",
+     "ఔను",
+     "అవును నేనే",
+     "నేనే మాట్లాడుతున్నాను",
+     "అవును నేనే మాట్లాడుతున్నాను",
+     "అవును చెప్పండి",
+     "నేనే చెప్పండి",
+     "అవునండి నేనే"
+    ],
+    "kn-IN": [
+     "ಹೌದು",
+     "ಹೌದು ನಾನೇ",
+     "ನಾನೇ ಮಾತಾಡ್ತಿದ್ದೀನಿ",
+     "ಹೌದು ನಾನೇ ಮಾತಾಡ್ತಿದ್ದೀನಿ",
+     "ಹೌದು ಹೇಳಿ",
+     "ನಾನೇ ಹೇಳಿ",
+     "ಹೌದು ಸರ್ ನಾನೇ"
+    ],
+    "ml-IN": [
+     "അതെ",
+     "അതേ",
+     "അതെ ഞാൻ തന്നെ",
+     "ഞാൻ തന്നെയാണ് സംസാരിക്കുന്നത്",
+     "അതെ ഞാനാണ്",
+     "അതെ പറഞ്ഞോളൂ",
+     "ഞാനാണ് പറയൂ"
+    ],
+    "gu-IN": [
+     "હા",
+     "હા જી",
+     "હા હું જ",
+     "હું જ બોલું છું",
+     "હા હું જ બોલું છું",
+     "હા બોલો",
+     "હું જ છું બોલો"
+    ]
+   },
+   "fallbackBehavior": "clarify",
+   "handoffEnabled": false,
+   "entities": [],
+   "optionalEntities": [],
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "identity_denied",
+   "name": "identity_denied",
+   "category": "",
+   "description": "Caller says they are not the customer / wrong number.",
+   "route": "workflow:wf_9685ed07e312",
+   "confidenceThreshold": 0.6,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "no",
+     "no no",
+     "no that's not me",
+     "wrong number",
+     "wrong person",
+     "not me",
+     "this is someone else",
+     "you have the wrong number",
+     "i am not",
+     "no this is his wife",
+     "this is his wife",
+     "no this is his brother",
+     "no i am his son",
+     "he is not here",
+     "he is not available",
+     "she is not available"
+    ],
+    "hi-IN": [
+     "nahi",
+     "nahi ji",
+     "ji nahi",
+     "nahi nahi",
+     "galat number",
+     "galat number hai",
+     "main wo nahi hoon",
+     "main nahi hoon",
+     "ye mera number nahi hai",
+     "nahi main uska bhai hoon",
+     "नहीं",
+     "नहीं जी",
+     "जी नहीं",
+     "गलत नंबर है",
+     "मैं वो नहीं हूँ",
+     "मैं नहीं हूँ",
+     "ये मेरा नंबर नहीं है",
+     "रॉन्ग नंबर",
+     "nahi main unki wife hoon",
+     "main unka bhai hoon",
+     "wo ghar pe nahi hain",
+     "wo abhi nahi hain",
+     "नहीं मैं उनकी पत्नी हूँ",
+     "मैं उनका भाई हूँ",
+     "वो घर पर नहीं हैं",
+     "वो अभी नहीं हैं"
+    ],
+    "ta-IN": [
+     "இல்ல",
+     "இல்லை",
+     "இல்லங்க",
+     "ராங் நம்பர்",
+     "நான் இல்ல",
+     "நான் அவர் இல்ல",
+     "இது என் number இல்ல",
+     "தப்பான number",
+     "அவர் இங்க இல்ல",
+     "அவர் இப்போ இல்ல",
+     "நான் அவரோட மனைவி",
+     "நான் அவரோட தம்பி"
+    ],
+    "te-IN": [
+     "కాదు",
+     "కాదండి",
+     "రాంగ్ నంబర్",
+     "నేను కాదు",
+     "నేను అతను కాదు",
+     "ఇది నా number కాదు",
+     "తప్పు number",
+     "ఆయన ఇక్కడ లేరు",
+     "ఆయన ఇప్పుడు లేరు",
+     "నేను ఆయన భార్యని",
+     "నేను ఆయన తమ్ముడిని"
+    ],
+    "kn-IN": [
+     "ಅಲ್ಲ",
+     "ಇಲ್ಲ",
+     "ರಾಂಗ್ ನಂಬರ್",
+     "ನಾನಲ್ಲ",
+     "ನಾನು ಅವರಲ್ಲ",
+     "ಇದು ನನ್ನ number ಅಲ್ಲ",
+     "ತಪ್ಪು number",
+     "ಅವರು ಇಲ್ಲಿ ಇಲ್ಲ",
+     "ಅವರು ಈಗ ಇಲ್ಲ",
+     "ನಾನು ಅವರ ಹೆಂಡತಿ",
+     "ನಾನು ಅವರ ತಮ್ಮ"
+    ],
+    "ml-IN": [
+     "അല്ല",
+     "റോങ് നമ്പർ",
+     "ഞാനല്ല",
+     "ഞാൻ അയാളല്ല",
+     "ഇത് എന്റെ number അല്ല",
+     "തെറ്റായ number",
+     "അദ്ദേഹം ഇവിടെ ഇല്ല",
+     "ആൾ ഇപ്പോൾ ഇല്ല",
+     "ഞാൻ അദ്ദേഹത്തിന്റെ ഭാര്യയാണ്",
+     "ഞാൻ അദ്ദേഹത്തിന്റെ അനിയനാണ്"
+    ],
+    "gu-IN": [
+     "ના",
+     "ના જી",
+     "રોંગ નંબર",
+     "હું નથી",
+     "હું એ નથી",
+     "આ મારો number નથી",
+     "ખોટો number",
+     "એ અહીં નથી",
+     "એ અત્યારે નથી",
+     "હું એમની પત્ની છું",
+     "હું એમનો ભાઈ છું"
+    ]
+   },
+   "fallbackBehavior": "",
+   "handoffEnabled": false,
+   "entities": [],
+   "optionalEntities": [],
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "opening_reply",
+   "name": "opening_reply",
+   "category": "",
+   "description": "Any other first reply to the greeting (hello, who is this, busy…).",
+   "route": "workflow:wf_9685ed07e312",
+   "confidenceThreshold": 0.45,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "hello",
+     "hello ji",
+     "hi",
+     "who is this",
+     "who is calling",
+     "airtel",
+     "i am busy",
+     "call me later"
+    ],
+    "hi-IN": [
+     "kaun",
+     "kaun bol raha hai",
+     "kahan se bol rahe ho",
+     "airtel se",
+     "haan bolo",
+     "boliye",
+     "bataiye",
+     "kya baat hai",
+     "busy hoon",
+     "baad mein call karo",
+     "हेलो",
+     "कौन",
+     "कौन बोल रहा है",
+     "बताइए",
+     "बोलिए",
+     "किस बारे में",
+     "बाद में call कीजिए",
+     "अभी busy हूँ"
+    ],
+    "ta-IN": [
+     "ஹலோ",
+     "யாரு",
+     "யாரு பேசுறது",
+     "எங்கிருந்து பேசுறீங்க",
+     "என்ன விஷயம்",
+     "சொல்லுங்க",
+     "airtel-ல இருந்தா",
+     "busy-ஆ இருக்கேன்",
+     "அப்புறம் கூப்பிடுங்க"
+    ],
+    "te-IN": [
+     "హలో",
+     "ఎవరు",
+     "ఎవరు మాట్లాడుతున్నారు",
+     "ఎక్కడి నుంచి మాట్లాడుతున్నారు",
+     "ఏంటి విషయం",
+     "చెప్పండి",
+     "airtel నుంచా",
+     "busy గా ఉన్నాను",
+     "తర్వాత కాల్ చేయండి"
+    ],
+    "kn-IN": [
+     "ಹಲೋ",
+     "ಯಾರು",
+     "ಯಾರು ಮಾತಾಡ್ತಿರೋದು",
+     "ಎಲ್ಲಿಂದ ಮಾತಾಡ್ತಿದ್ದೀರಾ",
+     "ಏನು ವಿಷಯ",
+     "ಹೇಳಿ",
+     "airtel ಇಂದಾನಾ",
+     "busy ಇದ್ದೀನಿ",
+     "ಆಮೇಲೆ ಕಾಲ್ ಮಾಡಿ"
+    ],
+    "ml-IN": [
+     "ഹലോ",
+     "ആരാണ്",
+     "ആരാണ് സംസാരിക്കുന്നത്",
+     "എവിടെ നിന്നാണ് വിളിക്കുന്നത്",
+     "എന്താ കാര്യം",
+     "പറയൂ",
+     "airtel-ൽ നിന്നാണോ",
+     "busy ആണ്",
+     "പിന്നെ വിളിക്കൂ"
+    ],
+    "gu-IN": [
+     "હેલો",
+     "કોણ",
+     "કોણ બોલે છે",
+     "ક્યાંથી બોલો છો",
+     "શું વાત છે",
+     "બોલો",
+     "airtel માંથી",
+     "busy છું",
+     "પછી ફોન કરજો"
+    ]
+   },
+   "fallbackBehavior": "",
+   "handoffEnabled": false,
+   "entities": [],
+   "optionalEntities": [
+    "callback_date",
+    "callback_time"
+   ],
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "affirm",
+   "name": "Yes / agrees",
+   "category": "answer",
+   "description": "A plain yes: the caller agrees or confirms.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "yes",
+     "yeah",
+     "yes please",
+     "sure",
+     "ok",
+     "okay",
+     "alright",
+     "correct"
+    ],
+    "hi-IN": [
+     "हाँ",
+     "हाँ जी",
+     "जी हाँ",
+     "जी",
+     "ठीक है",
+     "बिल्कुल",
+     "haan",
+     "haan ji",
+     "ji haan",
+     "theek hai",
+     "bilkul"
+    ],
+    "ta-IN": [
+     "ஆமா",
+     "ஆமாம்",
+     "ஆமாங்க",
+     "சரி",
+     "சரிங்க",
+     "சரி சரி",
+     "ஓகே",
+     "ஆமா சரி",
+     "கண்டிப்பா"
+    ],
+    "te-IN": [
+     "అవును",
+     "ఔను",
+     "అవునండి",
+     "సరే",
+     "సరేనండి",
+     "సరే సరే",
+     "ఓకే",
+     "అలాగే",
+     "తప్పకుండా"
+    ],
+    "kn-IN": [
+     "ಹೌದು",
+     "ಹೌದು ಸರ್",
+     "ಸರಿ",
+     "ಸರಿ ಸರಿ",
+     "ಆಯ್ತು",
+     "ಓಕೆ",
+     "ಹೌದು ಸರಿ",
+     "ಖಂಡಿತ"
+    ],
+    "ml-IN": [
+     "അതെ",
+     "അതേ",
+     "ശരി",
+     "ശരി ശരി",
+     "ഓക്കേ",
+     "ഓകെ",
+     "ഉവ്വ്",
+     "തീർച്ചയായും"
+    ],
+    "gu-IN": [
+     "હા",
+     "હા જી",
+     "હાજી",
+     "સારું",
+     "ઠીક છે",
+     "બરાબર",
+     "ઓકે",
+     "ચોક્કસ"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "refusal",
+   "name": "No / declines",
+   "category": "answer",
+   "description": "A plain no: the caller declines or disagrees.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "no",
+     "nope",
+     "no thanks",
+     "not really"
+    ],
+    "hi-IN": [
+     "नहीं",
+     "नहीं जी",
+     "जी नहीं",
+     "nahi",
+     "nahin",
+     "nahi ji",
+     "ji nahi"
+    ],
+    "ta-IN": [
+     "இல்ல",
+     "இல்லை",
+     "இல்லங்க",
+     "வேண்டாம்",
+     "வேணாம்",
+     "வேணாங்க",
+     "இல்ல வேண்டாம்"
+    ],
+    "te-IN": [
+     "కాదు",
+     "లేదు",
+     "వద్దు",
+     "కాదండి",
+     "లేదండి",
+     "వద్దండి",
+     "అస్సలు వద్దు"
+    ],
+    "kn-IN": [
+     "ಇಲ್ಲ",
+     "ಬೇಡ",
+     "ಅಲ್ಲ",
+     "ಇಲ್ಲ ಸರ್",
+     "ಬೇಡ ಸರ್",
+     "ಇಲ್ಲ ಬೇಡ"
+    ],
+    "ml-IN": [
+     "ഇല്ല",
+     "അല്ല",
+     "വേണ്ട",
+     "ഇല്ല സാർ",
+     "വേണ്ട വേണ്ട",
+     "ഇല്ല വേണ്ട"
+    ],
+    "gu-IN": [
+     "ના",
+     "ના જી",
+     "નહીં",
+     "ના ના",
+     "નથી",
+     "ના નહીં"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "proceed_now",
+   "name": "Go ahead / has time",
+   "category": "answer",
+   "description": "The caller invites the agent to go on: tell me, go ahead, I have time, we can talk now.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "go ahead",
+     "tell me",
+     "go on",
+     "yes go ahead",
+     "please proceed",
+     "i have time",
+     "yes this is a good time",
+     "you can talk"
+    ],
+    "hi-IN": [
+     "हाँ बोलिए",
+     "बोलिए",
+     "बताइए",
+     "हाँ बताइए",
+     "हाँ time है",
+     "अभी बात कर सकते हैं",
+     "haan boliye",
+     "boliye",
+     "bataiye",
+     "haan time hai",
+     "abhi baat kar sakte hain"
+    ],
+    "ta-IN": [
+     "சொல்லுங்க",
+     "ஆமா சொல்லுங்க",
+     "சரி சொல்லுங்க",
+     "பேசலாம்",
+     "இப்போ பேசலாம்",
+     "time இருக்கு",
+     "டைம் இருக்கு",
+     "நேரம் இருக்கு",
+     "பரவாயில்ல சொல்லுங்க"
+    ],
+    "te-IN": [
+     "చెప్పండి",
+     "అవును చెప్పండి",
+     "సరే చెప్పండి",
+     "మాట్లాడొచ్చు",
+     "ఇప్పుడు మాట్లాడొచ్చు",
+     "time ఉంది",
+     "టైం ఉంది",
+     "టైమ్ ఉంది",
+     "పర్వాలేదు చెప్పండి"
+    ],
+    "kn-IN": [
+     "ಹೇಳಿ",
+     "ಹೌದು ಹೇಳಿ",
+     "ಸರಿ ಹೇಳಿ",
+     "ಮಾತಾಡಬಹುದು",
+     "ಈಗ ಮಾತಾಡಬಹುದು",
+     "time ಇದೆ",
+     "ಟೈಮ್ ಇದೆ",
+     "ಸಮಯ ಇದೆ",
+     "ಪರವಾಗಿಲ್ಲ ಹೇಳಿ"
+    ],
+    "ml-IN": [
+     "പറയൂ",
+     "പറഞ്ഞോളൂ",
+     "അതെ പറഞ്ഞോളൂ",
+     "ശരി പറയൂ",
+     "സംസാരിക്കാം",
+     "ഇപ്പോൾ സംസാരിക്കാം",
+     "time ഉണ്ട്",
+     "ടൈം ഉണ്ട്",
+     "സമയം ഉണ്ട്",
+     "കുഴപ്പമില്ല പറഞ്ഞോളൂ"
+    ],
+    "gu-IN": [
+     "બોલો",
+     "હા બોલો",
+     "કહો",
+     "સારું કહો",
+     "વાત કરી શકાય",
+     "અત્યારે વાત કરી શકીએ",
+     "time છે",
+     "ટાઈમ છે",
+     "સમય છે",
+     "વાંધો નથી બોલો"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "busy_call_later",
+   "name": "Busy / call later",
+   "category": "answer",
+   "description": "Not a good time: the caller is busy, cannot talk now or asks to be called later.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "i am busy",
+     "i'm busy",
+     "not now",
+     "not a good time",
+     "call me later",
+     "call back later",
+     "i'm driving",
+     "in a meeting"
+    ],
+    "hi-IN": [
+     "अभी busy हूँ",
+     "बिज़ी हूँ",
+     "अभी नहीं",
+     "बाद में call कीजिए",
+     "अभी time नहीं है",
+     "abhi busy hoon",
+     "baad mein call karo",
+     "abhi time nahi hai",
+     "meeting mein hoon"
+    ],
+    "ta-IN": [
+     "இப்போ busy",
+     "busy-ஆ இருக்கேன்",
+     "பிஸியா இருக்கேன்",
+     "இப்போ முடியாது",
+     "அப்புறம் call பண்ணுங்க",
+     "அப்புறம் கூப்பிடுங்க",
+     "பிறகு பேசலாம்",
+     "இப்போ time இல்ல",
+     "இப்போ நேரம் இல்ல",
+     "meeting-ல இருக்கேன்",
+     "வண்டி ஓட்டிட்டு இருக்கேன்",
+     "இப்போ வேண்டாம்"
+    ],
+    "te-IN": [
+     "ఇప్పుడు busy",
+     "busy గా ఉన్నాను",
+     "బిజీగా ఉన్నాను",
+     "ఇప్పుడు కుదరదు",
+     "తర్వాత call చేయండి",
+     "తర్వాత కాల్ చేయండి",
+     "తర్వాత మాట్లాడదాం",
+     "ఇప్పుడు time లేదు",
+     "ఇప్పుడు టైం లేదు",
+     "meeting లో ఉన్నాను",
+     "డ్రైవింగ్ లో ఉన్నాను",
+     "ఇప్పుడు వద్దు"
+    ],
+    "kn-IN": [
+     "ಈಗ busy",
+     "busy ಇದ್ದೀನಿ",
+     "ಬ್ಯುಸಿ ಇದ್ದೀನಿ",
+     "ಈಗ ಆಗಲ್ಲ",
+     "ಆಮೇಲೆ call ಮಾಡಿ",
+     "ಆಮೇಲೆ ಕಾಲ್ ಮಾಡಿ",
+     "ಆಮೇಲೆ ಮಾತಾಡೋಣ",
+     "ಈಗ time ಇಲ್ಲ",
+     "ಈಗ ಸಮಯ ಇಲ್ಲ",
+     "meeting ನಲ್ಲಿ ಇದ್ದೀನಿ",
+     "ಡ್ರೈವ್ ಮಾಡ್ತಿದ್ದೀನಿ",
+     "ಈಗ ಬೇಡ"
+    ],
+    "ml-IN": [
+     "ഇപ്പോൾ busy ആണ്",
+     "ബിസി ആണ്",
+     "തിരക്കിലാണ്",
+     "ഇപ്പോൾ പറ്റില്ല",
+     "പിന്നെ വിളിക്കൂ",
+     "പിന്നീട് വിളിക്കൂ",
+     "പിന്നെ സംസാരിക്കാം",
+     "ഇപ്പോൾ time ഇല്ല",
+     "ഇപ്പോൾ സമയം ഇല്ല",
+     "meeting-ൽ ആണ്",
+     "വണ്ടി ഓടിക്കുകയാണ്",
+     "ഇപ്പോൾ വേണ്ട"
+    ],
+    "gu-IN": [
+     "અત્યારે busy છું",
+     "બિઝી છું",
+     "કામમાં છું",
+     "અત્યારે નહીં",
+     "પછી ફોન કરજો",
+     "પછી call કરજો",
+     "પછી વાત કરીએ",
+     "અત્યારે time નથી",
+     "અત્યારે સમય નથી",
+     "meeting માં છું",
+     "ગાડી ચલાવું છું",
+     "હમણાં નહીં"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "visit_today",
+   "name": "Wants the visit today",
+   "category": "answer",
+   "description": "The caller asks for the engineer visit or pickup today itself.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "today",
+     "come today",
+     "today is fine",
+     "today works",
+     "send someone today",
+     "today itself"
+    ],
+    "hi-IN": [
+     "आज",
+     "आज ही",
+     "आज भेज दीजिए",
+     "आज कर दीजिए",
+     "aaj",
+     "aaj hi",
+     "aaj bhej do",
+     "aaj kar do"
+    ],
+    "ta-IN": [
+     "இன்னைக்கு",
+     "இன்னைக்கே",
+     "இன்று",
+     "இன்றே",
+     "இன்னைக்கே அனுப்புங்க",
+     "இன்னைக்கு வாங்க",
+     "இன்னைக்கே வந்துடுங்க",
+     "today-யே அனுப்புங்க"
+    ],
+    "te-IN": [
+     "ఈరోజు",
+     "ఈరోజే",
+     "ఈ రోజు",
+     "ఇవాళ",
+     "ఇవాళే",
+     "ఈరోజే పంపించండి",
+     "ఈరోజు రండి",
+     "ఇవాళే రండి",
+     "today నే పంపండి"
+    ],
+    "kn-IN": [
+     "ಇವತ್ತು",
+     "ಇವತ್ತೇ",
+     "ಇಂದು",
+     "ಇಂದೇ",
+     "ಇವತ್ತೇ ಕಳಿಸಿ",
+     "ಇವತ್ತು ಬನ್ನಿ",
+     "ಇವತ್ತೇ ಬನ್ನಿ",
+     "today ನೇ ಕಳಿಸಿ"
+    ],
+    "ml-IN": [
+     "ഇന്ന്",
+     "ഇന്ന് തന്നെ",
+     "ഇന്നുതന്നെ",
+     "ഇന്ന് തന്നെ അയക്കൂ",
+     "ഇന്ന് വരൂ",
+     "ഇന്ന് തന്നെ വന്നോളൂ",
+     "today തന്നെ അയക്കൂ"
+    ],
+    "gu-IN": [
+     "આજે",
+     "આજે જ",
+     "આજે જ મોકલી દો",
+     "આજે આવો",
+     "આજે જ આવી જાવ",
+     "today જ મોકલો",
+     "આજે ચાલશે"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "address_wrong",
+   "name": "Address is wrong / changed",
+   "category": "answer",
+   "description": "The address on record is wrong or changed: the caller moved, shifted, no longer lives there, or says it is not their address.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "wrong address",
+     "that address is wrong",
+     "the address is wrong",
+     "that's not correct",
+     "this is not my address",
+     "i have shifted",
+     "i have moved",
+     "address has changed",
+     "i don't live there anymore",
+     "old address",
+     "not the right address",
+     "not the right place"
+    ],
+    "hi-IN": [
+     "address गलत है",
+     "पता गलत है",
+     "ये मेरा address नहीं है",
+     "address सही नहीं है",
+     "shift हो गया",
+     "address बदल गया है",
+     "मैं अब वहाँ नहीं रहता",
+     "पुराना address है",
+     "घर बदल लिया",
+     "address galat hai",
+     "galat address",
+     "address sahi nahi hai",
+     "shift ho gaya",
+     "address badal gaya",
+     "main wahan nahi rehta",
+     "ghar badal liya"
+    ],
+    "ta-IN": [
+     "address தப்பு",
+     "அட்ரஸ் தப்பு",
+     "முகவரி தவறு",
+     "இது என் address இல்ல",
+     "சரியான முகவரி இல்ல",
+     "address சரி இல்ல",
+     "address மாறி",
+     "வீடு மாறி",
+     "வீடு மாத்திட்டேன்",
+     "shift ஆயிட்டேன்",
+     "அங்க இப்போ இல்ல",
+     "பழைய address",
+     "வேற address"
+    ],
+    "te-IN": [
+     "address తప్పు",
+     "అడ్రస్ తప్పు",
+     "చిరునామా తప్పు",
+     "ఇది నా address కాదు",
+     "సరైన చిరునామా కాదు",
+     "address correct కాదు",
+     "address మారి",
+     "ఇల్లు మారి",
+     "shift అయ్యాను",
+     "shift అయిపోయాను",
+     "అక్కడ ఇప్పుడు లేను",
+     "పాత address",
+     "వేరే address"
+    ],
+    "kn-IN": [
+     "address ತಪ್ಪು",
+     "ಅಡ್ರೆಸ್ ತಪ್ಪು",
+     "ವಿಳಾಸ ತಪ್ಪು",
+     "ಇದು ನನ್ನ address ಅಲ್ಲ",
+     "ಸರಿಯಾದ ವಿಳಾಸ ಅಲ್ಲ",
+     "address ಸರಿ ಇಲ್ಲ",
+     "address ಬದಲಾ",
+     "ಮನೆ ಬದಲಾ",
+     "shift ಆಗಿದ್ದೀನಿ",
+     "ಅಲ್ಲಿ ಈಗ ಇಲ್ಲ",
+     "ಹಳೆ address",
+     "ಬೇರೆ address"
+    ],
+    "ml-IN": [
+     "address തെറ്റാണ്",
+     "അഡ്രസ് തെറ്റാണ്",
+     "വിലാസം തെറ്റാണ്",
+     "ഇത് എന്റെ address അല്ല",
+     "ശരിയായ വിലാസം അല്ല",
+     "address ശരിയല്ല",
+     "address മാറി",
+     "വീട് മാറി",
+     "shift ആയി",
+     "അവിടെ ഇപ്പോൾ ഇല്ല",
+     "പഴയ address",
+     "വേറെ address"
+    ],
+    "gu-IN": [
+     "address ખોટું છે",
+     "એડ્રેસ ખોટું છે",
+     "સરનામું ખોટું છે",
+     "આ મારું address નથી",
+     "સરનામું સાચું નથી",
+     "address સાચું નથી",
+     "address બદલાઈ ગયું",
+     "ઘર બદલ્યું",
+     "ઘર બદલી નાખ્યું",
+     "shift થઈ ગયો",
+     "shift થઈ ગયા",
+     "હવે ત્યાં નથી રહેતો",
+     "જૂનું address",
+     "બીજું address"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "address_correct",
+   "name": "Address is correct",
+   "category": "answer",
+   "description": "The caller confirms the address that was read out is correct.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "yes that's correct",
+     "yes it is correct",
+     "that's correct",
+     "same address",
+     "correct address",
+     "that is the right address"
+    ],
+    "hi-IN": [
+     "हाँ सही है",
+     "सही है",
+     "वही address है",
+     "address सही है",
+     "यही address है",
+     "haan sahi hai",
+     "sahi hai",
+     "address sahi hai",
+     "wahi address hai"
+    ],
+    "ta-IN": [
+     "சரிதான்",
+     "ஆமா சரிதான்",
+     "அதே address தான்",
+     "address சரிதான்",
+     "அட்ரஸ் சரிதான்",
+     "correct தான்",
+     "கரெக்ட் தான்",
+     "அதுதான் address",
+     "முகவரி சரிதான்"
+    ],
+    "te-IN": [
+     "సరైనదే",
+     "అవును సరైనదే",
+     "అదే address",
+     "address సరైనదే",
+     "అడ్రస్ కరెక్ట్",
+     "correct గా ఉంది",
+     "కరెక్టే",
+     "అదే అడ్రస్",
+     "చిరునామా సరైనదే"
+    ],
+    "kn-IN": [
+     "ಸರಿ ಇದೆ",
+     "ಹೌದು ಸರಿ ಇದೆ",
+     "ಅದೇ address",
+     "address ಸರಿ ಇದೆ",
+     "ಅಡ್ರೆಸ್ ಸರಿ ಇದೆ",
+     "correct ಇದೆ",
+     "ಕರೆಕ್ಟ್ ಇದೆ",
+     "ಸರಿಯಾಗಿದೆ",
+     "ವಿಳಾಸ ಸರಿ ಇದೆ"
+    ],
+    "ml-IN": [
+     "ശരിയാണ്",
+     "അതെ ശരിയാണ്",
+     "അതേ address തന്നെ",
+     "address ശരിയാണ്",
+     "അഡ്രസ് ശരിയാണ്",
+     "correct ആണ്",
+     "കറക്റ്റ് ആണ്",
+     "വിലാസം ശരിയാണ്"
+    ],
+    "gu-IN": [
+     "સાચું છે",
+     "હા સાચું છે",
+     "એ જ address છે",
+     "address સાચું છે",
+     "એડ્રેસ બરાબર છે",
+     "બરાબર છે",
+     "કરેક્ટ છે",
+     "સરનામું સાચું છે"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "already_picked_up",
+   "name": "Device already collected",
+   "category": "answer",
+   "description": "The caller says the router or device was already collected, picked up or returned.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "already picked up",
+     "already collected",
+     "already returned",
+     "your people already took the router",
+     "router already collected",
+     "i already returned the router",
+     "it has been picked up",
+     "already taken"
+    ],
+    "hi-IN": [
+     "router पहले ही ले गए",
+     "router ले जा चुके हैं",
+     "pick हो चुका है",
+     "pickup हो गया",
+     "router वापस कर दिया",
+     "पहले ही collect हो गया",
+     "already pick ho gaya",
+     "router le gaye",
+     "router de diya",
+     "router return kar diya"
+    ],
+    "ta-IN": [
+     "ஏற்கனவே எடுத்துட்டு போ",
+     "ஏற்கனவே எடுத்துட்டாங்க",
+     "ஏற்கனவே collect பண்ணிட்டாங்க",
+     "ஏற்கனவே pickup ஆயிடுச்சு",
+     "router குடுத்துட்டேன்",
+     "router திருப்பி குடுத்துட்டேன்",
+     "ரவுட்டர் எடுத்துட்டு போயிட்டாங்க",
+     "ஏற்கனவே return பண்ணிட்டேன்",
+     "already எடுத்துட்டாங்க"
+    ],
+    "te-IN": [
+     "ఇప్పటికే తీసుకెళ్ల",
+     "ముందే తీసుకెళ్ల",
+     "ఇప్పటికే collect చేశారు",
+     "ఇప్పటికే pickup అయిపోయింది",
+     "router ఇచ్చేశాను",
+     "router తిరిగి ఇచ్చేశాను",
+     "రౌటర్ తీసుకెళ్లారు",
+     "ఇప్పటికే return చేశాను",
+     "already తీసుకెళ్లారు"
+    ],
+    "kn-IN": [
+     "ಆಗಲೇ ತಗೊಂಡು ಹೋ",
+     "ಈಗಾಗಲೇ ತೆಗೆದುಕೊಂಡು ಹೋ",
+     "ಮೊದಲೇ ತಗೊಂಡು ಹೋ",
+     "ಆಗಲೇ collect ಮಾಡಿದ್ದಾರೆ",
+     "ಆಗಲೇ pickup ಆಗಿದೆ",
+     "router ಕೊಟ್ಟಿದ್ದೀನಿ",
+     "router ವಾಪಸ್ ಕೊಟ್ಟಿದ್ದೀನಿ",
+     "ರೌಟರ್ ತಗೊಂಡು ಹೋಗಿದ್ದಾರೆ",
+     "ಆಗಲೇ return ಮಾಡಿದ್ದೀನಿ",
+     "already ತಗೊಂಡು ಹೋಗಿದ್ದಾರೆ"
+    ],
+    "ml-IN": [
+     "നേരത്തെ കൊണ്ടുപോയി",
+     "നേരത്തെ തന്നെ കൊണ്ടുപോയി",
+     "നേരത്തെ എടുത്തുകൊണ്ടുപോയി",
+     "മുമ്പേ കൊണ്ടുപോയി",
+     "നേരത്തെ collect ചെയ്തു",
+     "നേരത്തെ pickup ചെയ്തു",
+     "router കൊടുത്തു",
+     "router തിരിച്ചു കൊടുത്തു",
+     "റൗട്ടർ കൊണ്ടുപോയി",
+     "നേരത്തെ return ചെയ്തു",
+     "already കൊണ്ടുപോയി"
+    ],
+    "gu-IN": [
+     "પહેલેથી લઈ ગયા",
+     "પહેલા જ લઈ ગયા",
+     "અગાઉ લઈ ગયા",
+     "પહેલેથી collect થઈ ગયું",
+     "પહેલેથી pickup થઈ ગયું",
+     "router આપી દીધું",
+     "router પાછું આપી દીધું",
+     "રાઉટર લઈ ગયા",
+     "પહેલેથી return કરી દીધું",
+     "already લઈ ગયા"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "refund_request",
+   "name": "Asks about a refund",
+   "category": "answer",
+   "description": "The caller asks for a refund or about getting their money back.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "i want my refund",
+     "i want my money back",
+     "where is my refund",
+     "when will i get my refund",
+     "what about my refund"
+    ],
+    "hi-IN": [
+     "मुझे refund चाहिए",
+     "पैसे वापस चाहिए",
+     "मेरा refund कब आएगा",
+     "mujhe refund chahiye",
+     "paise wapas chahiye",
+     "refund kab milega"
+    ],
+    "ta-IN": [
+     "refund வேணும்",
+     "ரீஃபண்ட் வேணும்",
+     "என் பணம் திரும்ப வேணும்",
+     "பணம் திருப்பி குடுங்க",
+     "refund எப்போ வரும்",
+     "refund எப்போ கிடைக்கும்",
+     "என் refund என்ன ஆச்சு"
+    ],
+    "te-IN": [
+     "refund కావాలి",
+     "రీఫండ్ కావాలి",
+     "నా డబ్బులు తిరిగి కావాలి",
+     "డబ్బులు వెనక్కి ఇవ్వండి",
+     "refund ఎప్పుడు వస్తుంది",
+     "refund ఎప్పుడు ఇస్తారు",
+     "నా refund సంగతి ఏంటి"
+    ],
+    "kn-IN": [
+     "refund ಬೇಕು",
+     "ರೀಫಂಡ್ ಬೇಕು",
+     "ನನ್ನ ದುಡ್ಡು ವಾಪಸ್ ಬೇಕು",
+     "ದುಡ್ಡು ವಾಪಸ್ ಕೊಡಿ",
+     "refund ಯಾವಾಗ ಬರುತ್ತೆ",
+     "refund ಯಾವಾಗ ಸಿಗುತ್ತೆ",
+     "ನನ್ನ refund ಏನಾಯ್ತು"
+    ],
+    "ml-IN": [
+     "refund വേണം",
+     "റീഫണ്ട് വേണം",
+     "എന്റെ പൈസ തിരിച്ചു വേണം",
+     "പൈസ തിരിച്ചു തരൂ",
+     "refund എപ്പോൾ കിട്ടും",
+     "refund എപ്പോൾ വരും",
+     "എന്റെ refund എന്തായി"
+    ],
+    "gu-IN": [
+     "refund જોઈએ",
+     "રિફંડ જોઈએ",
+     "મારા પૈસા પાછા જોઈએ",
+     "પૈસા પાછા આપો",
+     "refund ક્યારે આવશે",
+     "refund ક્યારે મળશે",
+     "મારા refund નું શું થયું"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "refund_first",
+   "name": "Refund first, then pickup",
+   "category": "answer",
+   "description": "The caller will hand over the device only after the refund is paid first.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "refund first",
+     "first give me my refund",
+     "i want my refund first",
+     "you can take the router after my refund",
+     "no refund no router",
+     "only after the refund"
+    ],
+    "hi-IN": [
+     "पहले refund चाहिए",
+     "पहले मेरा refund करो",
+     "refund के बाद ही router ले जाना",
+     "पहले पैसे वापस करो",
+     "pehle refund do",
+     "pehle refund chahiye",
+     "refund ke bina router nahi dunga",
+     "refund milne ke baad"
+    ],
+    "ta-IN": [
+     "முதல்ல refund குடுங்க",
+     "முதல்ல என் refund",
+     "refund வந்த பிறகு தான்",
+     "refund வந்ததுக்கு அப்புறம் தான்",
+     "refund குடுத்தா தான் router",
+     "முதல்ல பணம் குடுங்க",
+     "refund இல்லாம router தர மாட்டேன்",
+     "refund கிடைச்சதும் எடுத்துக்கோங்க"
+    ],
+    "te-IN": [
+     "ముందు refund ఇవ్వండి",
+     "ముందు నా refund",
+     "refund వచ్చిన తర్వాతే",
+     "refund ఇచ్చాకే router",
+     "ముందు డబ్బులు ఇవ్వండి",
+     "refund లేకుండా router ఇవ్వను",
+     "refund వచ్చాక తీసుకెళ్లండి",
+     "refund అయ్యాకే"
+    ],
+    "kn-IN": [
+     "ಮೊದಲು refund ಕೊಡಿ",
+     "ಮೊದಲು ನನ್ನ refund",
+     "refund ಬಂದ ಮೇಲೆನೇ",
+     "refund ಕೊಟ್ಟ ಮೇಲೆ router",
+     "ಮೊದಲು ದುಡ್ಡು ಕೊಡಿ",
+     "refund ಇಲ್ಲದೆ router ಕೊಡಲ್ಲ",
+     "refund ಬಂದ ಮೇಲೆ ತಗೊಂಡು ಹೋಗಿ",
+     "refund ಆದ ಮೇಲೆ"
+    ],
+    "ml-IN": [
+     "ആദ്യം refund തരൂ",
+     "ആദ്യം എന്റെ refund",
+     "refund കിട്ടിയിട്ട് മതി",
+     "refund കിട്ടിയതിനു ശേഷം",
+     "refund തന്നാലേ router തരൂ",
+     "ആദ്യം പൈസ തരൂ",
+     "refund ഇല്ലാതെ router തരില്ല",
+     "refund കിട്ടിയിട്ട് കൊണ്ടുപോകാം"
+    ],
+    "gu-IN": [
+     "પહેલા refund આપો",
+     "પહેલા મારું refund",
+     "refund આવ્યા પછી જ",
+     "refund મળ્યા પછી જ router",
+     "પહેલા પૈસા આપો",
+     "refund વગર router નહીં આપું",
+     "refund આવે પછી લઈ જજો",
+     "refund થયા પછી"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "visit_ok",
+   "name": "Agrees to the visit",
+   "category": "answer",
+   "description": "The caller agrees to the visit details that were read back.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "that works",
+     "works for me",
+     "that's fine",
+     "sounds good",
+     "go ahead and book it",
+     "book it"
+    ],
+    "hi-IN": [
+     "ठीक रहेगा",
+     "चलेगा",
+     "हाँ कर दीजिए",
+     "book कर दीजिए",
+     "theek rahega",
+     "chalega",
+     "haan kar do",
+     "book kar do"
+    ],
+    "ta-IN": [
+     "சரி ஓகே",
+     "பரவாயில்ல",
+     "அது ஓகே",
+     "அப்படியே பண்ணுங்க",
+     "book பண்ணுங்க",
+     "சரி பண்ணிடுங்க",
+     "ஓகே வாங்க",
+     "அந்த நாள் ஓகே",
+     "சரி வரட்டும்"
+    ],
+    "te-IN": [
+     "సరే పర్వాలేదు",
+     "పర్వాలేదు",
+     "అది ఓకే",
+     "అలాగే చేయండి",
+     "book చేయండి",
+     "సరే చేసేయండి",
+     "ఓకే రండి",
+     "ఆ రోజు ఓకే",
+     "సరే రమ్మనండి"
+    ],
+    "kn-IN": [
+     "ಸರಿ ಆಗಬಹುದು",
+     "ಆಗಬಹುದು",
+     "ಪರವಾಗಿಲ್ಲ",
+     "ಅದು ಓಕೆ",
+     "ಹಾಗೇ ಮಾಡಿ",
+     "book ಮಾಡಿ",
+     "ಸರಿ ಮಾಡಿಬಿಡಿ",
+     "ಓಕೆ ಬನ್ನಿ",
+     "ಆ ದಿನ ಓಕೆ"
+    ],
+    "ml-IN": [
+     "ശരി കുഴപ്പമില്ല",
+     "കുഴപ്പമില്ല",
+     "അത് ഓക്കേ",
+     "അങ്ങനെ ചെയ്തോളൂ",
+     "book ചെയ്തോളൂ",
+     "ശരി ചെയ്തോളൂ",
+     "ഓക്കേ വന്നോളൂ",
+     "ആ ദിവസം ഓക്കേ"
+    ],
+    "gu-IN": [
+     "ચાલશે",
+     "હા ચાલશે",
+     "વાંધો નથી",
+     "એ બરાબર છે",
+     "એમ જ કરો",
+     "book કરી દો",
+     "સારું કરી દો",
+     "એ દિવસ ચાલશે"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "change_date",
+   "name": "Wants another date",
+   "category": "answer",
+   "description": "The caller does not agree to the visit as read back: wants another date or time, or wants to change something.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "change the date",
+     "different date",
+     "another day",
+     "that doesn't work",
+     "not that day",
+     "can we do another date",
+     "change the time"
+    ],
+    "hi-IN": [
+     "date बदल दीजिए",
+     "दूसरी date",
+     "नहीं चलेगा",
+     "ठीक नहीं रहेगा",
+     "कोई और दिन",
+     "date change karni hai",
+     "dusri date",
+     "nahi chalega",
+     "koi aur din"
+    ],
+    "ta-IN": [
+     "date மாத்துங்க",
+     "தேதி மாத்துங்க",
+     "வேற date",
+     "வேற நாள்",
+     "அந்த நாள் வேண்டாம்",
+     "அது சரி வராது",
+     "அன்னைக்கு முடியாது",
+     "date change பண்ணுங்க",
+     "வேற தேதி"
+    ],
+    "te-IN": [
+     "date మార్చండి",
+     "తేదీ మార్చండి",
+     "వేరే date",
+     "వేరే రోజు",
+     "ఆ రోజు వద్దు",
+     "అది కుదరదు",
+     "ఆ రోజు కుదరదు",
+     "date change చేయండి",
+     "వేరే తేదీ"
+    ],
+    "kn-IN": [
+     "date ಬದಲಾಯಿಸಿ",
+     "ದಿನಾಂಕ ಬದಲಾಯಿಸಿ",
+     "ಬೇರೆ date",
+     "ಬೇರೆ ದಿನ",
+     "ಆ ದಿನ ಬೇಡ",
+     "ಅದು ಆಗಲ್ಲ",
+     "ಆ ದಿನ ಆಗಲ್ಲ",
+     "date change ಮಾಡಿ",
+     "ಬೇರೆ ದಿನಾಂಕ"
+    ],
+    "ml-IN": [
+     "date മാറ്റൂ",
+     "തീയതി മാറ്റൂ",
+     "വേറെ date",
+     "വേറെ ദിവസം",
+     "ആ ദിവസം വേണ്ട",
+     "അത് പറ്റില്ല",
+     "ആ ദിവസം പറ്റില്ല",
+     "date change ചെയ്യൂ",
+     "വേറെ തീയതി"
+    ],
+    "gu-IN": [
+     "date બદલી દો",
+     "તારીખ બદલો",
+     "બીજી date",
+     "બીજો દિવસ",
+     "એ દિવસ નહીં",
+     "એ નહીં ચાલે",
+     "નહીં ચાલે",
+     "date change કરો",
+     "બીજી તારીખ"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "acknowledge",
+   "name": "Acknowledges / thanks",
+   "category": "answer",
+   "description": "The caller acknowledges what was said: alright, fine, thank you.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "alright",
+     "fine",
+     "ok sir",
+     "thank you",
+     "thanks",
+     "okay thanks"
+    ],
+    "hi-IN": [
+     "अच्छा",
+     "अच्छा ठीक है",
+     "धन्यवाद",
+     "accha",
+     "accha theek hai",
+     "thik hai ji",
+     "ho jayega"
+    ],
+    "ta-IN": [
+     "சரி நன்றி",
+     "நன்றி",
+     "ஓகே thanks",
+     "சரிங்க நன்றி",
+     "பரவாயில்ல",
+     "சரி வரட்டும்",
+     "தேங்க்ஸ்"
+    ],
+    "te-IN": [
+     "సరే ధన్యవాదాలు",
+     "ధన్యవాదాలు",
+     "ఓకే thanks",
+     "పర్వాలేదు",
+     "సరే రమ్మనండి",
+     "థాంక్స్"
+    ],
+    "kn-IN": [
+     "ಸರಿ ಧನ್ಯವಾದ",
+     "ಧನ್ಯವಾದಗಳು",
+     "ಓಕೆ thanks",
+     "ಆಯ್ತು ಸರ್",
+     "ಪರವಾಗಿಲ್ಲ",
+     "ಸರಿ ಬರಲಿ",
+     "ಥ್ಯಾಂಕ್ಸ್"
+    ],
+    "ml-IN": [
+     "ശരി നന്ദി",
+     "നന്ദി",
+     "ഓക്കേ thanks",
+     "ശരി സാർ",
+     "കുഴപ്പമില്ല",
+     "ശരി വരട്ടെ",
+     "താങ്ക്സ്"
+    ],
+    "gu-IN": [
+     "સારું આભાર",
+     "આભાર",
+     "ઓકે thanks",
+     "સારું સાહેબ",
+     "વાંધો નથી",
+     "સારું આવવા દો",
+     "થેન્ક્સ"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "not_today",
+   "name": "Not today / not available",
+   "category": "answer",
+   "description": "The caller does not want the visit today: not available, not at home, do not send anyone today.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "not today",
+     "don't send anyone today",
+     "i am not available today",
+     "not available",
+     "i won't be home today"
+    ],
+    "hi-IN": [
+     "आज नहीं",
+     "आज मत भेजिए",
+     "मैं available नहीं हूँ",
+     "घर पे नहीं हूँ",
+     "aaj nahi",
+     "aaj mat bhejo",
+     "ghar pe nahi hoon"
+    ],
+    "ta-IN": [
+     "இன்னைக்கு வேண்டாம்",
+     "இன்னைக்கு முடியாது",
+     "இன்னைக்கு அனுப்பாதீங்க",
+     "இன்னைக்கு வீட்ல இல்ல",
+     "இன்னைக்கு நான் இல்ல",
+     "today வேண்டாம்",
+     "இன்னைக்கு available இல்ல"
+    ],
+    "te-IN": [
+     "ఈరోజు వద్దు",
+     "ఈరోజు కుదరదు",
+     "ఈరోజు పంపకండి",
+     "ఈరోజు ఇంట్లో లేను",
+     "ఈరోజు నేను లేను",
+     "today వద్దు",
+     "ఈరోజు available గా లేను",
+     "ఇవాళ వద్దు"
+    ],
+    "kn-IN": [
+     "ಇವತ್ತು ಬೇಡ",
+     "ಇವತ್ತು ಆಗಲ್ಲ",
+     "ಇವತ್ತು ಕಳಿಸಬೇಡಿ",
+     "ಇವತ್ತು ಮನೆಯಲ್ಲಿ ಇಲ್ಲ",
+     "ಇವತ್ತು ನಾನು ಇಲ್ಲ",
+     "today ಬೇಡ",
+     "ಇವತ್ತು available ಇಲ್ಲ"
+    ],
+    "ml-IN": [
+     "ഇന്ന് വേണ്ട",
+     "ഇന്ന് പറ്റില്ല",
+     "ഇന്ന് അയക്കേണ്ട",
+     "ഇന്ന് വീട്ടിൽ ഇല്ല",
+     "ഇന്ന് ഞാൻ ഇല്ല",
+     "today വേണ്ട",
+     "ഇന്ന് available അല്ല"
+    ],
+    "gu-IN": [
+     "આજે નહીં",
+     "આજે નહીં ચાલે",
+     "આજે ન મોકલતા",
+     "આજે ઘરે નથી",
+     "આજે હું નથી",
+     "today નહીં",
+     "આજે available નથી"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "address_unknown",
+   "name": "Does not know the address now",
+   "category": "answer",
+   "description": "The caller does not know or remember the address, cannot give it now, or will tell it later.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "i don't know",
+     "don't remember",
+     "not sure",
+     "i'll tell you later",
+     "can't tell right now",
+     "i will share it later"
+    ],
+    "hi-IN": [
+     "पता नहीं",
+     "याद नहीं",
+     "मालूम नहीं",
+     "बाद में बताऊँगा",
+     "अभी नहीं बता सकता",
+     "pata nahi",
+     "yaad nahi",
+     "baad mein bataunga",
+     "abhi nahi bata sakta"
+    ],
+    "ta-IN": [
+     "தெரியல",
+     "தெரியாது",
+     "ஞாபகம் இல்ல",
+     "நினைவில்ல",
+     "அப்புறம் சொல்றேன்",
+     "பிறகு சொல்றேன்",
+     "இப்போ சொல்ல முடியாது",
+     "சரியா தெரியல"
+    ],
+    "te-IN": [
+     "తెలియదు",
+     "తెలీదు",
+     "గుర్తు లేదు",
+     "గుర్తులేదు",
+     "తర్వాత చెప్తాను",
+     "తర్వాత చెబుతాను",
+     "ఇప్పుడు చెప్పలేను",
+     "సరిగ్గా తెలియదు"
+    ],
+    "kn-IN": [
+     "ಗೊತ್ತಿಲ್ಲ",
+     "ನೆನಪಿಲ್ಲ",
+     "ನೆನಪಿಗೆ ಬರ್ತಿಲ್ಲ",
+     "ಆಮೇಲೆ ಹೇಳ್ತೀನಿ",
+     "ಆಮೇಲೆ ಹೇಳುತ್ತೇನೆ",
+     "ಈಗ ಹೇಳೋಕೆ ಆಗಲ್ಲ",
+     "ಸರಿಯಾಗಿ ಗೊತ್ತಿಲ್ಲ"
+    ],
+    "ml-IN": [
+     "അറിയില്ല",
+     "ഓർമ്മയില്ല",
+     "ഓർമയില്ല",
+     "പിന്നെ പറയാം",
+     "പിന്നീട് പറയാം",
+     "ഇപ്പോൾ പറയാൻ പറ്റില്ല",
+     "കൃത്യമായി അറിയില്ല"
+    ],
+    "gu-IN": [
+     "ખબર નથી",
+     "યાદ નથી",
+     "માલૂમ નથી",
+     "પછી કહીશ",
+     "પછી જણાવીશ",
+     "અત્યારે નહીં કહી શકું",
+     "બરાબર ખબર નથી"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  },
+  {
+   "code": "same_address",
+   "name": "Registered address is right after all",
+   "category": "answer",
+   "description": "Asked for a new address, the caller says the registered address that was read out is the correct one.",
+   "route": "answer",
+   "confidenceThreshold": 0.7,
+   "priority": 100,
+   "status": "active",
+   "samplesByLanguage": {
+    "en-IN": [
+     "the same address",
+     "that address is correct",
+     "the registered address is correct",
+     "the one you said is right",
+     "old address is fine"
+    ],
+    "hi-IN": [
+     "वही सही है",
+     "वही address सही है",
+     "जो आपने बोला वही",
+     "पुराना ही सही है",
+     "wahi sahi hai",
+     "wahi address",
+     "jo aapne bola wahi",
+     "registered address sahi hai"
+    ],
+    "ta-IN": [
+     "அதே address தான் சரி",
+     "நீங்க சொன்ன அதே address",
+     "நீங்க சொன்னதே சரி",
+     "பழைய address தான் சரி",
+     "registered address சரிதான்",
+     "அதுவே சரி"
+    ],
+    "te-IN": [
+     "అదే address correct",
+     "మీరు చెప్పిన అదే address",
+     "మీరు చెప్పిందే correct",
+     "పాత address correct",
+     "అదే address సరైనది",
+     "registered address సరైనదే"
+    ],
+    "kn-IN": [
+     "ಅದೇ address ಸರಿ",
+     "ನೀವು ಹೇಳಿದ ಅದೇ address",
+     "ನೀವು ಹೇಳಿದ್ದೇ ಸರಿ",
+     "ಹಳೆ address ಸರಿ",
+     "registered address ಸರಿ ಇದೆ",
+     "ಅದೇ ಸರಿ"
+    ],
+    "ml-IN": [
+     "അതേ address ആണ് ശരി",
+     "നിങ്ങൾ പറഞ്ഞ അതേ address",
+     "നിങ്ങൾ പറഞ്ഞത് തന്നെ ശരി",
+     "പഴയ address തന്നെ ശരി",
+     "registered address ശരിയാണ്",
+     "അത് തന്നെ ശരി"
+    ],
+    "gu-IN": [
+     "એ જ address સાચું છે",
+     "તમે કહ્યું એ જ address",
+     "તમે કહ્યું એ જ સાચું",
+     "જૂનું address જ સાચું",
+     "registered address સાચું છે",
+     "એ જ બરાબર"
+    ]
+   },
+   "languages": [
+    "en-IN",
+    "gu-IN",
+    "hi-IN",
+    "kn-IN",
+    "ml-IN",
+    "ta-IN",
+    "te-IN"
+   ]
+  }
+ ]
+}
