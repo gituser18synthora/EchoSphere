@@ -420,8 +420,9 @@ class TestExtractDay:
         ("Tomorrow, no, make it Monday", "Monday"),      # …unless another day follows: a correction
         ("कल तो नहीं", None),
         ("agle hafte", "agle hafte"),                    # kept so validation asks for a specific day
-        ("next week Monday", "Monday"),
-        ("इस हफ्ते शुक्रवार", "शुक्रवार"),
+        # The week is kept with the weekday: it decides which Monday / Friday.
+        ("next week Monday", "next week Monday"),
+        ("इस हफ्ते शुक्रवार", "इस हफ्ते शुक्रवार"),
         ("25 tarikh subah 10 baje", "25 tarikh"),
         ("pachees tarikh", "pachees tarikh"),
         ("day after tomorrow", "day after tomorrow"),

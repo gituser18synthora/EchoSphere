@@ -38,9 +38,19 @@ Rules (``now`` in the configured zone):
   ``DD Month`` / ``Month DD`` (en/hi months; a date more than ~6 months back
   is read as next year), ``DD/MM[/YYYY]``, ``YYYY-MM-DD``. A date that does
   not exist → ``day_invalid``; one before today → ``day_past``.
+* more ways a caller says a day (words in ``lang/visit_words.py``): English
+  written in Devanagari ("नेक्स्ट मंडे", "टुमॉरो", "फर्स्ट जनवरी"), other
+  Hindi names (इतवार, वीरवार, तरसों, "मंगल को"), number words with a month
+  ("पाँच जनवरी", "मार्च की 5 तारीख"), a count ("दो दिन बाद", "after a week"
+  = today plus the count), and a weekday of a named week ("अगले हफ्ते
+  शुक्रवार" = that week's Friday, Monday to Sunday). "पिछले सोमवार" /
+  "last Monday" is ``day_past``. A day that is only a limit or an exclusion
+  ("सोमवार के बाद", "before the 5th", "रविवार को छोड़कर") is not the visit
+  day: ``day_unclear``, asked again.
 * time (only checked when the day is TODAY): hour with am/pm or a period
   word (subah/सुबह, dopahar/दोपहर, sham/शाम, raat/रात, morning …), 24-hour
-  values, or a period alone. Not after now → ``time_past``; a bare hour that
+  values, or a period alone; English written in Devanagari is read the same
+  way ("सेवन एएम", "इवनिंग 5 बजे", "फोर पीएम"). Not after now → ``time_past``; a bare hour that
   is past as AM but ahead as PM → ``time_ambiguous``; impossible → ``time_invalid``.
 * anything else (a future day, an unparseable phrase, no time) → ok.
 * a time said without any day (a free-text ask such as "when should we call
@@ -62,6 +72,7 @@ from datetime import date, datetime, timedelta
 from shared.orchestration import lang as _lang
 from shared.orchestration import visit_calendar as _local
 from shared.orchestration.lang import scripts as _scripts
+from shared.orchestration.lang import visit_words as _more
 from shared.orchestration.lang.calendar_words import YEAR_NOUN_WORDS
 from shared.orchestration.time_context import resolve_zone
 
@@ -132,6 +143,11 @@ _WEEKDAYS = {
     5: ("saturday", "shanivar", "shaniwar", "शनिवार"),
     6: ("sunday", "ravivar", "raviwar", "रविवार"),
 }
+
+for _n, _extra in _more.RELATIVE.items():
+    _RELATIVE[_n] = _RELATIVE.get(_n, ()) + tuple(w for w in _extra if w not in _RELATIVE.get(_n, ()))
+for _n, _extra in _more.WEEKDAYS.items():
+    _WEEKDAYS[_n] += _extra
 
 _MONTHS = {
     1: ("january", "jan", "जनवरी"), 2: ("february", "feb", "फरवरी", "फ़रवरी"),
@@ -205,7 +221,21 @@ ORDINAL_WORDS_EN = {
     "twenty fourth": 24, "twenty fifth": 25, "twenty sixth": 26, "twenty seventh": 27,
     "twenty eighth": 28, "twenty ninth": 29, "thirtieth": 30, "thirty first": 31,
 }
-DAY_WORDS = {**DAY_WORDS_ROMAN, **DAY_WORDS_HI, **ORDINAL_WORDS_EN}
+# English cardinals ("five January", "twenty five tarikh").
+_EN_UNITS = "one two three four five six seven eight nine".split()
+DAY_WORDS_EN = {
+    **{w: n for n, w in enumerate(_EN_UNITS, 1)},
+    **{w: n for n, w in enumerate(
+        "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(), 10)},
+    **{f"twenty {w}": 20 + n for n, w in enumerate(_EN_UNITS, 1)},
+    "thirty": 30, "thirty one": 31,
+}
+# "पहली", "दूसरी", and every number word with the ordinal ending ("सातवीं").
+ORDINAL_WORDS_LOCAL = {
+    **_more.ORDINALS,
+    **{w + e: n for w, n in DAY_WORDS_HI.items() if n > 6 for e in _more.ORDINAL_ENDINGS},
+}
+DAY_WORDS = {**DAY_WORDS_ROMAN, **DAY_WORDS_HI, **ORDINAL_WORDS_EN, **DAY_WORDS_EN, **ORDINAL_WORDS_LOCAL}
 # "तारीख" as STT writes it: long/short i, ख/क, a transliterated Odia "तारिख".
 _LEGACY_TARIKH = r"(?:tarikh|taarikh|tareekh|tareek|tarik|tarike|तार[ीि][खक]|तरीख)"
 _TARIKH = _LEGACY_TARIKH[:-1] + "".join(
@@ -261,7 +291,7 @@ def _day_of_month(t: str) -> int | None:
     when it names two ("24 या 25 तारीख"), which is not one day."""
     if _DAY_RANGE_RE.search(t):
         return -1
-    for pattern in (_TARIKH_RE, _ORDINAL_RE, _MOD_DAY_RE):
+    for pattern in (_TARIKH_RE, _ORDINAL_RE, _MOD_DAY_RE, _MONTH_NOUN_DAY_RE):
         m = pattern.search(t)
         if m:
             raw = next((v for k, v in m.groupdict().items() if k.startswith("day") and v), None)
@@ -336,11 +366,17 @@ def parse_day(text, today: date) -> DayResult:
     if _local.has_evidence(t):
         result = _pack_day(_local.modern_chillu(_ascii_digits(t)), today)
         return result[1] if result else DayResult("unknown")
-    return _parse_legacy_day(t, today)
+    return _parse_legacy_day(_more.latin(t), today)
 
 
 def _parse_legacy_day(t: str, today: date) -> DayResult:
     """Read a normalized mention once, including mixed-script ordinals."""
+    if _limited(t):
+        return DayResult("unknown")           # "सोमवार के बाद": a limit, not the day
+    for read in (_past_day, _later_day):
+        found = read(t, today)
+        if found is not None:
+            return found
     # Longest phrase first: "day after tomorrow" contains "tomorrow".
     for offset in sorted(_RELATIVE_RE, reverse=True):
         if _RELATIVE_RE[offset].search(t):
@@ -367,6 +403,11 @@ def _parse_legacy_day(t: str, today: date) -> DayResult:
         m = _MONTH_DAY_RE.search(t)
         if m:
             month, day, year = _MONTH_WORDS[m.group(1).lower()], int(m.group(2)), m.group(3)
+        else:
+            m = _WORD_DAY_MONTH_RE.search(t) or _MONTH_WORD_DAY_RE.search(t)
+            named = _day_number(m["day"]) if m else None
+            if named:
+                month, day, year = _MONTH_WORDS[m["month"].lower()], named, m["year"]
     if month is not None:
         if year:
             return _judge(_safe_date(int(year), month, day), today)
@@ -389,10 +430,15 @@ def _parse_legacy_day(t: str, today: date) -> DayResult:
         if day > calendar.monthrange(year, month)[1]:
             return DayResult("invalid")       # "31 तारीख" in a 30-day month: ask
         return _judge(date(year, month, day), today)
-    for weekday, pattern in _WEEKDAY_RE.items():
-        if pattern.search(t):
-            delta = (weekday - today.weekday()) % 7 or 7
-            return DayResult("ok", today + timedelta(days=delta))
+    weekday = _weekday_named(t)
+    if weekday is not None:
+        monday = today - timedelta(days=today.weekday())
+        if _NEXT_WEEK_RE.search(t):           # "अगले हफ्ते शुक्रवार": that week's, not tomorrow
+            return DayResult("ok", monday + timedelta(days=7 + weekday))
+        if _THIS_WEEK_RE.search(t):
+            return _judge(monday + timedelta(days=weekday), today)
+        delta = (weekday - today.weekday()) % 7 or 7
+        return DayResult("ok", today + timedelta(days=delta))
     return DayResult("unknown")
 
 
@@ -602,6 +648,8 @@ def parse_time(text) -> TimeResult:
             t = str(_local.NUMBERS[t])
         elif _local.DATE.search(t) or _local.NUMERIC.search(t):
             return TimeResult("unknown")
+    else:
+        t = _more.latin(t)
     return _read_clock(t, bool(local))
 
 
@@ -753,6 +801,124 @@ _WEEK_WORDS = ("week", "hafte", "hafta", "हफ्ते", "हफ़्ते"
 _NEXT_WORDS = ("this", "next", "coming", "agle", "agla", "aane wale", "is", "अगले", "आने वाले", "इस")
 
 
+# ── more ways to say a day ───────────────────────────────────────────────────
+#
+# Number words next to a month ("पाँच जनवरी", "first January", "मार्च की 5
+# तारीख"), a count of days or weeks ("दो दिन बाद", "after a week"), a weekday
+# inside a named week ("next week Friday"), a weekday without "वार" ("मंगल
+# को"), and a day that is only a limit ("सोमवार के बाद", "before the 5th"):
+# the limit is not the day, so it is asked again.
+
+_ABBREVIATED_MONTHS = frozenset("jan feb mar apr may jun jul aug sep sept oct nov dec".split())
+_NAMED_MONTH_ALT = "|".join(
+    re.escape(w) for w in sorted(_MONTH_WORDS, key=len, reverse=True) if w not in _ABBREVIATED_MONTHS)
+_NUMBER_WORD = _guarded(DAY_WORDS)
+_ON_DAY = _guarded(_more.ON_DAY)
+_AFTER_A_DAY = rf"(?=\s*(?:$|[^\sa-z0-9{_DEV}]|{_ON_DAY}))"
+_NOT_A_VERB = "".join(rf"(?<!{re.escape(v)}\s)" for v in _more.VERB_BEFORE_NUMBER)
+_WORD_DAY_MONTH = (
+    rf"{_NOT_A_VERB}(?P<day>{_NUMBER_WORD})(?:\s*{_LEGACY_TARIKH})?\s+(?:of\s+)?"
+    rf"(?P<month>{_NAMED_MONTH_ALT})(?![a-z{_DEV}])(?:,?\s*(?P<year>\d{{4}}))?")
+_MONTH_WORD_DAY = (
+    rf"(?<![a-z{_DEV}])(?P<month>{_NAMED_MONTH_ALT}){_OF_WORDS}\s+(?:the\s+)?"
+    rf"(?P<day>\d{{1,2}}|{_NUMBER_WORD}){_EN_ORD_SUFFIX}?(?![\d])"
+    rf"(?:\s*{_LEGACY_TARIKH}|{_AFTER_A_DAY})(?:,?\s*(?P<year>\d{{4}}))?")
+_WORD_DAY_MONTH_RE = re.compile(_WORD_DAY_MONTH, re.I)
+_MONTH_WORD_DAY_RE = re.compile(_MONTH_WORD_DAY, re.I)
+_MONTH_NOUN_DAY_RE = re.compile(
+    rf"{_guarded(_MONTH_NOUN_WORDS)}{_OF_WORDS}\s+(?P<day>{_DAY_NUM})(?![\d]){_AFTER_A_DAY}", re.I)
+
+_COUNT = rf"(?:(?<![\d])\d{{1,2}}|{_NUMBER_WORD}|\ba\b|\ban\b|{_guarded(_more.A_FEW)})"
+_COUNT_RANGE = rf"(?P<range>(?:(?<![\d])\d{{1,2}}|{_NUMBER_WORD})(?:\s*-\s*|{_RANGE_JOIN}))?"
+_LATER = (
+    rf"(?:{_COUNT_RANGE}(?P<count>{_COUNT})\s+(?P<unit>{_guarded(_more.DAY_UNIT + _more.WEEK_UNIT)})"
+    rf"(?:\s+{_guarded(_more.OF)})?\s+{_guarded(_more.LATER)}"
+    rf"|\b(?:after|in)\s+(?P<count2>{_COUNT})\s+(?P<unit2>days?|weeks?)\b)")
+_LATER_RE = re.compile(_LATER, re.I)
+_WEEK_UNITS = frozenset(w.lower() for w in _more.WEEK_UNIT)
+_A_FEW = frozenset(w.lower() for w in _more.A_FEW)
+
+_NEXT_WEEK = rf"{_guarded(_MONTH_NEXT_WORDS)}\s+{_guarded(_WEEK_WORDS)}"
+_THIS_WEEK = rf"{_guarded(_MONTH_THIS_WORDS)}\s+{_guarded(_WEEK_WORDS)}"
+_NEXT_WEEK_RE = re.compile(_NEXT_WEEK, re.I)
+_THIS_WEEK_RE = re.compile(_THIS_WEEK, re.I)
+_LEAD = _guarded(_MONTH_NEXT_WORDS + _MONTH_THIS_WORDS)
+_SHORT_WEEKDAY_RE = {
+    n: re.compile(
+        rf"{_LEAD}\s+{_guarded(words)}(?:\s+{_ON_DAY})?" + (
+            "" if n in _more.SHORT_NEEDS_LEAD else rf"|{_guarded(words)}\s+{_ON_DAY}"), re.I)
+    for n, words in _more.SHORT_WEEKDAYS.items()
+}
+_PAST_LEAD = _guarded(_more.PAST_LEAD)
+_BETWEEN = rf"(?:{_guarded(_more.OF + _more.ON_DAY)}\s+)?"
+_SHORT_NAMES = _guarded([w for words in _more.SHORT_WEEKDAYS.values() for w in words])
+_ANY_WEEKDAY = rf"(?:{_guarded([w for ws in _WEEKDAYS.values() for w in ws])}|{_SHORT_NAMES})"
+_PAST_WEEK_RE = re.compile(rf"{_PAST_LEAD}\s+{_guarded(_WEEK_WORDS)}", re.I)
+_PAST_DAY = rf"{_PAST_LEAD}\s+(?:{_guarded(_WEEK_WORDS)}\s+{_BETWEEN})?{_ANY_WEEKDAY}"
+_PAST_DAY_RE = re.compile(_PAST_DAY, re.I)
+_LIMIT_AFTER_RE = re.compile(rf"\s*{_guarded(_more.LIMIT_AFTER)}", re.I)
+_LIMIT_BEFORE_RE = re.compile(
+    rf"(?:^|[^a-z])(?:{'|'.join(_more.LIMIT_BEFORE)})\s+(?:the\s+|on\s+)?$".replace(" ", r"\s+"), re.I)
+_VAGUE = _guarded(_more.WEEKEND + _more.MONTH_END) + rf"|{_LEAD}\s+{_guarded(_MONTH_NOUN_WORDS)}"
+
+
+def _unnamed(pattern: str) -> str:
+    return re.sub(r"\(\?P<\w+>", "(?:", pattern)
+
+
+def _weekday_named(t: str) -> int | None:
+    for table in (_WEEKDAY_RE, _SHORT_WEEKDAY_RE):
+        for weekday, pattern in table.items():
+            if pattern.search(t):
+                return weekday
+    return None
+
+
+def _past_day(t: str, today: date) -> DayResult | None:
+    """"पिछले सोमवार", "last week Monday": the weekday that is over, so the
+    flow says the day has passed. A past week said apart from a weekday
+    ("पिछले हफ्ते नहीं आए, शनिवार को आइए") leaves the weekday as it is."""
+    m = _PAST_DAY_RE.search(t)
+    if not m:
+        return None
+    weekday = next(n for n in range(7)
+                   if _word(_WEEKDAYS[n] + _more.SHORT_WEEKDAYS[n]).search(m.group(0)))
+    if _PAST_WEEK_RE.match(m.group(0)):
+        return DayResult("past", today - timedelta(days=today.weekday() + 7 - weekday))
+    return DayResult("past", today - timedelta(days=(today.weekday() - weekday) % 7 or 7))
+
+
+def _later_day(t: str, today: date) -> DayResult | None:
+    """"दो दिन बाद", "after 3 days", "एक हफ्ते बाद": today plus the count. A
+    range ("दो तीन दिन बाद") or "कुछ दिन बाद" is said, but it is no one day."""
+    m = _LATER_RE.search(t)
+    if not m:
+        return None
+    count, unit = (m["count"] or m["count2"]).lower(), (m["unit"] or m["unit2"]).lower()
+    if m["range"] or count in _A_FEW:
+        return DayResult("unknown")
+    n = 1 if count in ("a", "an") else _day_number(count)
+    if not n:
+        return DayResult("unknown")
+    return DayResult("ok", today + timedelta(days=n * (7 if unit in _WEEK_UNITS else 1)))
+
+
+def _limit_around(t: str, start: int, end: int) -> tuple[int, int] | None:
+    """The span widened by the limit word around it ("सोमवार के बाद", "after
+    Monday"), or None when the day stands on its own."""
+    after = _LIMIT_AFTER_RE.match(t, end)
+    if after:
+        return start, after.end()
+    before = _LIMIT_BEFORE_RE.search(t[:start])
+    if before:
+        return before.start() + (0 if before.group(0)[0].isalpha() else 1), end
+    return None
+
+
+def _limited(t: str) -> bool:
+    return any(_limit_around(t, *m.span()) for m in _LEGACY_DAY_CAPTURE_RE.finditer(t))
+
+
 def day_capture_regex(*, local=True) -> str:
     """Regex matching one spoken day expression: today/kal/परसों, weekdays
     (with next/agle/अगले), "next week"/"agle hafte" (captured so validation
@@ -768,17 +934,27 @@ def day_capture_regex(*, local=True) -> str:
     relative = _guarded([w for ws in _RELATIVE.values() for w in ws])
     mod = rf"(?:{_MONTH_MOD_RE.pattern}\s*)?"
     mod_after = r"(?:\s+(?:of\s+)?(?:next|this)\s+month)?"
+    short_weekdays = "|".join(p.pattern for p in _SHORT_WEEKDAY_RE.values())
     alternatives = [
+        _unnamed(_LATER),
         rf"(?<!\d)\d{{1,2}}{ordinal}?\s*(?:of\s+)?{months}(?:,?\s*\d{{4}})?",
         rf"{months}\s+\d{{1,2}}{ordinal}?(?!\d)(?:,?\s*\d{{4}})?",
+        _unnamed(_WORD_DAY_MONTH),
+        _unnamed(_MONTH_WORD_DAY),
         r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)",
         r"(?<!\d)\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?(?!\d)",
         rf"{mod}(?<!\d){_DAY_NUM}(?:{_RANGE_JOIN}{_DAY_NUM})?{ordinal}?\s*{noun}{mod_after}",
         rf"{mod}{_ORDINAL}{mod_after}",
         rf"{mod}(?<!\d){_DAY_NUM}\s*(?:को|ko)(?![a-z{_DEV}])",
         rf"{_MONTH_MOD_RE.pattern}\s*{_DAY_NUM}(?![\d])",
+        _PAST_DAY,
+        rf"(?:{_NEXT_WEEK}|{_THIS_WEEK})\s+{_BETWEEN}(?:{weekdays}|{short_weekdays})",
+        rf"(?:{weekdays}|{short_weekdays})\s+(?:of\s+)?(?:{_NEXT_WEEK}|{_THIS_WEEK})",
         rf"(?:{_guarded(_NEXT_WORDS)}\s+)?(?:{weekdays}|{_guarded(_WEEK_WORDS)})",
+        short_weekdays,
+        _unnamed(_MONTH_NOUN_DAY_RE.pattern),
         relative,
+        _VAGUE,
     ]
     if local:
         alternatives.append(re.sub(r"\(\?P<\w+>", "(?:", _local.DATE.pattern))
@@ -881,6 +1057,7 @@ def extract_time(text) -> str | None:
         if folded.strip() in _local.NUMBERS and _local.NUMBERS[folded.strip()] <= 12:
             return raw.strip()
         return None
+    raw, said = _more.latin_view(raw)      # "सेवन एएम" is read as "seven am"
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _TIME_CAPTURE_RE)
     negated = _negated_ranges(raw, candidates)
@@ -900,10 +1077,14 @@ def extract_time(text) -> str | None:
         return (rank[s.parsed.kind], bool(_TIME_MARKER_RE.search(s.text)),
                 s.parsed.period is not None, len(s.text))
 
+    def words(*chosen: _Span) -> str:
+        """The caller's own words from the first to the last chosen mention."""
+        return said(min(s.start for s in chosen), max(s.end for s in chosen)).strip()
+
     mentions = _mentions(spans, lambda s: (len(s.text), score(s)))   # fullest reading per mention
     best, *others = sorted(mentions, key=score, reverse=True)
     if best.parsed.kind in ("unknown", "invalid"):
-        return best.text
+        return words(best)
     if best.parsed.kind == "ambiguous":
         period = next((s for s in others if s.parsed.kind == "period"), None)
         if period is not None:
@@ -911,12 +1092,13 @@ def extract_time(text) -> str | None:
             if composed and parse_time(composed).kind == "exact":
                 rest = [s for s in others if s is not period and not _agrees(s, period)]
                 if rest:
-                    return _together(raw, [best, period, *rest])
-                return composed
+                    return words(best, period, *rest)
+                spoken = compose_time(words(period), words(best))
+                return spoken if spoken and parse_time(spoken) == parse_time(composed) else composed
     disagreeing = [s for s in others if not _agrees(s, best)]
     if disagreeing:
-        return _together(raw, [best, *disagreeing])
-    return best.text
+        return words(best, *disagreeing)
+    return words(best)
 
 
 def _agrees(s: _Span, best: _Span) -> bool:
@@ -929,11 +1111,6 @@ def _agrees(s: _Span, best: _Span) -> bool:
     if a.kind == "ambiguous" and b.kind == "exact":
         return b.candidates[0] in a.candidates
     return _time_value(s) == _time_value(best)
-
-
-def _together(raw: str, spans: list[_Span]) -> str:
-    """The caller's words from the first to the last disagreeing mention."""
-    return raw[min(s.start for s in spans):max(s.end for s in spans)].strip()
 
 
 def _drop_corrected(raw: str, spans: list[_Span]) -> list[_Span]:
@@ -983,30 +1160,46 @@ def extract_day(text, today: date | None = None) -> str | None:
         (a, b), _ = result
         return raw[a:b]
     today = today or now_in(DEFAULT_TIMEZONE).date()
+    # English words written in Devanagari ("नेक्स्ट मंडे") are read in their
+    # Latin spelling; what is returned is still what the caller said.
+    raw, said = _more.latin_view(raw)
     # A number that belongs to a time expression ("शाम 5 को") is not a day.
     clock_spans = [(a, b) for a, b, span in _candidate_spans(raw, _TIME_CAPTURE_RE)
                    if parse_time(span).kind in ("exact", "ambiguous")]
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _LEGACY_DAY_CAPTURE_RE)
     negated = _negated_ranges(raw, candidates)
+    # A day that is only a limit ("सोमवार के बाद", "after Monday") is not the
+    # visit day — and neither is a shorter reading inside it.
+    limits = [wide for a, b, _ in candidates if (wide := _limit_around(raw, a, b))]
     for start, end, span in candidates:
-        if _inside(start, end, negated):
+        if _inside(start, end, negated) or _inside(start, end, limits):
             continue
         if any(start < b and a < end for a, b in clock_spans):
             continue
         spans.append(_Span(start, end, span, parse_day(span, today)))
     spans = _drop_corrected(raw, spans)
     if not spans:
-        return None
+        # Returned whole, so validation asks which day instead of silence.
+        return said(*limits[0]).strip() if limits else None
     rank = {"ok": 3, "past": 2, "invalid": 2, "unknown": 1}
     mentions = _mentions(spans, lambda s: (len(s.text), rank[s.parsed.kind]))   # fullest reading per mention
     best, *others = sorted(mentions, key=lambda s: (rank[s.parsed.kind], len(s.text)), reverse=True)
     for s in others:
         if s.parsed.kind == "unknown":
             continue   # "next week … Monday": the vague one is refined, not contradicted
+        if best.parsed.kind == "ok" and s.parsed.kind == "past" and _PAST_DAY_RE.match(s.text):
+            continue   # "पिछले सोमवार नहीं आए, इस शनिवार आइए": the past one is the story
         if (s.parsed.kind, s.parsed.value) != (best.parsed.kind, best.parsed.value):
             return None
-    return best.text
+    # "अगले हफ्ते आ जाइए, शुक्रवार को": the week said apart still decides
+    # which Friday, so the two are kept and read together.
+    week = next((s for s in others if _NEXT_WEEK_RE.fullmatch(s.text) or _THIS_WEEK_RE.fullmatch(s.text)), None)
+    if week is not None and best.parsed.kind == "ok" and _weekday_named(_norm(best.text)) is not None:
+        a, b = min(best.start, week.start), max(best.end, week.end)
+        if parse_day(raw[a:b], today).kind in ("ok", "past"):
+            return said(a, b).strip()
+    return said(best.start, best.end).strip()
 
 
 # ── spoken forms of resolved values ──────────────────────────────────────────
@@ -1235,6 +1428,7 @@ def unsafe_visit(text, locale, *, pending=""):
             native_pending = _local.has_evidence(pending)
             if not (_local.enabled(locale) or native_pending):
                 return False
+            t = _more.latin(t)
             clocks = list(_TIME_CAPTURE_RE.finditer(t))
             if not clocks:
                 return False
