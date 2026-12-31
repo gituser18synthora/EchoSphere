@@ -613,3 +613,58 @@ class TestQuietShortAnswer:
         brain._turn_active = False
         await asyncio.sleep(0.5)
         assert PERMISSION not in _spoken(brain)
+
+
+# PRODUCTION 2026-12-31 (cv ...040c214f1414): the address question was asked
+# again for a quiet "ठीक है।"; the caller's loud "नहीं" cancelled its synthesis
+# 30 ms later, before any audio. The transcript still showed the question
+# twice, 1.3 s apart.
+
+
+class TestQuestionAskedAgainThatNobodyHeard:
+    @staticmethod
+    async def _asked(brain, gate):
+        handled, _ = stub_turn_handler(brain)
+        await establish(brain, gate, handled)
+        _at_a_question(brain)
+        await brain._record_bot_text(PERMISSION)               # the question as first asked, heard
+        await say(brain, gate, "Yes.", -46.0, segment_ms=500.0)
+        await settle_turn()
+        await _asked_again()
+        assert [t.text for t in brain._recorder.turns if t.role == "bot"] == [PERMISSION, PERMISSION]
+        return handled
+
+    async def test_cut_before_its_first_audio_it_leaves_the_transcript_and_the_history(self):
+        brain, gate, _ = make_brain()
+        await self._asked(brain, gate)
+        history = len(brain._history)
+        await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)   # the caller speaks up
+        await brain._record_bot_text("ठीक है, नया address बता दीजिए।")                      # the next line
+        assert [t.text for t in brain._recorder.turns if t.role == "bot"] == [
+            PERMISSION, "ठीक है, नया address बता दीजिए।"]
+        assert [m["content"] for m in brain._history[history - 2:]] == [
+            PERMISSION, "ठीक है, नया address बता दीजिए।"]
+        assert "quiet_reask_unheard_dropped" in brain._recorder.event_kinds()
+
+    async def test_once_its_audio_started_it_stays(self):
+        brain, gate, _ = make_brain()
+        await self._asked(brain, gate)
+        await brain.process_frame(BotStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)   # a real barge-in
+        await brain._record_bot_text("ठीक है।")
+        assert [t.text for t in brain._recorder.turns if t.role == "bot"] == [PERMISSION, PERMISSION, "ठीक है।"]
+        assert "quiet_reask_unheard_dropped" not in brain._recorder.event_kinds()
+
+    async def test_without_the_caller_speaking_it_stays(self):
+        brain, gate, _ = make_brain()
+        await self._asked(brain, gate)
+        await brain._record_bot_text("ठीक है।")                # nothing cancelled it: it may still play
+        assert [t.text for t in brain._recorder.turns if t.role == "bot"] == [PERMISSION, PERMISSION, "ठीक है।"]
+
+    async def test_only_that_line_is_removed_not_an_equal_one_heard_before(self):
+        brain, gate, _ = make_brain()
+        await self._asked(brain, gate)
+        first = brain._recorder.turns[-2]
+        await brain.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await brain._record_bot_text("ठीक है।")
+        assert first in brain._recorder.turns and brain._last_bot_reply == "ठीक है।"

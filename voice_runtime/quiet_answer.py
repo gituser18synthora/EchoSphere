@@ -121,3 +121,68 @@ def late_word_to_the_flow(brain, text: str) -> bool:
         return False                              # the gate is shut: the audio is old
     return to_the_flow(brain, text, during_bot=False, why="no_speech_episode")
 
+
+
+# ── the question asked again that nobody heard ──────────────────────────────
+# A held quiet word is answered with the pending question (the brain's
+# ``_reask_after_quiet_answer``). That line is written to the transcript when
+# it is queued for synthesis. PRODUCTION 2026-12-31 (cv ...040c214f1414): the
+# caller spoke up 30 ms after it was queued, the synthesis was cancelled and
+# no audio of it was ever sent, yet the transcript showed the address
+# question twice, 1.3 s apart, and the reviewer read it as the bot repeating
+# itself. A line of this kind that the caller cut before its first audio is
+# taken out again: of the transcript and of what the model reads as said.
+
+
+def asked_again(brain, record) -> None:
+    """The question was queued again for a quiet word; ``record`` is its
+    transcript line."""
+    asked = brain._quiet_reask
+    if asked is not None and record is not None:
+        asked["record"], asked["cut"] = record, False
+
+
+def audible(brain) -> None:
+    """Bot audio reached the caller: a question asked again was said."""
+    asked = brain._quiet_reask
+    if asked is not None:
+        asked.pop("record", None)
+
+
+def caller_spoke(brain) -> None:
+    """The caller started to speak; a question asked again that is still
+    waiting for its first audio is being cancelled by that."""
+    asked = brain._quiet_reask
+    if asked is not None and asked.get("record") is not None:
+        asked["cut"] = True
+
+
+def drop_unheard(brain) -> bool:
+    """Before the next line is recorded: take out the question asked again
+    that the caller cut before any audio of it. True when a line was removed."""
+    asked = brain._quiet_reask
+    record = asked.pop("record", None) if asked is not None else None
+    if record is None or not asked.pop("cut", False):
+        return False
+    try:
+        turns = brain._recorder.turns
+        index = next((i for i in range(len(turns) - 1, -1, -1) if turns[i] is record), None)
+        if index is None:
+            return False
+        del turns[index]
+        history = brain._history
+        for position in range(len(history) - 1, -1, -1):
+            entry = history[position]
+            if entry.get("role") == "assistant" and entry.get("content") == record.text:
+                del history[position]
+                break
+        if brain._last_bot_reply == record.text:
+            brain._last_bot_reply = next(
+                (turn.text for turn in reversed(turns[:index]) if getattr(turn, "role", None) == "bot"),
+                brain._last_bot_reply,
+            )
+        brain._recorder.add_event("quiet_reask_unheard_dropped", chars=len(record.text or ""))
+        return True
+    except Exception:  # noqa: BLE001 - the transcript keeps the line
+        logger.exception("unheard repeated question not removed")
+        return False

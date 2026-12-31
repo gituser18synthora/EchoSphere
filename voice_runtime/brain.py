@@ -1999,6 +1999,7 @@ class ConversationBrain(FrameProcessor):
             if not self._physical_speech_active and not self._transcript_timing.episode_active:
                 self._transcript_timing.speech_started()
             self._turn_active = True
+            quiet_answer.caller_spoke(self)
             if self._held_multiword:
                 # A confirmed interruption may reclaim held text only
                 # from this same speech episode; older held text was
@@ -2264,6 +2265,7 @@ class ConversationBrain(FrameProcessor):
         # First audio of the reply reached the wire: this is the moment the
         # caller stops waiting, so it closes the turn's latency measurement.
         self._reply_audio_started = True
+        quiet_answer.audible(self)
         self._reply_guard.reply_audible()
         already_speaking, self._bot_speaking = self._bot_speaking, True
         if self._unsaved_stream is not None and not self._unsaved_stream[0].done():
@@ -3415,7 +3417,7 @@ class ConversationBrain(FrameProcessor):
             # as an acknowledgement of something earlier).
             self._reply_nodes = [str(node)]
         self._reply_text = question = language_follow.ready_in_call_language(self, question)
-        await self._say(question)
+        quiet_answer.asked_again(self, await self._say(question))
 
     async def _on_transcription(self, frame: TranscriptionFrame) -> None:
         # A final may come marked to survive interruptions while it waits in
@@ -11343,6 +11345,7 @@ class ConversationBrain(FrameProcessor):
     async def _record_bot_text(self, text: str) -> TurnRecord:
         """One spoken bot utterance into the call state: last reply, policy
         and identity observers, LLM history, the transcript and the client."""
+        quiet_answer.drop_unheard(self)
         logger.info(
             "turn[%s] bot response queued (chars=%d words=%d)",
             self._recorder.session_id, len(text), len(text.split()),
