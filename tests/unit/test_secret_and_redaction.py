@@ -57,10 +57,10 @@ class TestLogRedaction:
     def test_sarvam_header_leak_is_masked(self):
         # The exact shape the sarvamai SDK logged in production.
         line = ("Sarvam API error: headers: {'api-subscription-key': "
-                "'sk_w3aug43d_nxFuSFTdq6uPBY4cavZAWyI3 #paid key'}, "
+                "'sk_x1fake00_NotARealKeyUsedInTests01 #paid key'}, "
                 "status_code: 403")
         redacted = redact_secrets(line)
-        assert "sk_w3aug43d" not in redacted
+        assert "sk_x1fake00" not in redacted
         assert "403" in redacted  # diagnostics survive
 
     def test_xi_api_key_and_bare_tokens_are_masked(self):
