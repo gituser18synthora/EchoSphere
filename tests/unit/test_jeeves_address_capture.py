@@ -353,10 +353,10 @@ class TestReaderFailures:
         for line in (UTTERANCE, "B-12, Sector 15, Noida, pincode 201301"):
             r = await _turn(engine, broken, line, "down")
             assert r["trace"] == ["n_ask_address"] and r["reply"] == SETUP_04["CLARIFICATION"]["hi"]
-        r = await _turn(engine, broken, "Flat 4, Lotus Society, Thane 400604", "down")
+        r = await _turn(engine, broken, "Flat 4, Lotus Society, Thane 411016", "down")
         assert r["trace"][:2] == ["n_ask_address", "n_mark_address_mismatch"] and r["done"] is True
         assert "new_address" not in r["slots"]
-        assert r["slots"]["new_address_raw"] == "Flat 4, Lotus Society, Thane 400604"
+        assert r["slots"]["new_address_raw"] == "Flat 4, Lotus Society, Thane 411016"
         assert r["slots"]["visit_status"] == "address_mismatch" and r["slots"]["address_verified"] == "no"
         assert "Thane" not in r["reply"] and "Sector 16" not in r["reply"]     # nothing confirmed
         fields = derive_structured_fields(_policy(), r["slots"])
@@ -425,3 +425,153 @@ class TestPatchScript:
         changed_edges = {e["id"] for e in edges} - {e["id"] for e in V22["edges"]}
         assert changed_edges == {SETUP_04["RETRACTION_EDGE_ID"]}
         assert [e for e in edges if e["id"] != SETUP_04["RETRACTION_EDGE_ID"]] == V22["edges"]
+
+
+# ── an address said in pieces (PRODUCTION cv_040c214f1414, 2026-12-31) ───────
+# (The words are the caller's, with the sector and the PIN changed.)
+# "मेरा एड्रेस है। Sector 21C program" — the question was asked again —
+# "हरियाणा। PIN code hai 121001". The visit was booked for "हरियाणा, 121001".
+
+ASK_HI = "जहाँ से pickup करना है, वहाँ का पूरा address और PIN code बता दीजिए।"
+DAY_HI = "Router के uninstall और pickup के लिए engineer किस दिन आएँ? आप चाहें तो अपनी सुविधा का time भी बता दीजिए।"
+PIECE_1 = "मेरा एड्रेस है। Sector 21C program"
+PIECE_2 = "हरियाणा। PIN code hai 121001"
+
+
+def _history(*turns):
+    return [{"role": role, "content": content} for role, content in turns]
+
+
+ASKED_TWICE = _history(
+    ("assistant", "हमारे पास आपका address house no 12 है। क्या router का pickup इसी address से करना है?"),
+    ("user", "नहीं।"), ("assistant", ASK_HI), ("user", PIECE_1), ("assistant", ASK_HI), ("user", PIECE_2),
+)
+
+
+class TestEarlierFragments:
+    def test_the_earlier_reply_to_the_same_question_is_found(self):
+        assert ja.earlier_fragments(ASKED_TWICE, PIECE_2) == [PIECE_1]
+        assert ja.earlier_fragments(ASKED_TWICE[:-1], PIECE_2) == [PIECE_1]      # history without the latest turn
+
+    def test_a_reply_to_another_question_is_never_a_fragment(self):
+        assert ja.earlier_fragments(ASKED_TWICE[:4], PIECE_1) == []              # "नहीं।" answered the address check
+        moved_on = [*ASKED_TWICE[:4], {"role": "assistant", "content": DAY_HI}, {"role": "user", "content": PIECE_2}]
+        assert ja.earlier_fragments(moved_on, PIECE_2) == []
+
+    def test_a_question_asked_again_after_other_words_still_counts(self):
+        again = [*ASKED_TWICE[:4], {"role": "assistant", "content": "माफ़ कीजिए, समझ नहीं आया। " + ASK_HI},
+                 {"role": "user", "content": PIECE_2}]
+        assert ja.earlier_fragments(again, PIECE_2) == [PIECE_1]
+
+    def test_at_most_three_and_oldest_first(self):
+        turns = [("assistant", ASK_HI)]
+        for piece in ("Flat 4", "Tower B", "DLF Phase 3", "Gurgaon"):
+            turns += [("user", piece), ("assistant", ASK_HI)]
+        history = _history(*turns, ("user", "122001"))
+        assert ja.earlier_fragments(history, "122001") == ["Tower B", "DLF Phase 3", "Gurgaon"]
+
+    def test_no_history_no_fragments(self):
+        assert ja.earlier_fragments(None, PIECE_2) == [] and ja.earlier_fragments([], PIECE_2) == []
+
+
+class TestAddressInPieces:
+    _llm = staticmethod(TestExtractAddress._llm)
+
+    def test_spans_of_both_replies_are_kept_earlier_reply_first(self):
+        spans, address = ja.clean_address(["हरियाणा", "Sector 21C", "121001"], PIECE_2, earlier=[PIECE_1])
+        assert spans == ["Sector 21C", "हरियाणा", "121001"] and address == "Sector 21C, हरियाणा, 121001"
+
+    def test_a_span_must_be_verbatim_in_one_reply_never_joined_across_two(self):
+        spans, _ = ja.clean_address(["Sector 21C program हरियाणा", "121001"], PIECE_2, earlier=[PIECE_1])
+        assert spans == ["Sector 21C program", "121001"]       # the piece of the first reply; "हरियाणा" alone is one word
+
+    async def test_capture_reads_the_earlier_reply_with_the_latest(self):
+        llm = self._llm(json.dumps({"spans": ["Sector 21C", "हरियाणा", "121001"]}, ensure_ascii=False))
+        out = await ja.PROVIDER.extract(llm, text=PIECE_2, slots={}, pending_question="address?",
+                                        pending_variable="new_address", joint_variables=[], history=ASKED_TWICE)
+        assert out["mode"] == "capture" and out["address"] == "Sector 21C, हरियाणा, 121001"
+        assert out["patch"] == {"new_address": "Sector 21C, हरियाणा, 121001"} and out["earlier"] == [PIECE_1]
+        payload = json.loads(llm.generate.await_args.args[0][0]["content"])
+        assert payload["earlier_replies_to_this_question"] == [PIECE_1]
+        assert payload["latest_customer_utterance"] == PIECE_2
+        slots, audit = {}, []
+        assert ja.PROVIDER.merge_extraction(slots, out, audit, "n_ask_address") == {"new_address"}
+        assert slots["new_address"] == "Sector 21C, हरियाणा, 121001"
+        assert slots["new_address_raw"] == f"{PIECE_1} {PIECE_2}"
+
+    async def test_a_question_asked_once_sends_no_earlier_replies(self):
+        llm = self._llm(json.dumps({"spans": ["थाने सेक्टर 16", "404041"]}, ensure_ascii=False))
+        out = await ja.PROVIDER.extract(llm, text=UTTERANCE, slots={}, pending_question="address?",
+                                        pending_variable="new_address", joint_variables=[],
+                                        history=_history(("assistant", ASK_HI), ("user", UTTERANCE)))
+        assert out["address"] == CLEANED and out["earlier"] == []
+        assert "earlier_replies_to_this_question" not in json.loads(llm.generate.await_args.args[0][0]["content"])
+
+
+class TestContinuationWhereverTheFlowWaits:
+    """The flow goes from the address to a question hub (no ``visit_day`` ask
+    is pending there): the reply right after the address still adds to it."""
+
+    _llm = staticmethod(TestExtractAddress._llm)
+    STORED = {"new_address": "Sector 21C", "new_address_raw": PIECE_1}
+    AFTER_CAPTURE = _history(("assistant", ASK_HI), ("user", PIECE_1), ("assistant", DAY_HI), ("user", PIECE_2))
+
+    async def test_the_next_reply_adds_the_state_and_the_pin(self):
+        llm = self._llm(json.dumps({"spans": ["हरियाणा", "121001"]}, ensure_ascii=False))
+        out = await ja.PROVIDER.extract(llm, text=PIECE_2, slots=dict(self.STORED), pending_question="day?",
+                                        pending_variable="", joint_variables=[], history=self.AFTER_CAPTURE)
+        assert out["mode"] == "continue" and out["patch"] == {}
+        assert json.loads(llm.generate.await_args.args[0][0]["content"])["already_captured_address"] == "Sector 21C"
+        slots, audit = dict(self.STORED), []
+        assert ja.PROVIDER.merge_extraction(slots, out, audit, "n_select_visit") == {"new_address"}
+        assert slots["new_address"] == "Sector 21C, हरियाणा, 121001"
+        assert slots["new_address_raw"].endswith(PIECE_2) and audit[-1]["continuation"] is True
+        # ...and the reply after THAT may add again (the raw text now ends with it).
+        assert ja.follows_address_reply(
+            [*self.AFTER_CAPTURE, {"role": "assistant", "content": DAY_HI}], "near City Mall", slots)
+
+    async def test_a_later_reply_is_not_read_at_all(self):
+        llm = self._llm('{"spans": ["121001"]}')
+        later = [*self.AFTER_CAPTURE[:3], {"role": "user", "content": "कल शाम को"},
+                 {"role": "assistant", "content": "सुबह या शाम?"}, {"role": "user", "content": "121001"}]
+        out = await ja.PROVIDER.extract(llm, text="121001", slots=dict(self.STORED), pending_question="",
+                                        pending_variable="", joint_variables=[], history=later)
+        assert out["mode"] == "" and llm.generate.await_count == 0
+
+    async def test_a_day_said_right_after_the_address_adds_nothing(self):
+        llm = self._llm('{"spans": []}')
+        history = [*self.AFTER_CAPTURE[:3], {"role": "user", "content": "कल शाम को सात बजे।"}]
+        out = await ja.PROVIDER.extract(llm, text="कल शाम को सात बजे।", slots=dict(self.STORED),
+                                        pending_question="", pending_variable="", joint_variables=[], history=history)
+        slots = dict(self.STORED)
+        assert out["mode"] == "continue" and ja.PROVIDER.merge_extraction(slots, out, [], "n_select_visit") == set()
+        assert slots == self.STORED
+
+    def test_without_a_stored_address_nothing_follows(self):
+        assert not ja.follows_address_reply(self.AFTER_CAPTURE, PIECE_2, {})
+        assert not ja.follows_address_reply([], PIECE_2, dict(self.STORED))
+
+
+class TestSpanTheModelDidNotCopyExactly:
+    """LOCAL, 2026-12-31: for an address of this shape the reader wrote one
+    name twice ("Shanti Society Model Colony Model Colony Pune West"). The
+    span was not verbatim, was dropped whole, and the stored address was the
+    flat number and the PIN only. (The address here is made up.)"""
+
+    SAID = "14 ओब्लिक 15. Shanti Society Model Colony Pune West पिन कोड है 411016।"
+
+    def test_a_repeated_word_costs_nothing_of_what_was_said(self):
+        spans, address = ja.clean_address(
+            ["14 ओब्लिक 15", "Shanti Society Model Colony Model Colony Pune West", "411016"], self.SAID)
+        assert spans == ["14 ओब्लिक 15", "Shanti Society Model Colony Pune West", "411016"]
+        assert address == "14 ओब्लिक 15, Shanti Society Model Colony Pune West, 411016"
+
+    def test_a_sentence_mark_left_out_inside_a_span(self):
+        spans, _ = ja.clean_address(["14 ओब्लिक 15 Shanti Society Model Colony Pune West", "411016"], self.SAID)
+        assert spans == ["14 ओब्लिक 15", "Shanti Society Model Colony Pune West", "411016"]
+
+    def test_words_that_were_not_said_are_still_never_stored(self):
+        spans, _ = ja.clean_address(["Shanti Society Model Colony Pune West Mumbai Maharashtra", "411016"], self.SAID)
+        assert spans == ["Shanti Society Model Colony Pune West", "411016"]
+        # a single matching word of a span that is otherwise not the caller's is not taken
+        assert ja.clean_address(["Thane Sector 16"], "थाने सेक्टर 16 Thane") == ([], None)
