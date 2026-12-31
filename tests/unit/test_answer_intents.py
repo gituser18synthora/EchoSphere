@@ -286,3 +286,58 @@ def test_the_emphatic_day_forms_are_days(text):
 ])
 def test_gujarati_everyday_yes_and_polite_no(text, polarity):
     assert yes_no_polarity(text, with_thanks=True) == polarity
+
+
+# ---- what kind of reply a branch stands for ---------------------------------
+# LOCAL probe, 2026-12-31 (Jeeves): on a turn the decision model was late for,
+# "my address has changed, can you send them there?" (a question by its
+# words) was answered with the refund line. The refund intent has phrases
+# that are questions; counted like the author's words they made its branch
+# the branch of every question.
+
+REFUND_QUESTION = "refund mein kitne din lagenge"
+
+
+def _kind_meta(version, **extra_edges):
+    source = {"id": "wf_kind", "version": version, "nodes": [], "edges": [
+        {"id": "e_refund", "from": "hub", "to": "m_refund", "label": "refund chahiye", "intents": ["refund_request"]},
+        {"id": "e_no", "from": "hub", "to": "m_no", "label": "no/nahi", "intents": ["refusal"]},
+        *extra_edges.get("edges", ()),
+    ]}
+    merged = answer_intents.apply(source, {"refund_request": [REFUND_QUESTION], "refusal": ["bilkul nahi chahiye"]})
+    return source, merged, engine._edge_meta(merged["edges"])
+
+
+def test_the_authored_label_is_kept_beside_the_extended_one():
+    assert engine.classify_user_signal(REFUND_QUESTION) == "question"
+    source, merged, _ = _kind_meta(1, edges=[{"id": "e_plain", "from": "hub", "to": "m_plain", "label": "kya hai"}])
+    by_id = {edge["id"]: edge for edge in merged["edges"]}
+    assert by_id["e_refund"][answer_intents.AUTHORED_LABEL_KEY] == "refund chahiye"
+    assert REFUND_QUESTION in engine._edge_tokens(by_id["e_refund"]["label"])
+    assert answer_intents.AUTHORED_LABEL_KEY not in by_id["e_plain"]
+    assert answer_intents.AUTHORED_LABEL_KEY not in source["edges"][0]   # the saved definition is not mutated
+
+
+def test_a_question_without_a_word_of_the_branch_does_not_take_it():
+    _, _, meta = _kind_meta(2)
+    edge, reason, _ = engine._choose_intent_edge_detailed(meta, "can you send them to my new address?", "question")
+    assert edge is None and reason == "off_script"
+
+
+def test_a_question_that_holds_a_phrase_of_the_branch_still_takes_it():
+    _, _, meta = _kind_meta(3)
+    edge, reason, token = engine._choose_intent_edge_detailed(meta, "sir, refund mein kitne din lagenge?", "question")
+    assert edge is not None and edge["to"] == "m_refund" and (reason, token) == ("signal", REFUND_QUESTION)
+
+
+def test_the_authors_own_words_still_say_what_a_branch_stands_for():
+    _, _, meta = _kind_meta(4)
+    edge, reason, _ = engine._choose_intent_edge_detailed(meta, "woh wala mujhe theek nahin lagta", "refusal")
+    assert edge is not None and edge["to"] == "m_no" and reason == "signal"   # "no / nahi" is the author's
+
+
+def test_a_label_without_intents_supports_its_kind_as_before():
+    meta = engine._edge_meta([{"id": "e_q", "from": "hub", "to": "m_q", "label": "kya hai / what is it"},
+                              {"id": "e_no", "from": "hub", "to": "m_no", "label": "no/nahi"}])
+    edge, reason, _ = engine._choose_intent_edge_detailed(meta, "aap kaun bol rahe ho?", "question")
+    assert edge is not None and edge["to"] == "m_q" and reason == "signal"

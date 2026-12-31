@@ -1212,6 +1212,24 @@ def _best_token(tokens: list[str], lowered: str) -> str:
     return max((t for t in tokens if _token_in(t, lowered)), key=len, default="")
 
 
+def _authored_kind(edge: dict, wanted: tuple[str, ...]) -> bool:
+    """Whether the label the edge's AUTHOR wrote says it stands for one of
+    the ``wanted`` kinds of reply. True for a label that was not extended
+    with intent phrases (``answer_intents``): it is all the author's."""
+    authored = edge.get(_answer_intents.AUTHORED_LABEL_KEY)
+    if not isinstance(authored, str):
+        return True
+    signal_of = _token_signals()
+    for token in _edge_tokens(authored):
+        if token in _ELSE_LABELS:
+            continue
+        if token not in signal_of:
+            signal_of[token] = classify_user_signal(token)
+        if signal_of[token] in wanted:
+            return True
+    return False
+
+
 def _distinct_literal(meta, lowered):
     """Rank destination-specific hits first. A shared term alone cannot confirm a guess."""
     hits = [(edge, token) for edge, tokens, _ in meta for token in tokens
@@ -1275,10 +1293,22 @@ def _choose_intent_edge_detailed(
             best, best_token = edge, token
     if signal:
         wanted = (signal, *_COMPATIBLE_SIGNALS.get(signal, ()))
+        # An edge supports a kind of reply through its words. Words its
+        # author wrote say what the edge stands for: such an edge takes a
+        # reply of that kind even when none of its words is in it. Phrases
+        # of the intents the edge names (``answer_intents``) are words only:
+        # the kind of one of them counts when the reply holds a word of the
+        # edge. A refund intent has phrases that are questions ("how long
+        # does the refund take"); counted like the author's words they made
+        # the refund step the answer to EVERY question the decision model
+        # was late for ("my address has changed, can you send them there?",
+        # LOCAL probe 2026-12-31).
         supporting = [
-            (edge, _best_token(tokens, lowered))
+            (edge, token)
             for edge, tokens, signals in meta
             if any(w in signals for w in wanted)
+            for token in (_best_token(tokens, lowered),)
+            if token or _authored_kind(edge, wanted)
         ]
         if supporting:
             edge, token = max(supporting, key=lambda pair: len(pair[1]))

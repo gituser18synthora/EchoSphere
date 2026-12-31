@@ -12,7 +12,18 @@ its label:
 
 One intent ("the address is wrong", with Hindi, English, Tamil … phrases) is
 then written once, managed where intents are managed, and reused by every
-branch that means it. An edge without ``intents`` is read as before, and a
+branch that means it.
+
+The phrases are WORDS of the branch: a reply that holds one takes it. On
+their own they do not say what kind of reply the branch stands for (a yes, a
+no, a question, a request to wait …): a reply of that kind that holds none
+of the branch's words takes it only when the label its author wrote says so.
+That label is kept beside the extended one as ``labelAuthored``. A refund
+intent has phrases that are questions ("how long does the refund take");
+counted like the author's words they made the refund branch the branch of
+EVERY question, and on a turn the decision model was late for, "my address
+has changed, can you send them there?" was answered with the refund line
+(LOCAL probe, 2026-12-31). An edge without ``intents`` is read as before, and a
 definition in which no edge names an intent is returned untouched.
 
 A question that reads its answer into a value (an ``ask`` whose entity has
@@ -40,6 +51,8 @@ ANSWER_ROUTE = "answer"
 EDGE_KEY = "intents"
 ASK_KEY = "synonymIntents"
 REVISION_KEY = "intentsRev"
+# On an edge whose label was extended: the label as its author wrote it.
+AUTHORED_LABEL_KEY = "labelAuthored"
 
 # The separators an edge label is split on: inside a phrase they would cut it
 # into words of their own ("ok, tell me" -> "ok" and "tell me").
@@ -198,7 +211,7 @@ def apply(definition: dict | None, phrases_by_code: dict[str, list[str]]) -> dic
                     merged.append(phrase)
         label = " / ".join(merged)
         digest.update(f"{edge.get('from')}>{edge.get('to')}:{label}\n".encode("utf-8"))
-        edges.append({**edge, "label": label})
+        edges.append({**edge, "label": label, AUTHORED_LABEL_KEY: str(edge.get("label") or "")})
     nodes = []
     for node in definition.get("nodes") or []:
         named = ask_codes(node)
