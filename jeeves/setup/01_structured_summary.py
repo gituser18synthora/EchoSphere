@@ -137,7 +137,28 @@ VISIT_STATUS_OPTIONS = [
     # Set by the imported v22 flow (2026-10-28): the customer said the router
     # was already collected / wants the refund settled before any pickup.
     "already_picked_up", "refund_first",
+    # Also set by the flow's end steps since the 2026-12 redesign; without
+    # them here those calls showed an empty "Call result".
+    "pickup_declined", "existing_visit_reported",
 ]
+
+# The call's one-line outcome for the Disposition column of the conversation
+# list and the exports (a summary field named ``disposition`` fills it, see
+# shared/post_call/dispositions.py). Same wording as the flow's own
+# ``sub_disposition`` values.
+DISPOSITIONS = {
+    "booked": "Pickup Booked",
+    "date_pending": "Date Pending",
+    "callback_requested": "Callback Requested",
+    "address_mismatch": "Address Mismatch",
+    "wrong_person": "Wrong Person",
+    "not_disconnected": "Not Disconnected",
+    "already_picked_up": "Already Picked Up",
+    "refund_first": "Refund First",
+    "pickup_declined": "Pickup Declined",
+    "existing_visit_reported": "Existing Visit Reported",
+    "incomplete": "Incomplete",
+}
 
 NORMALIZED_SLOTS = {"normalizedDayVariable": "visit_date_iso",
                     "normalizedTimeVariable": "visit_time_24h"}
@@ -189,6 +210,22 @@ NORMALIZED_CALLBACK_FIELDS = {
 
 SUMMARY_FIELDS_SPOKEN = [
     {
+        # The address on record that the bot read out (slot ``locality``,
+        # filled from the dialer data before the address question). Shown
+        # next to the updated one, so a reader sees both: PRODUCTION
+        # 2026-12-31 (cv_040c214f1414) reported neither.
+        "name": "registered_address",
+        "label": "Registered Address",
+        "type": "text",
+        "source": "locality",
+        "allowLlm": False,
+        "maxLength": 300,
+        "description": (
+            "The service address on record that was read to the customer; "
+            "empty when the call had none."
+        ),
+    },
+    {
         # The flow's address_verified slot: "yes" (customer confirmed the
         # registered address), "changed" (customer said it is wrong / they
         # moved — the v22 flow then asks for the new one), "no" (said it is
@@ -224,6 +261,36 @@ SUMMARY_FIELDS_SPOKEN = [
         "description": (
             "The new address exactly as the customer spoke it (components "
             "only, their own script); empty when none was given."
+        ),
+    },
+    {
+        "name": "address_correction",
+        "label": "Address Correction",
+        "type": "text",
+        "source": "address_correction",
+        "allowLlm": False,
+        "maxLength": 300,
+        "requires": {"address_changed": ["Yes"]},
+        "description": (
+            "The one part of the registered address the customer corrected "
+            "(a PIN, a flat number), as spoken; empty when they gave a whole "
+            "new address or none."
+        ),
+    },
+    {
+        # ``pickup_address_ready`` is "yes" once the flow has an address to
+        # send the engineer to: the registered one confirmed, a usable new
+        # one, or a corrected part.
+        "name": "pickup_address_confirmed",
+        "label": "Pickup Address Confirmed",
+        "type": "yes_no",
+        "source": "pickup_address_ready",
+        "values": {"yes": "Yes"},
+        "allowLlm": False,
+        "description": (
+            "Yes when the customer settled where the engineer should come "
+            "(confirmed the registered address, gave a new one or corrected "
+            "a part); not determined when the call ended before that."
         ),
     },
     {
@@ -266,6 +333,54 @@ SUMMARY_FIELDS_SPOKEN = [
         ),
     },
     {
+        "name": "visit_window",
+        "label": "Preferred time window",
+        "type": "text",
+        "source": "visit_window",
+        "allowLlm": False,
+        "requires": {"appointment_booked": ["Yes"]},
+        "description": "A time window the customer gave instead of a clock time (\"after twelve\"), as understood.",
+    },
+    {
+        "name": "previsit_call_preference",
+        "label": "Call before visit",
+        "type": "text",
+        "source": "previsit_call_preference",
+        "allowLlm": False,
+        "description": "The customer's request to be called before the engineer arrives, as spoken.",
+    },
+    {
+        # The customer's yes to the final read-back (address, day, time).
+        "name": "customer_confirmation",
+        "label": "Customer Confirmation",
+        "type": "yes_no",
+        "source": "visit_status",
+        "values": {"booked": "Yes", "*": "No"},
+        "allowLlm": False,
+        "description": (
+            "Yes when the customer agreed to the details read back at the "
+            "end of the call (pickup address, day and time); No otherwise."
+        ),
+    },
+    {
+        "name": "disposition",
+        "label": "Disposition",
+        "type": "choice",
+        "source": "visit_status",
+        "values": dict(DISPOSITIONS),
+        "options": list(DISPOSITIONS.values()),
+        "allowLlm": False,
+        "description": "How the call ended, in one line. Fills the Disposition column of the conversation list.",
+    },
+    {
+        "name": "sub_disposition",
+        "label": "Sub-disposition",
+        "type": "text",
+        "source": "sub_disposition",
+        "allowLlm": False,
+        "description": "The flow's own finer reason for the outcome, when it records one.",
+    },
+    {
         "name": "call_result",
         "label": "Call result",
         "type": "choice",
@@ -276,7 +391,9 @@ SUMMARY_FIELDS_SPOKEN = [
             "How the guided flow ended: booked (visit confirmed), "
             "date_pending (team to fix the date), callback_requested "
             "(customer busy), address_mismatch, wrong_person, "
-            "not_disconnected, incomplete (call ended mid-flow)."
+            "not_disconnected, already_picked_up, refund_first, "
+            "pickup_declined, existing_visit_reported, incomplete (call "
+            "ended mid-flow)."
         ),
     },
     {

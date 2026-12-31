@@ -95,6 +95,14 @@
   "refund_requested": null,
   "callback_date": null,
   "callback_time": null,
-  "callback_preference": null
+  "callback_preference": null,
+  "registered_address": "Sector 62, Noida",
+  "address_correction": null,
+  "pickup_address_confirmed": null,
+  "visit_window": null,
+  "previsit_call_preference": null,
+  "customer_confirmation": "Yes",
+  "disposition": "Pickup Booked",
+  "sub_disposition": null
  }
 }

@@ -54,7 +54,11 @@ def test_full_field_list_is_workflow_fields_then_analyst_fields_without_retired_
     assert names[:len(WORKFLOW_FIELDS)] == [f["name"] for f in WORKFLOW_FIELDS]
     assert names[len(WORKFLOW_FIELDS):] == ["already_picked_up", "refund_status", "refund_requested"]
     assert not set(names) & set(RETIRED_FIELDS)
-    assert len(FIELDS) == 12
+    assert len(FIELDS) == 20
+    # The call review of 2026-12-31: both addresses, the customer's yes to the
+    # read-back and the one-line outcome are reported, from the flow's slots.
+    assert {"registered_address", "address_correction", "pickup_address_confirmed", "customer_confirmation",
+            "disposition", "sub_disposition", "visit_window", "previsit_call_preference"} <= set(names)
     labels = {f["name"]: f["label"] for f in FIELDS}
     assert labels["appointment_booked"] == "Pickup Visit Booked"
     assert labels["already_picked_up"] == "Already Picked Up"
@@ -220,6 +224,7 @@ async def test_focused_request_returns_values_with_bound_quotes():
     fields, sources = merge_structured_fields(policy(), {"visit_status": "booked"}, proposed, evidence=evidence, turns=turns)
     assert fields["already_picked_up"] == "Yes" and fields["refund_requested"] == "Yes"
     assert sources == {"appointment_booked": "workflow", "call_result": "workflow",
+                       "customer_confirmation": "workflow", "disposition": "workflow",
                        "already_picked_up": "analysis", "refund_status": "analysis", "refund_requested": "analysis"}
     system = llm.generate.await_args.kwargs["system"]
     assert '"already_picked_up": {"turn": <Customer turn number as integer>, "quote": <exact words from that turn>} or null' in system
@@ -270,8 +275,10 @@ def test_cv_21df0c56facf_summary_from_the_recorded_transcript_and_corrected_slot
     proposed = {"already_picked_up": None, "refund_status": None}   # what the focused request returns for it
     fields, sources = merge_structured_fields(policy(), REAL["slots_after_fix"], proposed, evidence={}, turns=REAL["turns"])
     assert fields == REAL["expected"]
-    assert sources == {"address_changed": "workflow", "updated_address": "workflow", "appointment_booked": "workflow",
-                       "appointment_date": "workflow", "call_result": "workflow"}
+    assert sources == {"registered_address": "workflow", "address_changed": "workflow",
+                       "updated_address": "workflow", "appointment_booked": "workflow",
+                       "appointment_date": "workflow", "customer_confirmation": "workflow",
+                       "disposition": "workflow", "call_result": "workflow"}
 
 
 def test_cv_21df0c56facf_recorded_raw_slot_is_what_the_old_flow_persisted():
@@ -394,3 +401,48 @@ def test_old_rows_keep_their_values_and_lose_only_retired_empty_fields():
 
 
 FIELDS_NOT_STORED: list[str] = []
+
+
+# ── PRODUCTION cv_040c214f1414 (2026-12-31) ──────────────────────────────────
+# The summary showed neither the registered nor the updated address, and no
+# disposition.
+
+
+def test_both_addresses_the_confirmation_and_the_disposition_are_reported():
+    slots = {"locality": "house no 12/B Green Enclave Sector 9", "address_verified": "changed",
+             "new_address": "Sector 21C, हरियाणा, 121001", "pickup_address_ready": "yes",
+             "visit_status": "booked", "visit_date_iso": "2027-01-01", "visit_time_24h": "19:00"}
+    fields, sources = merge_structured_fields(policy(), slots, {}, evidence={}, turns=[])
+    assert fields["registered_address"] == "house no 12/B Green Enclave Sector 9"
+    assert fields["address_changed"] == "Yes" and fields["updated_address"] == "Sector 21C, हरियाणा, 121001"
+    assert fields["pickup_address_confirmed"] == "Yes" and fields["customer_confirmation"] == "Yes"
+    assert fields["disposition"] == "Pickup Booked" and fields["call_result"] == "booked"
+    assert all(sources[name] == "workflow" for name in ("registered_address", "updated_address", "disposition"))
+
+
+@pytest.mark.parametrize("status, disposition", [
+    ("date_pending", "Date Pending"), ("callback_requested", "Callback Requested"),
+    ("address_mismatch", "Address Mismatch"), ("wrong_person", "Wrong Person"),
+    ("already_picked_up", "Already Picked Up"), ("refund_first", "Refund First"),
+    ("pickup_declined", "Pickup Declined"), ("existing_visit_reported", "Existing Visit Reported"),
+    ("incomplete", "Incomplete"),
+])
+def test_every_way_the_flow_ends_has_a_disposition_and_a_call_result(status, disposition):
+    fields, _ = merge_structured_fields(policy(), {"visit_status": status}, {}, evidence={}, turns=[])
+    assert fields["disposition"] == disposition and fields["call_result"] == status
+    assert fields["customer_confirmation"] == "No" and fields["appointment_booked"] == "No"
+
+
+def test_the_flow_sets_no_outcome_the_fields_do_not_know():
+    """Every ``visit_status`` an end step of the live flow writes is a call
+    result and has a disposition."""
+    setup = runpy.run_path("jeeves/setup/01_structured_summary.py", run_name="jeeves_fields")
+    assert set(setup["DISPOSITIONS"]) == set(setup["VISIT_STATUS_OPTIONS"])
+
+
+def test_a_confirmed_registered_address_is_reported_as_not_changed():
+    slots = {"locality": "Sector 62, Noida", "address_verified": "yes", "pickup_address_ready": "yes",
+             "new_address": "", "visit_status": "booked"}
+    fields, _ = merge_structured_fields(policy(), slots, {}, evidence={}, turns=[])
+    assert fields["registered_address"] == "Sector 62, Noida" and fields["address_changed"] == "No"
+    assert fields["updated_address"] is None and fields["pickup_address_confirmed"] == "Yes"

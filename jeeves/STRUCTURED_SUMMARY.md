@@ -49,17 +49,25 @@ is slot-only by design: it shows the slot-derived fields (including Address
 Changed / Updated Address and a flow-recorded Already Picked Up); the analyst
 values are determined only by the post-call worker.
 
-## Fields (12)
+## Fields (20)
 
 Slot-only fields, owned by `jeeves/setup/01_structured_summary.py` (`SUMMARY_FIELDS`):
 
 | Key | Label | Source | Meaning |
 | --- | --- | --- | --- |
+| `registered_address` | Registered Address | slot `locality` | The service address on record that was read to the customer (from the dialer data). Added 2026-12-31: a reader sees the original and the updated address side by side. |
 | `address_changed` | Address Changed | slot `address_verified` | `changed` or `no` → Yes (the customer said the registered address is not the right one: moved / wrong / changed — including the mismatch end, where they could not or would not give a usable new one); `yes` → No (they confirmed it); unset → not determined. A customer statement, never a record update. |
 | `updated_address` | Updated Address | slot `new_address` | The new address as the customer spoke it, address components only (see "Address capture"). Shown only with Address Changed = Yes; empty when none was given. |
+| `address_correction` | Address Correction | slot `address_correction` | The one part of the registered address the customer corrected (a PIN, a flat number), as spoken. Only with Address Changed = Yes. |
+| `pickup_address_confirmed` | Pickup Address Confirmed | slot `pickup_address_ready` | Yes once the flow has an address to send the engineer to (registered one confirmed, a usable new one, or a corrected part); not determined when the call ended before that. |
 | `appointment_booked` | Pickup Visit Booked | slot `visit_status` | `booked` → Yes, anything else → No. The visit, not the collection. |
 | `appointment_date` / `appointment_time` | Pickup date / time | `visit_date_iso` / `visit_time_24h` | Normalized, only for a booked visit. |
-| `call_result` | Call result | slot `visit_status` | booked, date_pending, callback_requested, address_mismatch, wrong_person, not_disconnected, incomplete, already_picked_up, refund_first. |
+| `visit_window` | Preferred time window | slot `visit_window` | A window given instead of a clock time ("after twelve"). Only for a booked visit. |
+| `previsit_call_preference` | Call before visit | slot `previsit_call_preference` | The request to be called before the engineer arrives, as spoken. |
+| `customer_confirmation` | Customer Confirmation | slot `visit_status` | `booked` → Yes: the customer agreed to the details read back at the end (pickup address, day, time). Anything else → No. |
+| `disposition` | Disposition | slot `visit_status` | Pickup Booked, Date Pending, Callback Requested, Address Mismatch, Wrong Person, Not Disconnected, Already Picked Up, Refund First, Pickup Declined, Existing Visit Reported, Incomplete. A field with this name fills the Disposition column of the conversation list and the exports (`shared/post_call/dispositions.py`); a disposition the runtime itself stored (no response, do not call) still wins. |
+| `sub_disposition` | Sub-disposition | slot `sub_disposition` | The flow's own finer reason, when an end step records one. |
+| `call_result` | Call result | slot `visit_status` | booked, date_pending, callback_requested, address_mismatch, wrong_person, not_disconnected, incomplete, already_picked_up, refund_first, pickup_declined, existing_visit_reported. |
 | `callback_date` / `callback_time` / `callback_preference` | Callback … | callback slots | Only for `callback_requested`. |
 
 Analyst fields, owned by `jeeves/summary_intents.py` (`INTENT_SUMMARY_FIELDS`):
@@ -126,6 +134,25 @@ opts the flow into the `jeeves_address_v1` semantic-slots provider
 The readback (`n_final_confirm`, `llm_grounded`) and the summary field both read
 `new_address`, so the confirmation and the Structured Summary show the same
 cleaned address.
+
+### An address said in pieces (2026-12-31)
+
+PRODUCTION cv_040c214f1414: "मेरा एड्रेस है। Sector 21C …", the question was
+asked again, "हरियाणा। PIN code hai 121001". Only the second reply was read and
+the visit was booked for "हरियाणा, 121001" (sector and PIN changed here). The
+reader now takes both paths:
+
+- while the address question is still pending, the customer's earlier replies
+  to that same question (a bot turn that ends in the same sentence) are read
+  together with the latest one, at most three;
+- once an address is stored, the customer's very next reply is read as a
+  possible continuation wherever the flow waits (the day question is a hub
+  now, not the `visit_day` ask the old rule looked for), and again after each
+  reply that added something.
+
+A span the model did not copy exactly (a word written twice, a sentence mark
+left out) is reduced to its longest verbatim runs of two or more words instead
+of being dropped whole. Every stored word is still one the customer said.
 
 ## What that call showed (cv_21df0c56facf, 2026-10-29)
 
