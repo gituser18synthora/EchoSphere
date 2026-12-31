@@ -115,16 +115,41 @@ LINK = alt(words("links"))
 MONTH = alt(MONTHS) + RIGHT + rf"(?:\s+{LINK}{RIGHT})?"
 ORD = alt([s.lstrip("-") for p in PACKS for s in p.ordinal_suffixes] + words("day_cases"))
 NUMBER = rf"(?:\d{{1,2}}(?!\d)|{alt(DAY_NUMBERS)})"
-DAY = rf"{NUMBER}(?:[ –-]*{ORD})?(?:\s*{NOUN})?{RIGHT}"
+# An English day beside a month or date word of the call's language
+# ("first జనవరి", "second తేదీ").
+_EN_UNITS = "one two three four five six seven eight nine".split()
+_EN_ORDINAL_UNITS = "first second third fourth fifth sixth seventh eighth ninth".split()
+EN_DAYS = {
+    **{w: n for n, w in enumerate(_EN_UNITS + (
+        "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty").split(), 1)},
+    **{w: n for n, w in enumerate(_EN_ORDINAL_UNITS + (
+        "tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth "
+        "nineteenth twentieth").split(), 1)},
+    **{f"twenty {w}": 20 + n for words in (_EN_UNITS, _EN_ORDINAL_UNITS) for n, w in enumerate(words, 1)},
+    "thirty": 30, "thirtieth": 30, "thirty one": 31, "thirty first": 31,
+}
+DAY_NUMBER = rf"(?:{NUMBER}|(?i:{alt(EN_DAYS)}))"
+DAY = rf"{DAY_NUMBER}(?:[ –-]*{ORD})?(?:\s*{NOUN})?{RIGHT}"
+# "two days later", "after a week" (today plus the count); "next week" and
+# "this week", which decide which Friday "next week Friday" is; and a
+# weekday that is over ("last Monday").
+COUNT_UNITS = {**{w: 1 for w in words("count_days")}, **{w: 7 for w in words("count_weeks")}}
+COUNTED = {w: n * 7 for p in PACKS for w, n in p.calendar.counted_weeks}
+WHICH = {**{w: "next" for w in words("coming")}, **{w: "this" for w in words("current")}}
+LATER = (rf"(?P<later>(?:(?P<count>{NUMBER})\s*(?P<per>{alt(COUNT_UNITS)})|(?P<counted>{alt(COUNTED)})){RIGHT}"
+         rf"\s+{alt(words('after_count'))}{RIGHT})")
+WEEK = rf"(?P<week>(?P<which>{alt(WHICH)}){RIGHT}\s+{alt(words('count_weeks'))}{RIGHT})"
+GONE = rf"(?:(?P<gone>{alt(words('past'))}){RIGHT}\s+)?"
 YEAR = r"(?:,?\s*(?P<year>\d{4})(?!\d))?"
 # A bare digit may touch the month. Never strip the beginning of a longer number.
 DATE = re.compile(
     LEFT + r"(?<!\d)(?:(?:" +
-    rf"(?:(?P<prefix_year>\d{{4}})\s+)?(?:(?P<first>{NUMBER})(?:[ –-]*{ORD})?(?:\s*{NOUN})?\s*(?P<month>{MONTH})"
+    rf"(?:(?P<prefix_year>\d{{4}})\s+)?(?:(?P<first>{DAY_NUMBER})(?:[ –-]*{ORD})?(?:\s*{NOUN})?\s*(?P<month>{MONTH})"
     rf"|(?P<leading>{MONTH})\s+(?P<last>{DAY}))"
-    rf"|(?P<single>{NUMBER})(?:[ –-]*{ORD})?\s*{NOUN}{RIGHT}"
-    rf"){YEAR}|(?P<relative>{alt(RELATIVE)}){RIGHT}|(?P<weekday>{alt(WEEKDAYS)}){RIGHT})"
+    rf"|(?P<single>{DAY_NUMBER})(?:[ –-]*{ORD})?\s*{NOUN}{RIGHT}"
+    rf"){YEAR}|{LATER}|{WEEK}|(?P<relative>{alt(RELATIVE)}){RIGHT}|{GONE}(?P<weekday>{alt(WEEKDAYS)}){RIGHT})"
 )
+MONTH_MODIFIER = re.compile(LEFT + rf"(?P<which>{alt(WHICH)}){RIGHT}\s+{LINK}{RIGHT}")
 EXPLICIT = re.compile(LEFT + MONTH + rf"|{LEFT}{LINK}{RIGHT}|(?<!\d)\d{{4}}(?!\d)")
 NEG = alt({w for p in PACKS for w in p.negation_words | p.bare_no}
           | set(words("declines") + words("exclusion") + MIXED_REFUSALS.split()))
@@ -141,7 +166,8 @@ _PREFIX = alt("before after by until till between from through within around dea
 _GAP = r"[\s,]*"
 INTERVAL = re.compile(rf"#{_GAP}{_CONNECTOR}{_GAP}#", re.I)
 LIMIT = re.compile(rf"{LEFT}(?:{_PREFIX}|{_LIMIT}){_GAP}#"
-                   rf"|#{_GAP}(?:{_LIMIT}|(?:at\s+the\s+)?latest|onwards?|earlier|later){RIGHT}", re.I)
+                   rf"|#{_GAP}(?:{_LIMIT}|{alt(words('after_count'))}|(?:at\s+the\s+)?latest|onwards?|earlier|later)"
+                   rf"{RIGHT}", re.I)
 
 
 def blocked(rest, original=""):
@@ -268,7 +294,15 @@ def clocks(text):
 
 TENS = [w for p in PACKS for stems in p.calendar.tens for w in stems.split()]
 EXTRA_NUMBER = re.compile(LEFT + alt(list(DAY_NUMBERS) + TENS) + RIGHT)
-TOKEN = re.compile(NUMBER)
+TOKEN = re.compile(DAY_NUMBER)
+# Every word of the vocabulary: none of them is an English word in disguise.
+KNOWN = frozenset(
+    token for table_ in (MONTHS, WEEKDAYS, RELATIVE, NUMBERS, DAY_NUMBERS, HALVES, FRACTIONS, PERIOD, COUNT_UNITS,
+                         COUNTED, WHICH)
+    for word in table_ for token in word.split()
+) | frozenset(
+    w for field in ("units", "minutes", "links", "past", "ranges", "after_count") for w in words(field)
+) | frozenset(w for p in PACKS for w0 in p.date_words for w in forms([w0], p.calendar.date_endings))
 WEEKDAY_NAMES = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
 
 
@@ -286,10 +320,12 @@ def day_expression(text, other_months, legacy, reserved, month_modifier):
     # The legacy pattern is large. No need to scan a fully allocated turn.
     others = list(legacy.finditer(residue)) if residue.strip("# ,.!?") else []
     residue = mask(residue, [m.span() for m in others], "#")
-    modifiers = list(month_modifier.finditer(residue))
+    modifiers = sorted(
+        [(*m.span(), m[0]) for m in month_modifier.finditer(residue)]
+        + [(*m.span(), WHICH[key(m["which"])] + " month") for m in MONTH_MODIFIER.finditer(residue)])
     if modifiers and (len(modifiers) != 1 or sum(bool(m["single"]) for m in dates) != 1):
         return None
-    unallocated = mask(residue, [m.span() for m in modifiers], "#")
+    unallocated = mask(residue, modifiers, "#")
     residue = unallocated.strip("# ,.!?")
     if residue and (EXPLICIT.search(residue) or other_months.search(residue) or unknown_month(residue)):
         return None
@@ -308,21 +344,27 @@ def day_expression(text, other_months, legacy, reserved, month_modifier):
         if m["relative"]:
             value = ("today", "tomorrow", "day after tomorrow")[RELATIVE[key(m["relative"])]]
         elif m["weekday"]:
-            value = WEEKDAY_NAMES[WEEKDAYS[key(m["weekday"])]]
+            value = ("last " if m["gone"] else "") + WEEKDAY_NAMES[WEEKDAYS[key(m["weekday"])]]
+        elif m["later"]:
+            count = key(m["count"]) if m["count"] else "1"
+            days = int(DAY_NUMBERS.get(count, count)) * COUNT_UNITS[key(m["per"])] if m["per"] else COUNTED[m["counted"]]
+            value = f"after {days} days"
+        elif m["week"]:
+            value = WHICH[key(m["which"])] + " week"
         else:
             token = key(TOKEN.match(m["first"] or m["last"] or m["single"])[0])
-            number = DAY_NUMBERS.get(token, token)
+            number = DAY_NUMBERS.get(token, EN_DAYS.get(token.lower(), token))
             if m["single"]:
                 value = f"{number} tarikh"
                 if modifiers:
-                    modifier = modifiers[0]
-                    if modifier.end() <= start and not rest[modifier.end():start].strip():
-                        start = modifier.start()
-                    elif modifier.start() >= end and rest[end:modifier.start()].strip().lower() in ("", "of"):
-                        end = modifier.end()
+                    before, after, said = modifiers[0]
+                    if after <= start and not rest[after:start].strip():
+                        start = before
+                    elif before >= end and rest[end:before].strip().lower() in ("", "of"):
+                        end = after
                     else:
                         return None
-                    value = f"{modifier[0]} {value}"
+                    value = f"{said} {value}"
                 # A word still occupying the month position cannot be
                 # discarded to make a bare day in the anchor month.
                 elif _ADJACENT_WORD.search(unallocated[:start]):

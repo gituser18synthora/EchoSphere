@@ -103,6 +103,12 @@ PACK = LanguagePack(
     },
     short_token_floor=3,
     calendar=CalendarWords(
+        count_days='ദിവസം ദിവസത്തിന് ദിവസത്തിനു ദിവസങ്ങൾ',
+        count_weeks='ആഴ്ച ആഴ്ചയ്ക്ക് ആഴ്ചയിൽ ആഴ്ചകൾ',
+        counted_weeks=(("ഒരാഴ്ച", 1), ("രണ്ടാഴ്ച", 2)),
+        after_count='കഴിഞ്ഞ് കഴിഞ്ഞിട്ട് കഴിഞ്ഞു ശേഷം',
+        coming='അടുത്ത വരുന്ന',
+        current='ഈ',
         number_variants=(("ഒരു", 1), ("ഒന്നു", 1), ("രണ്ടു", 2), ("നാലു", 4), ("പതിനാലു", 14)),
         tens=('ഇരുപത്തി ഇരുപത്', 'മുപ്പത്തി മുപ്പത്'),
         day_cases='ന്',

@@ -37,6 +37,15 @@ class CalendarWords:
     exclusion: str = ""
     bound_unit: str = ""
     month_variants: tuple[tuple[str, int], ...] = ()
+    # "two days later", "after a week": the unit words, the word after them,
+    # and a count written into the week word ("ഒരാഴ്ച").
+    count_days: str = ""
+    count_weeks: str = ""
+    counted_weeks: tuple[tuple[str, int], ...] = ()
+    after_count: str = ""
+    # "next" and "this" before a week or a month.
+    coming: str = ""
+    current: str = ""
 
 
 def modern_chillu(text: str) -> str:

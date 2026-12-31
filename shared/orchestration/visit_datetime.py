@@ -47,6 +47,14 @@ Rules (``now`` in the configured zone):
   "last Monday" is ``day_past``. A day that is only a limit or an exclusion
   ("सोमवार के बाद", "before the 5th", "रविवार को छोड़कर") is not the visit
   day: ``day_unclear``, asked again.
+* Telugu, Kannada, Malayalam, Tamil and Gujarati (words in their language
+  files and ``visit_calendar.py``) read the same kinds: English written in
+  the script of the call ("నెక్స్ట్ మండే", "மண்டேக்கு", "સેવન એએમ"), a count
+  ("రెండు రోజుల తర్వాత"), a weekday of a named week ("அடுத்த வாரம்
+  வெள்ளிக்கிழமை"), next month's day ("വരുന്ന മാസം 5-ാം തീയതി") and a weekday
+  that is over ("ಕಳೆದ ಸೋಮವಾರ" is ``day_past``). An English day or time beside
+  a word of the language that refuses or limits it ("Monday వద్దు", "మండే
+  తర్వాత") is asked again.
 * time (only checked when the day is TODAY): hour with am/pm or a period
   word (subah/सुबह, dopahar/दोपहर, sham/शाम, raat/रात, morning …), 24-hour
   values, or a period alone; English written in Devanagari is read the same
@@ -321,6 +329,35 @@ def _safe_date(year: int, month: int, day: int) -> date | None:
         return None
 
 
+def _seen(text: str) -> str:
+    """The text as the readers take it: an English day or clock word written
+    in the script of the call ("నెక్స్ట్ మండే", "सेवन एएम") in Latin."""
+    return _more.latin(_local.modern_chillu(text), _local.KNOWN)
+
+
+def _is_local(text) -> bool:
+    """Whether the text is read by the calendar of one of the pack languages."""
+    return _local.has_evidence(_seen(str(text or "")))
+
+
+_NOT_PACK_WORD = re.compile(rf"[a-zA-Z{_DEV}]")
+_ENDING_AFTER = re.compile(rf"\s*(?:{'|'.join(map(re.escape, _more.ENDINGS))}){_local.RIGHT}")
+
+
+def _refused_beside(view: str, candidates) -> bool:
+    """An English day or time among words of a pack language that refuse or
+    limit it ("Monday వద్దు", "మండే తర్వాత", "7 AM வேண்டாம்"). The English
+    words alone are read by the Hindi/English reader, which does not know
+    those words, so the pack's own rule is asked."""
+    if not candidates or not _local.LOCAL.search(view):
+        return False
+    spans = []
+    for a, b, _ in candidates:
+        ending = _ENDING_AFTER.match(view, b)              # "Monday க்கு பிறகு"
+        spans.append((a, ending.end() if ending else b))
+    return bool(_local.blocked(_NOT_PACK_WORD.sub(" ", _local.mask(view, spans, "#")), view))
+
+
 def _pack_day(text, today):
     hits, invalid = _clock_parts(text)
     if invalid or _bad_clock(hits):
@@ -339,16 +376,29 @@ def _resolve_pack_day(text, today, hits):
     # A weekday constrains a stated date even beyond the coming week.
     weekdays = set()
     resolved = []
+    named, weeks = [], []
     for span, value in mentions:
         weekday = next((n for n, pattern in _WEEKDAY_RE.items() if pattern.search(value)), None)
         if weekday is not None:
             weekdays.add(weekday)
+            named.append((span, value))
+        elif _NEXT_WEEK_RE.fullmatch(_norm(value)) or _THIS_WEEK_RE.fullmatch(_norm(value)):
+            weeks.append((span, value))
         else:
             resolved.append((span, _parse_legacy_day(_norm(value), today)))
-    if len(weekdays) > 1:
+    if len(weekdays) > 1 or len(weeks) > 1:
         return None
+    if weeks and len(named) == 1:
+        # "వచ్చే వారం శుక్రవారం": the week decides which Friday.
+        (a, b), week = weeks[0]
+        (c, d), weekday = named[0]
+        resolved.append(((min(a, c), max(b, d)), _parse_legacy_day(_norm(f"{week} {weekday}"), today)))
+    elif weeks and not named and not resolved:
+        # The week alone is no day; beside a stated date it adds nothing.
+        resolved.extend((span, _parse_legacy_day(_norm(value), today)) for span, value in weeks)
     if not resolved:
-        span, value = mentions[0]
+        # "గత సోమవారం వచ్చారు, ఈ సోమవారం రండి": the one that is over is the story.
+        span, value = next((m for m in named if not _PAST_DAY_RE.match(_norm(m[1]))), mentions[0])
         resolved.append((span, _parse_legacy_day(_norm(value), today)))
     (a, b), day = resolved[0]
     if any(other != day for _, other in resolved):
@@ -363,10 +413,13 @@ def parse_day(text, today: date) -> DayResult:
     t = _norm(text)
     if not t:
         return DayResult("unknown")
+    t = _seen(t)
     if _local.has_evidence(t):
-        result = _pack_day(_local.modern_chillu(_ascii_digits(t)), today)
+        result = _pack_day(_ascii_digits(t), today)
         return result[1] if result else DayResult("unknown")
-    return _parse_legacy_day(_more.latin(t), today)
+    if _refused_beside(t, _candidate_spans(t, _LEGACY_DAY_CAPTURE_RE)):
+        return DayResult("unknown")
+    return _parse_legacy_day(t, today)
 
 
 def _parse_legacy_day(t: str, today: date) -> DayResult:
@@ -636,9 +689,10 @@ def parse_time(text) -> TimeResult:
     t = _norm(text)
     if not t:
         return TimeResult("unknown")
+    t = _seen(t)
     local = _local.has_evidence(t)
     if local:
-        t = _local.modern_chillu(_ascii_digits(t))
+        t = _ascii_digits(t)
         hits, invalid = _clock_parts(t)
         if invalid and (hits or _local.UNBOUND.search(t) or _local.blocked(t, t)):
             return TimeResult("unknown")
@@ -648,8 +702,8 @@ def parse_time(text) -> TimeResult:
             t = str(_local.NUMBERS[t])
         elif _local.DATE.search(t) or _local.NUMERIC.search(t):
             return TimeResult("unknown")
-    else:
-        t = _more.latin(t)
+    elif _refused_beside(t, _candidate_spans(t, _TIME_CAPTURE_RE)):
+        return TimeResult("unknown")
     return _read_clock(t, bool(local))
 
 
@@ -730,7 +784,7 @@ def compose_time(answer_text, pending_text) -> str | None:
     parsed = parse_time(answer)
     if parsed.kind != "period":
         return None
-    if _local.has_evidence(f"{pending} {answer}"):
+    if _is_local(f"{pending} {answer}"):
         # Keep the parked hour (including its minutes) and only use the
         # answer to select one of its two candidates.
         prior = parse_time(pending)
@@ -1040,26 +1094,28 @@ def extract_time(text) -> str | None:
     returned together, as said, which :func:`parse_time` cannot read — so
     validation asks for the time again instead of either reading being kept.
     """
-    raw = fold_text(text)
+    whole = _local.modern_chillu(fold_text(text))
+    # "सेवन एएम", "సెవెన్ ఏఎం" are read as "seven am"; what is returned is
+    # still what the caller said.
+    raw, said = _more.latin_view(whole, _local.KNOWN)
     if _local.has_evidence(raw):
-        raw = _local.modern_chillu(raw)
         folded = _ascii_digits(raw)
         hits, invalid = _clock_parts(folded)
         if hits:
             if invalid:
-                return raw
-            captured = " ".join(raw[a:b] for a, b, _ in hits)
+                return whole
             # Dropping the pack date must not disable the conflict check
             # for a clock expressed entirely in the legacy vocabulary.
-            if not _local.LOCAL.search(captured) and _bad_clock(hits):
-                return raw
-            return captured
+            if not _local.LOCAL.search(" ".join(raw[a:b] for a, b, _ in hits)) and _bad_clock(hits):
+                return whole
+            return " ".join(said(a, b) for a, b, _ in hits)
         if folded.strip() in _local.NUMBERS and _local.NUMBERS[folded.strip()] <= 12:
-            return raw.strip()
+            return whole.strip()
         return None
-    raw, said = _more.latin_view(raw)      # "सेवन एएम" is read as "seven am"
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _TIME_CAPTURE_RE)
+    if _refused_beside(raw, candidates):
+        return whole                       # said, not understood: asked again
     negated = _negated_ranges(raw, candidates)
     for start, end, span in candidates:
         if _hour_word_unanchored(span) or _inside(start, end, negated):
@@ -1151,23 +1207,24 @@ def extract_day(text, today: date | None = None) -> str | None:
     for a specific day. Two different resolvable days ("कल या परसों") give
     None, so the flow asks instead of picking one.
     """
-    raw = fold_text(text)
+    # English words written in the script of the call ("नेक्स्ट मंडे",
+    # "నెక్స్ట్ మండే") are read in their Latin spelling; what is returned is
+    # still what the caller said.
+    raw, said = _more.latin_view(_local.modern_chillu(fold_text(text)), _local.KNOWN)
     if _local.has_evidence(raw):
-        raw = _local.modern_chillu(raw)
         result = _pack_day(_ascii_digits(raw), today or now_in(DEFAULT_TIMEZONE).date())
         if not result:
             return None
         (a, b), _ = result
-        return raw[a:b]
+        return said(a, b)
     today = today or now_in(DEFAULT_TIMEZONE).date()
-    # English words written in Devanagari ("नेक्स्ट मंडे") are read in their
-    # Latin spelling; what is returned is still what the caller said.
-    raw, said = _more.latin_view(raw)
     # A number that belongs to a time expression ("शाम 5 को") is not a day.
     clock_spans = [(a, b) for a, b, span in _candidate_spans(raw, _TIME_CAPTURE_RE)
                    if parse_time(span).kind in ("exact", "ambiguous")]
     spans: list[_Span] = []
     candidates = _candidate_spans(raw, _LEGACY_DAY_CAPTURE_RE)
+    if _refused_beside(raw, candidates):
+        return None
     negated = _negated_ranges(raw, candidates)
     # A day that is only a limit ("सोमवार के बाद", "after Monday") is not the
     # visit day — and neither is a shorter reading inside it.
@@ -1420,15 +1477,14 @@ def pending_time_variable(config: dict) -> str:
 def unsafe_visit(text, locale, *, pending=""):
     """Veto the entire turn before either the primary or companion slot changes."""
     with _local.workflow_languages(locale):
-        t = _norm(text)
+        t = _seen(_norm(text))
         if not _local.has_evidence(t):
             # Keep the legacy reader for a legacy answer. A pending native
             # hour still needs protection from a bounded clarification, and
             # an explicit AM/PM cannot contradict its own stated window.
-            native_pending = _local.has_evidence(pending)
+            native_pending = _is_local(pending)
             if not (_local.enabled(locale) or native_pending):
                 return False
-            t = _more.latin(t)
             clocks = list(_TIME_CAPTURE_RE.finditer(t))
             if not clocks:
                 return False
@@ -1442,7 +1498,7 @@ def unsafe_visit(text, locale, *, pending=""):
                             and _period_of(clock.candidates[0] // 60) != clock.period):
                         return True
             return False
-        return _unsafe_pack_visit(_local.modern_chillu(_ascii_digits(t)))
+        return _unsafe_pack_visit(_ascii_digits(t))
 
 
 def _unsafe_pack_visit(t):
@@ -1489,7 +1545,7 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     time_text = _first_filled(slots, time_vars)
     if pending and time_text:
         composed = compose_time(time_text, pending)
-        if not composed and _local.has_evidence(f"{pending} {time_text}") and parse_time(time_text).kind == "period":
+        if not composed and _is_local(f"{pending} {time_text}") and parse_time(time_text).kind == "period":
             return Verdict(False, "time_unclear", tuple(time_vars) + companions)
         if composed:
             for name in time_vars:
@@ -1519,7 +1575,7 @@ def validate_ask(config: dict, slots: dict, now: datetime | None = None) -> Verd
     if reason == "time_ambiguous" and pending_var and time_text:
         slots[pending_var] = time_text
         # Keep a confirmed local day while the caller clarifies AM or PM.
-        if normalized[0] and resolved.iso_date and _local.has_evidence(_first_filled(slots, day_vars)):
+        if normalized[0] and resolved.iso_date and _is_local(_first_filled(slots, day_vars)):
             slots[normalized[0]] = resolved.iso_date
             companions = tuple(n for n in companions if n != normalized[0])
     clear = tuple(day_vars if reason.startswith("day_") else time_vars) + companions

@@ -83,6 +83,12 @@ PACK = LanguagePack(
     },
     short_token_floor=3,
     calendar=CalendarWords(
+        count_days='நாள் நாட்கள் நாள்கள் நாட்களுக்கு நாளுக்கு',
+        count_weeks='வாரம் வாரங்கள் வாரத்துக்கு வாரத்திற்கு வாரத்தில்',
+        counted_weeks=(("ஒருவாரம்", 1),),
+        after_count='கழித்து கழிச்சு பிறகு அப்புறம் பின்னர்',
+        coming='அடுத்த வரும் வர்ற',
+        current='இந்த',
         number_variants=(("ஒரு", 1), ("ரெண்டு", 2), ("நாலு", 4), ("அஞ்சு", 5), ("பதினாலு", 14)),
         half_variants=(("நான்கரை", 4), ("ரெண்டரை", 2)),
         ordinal_change=('ு', 'ாம்'),
